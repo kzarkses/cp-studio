@@ -1,0 +1,12 @@
+[package]
+name = "cp_sampler"
+description = "Le kit du Sampler : pads, parametres de l'effet, texte de la piste, boite aux lettres. Pur, sans REAPER"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
