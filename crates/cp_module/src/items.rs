@@ -22,7 +22,7 @@ pub struct ItemCfg {
 /// Les outils de CP Studio a poser dans la barre : (action, icone, icone de
 /// secours si le theme et `Data/toolbar_icons` n'ont pas la premiere). Les
 /// icones natives d'abord : elles ont la finesse et les couleurs du theme.
-pub const TOOLS: [(&str, &str, &str); 5] = [
+pub const TOOLS: [(&str, &str, &str); 6] = [
     (
         "_CPSTUDIO_GUITARTAB",
         "png:toolbar_misc_guitar.png",
@@ -32,6 +32,7 @@ pub const TOOLS: [(&str, &str, &str); 5] = [
     ("_CPSTUDIO_SESSION", "lucide:Grid", "lucide:Grid"),
     ("_CPSTUDIO_FXBROWSER", "lucide:Puzzle", "lucide:Puzzle"),
     ("_CPSTUDIO_FXCONSTELLATION", "lucide:Move", "lucide:Move"),
+    ("_CPSTUDIO_SAMPLER", "lucide:Drum", "lucide:Drum"),
 ];
 
 /// L'icone de secours d'un outil de CP Studio.
@@ -142,6 +143,7 @@ pub fn lucide(name: &str) -> Option<Icon> {
         "Grid" => Icon::Grid,
         "Puzzle" => Icon::Puzzle,
         "Move" => Icon::Move,
+        "Drum" => Icon::Drum,
         "Play" => Icon::Play,
         "Stop" => Icon::Stop,
         "Repeat" => Icon::Repeat,

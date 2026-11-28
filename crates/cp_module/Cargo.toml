@@ -18,6 +18,8 @@ cp_fxc = { path = "../cp_fxc" }
 cp_fxcview = { path = "../cp_fxcview" }
 cp_session = { path = "../cp_session" }
 cp_sessionview = { path = "../cp_sessionview" }
+cp_sampler = { path = "../cp_sampler" }
+cp_samplerview = { path = "../cp_samplerview" }
 cp_abi = { path = "../cp_abi" }
 cp_browser = { path = "../cp_browser" }
 cp_editview = { path = "../cp_editview" }

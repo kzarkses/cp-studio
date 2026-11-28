@@ -433,6 +433,15 @@ impl App {
                     .as_ref()
                     .is_some_and(|w| w.place != Place::Arrange),
             },
+            ViewTab {
+                name: "Sampler".into(),
+                active: self.smp_in_band(),
+                open: self
+                    .smp
+                    .win
+                    .as_ref()
+                    .is_some_and(|w| w.place != Place::Arrange),
+            },
         ]
     }
 
@@ -844,7 +853,8 @@ impl App {
                 3 => crate::WinOp::EdOpen,
                 4 => crate::WinOp::SesOpen,
                 5 => crate::WinOp::FxbOpen,
-                _ => crate::WinOp::FxcOpen,
+                6 => crate::WinOp::FxcOpen,
+                _ => crate::WinOp::SmpOpen,
             }),
             // La place d'une vue, depuis son icone : le popover de l'ecran.
             Act::ViewMenu { i, x, y } => match i {
@@ -873,6 +883,11 @@ impl App {
                     let e = self.fxc_place_entries();
                     let id = self.transport_menu(x, y, &e);
                     self.fxc_place_pick(id);
+                }
+                7 => {
+                    let e = self.smp_place_entries();
+                    let id = self.transport_menu(x, y, &e);
+                    self.smp_place_pick(id);
                 }
                 _ => {}
             },

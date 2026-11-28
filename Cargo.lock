@@ -114,6 +114,8 @@ dependencies = [
  "cp_fxlist",
  "cp_fxview",
  "cp_gfx",
+ "cp_sampler",
+ "cp_samplerview",
  "cp_session",
  "cp_sessionview",
  "cp_sys",
@@ -144,6 +146,20 @@ dependencies = [
 [[package]]
 name = "cp_roll"
 version = "0.1.0"
+
+[[package]]
+name = "cp_sampler"
+version = "0.1.0"
+
+[[package]]
+name = "cp_samplerview"
+version = "0.1.0"
+dependencies = [
+ "cp_gfx",
+ "cp_sampler",
+ "cp_sys",
+ "cp_ui",
+]
 
 [[package]]
 name = "cp_session"

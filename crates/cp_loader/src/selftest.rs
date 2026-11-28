@@ -197,6 +197,8 @@ enum Phase {
     /// Le navigateur d'effets : ajouter, deplacer, contourner, copier, le de,
     /// la recherche ; « View: Show FX browser window » passe par lui.
     FxBrowser,
+    /// Le Sampler : un kit, un son, sa boite aux lettres, un pad qui sonne.
+    Sampler,
     /// FX Constellation : suivre un parametre, le pad, une source, deux
     /// sources (le Mod Mix en tete), ROLL, un preset, le Sound Gen, le
     /// sequenceur, l'etat de la piste.
@@ -1355,6 +1357,7 @@ impl SelfTest {
             | Phase::Session
             | Phase::FxBrowser
             | Phase::Fxc
+            | Phase::Sampler
             | Phase::DockGrip
             | Phase::Done => {}
         }
@@ -1728,6 +1731,13 @@ impl SelfTest {
                 if self.fxc_tick(r) {
                     self.keys_step = 0;
                     self.ui_at = Some(Instant::now());
+                    self.phase = Phase::Sampler;
+                }
+            }
+            Phase::Sampler => {
+                if self.smp_tick(r) {
+                    self.keys_step = 0;
+                    self.ui_at = Some(Instant::now());
                     self.phase = Phase::DockGrip;
                 }
             }
@@ -1741,6 +1751,92 @@ impl SelfTest {
             _ => {}
         }
         false
+    }
+
+    /// Le Sampler : un kit pose sur une piste neuve, le son de test sur le
+    /// pad 1 (la piste, la boite aux lettres, le compteur) ; puis ce que
+    /// l'effet en a fait (sa boite lue, le pad charge : il faut la carte
+    /// son, l'effet lit dans son bloc audio) ; le pad joue par la piste.
+    fn smp_tick(&mut self, r: &cp_sys::reaper::Reaper) -> bool {
+        let t = self.ui_at.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        let act = |step: &str| {
+            r.ext_set("CP_Studio", "selftest_smp_step", step, false);
+            r.ext_set("CP_Studio", "selftest_smp", "", false);
+            let c = r.named_command("_CPSTUDIO_SAMPLER_SELFTEST");
+            if c != 0 {
+                r.main_on_command(c);
+            }
+            c != 0
+        };
+        let out = || r.ext_get("CP_Studio", "selftest_smp").unwrap_or_default();
+        let field = |st: &str, k: &str| -> String {
+            st.split_whitespace()
+                .find_map(|w| w.strip_prefix(&format!("{k}=")))
+                .unwrap_or("")
+                .to_string()
+        };
+        match self.keys_step {
+            0 => {
+                if t < 0.3 {
+                    return false;
+                }
+                if !act("run") {
+                    self.say(false, "Sampler : l'action de test n'existe pas".into());
+                    return true;
+                }
+                let st = out();
+                // 251 curseurs, et les trois que REAPER ajoute a tout effet
+                // (Bypass, Wet, Delta).
+                self.say(
+                    field(&st, "params") == "254" && field(&st, "name").contains("CP_Sampler"),
+                    format!("Sampler : l'effet CP Sampler pose sur une piste neuve, ses 251 parametres et les 3 de REAPER ({st})"),
+                );
+                self.say(
+                    field(&st, "kid_ok") == "1" && field(&st, "pext") == "1",
+                    "Sampler : la piste garde le kit (son numero, le chemin du pad 1)".into(),
+                );
+                self.say(
+                    field(&st, "mailbox") == "1" && field(&st, "rev") != "0",
+                    "Sampler : la boite aux lettres ecrite, le compteur monte".into(),
+                );
+                self.keys_step = 1;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            1 => {
+                if t < 1.2 {
+                    return false;
+                }
+                act("state");
+                let st = out();
+                let loaded = field(&st, "loaded").parse::<u32>().unwrap_or(0);
+                self.say(
+                    loaded & 1 == 1 && field(&st, "seen") == field(&st, "rev"),
+                    format!("Sampler : l'effet a lu sa boite et charge le pad 1 ({st})"),
+                );
+                act("play");
+                self.keys_step = 2;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            2 => {
+                if t < 0.4 {
+                    return false;
+                }
+                act("peak");
+                let st = out();
+                let pk = field(&st, "track").parse::<f64>().unwrap_or(0.0);
+                self.say(
+                    pk > 0.01,
+                    format!("Sampler : un pad joue sonne dans sa piste ({st})"),
+                );
+                act("clean");
+                let st = out();
+                self.say(st.starts_with("cleaned"), format!("Sampler : {st}"));
+                true
+            }
+            _ => true,
+        }
     }
 
     /// FX Constellation : le module joue tout (« run ») sur une piste a lui
