@@ -296,9 +296,20 @@ sources n'étaient lues qu'au battement.
   la note du séquenceur à sa date et fait taire ses pas ; il avance quand
   même et reprend à son pas suivant au relâcher. Pas vérifié dans REAPER :
   l'auto-test pose et retire le séquenceur, il ne lui envoie pas de notes.
-- ☐ Une source ne bouge qu'à chaque bloc audio (la sortie d'un JSFX) : un
-  grand tampon de carte son donne des pas visibles même à 120 images/s.
-  Calculer la phase d'un LFO côté vue lisserait ce cas.
+- ✅ Une source ne bougeait qu'à chaque bloc audio (la sortie d'un JSFX) :
+  un grand tampon de carte son donnait des pas visibles même à 120
+  images/s. Chaque valeur montrée glisse maintenant vers la dernière lue en
+  une période de bloc (`fxc_smooth`, 2026-11-29) : le point montre ce qu'on
+  entend (le bloc lu se joue un bloc plus tard). Un saut reste un saut (la
+  dent de scie qui retombe, un carré, un échantillonné-bloqué).
+- ✅ Une image entière (un changement de structure) : 9,7 → 2,49 ms dans
+  REAPER (le dessin de `cp_gfx`, 2026-11-29). L'auto-test exige moins de
+  8 ms.
+- ✅ Le séquenceur avec Override compile avec le vrai EEL2 (`eelcheck`, le
+  harnais repris le 2026-11-29 dans `tools/eel_real`).
+- ☐ Le Sound Gen REMPLACE le son de la piste (`spl0 = ...`) au lieu de s'y
+  ajouter : un item audio sur la même piste se tait. C'est le JSFX gardé tel
+  quel ; à trancher avec Cedric.
 
 ## Les faits
 

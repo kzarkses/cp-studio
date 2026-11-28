@@ -37,6 +37,8 @@ est fait, tout ce qui reste, dans l'ordre, avec un critere de fin par etape).
 | `cp_tabview` | L'arrangeur de CP Guitar Tab, sans Windows : des pistes de guitare hautes (en-tete : armer, entree, ecoute, M/S, deux volumes, son de la tab ; couches audio / MIDI / partition / tab alignees), une tablature par item (corrections, fantomes, detection reglable par item), l'inspecteur ; chaque geste rend une `Act` (planches `%TEMP%\cp_tabview_*.png`) |
 | `cp_roll` | le modele de notes de l'editeur, pur (porte de `Roll.lua`) : selection, gestes, transformations, gammes ; le canal d'une note ne change jamais (Guitar Tab y range la corde) |
 | `cp_editview` | la fenetre de l'editeur, sans Windows : piano roll (Fit / Notes, couleurs par canal, hauteur ou velocite, velocite) et clip audio (onde, rognage, fondus, gain, hauteur, vitesse) ; la table souris et la molette de Cedric ; chaque geste rend des `Act` (planches `%TEMP%\cp_editview_*.png`) |
+| `cp_sampler` | le kit du Sampler, pur : les pads, la place de chaque parametre de l'effet « CP Sampler » (`cp_module/src/cp_sampler.jsfx`), ce que la piste garde (`P_EXT:CPS_SAMPLER`), la boite aux lettres de l'effet |
+| `cp_samplerview` | la vue du Sampler, sans Windows : la grille 4 x 4, le pad choisi (forme d'onde et sa plage, boutons) ; chaque geste rend une `Act` (planches `%TEMP%\cp_sampler_*.png`) |
 | `cp_theme` | Le theme de REAPER lu tel quel, sans Windows : zip, DEFLATE, PNG (identique a WIC sur 3473 icones), images a bord rose (`Nine`), vignettes d'etats (`Frames`), images par echelle (`150/`, `200/`) |
 | `cp_hot` | le rechargement a chaud : surveiller, copier, charger, passer l'etat |
 | `cp_loader` | `reaper_cp_studio.dll`, la petite DLL FIXE que REAPER charge au demarrage |
@@ -164,6 +166,14 @@ refuse. Changer le moteur = reinstaller le chargeur, REAPER ferme.
 - Un echec « apercus tires 0 fois » avec une boite « Error opening devices »
   sur la photo : l'interface audio de Cedric est eteinte (ASIO), ce n'est pas
   le code.
+- `tools/eel_real` : nos JSFX juges par le VRAI compilateur EEL2 (celui de
+  WDL, que REAPER embarque). `tools/eel_real/build.cmd` construit
+  `eelcheck.exe` (un JSFX compile-t-il, toutes sections) et `eelrun.exe` (un
+  JSFX joue sur un scenario : notes datees, curseurs, fichiers .wav et
+  texte) dans `%TEMP%\cp_eel_real`, HORS du depot ; il faut WDL dans
+  `%USERPROFILE%\dev\WDL` et Visual Studio. `python
+  tools/eel_real/sampler_test.py` joue le CP Sampler sur des sons dont on
+  connait chaque echantillon (31 essais).
 - Ils ne prouvent ni l'oreille ni le geste reel (glisser-deposer, clavier dans
   un docker). C'est Cedric qui ecoute et qui manipule.
 

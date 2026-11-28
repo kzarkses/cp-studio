@@ -138,12 +138,16 @@ n'attend). Il a trouvé 10 défauts, tous corrigés, chacun avec un essai qui
 - l'édition d'un clip qui attend.
 
 **Reste**
-- ☐ Taire l'arrangement sous une colonne qui joue, et le vrai Back to
-  Arrangement (pour l'instant : tout s'arrête). **Mesuré le 2026-11-24** :
-  une piste en lanes fixes dont aucune lane ne joue se tait (crête 0,000,
-  son item sonnait à 0,4). C'est donc possible. Mais passer une piste de
-  Cedric en lanes fixes change la façon dont REAPER la montre : à décider
-  avec lui avant de le faire.
+- ✅ Taire l'arrangement sous une colonne qui joue (2026-11-29, accord de
+  Cedric) : comme Ableton, une colonne qui part fait taire les items de sa
+  piste (lanes fixes, aucune ne joue ; mesuré le 24 : la piste se tait,
+  l'aperçu de la Session passe). Il reste tu après l'arrêt ; Back to
+  Arrangement (orange tant que des pistes sont tenues) arrête la Session à
+  la frontière et rend chaque piste telle qu'elle était quand sa colonne
+  s'est tue. L'état s'enregistre dans le projet. Une piste que Cedric rend
+  lui-même n'est plus tenue. Vérifié dans REAPER : une piste normale
+  2/0 → 0/1, une piste déjà en lanes fixes 2/0,0 → 2/1,0. Pas mesuré : le
+  son sous l'arrangement tu (la carte son était éteinte).
 - ☐ L'automation d'un clip (les courbes de l'ancien AUTO) ; ouvrir une case
   audio dans l'éditeur (sa région).
 - ☐ Le clavier virtuel de REAPER n'entre pas dans une prise : elle lit les

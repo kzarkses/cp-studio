@@ -58,11 +58,30 @@ garde les fonctions, pas la façon.
 
 ✅ fait, ☐ à faire.
 
-- ☐ L'instrument et ses essais par le vrai EEL2.
-- ☐ Le modèle du kit.
-- ☐ La vue et ses planches.
-- ☐ L'application : action, icône dans CP Transport, onglet du sélecteur.
-- ☐ L'auto-test dans REAPER (la boîte aux lettres, un pad chargé qui sonne).
+- ✅ L'instrument, joué par le vrai EEL2 (`tools/eel_real/sampler_test.py`,
+  31 essais au bit près) :
+  - la boîte aux lettres lue au compteur ;
+  - la matière depuis le frame de la note ;
+  - Tune, l'envers, la plage, le chromatique (racine, octaves) ;
+  - le relâcher et la rampe de fin, l'étouffement en 5 ms, datés à
+    l'échantillon ;
+  - la sortie choisie, la vélocité, CC 120, muet et solo ;
+  - un son de 3 s qui se charge sans toucher à ce qui joue ;
+  - une boîte relue qui ne recharge que ce qui change ;
+  - un fichier absent signalé.
+  Ces essais ont trouvé un défaut : le relâcher tombait au début du bloc.
+- ✅ Le modèle du kit (`cp_sampler`) : chaque paramètre vérifié contre le
+  fichier de l'effet (place, plage, défaut, nom), le texte de la piste, la
+  boîte, l'échange de deux pads.
+- ✅ La vue et ses planches (`cp_samplerview`).
+- ✅ L'application : action « CP Studio: Sampler - open », l'icône (un
+  tambour) ajoutée une fois à CP Transport, l'onglet du sélecteur, les trois
+  places, les dépôts de fichiers, l'écoute par la piste.
+- ✅ L'auto-test dans REAPER : un kit posé sur une piste neuve, ses
+  251 paramètres, la piste et la boîte écrites, le compteur monté.
+- ☐ Vérifié dans REAPER avec le son : l'effet qui lit sa boîte et charge,
+  un pad qui sonne. La carte son de Cedric était éteinte la nuit du 28 au
+  29 ; l'auto-test le mesure.
 
 **Après la V1**
 - ☐ Une banque de plus (pads 17 à 64).

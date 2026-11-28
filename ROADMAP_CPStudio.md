@@ -70,6 +70,7 @@ Ce que ces mots veulent dire, en critères :
 | ✅ Le 24 novembre au soir : **CP FX Browser**, à la place de la liste d'effets de REAPER (demande de Cedric) ; dossiers, catégories et développeurs de REAPER, favoris partis de son dossier « Favorites », onglets à la main ou à règle, dé, chaîne de la piste ; l'extension 2 du chargeur prend les actions de REAPER et le bouton FX des pistes ; plan et état dans `ROADMAP_FXBrowser.md` | 2026-11-24 | `cargo xtask reaper-test` : toute la phase du navigateur d'effets passe (ajout, déplacement, copie, dé, recherche, l'action native qui passe par CP Studio) |
 | ✅ La nuit du 24 au 25 novembre : **FX Constellation**, refait en Rust (demande de Cedric : « Tu peux tout faire, séquenceur et sound gen dans la nuit ») ; les mêmes JSFX, clés et numéros de sources que l'ancienne version, une piste sans état adopte ses liens ; pad, ROLL, presets et snapshots, sources (banque locale, globale sur CP MOD, enveloppes, macros, séquenceur, notes) tirées sur les boutons, plusieurs sources par le bus Mod Mix, des liens sur des liens, Sound Gen et séquenceur ; plan et état dans `ROADMAP_FXConstellation.md` | 2026-11-25 | `cargo xtask reaper-test`, phase Fxc : tout passe (le pad, une source, deux sources par le bus posé en tête, un lien sur un lien, une macro modulée, ROLL et l'ordre de la chaîne, un preset rappelé, le Sound Gen, le séquenceur, l'état relu, l'annulation de ROLL, Init, la capture en enveloppes) ; deux relectures indépendantes (moteur des liens, puis vue et capture), 24 défauts corrigés |
 | ✅ Le 25 novembre au soir, d'après les retours de Cedric : le faux plantage du transport (une coche lue comme une faute), le preset exact de FX Constellation (la chaîne telle quelle), le FX Browser (cœur gardé par le dé, post-insertion, système caché, détachés), le glisser commun entre vues, **plus rien de Windows** (popovers partout, transport et accordeur sur l'écran, infobulles à nous), **fluide tout le temps** (ce qui bouge seul se dessine à l'image), le séquenceur Override (la note jouée passe devant) ; une relecture indépendante, 5 défauts du popover du transport corrigés | 2026-11-25 | `cargo xtask reaper-test` PASS : le menu du transport sur l'écran, souris tenue, Échap, le tempo tapé au clavier (133) ; un LFO posé fait tourner les images sans la souris, 1,26 ms par image |
+| ✅ La nuit du 28 au 29 novembre (autonomie complète : « Fais tout ce que tu proposes ») : l'image entière de Constellation sous une image d'écran (le dessin de toutes les vues : traits justes, coins en cache), les sources lissées entre deux blocs audio, la Session qui tait l'arrangement sous une colonne qui joue (lanes fixes, Back to Arrangement), REAPER arrêté par l'outil à la fin de l'auto-test (la vraie cause trouvée), et **CP Sampler** commencé : l'instrument (JSFX) juge par le vrai EEL2, le modèle du kit, la vue, l'application ; plan et état dans `ROADMAP_Sampler.md` | 2026-11-29 | `cargo xtask reaper-test` : tout ce qui ne demande pas de son passe ; sa carte son (ASIO) était éteinte, les essais du son n'ont pas pu tourner |
 | ▶ **Maintenant : le jalon 1 à l'usage.** Cedric s'en sert au quotidien ; on corrige et on polit à partir de ses retours. Ensuite, le choix de l'application suivante | | |
 
 **Le but immédiat est le jalon 1** (voir plus bas) : un navigateur de fichiers
@@ -840,7 +841,7 @@ celui de REAPER.
 | Éditeur de clips | audio et MIDI, piano roll, enveloppes, établi d'un son | **v1 construite le 2026-11-22** (section ci-dessus) ; ancien `ROADMAP_Editeur.md`, mémoires `project-midi-command-layer`, `project-keymap`, `project-editor-sound-workbench` |
 | Session | lanceur de clips, prises, vers l'arrangeur, sortie MIDI par colonne | **construite la nuit du 23 au 24 novembre** : `ROADMAP_Session.md` |
 | Navigateur d'effets | la liste d'effets à la place de celle de REAPER, onglets, dé, chaîne | **construit le 2026-11-24** : `ROADMAP_FXBrowser.md` |
-| Sampler | kits de pads, un effet par kit | mémoires `project-kit-sampler-jsfx`, `project-sampler` |
+| Sampler | kits de pads, un effet par kit | **commencé la nuit du 28 au 29 novembre** : `ROADMAP_Sampler.md` |
 | Transport | le transport à la place de celui de REAPER, clock externe | **construit le 2026-11-22** (`cp_transport`) ; reste la clock externe : mémoire `project-ext-clock` |
 | FX Constellation | moteur de modulation, pad, graphe, liens | **construit la nuit du 24 au 25 novembre** : `ROADMAP_FXConstellation.md`, relevés de l'ancienne version dans `reference/fx_constellation/` |
 | Séquenceur / Sound Gen | séquenceur à la Pigments, synthé JSFX | **dans FX Constellation** (onglets Seq et Sound Gen, les JSFX gardés tels quels) |
@@ -903,8 +904,26 @@ hors d'un geste.
   un bouton du Sound Gen mené par une source montre sa base.
 - ✅ Les coûts : écran à 120 Hz (8,3 ms) ; Session entière 2,3 ms à
   2560 px (mesurée hors de REAPER). L'auto-test exige une image de sources
-  de Constellation sous 4 ms ; il demande le nouveau chargeur (REAPER
-  fermé) et n'a pas encore tourné.
+  de Constellation sous 4 ms : 1,26 ms dans REAPER le 25.
+- ✅ La nuit du 28 au 29 : une image ENTIÈRE de Constellation (un
+  changement de structure) coûtait 9,7 ms dans REAPER, au-dessus d'une
+  image d'écran. Quatre causes dans `cp_gfx`, donc pour toutes les vues :
+  - les fonctions de dessin génériques se compilaient dans la crate qui les
+    appelle, au niveau d'optimisation 1 ;
+  - un rectangle à bords fractionnaires calculait la couverture de chaque
+    pixel, intérieur compris ;
+  - un trait était une union de disques et de rectangles dont le
+    rastériseur additionnait les bords : 150 µs pour une courbe, et des
+    traits trop gras (l'arc d'un bouton couvrait 114 % de son aire). Il se
+    calcule maintenant par la distance aux segments : l'aire vraie à 1,5 %
+    près, 38 µs ;
+  - les coins des rectangles arrondis se retramaient à chaque fois ; ils
+    sont gardés en masques.
+  Résultat : 2,49 ms dans REAPER (10,4 → 2,5 ms hors de REAPER à
+  1 600 × 860, 3,4 ms à 2 560 × 1 300). L'auto-test exige moins de 8 ms.
+- ✅ Les sources de Constellation glissent entre deux blocs audio
+  (`fxc_smooth`) : un grand tampon de carte son ne fait plus avancer le
+  point par paliers.
 
 ---
 
