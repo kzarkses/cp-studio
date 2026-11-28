@@ -11,7 +11,7 @@
 //! Le modele est `cp_session`, la vue `cp_sessionview` ; ici, le lien a
 //! REAPER et au moteur.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -22,8 +22,8 @@ use cp_abi::{
 use cp_gfx::IRect;
 use cp_session::clip::{LENGTHS, length_label};
 use cp_session::{
-    AudioSrc, COLORS, CellState, Clip, ClockMode, Engine, Input, Kind, LaneClip, Motion, Quant,
-    RecPoll, Session, TempoMode, TrackInfo,
+    AudioSrc, COLORS, CellState, Clip, ClockMode, Engine, Hush, Input, Kind, LaneClip, Motion,
+    Quant, RecPoll, Session, TempoMode, TrackInfo,
 };
 use cp_sessionview::{Act, Hit, Strip, View};
 use cp_sys::module::{AudioLoad, HostRef, key_event};
@@ -403,6 +403,9 @@ pub(crate) struct SPart {
     outs_midi: Vec<(i32, String)>,
     /// La case ouverte dans l'editeur.
     pub editing: Option<(String, usize)>,
+    /// Les departs deja vus (piste, frame, clip) : un depart neuf reprend la
+    /// piste a l'arrangement, une seule fois.
+    hush_seen: HashSet<(String, i64, u64)>,
 }
 
 impl SPart {
@@ -437,6 +440,7 @@ impl SPart {
             ins_midi: Vec::new(),
             outs_midi: Vec::new(),
             editing: None,
+            hush_seen: HashSet::new(),
         }
     }
 }
@@ -732,6 +736,7 @@ impl App {
         }
         self.ses_clock();
         self.ses_with(|s, e| s.tick(e));
+        self.ses_hush();
         // Arrange Rec fini (le transport s'est arrete) : ce qui a joue
         // s'ecrit dans l'arrangement.
         if !self.ses.ses.arr_rec && !self.ses.ses.arr_log.is_empty() {
@@ -1490,11 +1495,89 @@ impl App {
         self.ses_say(format!("Arrange Rec: {n} item(s) written"));
     }
 
-    /// Back to Arrangement : la Session s'arrete, les pistes rendent leurs
-    /// items a l'arrangement.
+    /// Back to Arrangement : la Session s'arrete (a la frontiere), et chaque
+    /// piste prise est rendue a ses items quand sa colonne s'est tue.
     fn ses_back_to_arrange(&mut self) {
         self.ses_with(|s, e| s.stop_all(e));
+        self.ses.ses.returning = true;
+        self.ses_hush();
         self.ses_say("Back to the arrangement");
+    }
+
+    // -----------------------------------------------------------------------
+    // L'arrangement sous la Session
+    // -----------------------------------------------------------------------
+
+    /// Comme Ableton : une colonne qui part fait taire l'arrangement de sa
+    /// piste (lanes fixes, aucune ne joue) ; il reste tu apres l'arret, jusqu'a
+    /// Back to Arrangement, qui rend chaque piste telle qu'elle etait quand
+    /// sa colonne s'est tue. Une piste que Cedric rend lui-meme (une lane
+    /// rallumee, son mode change, une annulation) n'est plus tenue ; seul un
+    /// lancement neuf la reprend.
+    fn ses_hush(&mut self) {
+        let now = self.ses.ses.now_seen;
+        let sounding = self.ses.ses.sounding(now);
+        let mut take: Vec<String> = Vec::new();
+        for (g, f, id) in &sounding {
+            if self.ses.hush_seen.insert((g.clone(), *f, *id)) {
+                // Un lancement neuf : la Session reprend la main.
+                self.ses.ses.returning = false;
+                if !self.ses.ses.is_hushed(g) && !take.contains(g) {
+                    take.push(g.clone());
+                }
+            }
+        }
+        self.ses.hush_seen.retain(|k| {
+            sounding
+                .iter()
+                .any(|(g, f, id)| (g, f, id) == (&k.0, &k.1, &k.2))
+        });
+        let r = self.r;
+        let mut give = Vec::new();
+        if self.ses.ses.returning {
+            let all = std::mem::take(&mut self.ses.ses.hushed);
+            for h in all {
+                if sounding.iter().any(|s| s.0 == h.track) {
+                    self.ses.ses.hushed.push(h);
+                } else {
+                    give.push(h);
+                }
+            }
+            if self.ses.ses.hushed.is_empty() {
+                self.ses.ses.returning = false;
+            }
+        }
+        if self.ses.ticks % 15 == 0 && !self.ses.ses.hushed.is_empty() {
+            let before = self.ses.ses.hushed.len();
+            self.ses.ses.hushed.retain(|h| still_hushed(&r, &h.track));
+            if self.ses.ses.hushed.len() != before {
+                self.ses.ses.dirty += 1;
+                self.ses.view.mark();
+            }
+        }
+        if take.is_empty() && give.is_empty() {
+            return;
+        }
+        r.undo_begin();
+        for h in &give {
+            give_back(&r, h);
+        }
+        for g in &take {
+            if let Some(h) = hush_track(&r, g) {
+                self.ses.ses.hushed.push(h);
+            }
+        }
+        r.undo_end(
+            if give.is_empty() {
+                "CP Session: the Session takes the track"
+            } else {
+                "CP Session: Back to Arrangement"
+            },
+            1,
+        );
+        self.ses.ses.dirty += 1;
+        self.ses.view.mark();
+        r.refresh_arrange();
     }
 
     // -----------------------------------------------------------------------
@@ -2571,6 +2654,46 @@ impl App {
     pub(crate) fn ses_selftest(&mut self) {
         let r = self.r;
         let prev = r.ext_get(SECTION, "selftest_session").unwrap_or_default();
+        // L'arrangement sous la Session : les pistes nommees prises (comme
+        // un lancement), puis rendues (Back to Arrangement, rien ne joue).
+        let lanes = |g: &str| -> String {
+            let plays: Vec<String> = (0..lane_count(&r, g))
+                .map(|k| lane_plays(&r, g, k).to_string())
+                .collect();
+            format!(
+                "{}/{}",
+                r.track_value(g, "I_FREEMODE").unwrap_or(-1.0),
+                plays.join(",")
+            )
+        };
+        if let Some(gs) = prev.strip_prefix("hush ") {
+            let mut out = String::from("hushed");
+            for g in gs.split_whitespace() {
+                if let Some(h) = hush_track(&r, g) {
+                    self.ses.ses.hushed.push(h);
+                }
+                out.push_str(&format!(" {}", lanes(g)));
+            }
+            self.ses.ses.dirty += 1;
+            r.ext_set(SECTION, "selftest_session", &out, false);
+            return;
+        }
+        if prev.starts_with("give") {
+            let gs: Vec<String> = self
+                .ses
+                .ses
+                .hushed
+                .iter()
+                .map(|h| h.track.clone())
+                .collect();
+            self.ses_back_to_arrange();
+            let mut out = format!("given left={}", self.ses.ses.hushed.len());
+            for g in &gs {
+                out.push_str(&format!(" {}", lanes(g)));
+            }
+            r.ext_set(SECTION, "selftest_session", &out, false);
+            return;
+        }
         // 3) Arrange Rec : le transport joue, la case du synthe joue ; 4)
         // l'arret ; 5) ce qui a ete ecrit dans l'arrangement.
         if prev.starts_with("report") {
@@ -2756,4 +2879,72 @@ fn item(id: u32, text: &str, checked: bool, enabled: bool) -> MenuItem<'_> {
         checked,
         enabled,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Taire l'arrangement d'une piste, le rendre
+// ---------------------------------------------------------------------------
+
+/// Les lanes fixes d'une piste (au moins une).
+fn lane_count(r: &Reaper, g: &str) -> usize {
+    r.track_value(g, "I_NUMFIXEDLANES").unwrap_or(1.0).max(1.0) as usize
+}
+
+fn lane_plays(r: &Reaper, g: &str, k: usize) -> i32 {
+    r.track_value(g, &format!("C_LANEPLAYS:{k}")).unwrap_or(0.0) as i32
+}
+
+/// Tait l'arrangement d'une piste : lanes fixes, aucune ne joue (mesure du
+/// 2026-11-24 : la piste se tait, son apercu et ses notes passent). Rend ce
+/// qu'il faut pour la rendre telle qu'elle etait.
+fn hush_track(r: &Reaper, g: &str) -> Option<Hush> {
+    let mode = r.track_value(g, "I_FREEMODE")? as i32;
+    let plays = if mode == 2 {
+        (0..lane_count(r, g)).map(|k| lane_plays(r, g, k)).collect()
+    } else {
+        Vec::new()
+    };
+    if mode != 2 {
+        r.set_track_value(g, "I_FREEMODE", 2.0);
+    }
+    for k in 0..lane_count(r, g) {
+        r.set_track_value(g, &format!("C_LANEPLAYS:{k}"), 0.0);
+    }
+    Some(Hush {
+        track: g.to_string(),
+        mode,
+        plays,
+    })
+}
+
+/// La piste rendue a ses items : ses lanes comme elles jouaient, son mode.
+fn give_back(r: &Reaper, h: &Hush) {
+    let g = &h.track;
+    if r.track_value(g, "I_FREEMODE").is_none() {
+        return;
+    }
+    let n = lane_count(r, g);
+    for k in 0..n {
+        let p = if h.mode == 2 {
+            h.plays.get(k).copied().unwrap_or(0)
+        } else if n == 1 {
+            1
+        } else {
+            // Plusieurs lanes nees pendant la Session : toutes jouent (1
+            // serait « seule », les autres se tairaient).
+            2
+        };
+        r.set_track_value(g, &format!("C_LANEPLAYS:{k}"), p as f64);
+    }
+    if h.mode != 2 {
+        r.set_track_value(g, "I_FREEMODE", h.mode as f64);
+    }
+}
+
+/// L'arrangement de la piste est-il encore tu (lanes fixes, aucune ne joue) ?
+fn still_hushed(r: &Reaper, g: &str) -> bool {
+    let Some(mode) = r.track_value(g, "I_FREEMODE") else {
+        return false;
+    };
+    mode as i32 == 2 && (0..lane_count(r, g)).all(|k| lane_plays(r, g, k) == 0)
 }

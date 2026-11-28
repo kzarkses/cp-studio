@@ -1264,3 +1264,85 @@ fn le_tempo_change_et_les_lanes_suivent() {
     }));
     assert!((s.bpm - 144.0).abs() < 1e-9);
 }
+
+// ---------------------------------------------------------------------------
+// L'arrangement sous une colonne qui joue
+// ---------------------------------------------------------------------------
+
+#[test]
+fn une_colonne_sonne_a_son_depart_pas_avant() {
+    let (mut s, mut e) = setup();
+    let id = s.fresh_id();
+    s.put(0, 0, Clip::midi(id, 1.0, notes(&[(0.0, 1.0, 60)])));
+    e.now = 1000;
+    s.click(&mut e, 0, 0);
+    s.tick(&mut e);
+    // En attente de son depart : l'arrangement joue encore.
+    assert!(s.sounding(e.now).is_empty());
+    let t0 = 1000 + lat();
+    e.now = t0 + 10;
+    s.tick(&mut e);
+    assert_eq!(s.sounding(e.now), vec![("A".to_string(), t0, id)]);
+    // Un autre clip a la mesure : un depart neuf.
+    let id2 = s.fresh_id();
+    s.put(0, 1, Clip::midi(id2, 1.0, notes(&[(0.0, 1.0, 62)])));
+    e.now = t0 + BAR / 2;
+    s.click(&mut e, 0, 1);
+    e.now = t0 + BAR + 1;
+    s.tick(&mut e);
+    assert_eq!(s.sounding(e.now), vec![("A".to_string(), t0 + BAR, id2)]);
+    // Relance juste apres la frontiere : elle compte pour la frontiere
+    // passee (meme depart), mais c'est un autre clip.
+    e.now = t0 + BAR + 10;
+    s.click(&mut e, 0, 0);
+    s.tick(&mut e);
+    let now = s.sounding(e.now);
+    assert_eq!(now.len(), 1);
+    assert_ne!((now[0].1, now[0].2), (t0 + BAR, id2), "{now:?}");
+}
+
+#[test]
+fn une_prise_qui_tourne_prend_aussi_la_piste() {
+    let (mut s, mut e) = setup();
+    e.now = 5000;
+    assert!(s.record(&mut e, 0, 2));
+    s.tick(&mut e);
+    let start = s.cols[0].run.rec.as_ref().map(|t| t.start_f).unwrap();
+    e.now = start + 1;
+    s.tick(&mut e);
+    let id = s.cols[0].run.rec.as_ref().map(|t| t.id).unwrap();
+    assert_eq!(
+        s.sounding(e.now),
+        vec![("A".to_string(), start, u64::from(id) | 1 << 63)]
+    );
+}
+
+#[test]
+fn les_pistes_prises_s_enregistrent_dans_le_projet() {
+    let (mut s, _) = setup();
+    s.hushed = vec![
+        Hush {
+            track: "{A}".into(),
+            mode: 0,
+            plays: vec![],
+        },
+        Hush {
+            track: "{B}".into(),
+            mode: 2,
+            plays: vec![1, 0, 2],
+        },
+    ];
+    let saved: HashMap<&str, String> = s.save().into_iter().collect();
+    let mut t = Session::new();
+    t.returning = true;
+    t.load(&|k| saved.get(k).cloned());
+    assert_eq!(t.hushed, s.hushed);
+    assert!(!t.returning);
+    assert!(t.is_hushed("{B}") && !t.is_hushed("{C}"));
+    // Une ligne abimee est ignoree, pas la suivante.
+    assert_eq!(
+        Hush::from_text("x"),
+        None,
+        "une piste sans mode n'est pas une piste prise"
+    );
+}

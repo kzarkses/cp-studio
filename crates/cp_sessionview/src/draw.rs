@@ -92,6 +92,8 @@ impl View {
                 Tool::Clock => ses.clock == ClockMode::Follow,
                 Tool::Overdub => any_dub,
                 Tool::ArrangeRec => ses.arr_rec,
+                // Des pistes tues par la Session : le retour est possible.
+                Tool::BackToArrange => !ses.hushed.is_empty(),
                 _ => false,
             };
             let bg = if on {
@@ -154,7 +156,14 @@ impl View {
                                 fg
                             },
                         ),
-                        Tool::BackToArrange => (Icon::Reverse, fg),
+                        Tool::BackToArrange => (
+                            Icon::Reverse,
+                            if ses.hushed.is_empty() {
+                                fg
+                            } else {
+                                hex(Ink::QUEUE)
+                            },
+                        ),
                         _ => (Icon::Help, fg),
                     };
                     let ix = x + (bw - isz as f32) * 0.5;

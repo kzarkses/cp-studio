@@ -17,8 +17,8 @@ pub mod time;
 
 pub use clip::{Audio, COLORS, Clip, Kind, Note, TempoMode, TempoWhy};
 pub use session::{
-    AudioSrc, CellState, ColRun, Column, Engine, Input, LaneClip, Motion, Play, Played, RecPoll,
-    Session, Take, TrackInfo, unfold,
+    AudioSrc, CellState, ColRun, Column, Engine, Hush, Input, LaneClip, Motion, Play, Played,
+    RecPoll, Session, Take, TrackInfo, unfold,
 };
 pub use time::{ClockMode, Quant, Timeline};
 
@@ -69,7 +69,13 @@ impl Session {
             self.scenes,
             self.next_id
         );
-        vec![("grid", grid), ("cfg", cfg), ("motion", motion)]
+        let hush: Vec<String> = self.hushed.iter().map(Hush::to_text).collect();
+        vec![
+            ("grid", grid),
+            ("cfg", cfg),
+            ("motion", motion),
+            ("hush", hush.join(";")),
+        ]
     }
 
     /// Relit ce que `save` a ecrit. Ce qui joue est oublie (un projet qu'on
@@ -130,6 +136,12 @@ impl Session {
             }
         }
         self.pending_motion = get("motion");
+        // Les pistes prises a l'arrangement le restent dans le projet
+        // enregistre : Back to Arrangement doit pouvoir les rendre.
+        self.hushed = get("hush")
+            .map(|h| h.split(';').filter_map(Hush::from_text).collect())
+            .unwrap_or_default();
+        self.returning = false;
         self.fit_scenes();
     }
 

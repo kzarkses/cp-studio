@@ -674,9 +674,12 @@ impl View {
                 Tool::ArrangeRec => {
                     "Arrange Rec: write what the Session plays into the arrangement".into()
                 }
-                Tool::BackToArrange => {
-                    "Back to Arrangement: give the tracks back to their items".into()
-                }
+                Tool::BackToArrange => match ses.hushed.len() {
+                    0 => "Back to Arrangement: the arrangement plays".into(),
+                    n => format!(
+                        "Back to Arrangement: {n} track(s) silenced by the Session get their items back"
+                    ),
+                },
                 Tool::Help => "Keys and gestures".into(),
             },
             Hit::Header(c) => {

@@ -280,6 +280,42 @@ pub struct ColRun {
     pub passes: u32,
 }
 
+/// Une piste que la Session a prise a l'arrangement (comme Ableton : une
+/// colonne qui joue fait taire les items de sa piste jusqu'a Back to
+/// Arrangement). Ce qu'il faut pour la rendre telle qu'elle etait : son mode
+/// de lanes (`I_FREEMODE`) et ce que jouait chacune de ses lanes fixes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hush {
+    pub track: String,
+    pub mode: i32,
+    pub plays: Vec<i32>,
+}
+
+impl Hush {
+    /// `guid=mode:p0,p1` (ce qui s'enregistre dans le projet).
+    pub fn to_text(&self) -> String {
+        let plays: Vec<String> = self.plays.iter().map(|p| p.to_string()).collect();
+        format!("{}={}:{}", self.track, self.mode, plays.join(","))
+    }
+
+    pub fn from_text(s: &str) -> Option<Hush> {
+        let (g, rest) = s.split_once('=')?;
+        let (m, p) = rest.split_once(':')?;
+        if g.is_empty() {
+            return None;
+        }
+        Some(Hush {
+            track: g.to_string(),
+            mode: m.parse().ok()?,
+            plays: p
+                .split(',')
+                .filter(|x| !x.is_empty())
+                .filter_map(|x| x.parse().ok())
+                .collect(),
+        })
+    }
+}
+
 /// Une colonne : une piste.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Column {
@@ -368,6 +404,11 @@ pub struct Session {
     /// transport.
     pub arr_rec: bool,
     pub arr_log: Vec<Played>,
+    /// Les pistes prises a l'arrangement (rendues par Back to Arrangement).
+    pub hushed: Vec<Hush>,
+    /// Back to Arrangement demande : chaque piste est rendue quand sa
+    /// colonne s'est tue (a la frontiere de l'arret).
+    pub returning: bool,
 }
 
 /// Au moins tant de scenes, et une rangee vide sous la derniere pleine.
@@ -402,6 +443,8 @@ impl Session {
             arr_rec: false,
             arr_log: Vec::new(),
             orphans: Vec::new(),
+            hushed: Vec::new(),
+            returning: false,
         }
     }
 
@@ -1928,6 +1971,39 @@ impl Session {
         } else {
             CellState::Empty
         }
+    }
+
+    /// Les colonnes qui sonnent a `now` (une case qui joue, une prise en
+    /// cours) : (piste, frame de depart, clip ou prise). Un couple (depart,
+    /// clip) neuf est un lancement neuf (un clip relance juste apres une
+    /// frontiere compte pour elle : meme depart que le precedent).
+    pub fn sounding(&self, now: i64) -> Vec<(String, i64, u64)> {
+        let mut v = Vec::new();
+        for c in &self.cols {
+            if c.held || c.track.guid.is_empty() {
+                continue;
+            }
+            let r = &c.run;
+            let play = r
+                .play
+                .as_ref()
+                .filter(|p| p.start_f <= now)
+                .map(|p| (p.start_f, p.clip));
+            let rec = r
+                .rec
+                .as_ref()
+                .filter(|t| t.start_f <= now)
+                .map(|t| (t.start_f, u64::from(t.id) | 1 << 63));
+            if let Some((f, id)) = play.or(rec) {
+                v.push((c.track.guid.clone(), f, id));
+            }
+        }
+        v
+    }
+
+    /// La piste est-elle prise a l'arrangement ?
+    pub fn is_hushed(&self, guid: &str) -> bool {
+        self.hushed.iter().any(|h| h.track == guid)
     }
 
     /// Ou en est la passe de ce qui joue dans la colonne (0..1), et la

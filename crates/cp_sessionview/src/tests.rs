@@ -708,3 +708,33 @@ fn le_cout_d_une_image_entiere() {
         println!("session {w}x{h} : {ms:.2} ms par image");
     }
 }
+
+/// Des pistes tues par la Session : Back to Arrangement s'allume, sa bulle
+/// dit combien (`cp_session_15_arrangement_tu.png`).
+#[test]
+fn back_to_arrangement_s_allume_quand_la_session_tient_des_pistes() {
+    let mut e = Null { now: 0 };
+    let (mut ses, strips) = session(&mut e);
+    let mut v = View::new();
+    let mut b = Bench::new(620, 300);
+    b.draw(&mut v, &ses, &strips, 0);
+    let th = Theme::dark(1.0);
+    let at = center(&v, &ses, &th, Hit::Tool(Tool::BackToArrange));
+    let idle = b.s.get(at.0 as i32, at.1 as i32);
+    assert_eq!(
+        v.label(&ses, Hit::Tool(Tool::BackToArrange)).as_deref(),
+        Some("Back to Arrangement: the arrangement plays")
+    );
+    ses.hushed.push(cp_session::Hush {
+        track: "A".into(),
+        mode: 0,
+        plays: vec![],
+    });
+    b.shot(&mut v, &ses, &strips, 0, "15_arrangement_tu");
+    let lit = b.s.get(at.0 as i32, at.1 as i32);
+    assert_ne!(idle, lit, "le bouton ne change pas");
+    assert!(
+        v.label(&ses, Hit::Tool(Tool::BackToArrange))
+            .is_some_and(|t| t.contains("1 track(s)"))
+    );
+}

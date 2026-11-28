@@ -59,6 +59,9 @@ pub struct SelfTest {
     /// crete muette.
     hush: Option<String>,
     hush_peak: f32,
+    /// La piste deja en lanes fixes, et ses lanes avant que la Session la
+    /// prenne (`mode/joue,joue`).
+    hush2: Option<(String, String)>,
     wheels: u32,
     last_tick: Option<Instant>,
     max_gap_ms: f64,
@@ -231,6 +234,7 @@ pub fn requested() -> Option<SelfTest> {
         fxb_track: None,
         hush: None,
         hush_peak: 0.0,
+        hush2: None,
         wheels: 0,
         last_tick: None,
         max_gap_ms: 0.0,
@@ -2344,9 +2348,10 @@ impl SelfTest {
                     field("items") >= 1 && field("notes") >= 8,
                     format!("Session : Arrange Rec ecrit ce qui a joue dans l'arrangement ; {st}"),
                 );
-                // Une mesure pour la suite (taire l'arrangement sous une
-                // colonne) : une piste en lanes fixes dont aucune lane ne
-                // joue se tait-elle ? Rien n'echoue : une mesure au journal.
+                // L'arrangement sous une colonne qui joue : une piste a item
+                // (mode normal), une autre deja en lanes fixes (deux lanes,
+                // la premiere seule joue). Le module les prend comme a un
+                // lancement : lanes fixes, aucune ne joue.
                 let wav = r
                     .ext_get("CP_Studio", "selftest_session_wav")
                     .unwrap_or_default();
@@ -2357,11 +2362,57 @@ impl SelfTest {
                 if r.insert_audio_item(&h, &wav, 0.0).is_none() {
                     return true;
                 }
-                r.set_track_value(&h, "I_FREEMODE", 2.0);
-                r.set_track_value(&h, "C_LANEPLAYS:0", 0.0);
+                // Un item par lane (REAPER retire une lane vide).
+                let h2 = r.insert_track(n + 1, "CPS hush lanes").unwrap_or_default();
+                r.set_track_value(&h2, "I_FREEMODE", 2.0);
+                r.set_track_value(&h2, "I_NUMFIXEDLANES", 2.0);
+                for k in 0..2 {
+                    if let Some(it) = r.insert_audio_item(&h2, &wav, 0.0) {
+                        r.set_item_value(&it, "I_FIXEDLANE", k as f64);
+                    }
+                }
+                r.set_track_value(&h2, "C_LANEPLAYS:0", 1.0);
+                r.set_track_value(&h2, "C_LANEPLAYS:1", 0.0);
+                let lanes = |g: &str| -> String {
+                    let n = r.track_value(g, "I_NUMFIXEDLANES").unwrap_or(1.0).max(1.0) as usize;
+                    let plays: Vec<String> = (0..n)
+                        .map(|k| {
+                            (r.track_value(g, &format!("C_LANEPLAYS:{k}")).unwrap_or(0.0) as i32)
+                                .to_string()
+                        })
+                        .collect();
+                    format!(
+                        "{}/{}",
+                        r.track_value(g, "I_FREEMODE").unwrap_or(-1.0),
+                        plays.join(",")
+                    )
+                };
+                let before2 = lanes(&h2);
+                r.ext_set(
+                    "CP_Studio",
+                    "selftest_session",
+                    &format!("hush {h} {h2}"),
+                    false,
+                );
+                act("_CPSTUDIO_SESSION_SELFTEST");
+                let st = r
+                    .ext_get("CP_Studio", "selftest_session")
+                    .unwrap_or_default();
+                let w: Vec<&str> = st.split_whitespace().collect();
+                let silent = |x: &str| {
+                    x.strip_prefix("2/")
+                        .is_some_and(|p| p.split(',').all(|v| v == "0"))
+                };
+                self.say(
+                    w.len() == 3 && w[0] == "hushed" && silent(w[1]) && silent(w[2]),
+                    format!(
+                        "Session : une colonne qui part tait l'arrangement de sa piste (lanes fixes, aucune ne joue) ; {st} (la piste deja en lanes : {before2} avant)"
+                    ),
+                );
                 r.set_edit_cursor(0.0);
                 r.main_on_command(1007);
                 self.hush = Some(h);
+                self.hush2 = Some((h2, before2));
                 self.keys_step = 5;
                 self.ui_at = Some(Instant::now());
             }
@@ -2373,7 +2424,23 @@ impl SelfTest {
                     return true;
                 };
                 let muted = r.track_peak(&h);
-                r.set_track_value(&h, "C_LANEPLAYS:0", 1.0);
+                // Back to Arrangement : rien ne joue dans la Session, les
+                // pistes sont rendues telles qu'elles etaient.
+                r.ext_set("CP_Studio", "selftest_session", "give", false);
+                act("_CPSTUDIO_SESSION_SELFTEST");
+                let st = r
+                    .ext_get("CP_Studio", "selftest_session")
+                    .unwrap_or_default();
+                let w: Vec<&str> = st.split_whitespace().collect();
+                let before2 = self.hush2.as_ref().map(|x| x.1.clone()).unwrap_or_default();
+                self.say(
+                    // (`left` : les pistes encore tenues, celle d'une colonne
+                    // qui joue jusqu'a sa frontiere.)
+                    w.len() == 4 && w[2].starts_with("0/") && w[3] == before2,
+                    format!(
+                        "Session : Back to Arrangement rend chaque piste telle qu'elle etait ; {st} (attendu : 0/.. puis {before2})"
+                    ),
+                );
                 self.hush_peak = muted;
                 self.keys_step = 6;
                 self.ui_at = Some(Instant::now());
@@ -2387,12 +2454,11 @@ impl SelfTest {
                 };
                 let open = r.track_peak(&h);
                 r.main_on_command(1016);
-                let mode = r.track_value(&h, "I_FREEMODE").unwrap_or(-1.0);
-                r.set_track_value(&h, "I_FREEMODE", 0.0);
+                // Le son (il demande la carte son) : au journal.
                 self.say(
                     true,
                     format!(
-                        "Session (mesure) : lanes fixes, aucune ne joue -> crete {:.3} ; la lane rendue -> crete {:.3} (mode {mode})",
+                        "Session (mesure) : l'arrangement tu -> crete {:.3} ; rendu -> crete {:.3}",
                         self.hush_peak, open
                     ),
                 );
