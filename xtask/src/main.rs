@@ -6,8 +6,9 @@
 //! - `install` : construit et installe le chargeur dans UserPlugins (REAPER
 //!   doit etre ferme), et lui dit ou trouver le module de developpement.
 //! - `reaper-test` : lance le VRAI REAPER avec l'auto-test du chargeur
-//!   (`CP_STUDIO_SELFTEST=quit`, tout a gain 0), lit le verdict, et ferme
-//!   REAPER s'il ne s'est pas ferme seul. Refuse si REAPER est deja ouvert.
+//!   (`CP_STUDIO_SELFTEST=quit`, tout a gain 0), lit le verdict, puis arrete
+//!   REAPER (voir plus bas pourquoi il ne quitte pas lui-meme). Refuse si
+//!   REAPER est deja ouvert.
 //!   REAPER est lance depuis un dossier VIDE (jamais le depot comme dossier
 //!   courant d'un outil tiers).
 //!
@@ -223,19 +224,19 @@ fn reaper_test() -> ExitCode {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    // Laisser REAPER se fermer seul ; sinon (une autre extension peut bloquer
-    // la sortie), le fermer.
-    let t1 = Instant::now();
-    while t1.elapsed() < Duration::from_secs(10) {
-        if let Ok(Some(_)) = child.try_wait() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
+    // REAPER est ARRETE, il ne quitte pas lui-meme : le test laisse un projet
+    // sans nom modifie (« Quit » demandait « enregistrer ? » et attendait),
+    // et une sortie propre reecrirait reaper.ini -- la configuration de
+    // Cedric -- avec l'etat que le test laisse (docks, fenetres). Le verdict
+    // est ecrit en dernier : une seconde de marge, ses boites encore
+    // ouvertes au journal (« Error opening devices » : la carte son est
+    // eteinte), puis l'arret.
+    std::thread::sleep(Duration::from_secs(1));
     if let Ok(None) = child.try_wait() {
+        windows_of(&run, child.id());
         let _ = child.kill();
         let _ = child.wait();
-        println!("(REAPER ne s'est pas ferme seul : arrete)");
+        println!("(REAPER arrete par l'outil, sans reecrire sa configuration)");
     }
     match fs::read_to_string(&result) {
         Ok(text) => {
@@ -256,6 +257,48 @@ fn reaper_test() -> ExitCode {
 
 /// Photographie la fenetre du navigateur et la fenetre principale de REAPER
 /// (et rien d'autre de l'ecran) dans `dir`.
+/// Les boites encore ouvertes d'un processus (classe | titre), ecrites a
+/// l'ecran ; sa fenetre principale n'est pas citee.
+fn windows_of(run: &Path, pid: u32) {
+    let script = r#"param([int]$procId)
+Add-Type @"
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+public class Q {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  public static List<string> Of(uint want) {
+    var r = new List<string>();
+    EnumWindows((h, l) => {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p == want && IsWindowVisible(h)) {
+        var t = new StringBuilder(256); var c = new StringBuilder(256);
+        GetWindowText(h, t, 256); GetClassName(h, c, 256);
+        r.Add(c + " | " + t);
+      }
+      return true;
+    }, IntPtr.Zero);
+    return r;
+  }
+}
+"@
+[Q]::Of([uint32]$procId) | Where-Object { $_ -notlike "REAPERwnd*" } | ForEach-Object { "  boite de REAPER : $_" }
+"#;
+    let ps1 = run.join("windows.ps1");
+    if fs::write(&ps1, script).is_err() {
+        return;
+    }
+    let _ = Command::new("powershell")
+        .current_dir(run)
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&ps1)
+        .arg(pid.to_string())
+        .status();
+}
+
 fn capture(run: &Path, hwnd: &str, dir: &Path, suffix: &str) {
     let script = r#"param([string]$hwnd, [string]$out, [string]$suffix)
 Add-Type -AssemblyName System.Drawing

@@ -141,8 +141,11 @@ refuse. Changer le moteur = reinstaller le chargeur, REAPER ferme.
   place quand on le rallume ; le navigateur a la place de l'arrangement (ses
   touches, le rechargement a chaud, Arrange / Browser), et sa place d'origine
   rendue. REAPER doit etre ferme. A lancer
-  apres chaque changement du chargeur. (REAPER ne se ferme pas seul a la fin :
-  une autre extension avorte a la sortie, meme sans la notre ; xtask l'arrete.)
+  apres chaque changement du chargeur. A la fin, xtask ARRETE REAPER : le
+  test laisse un projet sans nom modifie (« Quit » demandait « enregistrer ? »
+  et attendait), et une sortie propre reecrirait reaper.ini, la configuration
+  de Cedric, avec l'etat que le test laisse. Les boites encore ouvertes sont
+  citees (« Error opening devices » : sa carte son est eteinte).
 - `cp_browser` : ses tests ecrivent des PNG (`%TEMP%\cp_browser_*.png`) :
   les REGARDER apres un changement de dessin. Idem `cp_transport`
   (`%TEMP%\cp_transport_*.png`) ; `cargo test -p cp_transport -- --ignored`

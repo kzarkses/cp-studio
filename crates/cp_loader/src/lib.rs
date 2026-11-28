@@ -1217,13 +1217,12 @@ fn selftest_tick() {
         *g = None;
         drop(g);
         if quit {
-            log(LOG_INFO, "[selftest] fermeture de REAPER demandee");
-            // DEPOSEE, pas appelee : REAPER se demonte pendant la commande, et
-            // il ne doit pas le faire pendant que notre battement est sur la
-            // pile (c'est ce que fait un clic dans le menu).
-            if let Some(r) = REAPER.get() {
-                win::post_message(r.main_hwnd(), win::WM_COMMAND, 40004, 0);
-            }
+            // Pas de « Quit » : le projet sans nom que le test a modifie
+            // ouvrirait la question « enregistrer ? » (mesure du 2026-11-28),
+            // et une sortie propre reecrirait reaper.ini avec l'etat que le
+            // test laisse (docks, fenetres). `cargo xtask reaper-test` arrete
+            // REAPER des que le verdict est ecrit.
+            log(LOG_INFO, "[selftest] fini : l'outil arrete REAPER");
         }
     }
 }
