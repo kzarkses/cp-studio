@@ -140,6 +140,8 @@ pub(crate) struct CPart {
     /// La banque globale (piste CP MOD, effet), retrouvee a chaque lecture
     /// entiere : les images lisent ses sorties sans la rechercher.
     pub(crate) gbank_at: Option<(cp_sys::fxc::Tk, usize)>,
+    /// Les sources montrees, lissees entre deux blocs audio.
+    pub(crate) smooth: crate::fxc_smooth::Smooth,
 }
 
 /// Les mots caches par defaut : ceux de l'ancienne version.
@@ -248,6 +250,7 @@ impl CPart {
             last_frame: None,
             anim_until: None,
             gbank_at: None,
+            smooth: Default::default(),
         }
     }
 }
@@ -414,6 +417,7 @@ impl App {
         self.fxc_keyboard_release();
         self.fxc.tk = tk;
         self.fxc.guid = guid;
+        self.fxc.smooth.clear();
         self.fxc.sig.clear();
         self.fxc.eng_cache.clear();
         self.fxc.scan.clear();

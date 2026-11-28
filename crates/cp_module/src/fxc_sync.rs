@@ -14,6 +14,7 @@ use cp_sys::fxc::Tk;
 use cp_sys::reaper::Reaper;
 
 use crate::App;
+use crate::fxc_smooth::PHASE_KEY;
 use cp_sys::module::HostRef;
 
 /// Les JSFX de FX Constellation, tels que CP Studio les garde.
@@ -255,7 +256,16 @@ impl App {
     // Les valeurs
     // -----------------------------------------------------------------------
 
-    fn fxc_read_bank(&self, t: Tk, fx: usize, full: bool, prev: Option<&Bank>) -> Bank {
+    /// `key0` : le numero de source de la premiere case (1 pour la banque de
+    /// la piste, 101 pour la globale) ; ses sorties sont lissees pour l'ecran.
+    fn fxc_read_bank(
+        &mut self,
+        key0: i32,
+        t: Tk,
+        fx: usize,
+        full: bool,
+        prev: Option<&Bank>,
+    ) -> Bank {
         let r = self.r;
         let np = r.xc_param_count(t, fx);
         let mut b = prev.cloned().unwrap_or_else(|| Bank {
@@ -263,10 +273,13 @@ impl App {
             ext: np >= bank::EXT_COUNT,
         });
         b.ext = np >= bank::EXT_COUNT;
+        let now = self.fxc.smooth.now();
         for i in 1..=8 {
             let s = &mut b.slots[i - 1];
-            s.out = r.xc_get(t, fx, bank::out(i));
-            s.pho = r.xc_get(t, fx, bank::pho(i));
+            let k = key0 + i as i32 - 1;
+            let sm = &mut self.fxc.smooth;
+            s.out = sm.feed(k, r.xc_get(t, fx, bank::out(i)), now, false);
+            s.pho = sm.feed(PHASE_KEY + k, r.xc_get(t, fx, bank::pho(i)), now, true);
             if !full {
                 continue;
             }
@@ -360,14 +373,14 @@ impl App {
         // Les banques.
         self.fxc.bank = chain.find(FxKind::Bank).map(|fx| {
             let prev = self.fxc.bank.take();
-            self.fxc_read_bank(t, fx, full || prev.is_none(), prev.as_ref())
+            self.fxc_read_bank(1, t, fx, full || prev.is_none(), prev.as_ref())
         });
         if full || self.fxc.ticks % 30 == 0 {
             let gb = self.fxc_global_bank();
             self.fxc.gbank_at = gb;
             self.fxc.gbank = gb.map(|(mt, fx)| {
                 let prev = self.fxc.gbank.take();
-                self.fxc_read_bank(mt, fx, true, prev.as_ref())
+                self.fxc_read_bank(101, mt, fx, true, prev.as_ref())
             });
         } else {
             self.fxc_read_gbank_outs();
@@ -473,8 +486,15 @@ impl App {
             .is_some_and(|b| b.slots.iter().any(|s| s.on))
         {
             let prev = self.fxc.gbank.take();
-            self.fxc.gbank = Some(self.fxc_read_bank(mt, fx, false, prev.as_ref()));
+            self.fxc.gbank = Some(self.fxc_read_bank(101, mt, fx, false, prev.as_ref()));
         }
+    }
+
+    /// Une source lue hors d'une image, lissee comme les autres.
+    fn fxc_src_feed(&mut self, k: i32, raw: f64) {
+        let now = self.fxc.smooth.now();
+        let v = self.fxc.smooth.feed(k, raw, now, false);
+        self.fxc.src.insert(k, v);
     }
 
     /// Les sources, vives, depuis ce qui vient d'etre lu (et le bridge, les
@@ -517,6 +537,14 @@ impl App {
                 src.insert(231 + k as i32, r.xc_get_raw(t, nfx, k).0);
             }
         }
+        // Lissees pour l'ecran (celles des banques le sont a leur lecture ;
+        // la position du pad reste celle du modele).
+        let now = self.fxc.smooth.now();
+        for (k, v) in src.iter_mut() {
+            if !matches!(*k, 1..=8 | 101..=108 | -2..=-1) {
+                *v = self.fxc.smooth.feed(*k, *v, now, false);
+            }
+        }
         let moved = src.len() != self.fxc.src.len()
             || src
                 .iter()
@@ -535,7 +563,7 @@ impl App {
         if let Some(fx) = self.fxc.chain.find(FxKind::Bank) {
             let prev = self.fxc.bank.take();
             let full = prev.is_none();
-            self.fxc.bank = Some(self.fxc_read_bank(t, fx, full, prev.as_ref()));
+            self.fxc.bank = Some(self.fxc_read_bank(1, t, fx, full, prev.as_ref()));
         }
         self.fxc_read_gbank_outs();
         if let Some(fx) = self.fxc.chain.find(FxKind::SoundGen) {
@@ -587,20 +615,20 @@ impl App {
                 let prev = self.fxc.sg.take();
                 let j = self.fxc_read_js(t, fx, true, true, prev.as_ref(), &SG_OUTS);
                 for (i, p) in sg::ENV_OUT.iter().enumerate() {
-                    self.fxc.src.insert(201 + i as i32, j.r(*p));
+                    self.fxc_src_feed(201 + i as i32, j.r(*p));
                 }
                 self.fxc.sg = Some(j);
             }
             FxKind::Seq => {
                 let prev = self.fxc.seq.take();
                 let j = self.fxc_read_js(t, fx, false, true, prev.as_ref(), &SEQ_OUTS);
-                self.fxc.src.insert(221, j.r(seq::MOD_OUT[0]));
-                self.fxc.src.insert(222, j.r(seq::MOD_OUT[1]));
+                self.fxc_src_feed(221, j.r(seq::MOD_OUT[0]));
+                self.fxc_src_feed(222, j.r(seq::MOD_OUT[1]));
                 self.fxc.seq = Some(j);
             }
             FxKind::Bank => {
                 let prev = self.fxc.bank.take();
-                let b = self.fxc_read_bank(t, fx, true, prev.as_ref());
+                let b = self.fxc_read_bank(1, t, fx, true, prev.as_ref());
                 for (i, s) in b.slots.iter().enumerate() {
                     self.fxc.src.insert(i as i32 + 1, s.out);
                 }
@@ -720,7 +748,7 @@ impl App {
         let gb = self.fxc_global_bank();
         self.fxc.gbank = gb.map(|(mt, fx)| {
             let prev = self.fxc.gbank.take();
-            self.fxc_read_bank(mt, fx, true, prev.as_ref())
+            self.fxc_read_bank(101, mt, fx, true, prev.as_ref())
         });
         if let Some(b) = &self.fxc.gbank {
             for (i, s) in b.slots.iter().enumerate() {
