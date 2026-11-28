@@ -97,9 +97,9 @@ fn arc(cv: &mut Canvas<'_>, cx: f32, cy: f32, r: f32, v0: f64, v1: f64, w: f32, 
     cv.fill_path(&p, c);
 }
 
-/// Un rectangle arrondi : les bandes droites par le chemin rapide (des
-/// lignes de pixels pleins), seuls les quatre coins passent par le
-/// rasteriseur. Le chemin general tramait toute la surface d'une carte.
+/// Un rectangle arrondi. Grand, il est pose sur des pixels entiers : cp_gfx
+/// remplit alors ses bandes droites en lignes pleines et pose ses coins par
+/// un masque garde par rayon (le chemin general tramait toute la surface).
 #[allow(clippy::too_many_arguments)]
 fn rrect(cv: &mut Canvas<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color) {
     if w <= 0.0 || h <= 0.0 || c.a == 0 {
@@ -115,26 +115,11 @@ fn rrect(cv: &mut Canvas<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color) 
         return;
     }
     let (x0, y0, x1, y1) = (x.round(), y.round(), (x + w).round(), (y + h).round());
-    let k = r.ceil();
-    if 2.0 * k > x1 - x0 || 2.0 * k > y1 - y0 {
-        // Les bandes et les coins se recouvriraient (une teinte translucide
-        // compterait deux fois).
-        cv.fill_round_rect(x0, y0, x1 - x0, y1 - y0, r, c);
-        return;
-    }
-    cv.fill_rect(x0, y0 + k, x1 - x0, (y1 - y0 - 2.0 * k).max(0.0), c);
-    cv.fill_rect(x0 + k, y0, (x1 - x0 - 2.0 * k).max(0.0), k, c);
-    cv.fill_rect(x0 + k, y1 - k, (x1 - x0 - 2.0 * k).max(0.0), k, c);
-    for (qx, qy) in [(x0, y0), (x1 - k, y0), (x0, y1 - k), (x1 - k, y1 - k)] {
-        if cv.push_clip(qx, qy, k, k) {
-            cv.fill_round_rect(x0, y0, x1 - x0, y1 - y0, r, c);
-        }
-        cv.pop_clip();
-    }
+    cv.fill_round_rect(x0, y0, x1 - x0, y1 - y0, r, c);
 }
 
-/// Le contour d'un rectangle arrondi, `t` px vers l'interieur : les cotes
-/// droits pleins, les coins au rasteriseur.
+/// Le contour d'un rectangle arrondi, `t` px vers l'interieur, pose sur des
+/// pixels entiers (les cotes droits pleins, les coins par leur masque).
 #[allow(clippy::too_many_arguments)]
 fn rline(cv: &mut Canvas<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: Color) {
     if w <= 0.0 || h <= 0.0 || c.a == 0 {
@@ -146,26 +131,7 @@ fn rline(cv: &mut Canvas<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c:
         cv.stroke_rect(x0, y0, x1 - x0, y1 - y0, t, c);
         return;
     }
-    if w * h < 2500.0 {
-        cv.stroke_round_rect(x0, y0, x1 - x0, y1 - y0, r, t, c);
-        return;
-    }
-    let k = r.ceil().max(t);
-    if 2.0 * k > x1 - x0 || 2.0 * k > y1 - y0 {
-        cv.stroke_round_rect(x0, y0, x1 - x0, y1 - y0, r, t, c);
-        return;
-    }
-    let (iw, ih) = ((x1 - x0 - 2.0 * k).max(0.0), (y1 - y0 - 2.0 * k).max(0.0));
-    cv.fill_rect(x0 + k, y0, iw, t, c);
-    cv.fill_rect(x0 + k, y1 - t, iw, t, c);
-    cv.fill_rect(x0, y0 + k, t, ih, c);
-    cv.fill_rect(x1 - t, y0 + k, t, ih, c);
-    for (qx, qy) in [(x0, y0), (x1 - k, y0), (x0, y1 - k), (x1 - k, y1 - k)] {
-        if cv.push_clip(qx, qy, k, k) {
-            cv.stroke_round_rect(x0, y0, x1 - x0, y1 - y0, r, t, c);
-        }
-        cv.pop_clip();
-    }
+    cv.stroke_round_rect(x0, y0, x1 - x0, y1 - y0, r, t, c);
 }
 
 /// Une icone centree dans un rectangle.
@@ -267,8 +233,13 @@ impl View {
         let p = pal(th);
         let mut acc: std::collections::BTreeMap<String, (f64, usize)> = Default::default();
         for it in self.items() {
-            let name = format!("{:?}", it.look);
-            let name = name.split([' ', '(', '{']).next().unwrap_or("").to_string();
+            let full = format!("{:?}", it.look);
+            let mut name = full.split([' ', '(', '{']).next().unwrap_or("").to_string();
+            // Les fonds se distinguent par leur teinte (zone, carte, puits...).
+            if let Look::Panel(sh) = it.look {
+                let sh = format!("{sh:?}");
+                name = format!("Panel:{}", sh.split('(').next().unwrap_or(""));
+            }
             let t0 = std::time::Instant::now();
             self.draw_item(cv, text, icons, th, &p, it);
             let e = acc.entry(name).or_default();
@@ -1338,15 +1309,29 @@ impl View {
                 cv.fill_rect(r.x, r.bottom() - 1.0, r.w, 1.0, rgb(0, 0, 0).fade(0.35));
             }
             Shade::Card => {
-                rrect(
-                    cv,
-                    r.x,
-                    r.y + 1.0,
-                    r.w,
-                    r.h,
-                    card_r,
-                    rgb(0, 0, 0).fade(0.22),
-                );
+                let shadow = rgb(0, 0, 0).fade(0.22);
+                if p.card.a == 255 {
+                    // Sous une carte opaque, l'ombre ne se voit qu'a ses
+                    // coins et sous son bord bas : seules ces deux bandes se
+                    // composent (toute la surface coutait 1,2 ms par image).
+                    // Les rangees du milieu sont couvertes en entier par la
+                    // carte : memes pixels.
+                    // Des bornes entieres : les deux bandes ne se recouvrent
+                    // jamais (une ombre composee deux fois foncerait).
+                    let k = card_r.ceil() + 2.0;
+                    let top = (r.y - 1.0).floor();
+                    let mid = (r.y + k).round();
+                    let low = (r.bottom() - k).round().max(mid);
+                    let end = (r.bottom() + 2.0).ceil().max(low);
+                    for (by, bh) in [(top, mid - top), (low, end - low)] {
+                        if cv.push_clip(r.x - 1.0, by, r.w + 2.0, bh) {
+                            rrect(cv, r.x, r.y + 1.0, r.w, r.h, card_r, shadow);
+                        }
+                        cv.pop_clip();
+                    }
+                } else {
+                    rrect(cv, r.x, r.y + 1.0, r.w, r.h, card_r, shadow);
+                }
                 rrect(cv, r.x, r.y, r.w, r.h, card_r, p.card);
                 rline(cv, r.x, r.y, r.w, r.h, card_r, 1.0, p.card_line);
                 if matches!(it.ctl, Ctl::FxHead(_)) && hov {

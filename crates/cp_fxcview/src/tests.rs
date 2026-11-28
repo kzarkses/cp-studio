@@ -557,33 +557,35 @@ fn where_the_frame_time_goes() {
     let w = world();
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
-    let mut b = Bench::new(1600, 860);
-    let mut v = View::new();
-    b.shot(&mut v, &d, "perf");
-    let n = 30;
-    let t0 = std::time::Instant::now();
-    for _ in 0..n {
-        v.layout(&d, &b.th, 1600.0, 860.0);
+    for (sw, sh) in [(1600, 860), (2560, 1300)] {
+        let mut b = Bench::new(sw, sh);
+        let mut v = View::new();
+        b.shot(&mut v, &d, "perf");
+        let n = 30;
+        let t0 = std::time::Instant::now();
+        for _ in 0..n {
+            v.layout(&d, &b.th, sw as f32, sh as f32);
+        }
+        let lay = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        let t0 = std::time::Instant::now();
+        for _ in 0..n {
+            let mut cv = Canvas::new(&mut b.s, &mut b.k);
+            v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th);
+        }
+        let full = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        let pad = rect(&v, &Ctl::Pad);
+        let t0 = std::time::Instant::now();
+        for _ in 0..n {
+            let mut cv = Canvas::new(&mut b.s, &mut b.k);
+            cv.push_clip(pad.x - 6.0, pad.y - 6.0, pad.w + 12.0, pad.h + 12.0);
+            v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th);
+        }
+        let part = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        eprintln!(
+            "{sw}x{sh} : mise en page {lay:.2} ms, dessin complet {full:.2} ms, dessin du pad seul {part:.2} ms, {} elements",
+            v.items().len()
+        );
     }
-    let lay = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
-    let t0 = std::time::Instant::now();
-    for _ in 0..n {
-        let mut cv = Canvas::new(&mut b.s, &mut b.k);
-        v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th);
-    }
-    let full = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
-    let pad = rect(&v, &Ctl::Pad);
-    let t0 = std::time::Instant::now();
-    for _ in 0..n {
-        let mut cv = Canvas::new(&mut b.s, &mut b.k);
-        cv.push_clip(pad.x - 6.0, pad.y - 6.0, pad.w + 12.0, pad.h + 12.0);
-        v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th);
-    }
-    let part = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
-    eprintln!(
-        "mise en page {lay:.2} ms, dessin complet {full:.2} ms, dessin du pad seul {part:.2} ms, {} elements",
-        v.items().len()
-    );
 }
 
 #[test]

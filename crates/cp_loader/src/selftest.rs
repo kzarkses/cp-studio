@@ -1889,11 +1889,13 @@ impl SelfTest {
                 act("snap");
                 let st = out();
                 let pad_ms = field(&st, "pad_ms").parse::<f64>().unwrap_or(99.0);
+                // Une image entiere (un changement de structure) tient dans
+                // une image d'un ecran a 120 Hz (8,3 ms).
+                let full_ms = field(&st, "full_ms").parse::<f64>().unwrap_or(99.0);
                 self.say(
-                    pad_ms < 4.0,
+                    pad_ms < 4.0 && full_ms < 8.0,
                     format!(
-                        "FX Constellation : une image ou seul le pad bouge {pad_ms:.2} ms (une image entiere {} ms ; images entieres pendant la mesure {}, popover {})",
-                        field(&st, "full_ms"),
+                        "FX Constellation : une image ou seul le pad bouge {pad_ms:.2} ms, une image entiere {full_ms:.2} ms (images entieres pendant la mesure {}, popover {})",
                         field(&st, "pad_fulls"),
                         field(&st, "pop")
                     ),
