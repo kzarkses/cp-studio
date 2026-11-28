@@ -164,6 +164,8 @@ pub enum Icon {
     Check,
     /// Moins (un pas de moins).
     Minus,
+    /// Le Sampler : un tambour (Lucide « drum »).
+    Drum,
 }
 
 impl Icon {
@@ -406,6 +408,9 @@ impl Icon {
             Icon::ShapeHold => r#"<path d="M2 14h4V8h4v8h4V6h4v6h4" />"#,
             Icon::Check => r#"<path d="M20 6 9 17l-5-5" />"#,
             Icon::Minus => r#"<path d="M5 12h14" />"#,
+            Icon::Drum => {
+                r#"<path d="m2 2 8 8" /><path d="m22 2-8 8" /><ellipse cx="12" cy="9" rx="10" ry="5" /><path d="M7 13.4v7.9" /><path d="M12 14v8" /><path d="M17 13.4v7.9" /><path d="M2 9v8a10 5 0 0 0 20 0V9" />"#
+            }
             Icon::ShapeSteps => {
                 r#"<path d="M4 20v-6" /><path d="M8 20V8" /><path d="M12 20v-4" /><path d="M16 20V5" /><path d="M20 20v-9" />"#
             }
@@ -667,6 +672,7 @@ mod tests {
             Icon::ShapeSteps,
             Icon::Check,
             Icon::Minus,
+            Icon::Drum,
         ];
         for i in all {
             let (n, m) = c.mask(i, 24, false);

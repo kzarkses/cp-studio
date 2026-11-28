@@ -1,0 +1,18 @@
+[package]
+name = "cp_samplerview"
+description = "La vue de CP Sampler : la grille des 16 pads, le pad choisi (onde, reglages, drapeaux), sans Windows"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cp_gfx = { path = "../cp_gfx" }
+cp_sampler = { path = "../cp_sampler" }
+cp_ui = { path = "../cp_ui" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+cp_sys = { path = "../cp_sys" }
