@@ -201,3 +201,262 @@ fn seules_les_bandes_changees_partent_a_l_ecran() {
     now[9 * w] = 5;
     assert_eq!(changed_bands(&now, &mut shown, w, 0, h, 2), vec![(9, 10)]);
 }
+
+/// L'ancien calcul d'un rectangle fractionnaire : la couverture de chaque
+/// pixel, sans chemin rapide. Le rectangle rapide doit rendre les memes
+/// pixels, au bit pres.
+fn rect_reference(s: &mut Surface, x0: f32, y0: f32, x1: f32, y1: f32, paint: Paint) {
+    let cov1 = |a: f32, b: f32, i: i32| -> f32 {
+        let lo = a.max(i as f32);
+        let hi = b.min(i as f32 + 1.0);
+        (hi - lo).clamp(0.0, 1.0)
+    };
+    let ix0 = (x0.floor() as i32).max(0);
+    let iy0 = (y0.floor() as i32).max(0);
+    let ix1 = (x1.ceil() as i32).min(s.w);
+    let iy1 = (y1.ceil() as i32).min(s.h);
+    for py in iy0..iy1 {
+        let cy = cov1(y0, y1, py);
+        for px in ix0..ix1 {
+            let cov = (cov1(x0, x1, px) * cy * 255.0 + 0.5) as u32;
+            if cov == 0 {
+                continue;
+            }
+            let src = paint.at(px, py, 0.0, 0.0);
+            let i = (py * s.w + px) as usize;
+            s.px[i] = color::over(s.px[i], src, cov);
+        }
+    }
+}
+
+#[test]
+fn le_rectangle_rapide_rend_les_pixels_de_l_ancien_calcul() {
+    let mut seed = 12345u32;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1u32 << 24) as f32
+    };
+    let paints = [
+        Paint::Solid(rgb(200, 30, 90)),
+        Paint::Solid(rgb(20, 130, 250).fade(0.4)),
+        Paint::Linear {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 80.0,
+            y1: 40.0,
+            c0: rgb(255, 255, 0),
+            c1: rgb(0, 0, 255).fade(0.5),
+        },
+    ];
+    for k in 0..600 {
+        let paint = paints[k % 3];
+        let (x, y) = (rnd() * 90.0 - 10.0, rnd() * 70.0 - 10.0);
+        let (w, h) = (rnd() * 60.0, rnd() * 40.0);
+        let mut a = Surface::new(80, 60);
+        for (i, p) in a.px.iter_mut().enumerate() {
+            *p = rgb((i % 251) as u8, (i % 7 * 30) as u8, 90).premul();
+        }
+        let mut b = a.clone();
+        {
+            let mut sk = Scratch::default();
+            let mut cv = Canvas::new(&mut a, &mut sk);
+            cv.fill_rect(x, y, w, h, paint);
+        }
+        if w > 0.0 && h > 0.0 {
+            rect_reference(&mut b, x, y, x + w, y + h, paint);
+        }
+        assert!(a.px == b.px, "rectangle {x} {y} {w} {h} peinture {}", k % 3);
+    }
+}
+
+type Draw = Box<dyn Fn(&mut Canvas<'_>)>;
+
+/// Ce que coutent les chemins d'une interface (boutons, anneaux, puits,
+/// courbes). Mesure ; `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn le_cout_des_chemins() {
+    let mut s = Surface::new(400, 300);
+    let mut k = Scratch::default();
+    let n = 2000;
+    let mut wave = Path::new();
+    for i in 0..=48 {
+        let t = i as f32 / 48.0;
+        let (x, y) = (20.0 + 200.0 * t, 100.0 + 30.0 * (t * 12.0).sin());
+        if i == 0 {
+            wave.move_to(x, y);
+        } else {
+            wave.line_to(x, y);
+        }
+    }
+    let mut arc = Path::new();
+    for i in 0..=40 {
+        let a = 2.4 + 4.6 * i as f32 / 40.0;
+        let (x, y) = (100.0 + 16.0 * a.cos(), 100.0 + 16.0 * a.sin());
+        if i == 0 {
+            arc.move_to(x, y);
+        } else {
+            arc.line_to(x, y);
+        }
+    }
+    let cases: Vec<(&str, Draw)> = vec![
+        (
+            "disque r18",
+            Box::new(|cv| cv.fill_circle(100.3, 100.2, 18.0, rgb(200, 100, 50))),
+        ),
+        (
+            "anneau r18 t3",
+            Box::new(|cv| cv.stroke_circle(100.3, 100.2, 18.0, 3.0, rgb(200, 100, 50))),
+        ),
+        (
+            "puits 100x24",
+            Box::new(|cv| cv.fill_round_rect(50.0, 50.0, 100.0, 24.0, 7.0, rgb(40, 40, 40))),
+        ),
+        (
+            "contour 100x24",
+            Box::new(|cv| cv.stroke_round_rect(50.0, 50.0, 100.0, 24.0, 7.0, 1.0, rgb(90, 90, 90))),
+        ),
+        (
+            "courbe 48 pas",
+            Box::new(move |cv| cv.stroke_path(&wave, 1.5, rgb(250, 200, 0))),
+        ),
+        (
+            "arc r16 w3",
+            Box::new(move |cv| cv.stroke_path(&arc, 3.0, rgb(250, 200, 0))),
+        ),
+    ];
+    for (name, f) in &cases {
+        let t0 = std::time::Instant::now();
+        for _ in 0..n {
+            let mut cv = Canvas::new(&mut s, &mut k);
+            f(&mut cv);
+        }
+        let us = t0.elapsed().as_secs_f64() * 1e6 / n as f64;
+        eprintln!("{name:>16} {us:7.2} us");
+    }
+}
+
+/// L'aire vraie d'un trait (l'union des capsules de rayon `r` autour des
+/// segments), par 16 x 16 echantillons par pixel.
+fn stroke_area_ref(segs: &[(Pt, Pt)], r: f32, w: i32, h: i32) -> f64 {
+    let mut n = 0u64;
+    for py in 0..h * 16 {
+        for px in 0..w * 16 {
+            let (x, y) = ((px as f32 + 0.5) / 16.0, (py as f32 + 0.5) / 16.0);
+            let near = segs.iter().any(|&(a, b)| {
+                let (vx, vy) = (b.x - a.x, b.y - a.y);
+                let t = (((x - a.x) * vx + (y - a.y) * vy) / (vx * vx + vy * vy)).clamp(0.0, 1.0);
+                (x - a.x - t * vx).hypot(y - a.y - t * vy) < r
+            });
+            n += near as u64;
+        }
+    }
+    n as f64 / 256.0
+}
+
+#[test]
+fn un_trait_couvre_son_aire_vraie_meme_dans_ses_jointures() {
+    // Un trait oblique, puis un zigzag aux jointures aigues (l'ancien trait
+    // additionnait les bords des morceaux qui s'y recouvrent : trop gras).
+    let cases: Vec<(Vec<Pt>, f32)> = vec![
+        (vec![pt(10.0, 12.0), pt(70.0, 47.0)], 2.0),
+        (
+            vec![
+                pt(8.0, 40.0),
+                pt(20.0, 10.0),
+                pt(32.0, 40.0),
+                pt(44.0, 12.0),
+                pt(70.0, 30.0),
+            ],
+            3.0,
+        ),
+        (vec![pt(10.0, 30.0), pt(40.0, 28.0), pt(12.0, 26.0)], 4.0),
+        // L'arc d'un bouton : 40 pas, autant de jointures.
+        (
+            (0..=40)
+                .map(|i| {
+                    let a = 2.4 + 4.6 * i as f32 / 40.0;
+                    pt(40.0 + 16.0 * a.cos(), 30.0 + 16.0 * a.sin())
+                })
+                .collect(),
+            3.0,
+        ),
+    ];
+    for (pts, w) in cases {
+        let mut s = Surface::new(80, 60);
+        let mut k = Scratch::default();
+        let mut p = Path::new();
+        p.move_to(pts[0].x, pts[0].y);
+        for q in &pts[1..] {
+            p.line_to(q.x, q.y);
+        }
+        Canvas::new(&mut s, &mut k).stroke_path(&p, w, rgb(255, 255, 255));
+        let got = alpha_sum(&s, IRect::new(0, 0, 80, 60));
+        let segs: Vec<(Pt, Pt)> = pts.windows(2).map(|q| (q[0], q[1])).collect();
+        let want = stroke_area_ref(&segs, w * 0.5, 80, 60);
+        assert!(
+            (got - want).abs() < 0.015 * want,
+            "{} points, largeur {w} : {got:.2} pour {want:.2}",
+            pts.len()
+        );
+    }
+}
+
+/// Les coins en cache rendent ce que rend le chemin general (a un 255e pres :
+/// la meme courbe, tramee ailleurs, arrondit autrement).
+#[test]
+fn les_coins_en_cache_rendent_le_rectangle_arrondi() {
+    let mut seed = 777u32;
+    let mut rnd = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as f32 / (1u32 << 24) as f32
+    };
+    let mut fast_hits = 0;
+    for k in 0..400 {
+        let (x, y) = ((rnd() * 60.0).floor() - 10.0, (rnd() * 40.0).floor() - 10.0);
+        let (w, h) = ((rnd() * 70.0).floor() + 4.0, (rnd() * 50.0).floor() + 4.0);
+        let r = [3.0, 6.0, 7.0, 7.5, 9.0, 12.0][k % 6];
+        let t = [0.0, 1.0, 1.5, 2.0][k / 6 % 4];
+        let c = if k % 2 == 0 {
+            rgb(220, 120, 40)
+        } else {
+            rgb(40, 200, 250).fade(0.45)
+        };
+        let mut a = Surface::new(90, 70);
+        for (i, p) in a.px.iter_mut().enumerate() {
+            *p = rgb((i % 13 * 19) as u8, 60, (i % 7 * 33) as u8).premul();
+        }
+        let mut b = a.clone();
+        let (mut ka, mut kb) = (Scratch::default(), Scratch::default());
+        {
+            let mut cv = Canvas::new(&mut a, &mut ka);
+            if t > 0.0 {
+                cv.stroke_round_rect(x, y, w, h, r, t, c);
+            } else {
+                cv.fill_round_rect(x, y, w, h, r, c);
+            }
+            fast_hits += (!cv.k.corners.is_empty()) as i32;
+        }
+        {
+            let mut cv = Canvas::new(&mut b, &mut kb);
+            if t > 0.0 {
+                cv.stroke_round_rect_path(x, y, w, h, r, t, c);
+            } else {
+                cv.fill_round_rect_path(x, y, w, h, r, Paint::Solid(c));
+            }
+        }
+        for (i, (pa, pb)) in a.px.iter().zip(&b.px).enumerate() {
+            for sh in [0, 8, 16, 24] {
+                let (u, v) = ((pa >> sh) & 255, (pb >> sh) & 255);
+                assert!(
+                    u.abs_diff(v) <= 1,
+                    "rect {x} {y} {w} {h} r {r} t {t} : pixel {} {}",
+                    i % 90,
+                    i / 90
+                );
+            }
+        }
+    }
+    // Le chemin rapide a bien servi.
+    assert!(fast_hits > 150, "{fast_hits}");
+}

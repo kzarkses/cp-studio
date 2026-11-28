@@ -227,6 +227,53 @@ pub struct Scratch {
     raster: Raster,
     polys: Vec<Vec<Pt>>,
     path: Path,
+    /// Les segments d'un trait, en coordonnees de surface.
+    segs: Vec<(Pt, Pt)>,
+    /// La couverture d'une rangee de pixels d'un trait.
+    row: Vec<f32>,
+    /// Les coins des rectangles arrondis, par (rayon, epaisseur du contour ;
+    /// 0 pour un fond), en bits.
+    corners: std::collections::HashMap<(u32, u32), Corners>,
+}
+
+/// Les quatre coins (haut gauche, haut droite, bas gauche, bas droite) d'un
+/// rectangle arrondi pose sur des pixels entiers : la couverture de chaque
+/// pixel d'un carre de `k` de cote. Elle ne depend que du rayon et de
+/// l'epaisseur du contour.
+struct Corners {
+    k: i32,
+    m: [Vec<u8>; 4],
+}
+
+/// Les coins d'un rectangle arrondi de rayon `r` (contour de `t` px, ou
+/// fond si `t == 0`) : traces une fois par le chemin general dans un petit
+/// rectangle de `2k + 2` px de cote, ou les quatre coins ne se touchent pas.
+fn corners_of(r: f32, t: f32, k: i32) -> Corners {
+    let n = 2 * k + 2;
+    let mut s = Surface::new(n, n);
+    let mut sk = Scratch::default();
+    {
+        let mut cv = Canvas::new(&mut s, &mut sk);
+        let white = rgb(255, 255, 255);
+        if t > 0.0 {
+            cv.stroke_round_rect_path(0.0, 0.0, n as f32, n as f32, r, t, white);
+        } else {
+            cv.fill_round_rect_path(0.0, 0.0, n as f32, n as f32, r, Paint::Solid(white));
+        }
+    }
+    let cut = |ox: i32, oy: i32| -> Vec<u8> {
+        let mut m = Vec::with_capacity((k * k) as usize);
+        for y in oy..oy + k {
+            for x in ox..ox + k {
+                m.push((s.px[(y * n + x) as usize] >> 24) as u8);
+            }
+        }
+        m
+    };
+    Corners {
+        k,
+        m: [cut(0, 0), cut(n - k, 0), cut(0, n - k), cut(n - k, n - k)],
+    }
 }
 
 /// Dessiner dans une surface : decoupage et origine en piles.
@@ -329,8 +376,18 @@ impl<'a> Canvas<'a> {
 
     /// Un rectangle aux bords eventuellement fractionnaires : la couverture de
     /// chaque pixel de bord est son aire exacte.
+    ///
+    /// Les fonctions generiques de dessin ne font que convertir la peinture :
+    /// une fonction generique se compile dans la crate qui l'appelle, a SON
+    /// niveau d'optimisation (1 pour les vues en developpement), et la boucle
+    /// des pixels coutait le double. Le travail vit dans une fonction non
+    /// generique, compilee ici (opt-level 3).
+    #[inline]
     pub fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, paint: impl Into<Paint>) {
-        let paint = paint.into();
+        self.fill_rect_p(x, y, w, h, paint.into());
+    }
+
+    fn fill_rect_p(&mut self, x: f32, y: f32, w: f32, h: f32, paint: Paint) {
         if w <= 0.0 || h <= 0.0 {
             return;
         }
@@ -373,18 +430,44 @@ impl<'a> Canvas<'a> {
             Paint::Solid(c) => Some(c.premul()),
             _ => None,
         };
+        // Les colonnes entierement couvertes (couverture 1 en x) : au milieu
+        // d'une ligne entierement couverte en y, la couverture vaut 255 sans
+        // calcul ; opaque, la plage se remplit. Memes pixels qu'avant (un
+        // fond a bords fractionnaires coutait 5 ms par image a Constellation).
+        let mx0 = (x0.ceil() as i32).clamp(ix0, ix1);
+        let mx1 = (x1.floor() as i32).clamp(mx0, ix1);
         for py in iy0..iy1 {
             let cy = cov1(y0, y1, py);
             let row = (py * self.s.w) as usize;
-            for px in ix0..ix1 {
-                let cx = cov1(x0, x1, px);
-                let cov = (cx * cy * 255.0 + 0.5) as u32;
-                if cov == 0 {
+            let mut px = ix0;
+            while px < ix1 {
+                if px == mx0 && mx1 > mx0 && cy >= 1.0 {
+                    let span = &mut self.s.px[row + mx0 as usize..row + mx1 as usize];
+                    match solid {
+                        Some(src) if src >> 24 == 255 => span.fill(src),
+                        Some(src) => {
+                            for d in span {
+                                *d = over(*d, src, 255);
+                            }
+                        }
+                        None => {
+                            for (i, d) in span.iter_mut().enumerate() {
+                                let src = paint.at(mx0 + i as i32, py, self.ox, self.oy);
+                                *d = over(*d, src, 255);
+                            }
+                        }
+                    }
+                    px = mx1;
                     continue;
                 }
-                let src = solid.unwrap_or_else(|| paint.at(px, py, self.ox, self.oy));
-                let d = &mut self.s.px[row + px as usize];
-                *d = over(*d, src, cov);
+                let cx = cov1(x0, x1, px);
+                let cov = (cx * cy * 255.0 + 0.5) as u32;
+                if cov != 0 {
+                    let src = solid.unwrap_or_else(|| paint.at(px, py, self.ox, self.oy));
+                    let d = &mut self.s.px[row + px as usize];
+                    *d = over(*d, src, cov);
+                }
+                px += 1;
             }
         }
     }
@@ -400,8 +483,12 @@ impl<'a> Canvas<'a> {
     // --- chemins -----------------------------------------------------------
 
     /// Remplit un chemin (coordonnees courantes).
+    #[inline]
     pub fn fill_path(&mut self, p: &Path, paint: impl Into<Paint>) {
-        let paint = paint.into();
+        self.fill_path_p(p, paint.into());
+    }
+
+    fn fill_path_p(&mut self, p: &Path, paint: Paint) {
         p.flatten(0.02, &mut self.k.polys);
         let (ox, oy) = (self.ox, self.oy);
         // La boite des points, coupee au decoupage.
@@ -436,16 +523,23 @@ impl<'a> Canvas<'a> {
             }
         }
         let surf = &mut *self.s;
-        let solid = match paint {
-            Paint::Solid(c) => Some(c.premul()),
-            _ => None,
-        };
+        if let Paint::Solid(c) = paint {
+            r.compose_solid(
+                &mut surf.px,
+                surf.w as usize,
+                bb.x as usize,
+                bb.y as usize,
+                c.premul(),
+            );
+            return;
+        }
+        // Un degrade : sa couleur a chaque pixel.
         r.sweep(|y, x0, covs| {
             let sy = bb.y + y as i32;
             let row = (sy * surf.w) as usize;
             for (i, &c) in covs.iter().enumerate() {
                 let sx = bb.x + (x0 + i) as i32;
-                let src = solid.unwrap_or_else(|| paint.at(sx, sy, ox, oy));
+                let src = paint.at(sx, sy, ox, oy);
                 let d = &mut surf.px[row + sx as usize];
                 *d = over(*d, src, c as u32);
             }
@@ -453,14 +547,131 @@ impl<'a> Canvas<'a> {
     }
 
     /// Le trait d'un chemin, d'epaisseur `w`, bouts et jointures ronds.
+    #[inline]
     pub fn stroke_path(&mut self, p: &Path, w: f32, paint: impl Into<Paint>) {
-        let mut st = std::mem::take(&mut self.k.path);
-        st.clear();
-        p.stroke(w, &mut st);
-        self.fill_path(&st, paint);
-        self.k.path = st;
+        self.stroke_path_p(p, w, paint.into());
     }
 
+    /// Le trait se calcule par la DISTANCE de chaque pixel aux segments :
+    /// couverture `r + 1/2 - d` bornee a [0, 1] (un trait de moins d'un pixel :
+    /// `w * (1 - d)`), et l'union des segments est le maximum de leurs
+    /// couvertures. Sur un bord droit, c'est l'aire exacte ; l'aire d'un trait
+    /// est sa longueur fois sa largeur. Avant : un disque par sommet et un
+    /// rectangle par segment, dont le rasteriseur ADDITIONNAIT les bords (des
+    /// traits trop gras, des jointures en pate) et qui coutaient 1 500 cotes
+    /// pour une courbe de 48 pas (150 us). Seuls les pixels proches d'un
+    /// segment sont visites.
+    fn stroke_path_p(&mut self, p: &Path, w: f32, paint: Paint) {
+        if w.is_nan() || w <= 0.0 {
+            return;
+        }
+        let mut polys = std::mem::take(&mut self.k.polys);
+        p.flatten(0.1, &mut polys);
+        let (ox, oy) = (self.ox, self.oy);
+        let r = w * 0.5;
+        let thin = w < 1.0;
+        // Au-dela de `e`, la couverture est nulle.
+        let e = if thin { 1.0 } else { r + 0.5 };
+        let mut segs = std::mem::take(&mut self.k.segs);
+        segs.clear();
+        let (mut bx0, mut by0, mut bx1, mut by1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for poly in &polys {
+            for q in poly.windows(2) {
+                let a = pt(q[0].x + ox, q[0].y + oy);
+                let b = pt(q[1].x + ox, q[1].y + oy);
+                bx0 = bx0.min(a.x.min(b.x));
+                by0 = by0.min(a.y.min(b.y));
+                bx1 = bx1.max(a.x.max(b.x));
+                by1 = by1.max(a.y.max(b.y));
+                segs.push((a, b));
+            }
+        }
+        self.k.polys = polys;
+        let bb = if segs.is_empty() || !(bx0.is_finite() && by1.is_finite()) {
+            IRect::new(0, 0, 0, 0)
+        } else {
+            let x0 = (bx0 - e - 1.0).floor() as i32;
+            let y0 = (by0 - e - 1.0).floor() as i32;
+            let x1 = (bx1 + e + 1.0).ceil() as i32;
+            let y1 = (by1 + e + 1.0).ceil() as i32;
+            IRect::new(x0, y0, x1 - x0, y1 - y0).intersect(&self.clip)
+        };
+        if bb.is_empty() {
+            self.k.segs = segs;
+            return;
+        }
+        let mut row = std::mem::take(&mut self.k.row);
+        row.clear();
+        row.resize(bb.w as usize, 0.0);
+        let solid = match paint {
+            Paint::Solid(c) => Some(c.premul()),
+            _ => None,
+        };
+        for py in bb.y..bb.bottom() {
+            let cy = py as f32 + 0.5;
+            let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+            for &(a, b) in &segs {
+                if a.y.min(b.y) > cy + e || a.y.max(b.y) < cy - e {
+                    continue;
+                }
+                // Les points du segment a moins de `e` de la rangee en y :
+                // un pixel a moins de `e` du segment est a moins de `e` de
+                // l'un d'eux en x.
+                let (vx, vy) = (b.x - a.x, b.y - a.y);
+                let (xa, xb) = if vy.abs() < 1e-6 {
+                    (a.x.min(b.x), a.x.max(b.x))
+                } else {
+                    let t0 = ((cy - e - a.y) / vy).clamp(0.0, 1.0);
+                    let t1 = ((cy + e - a.y) / vy).clamp(0.0, 1.0);
+                    let (u, v) = (a.x + vx * t0, a.x + vx * t1);
+                    (u.min(v), u.max(v))
+                };
+                let sx0 = ((xa - e - 1.0).floor() as i32).max(bb.x);
+                let sx1 = ((xb + e + 1.0).ceil() as i32).min(bb.right());
+                if sx0 >= sx1 {
+                    continue;
+                }
+                let l2 = vx * vx + vy * vy;
+                let inv = if l2 > 1e-12 { 1.0 / l2 } else { 0.0 };
+                for px in sx0..sx1 {
+                    let (qx, qy) = (px as f32 + 0.5 - a.x, cy - a.y);
+                    let t = ((qx * vx + qy * vy) * inv).clamp(0.0, 1.0);
+                    let (dx, dy) = (qx - t * vx, qy - t * vy);
+                    let d = (dx * dx + dy * dy).sqrt();
+                    let c = if thin {
+                        w * (1.0 - d).clamp(0.0, 1.0)
+                    } else {
+                        (r + 0.5 - d).clamp(0.0, 1.0)
+                    };
+                    let slot = &mut row[(px - bb.x) as usize];
+                    if c > *slot {
+                        *slot = c;
+                    }
+                }
+                lo = lo.min(sx0);
+                hi = hi.max(sx1);
+            }
+            if lo >= hi {
+                continue;
+            }
+            let base = (py * self.s.w) as usize;
+            for px in lo..hi {
+                let slot = &mut row[(px - bb.x) as usize];
+                let cov = (*slot * 255.0 + 0.5) as u32;
+                *slot = 0.0;
+                if cov == 0 {
+                    continue;
+                }
+                let src = solid.unwrap_or_else(|| paint.at(px, py, ox, oy));
+                let d = &mut self.s.px[base + px as usize];
+                *d = over(*d, src, cov);
+            }
+        }
+        self.k.row = row;
+        self.k.segs = segs;
+    }
+
+    #[inline]
     pub fn fill_round_rect(
         &mut self,
         x: f32,
@@ -470,15 +681,111 @@ impl<'a> Canvas<'a> {
         r: f32,
         paint: impl Into<Paint>,
     ) {
+        self.fill_round_rect_p(x, y, w, h, r, paint.into());
+    }
+
+    fn fill_round_rect_p(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, paint: Paint) {
+        if let Paint::Solid(c) = paint {
+            if self.round_rect_fast(x, y, w, h, r, 0.0, c) {
+                return;
+            }
+        }
+        self.fill_round_rect_path(x, y, w, h, r, paint);
+    }
+
+    fn fill_round_rect_path(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, paint: Paint) {
         let mut p = std::mem::take(&mut self.k.path);
         p.clear();
         p.round_rect(x, y, w, h, r);
-        self.fill_path(&p, paint);
+        self.fill_path_p(&p, paint);
         self.k.path = p;
     }
 
     /// Le contour d'un rectangle arrondi, de `t` px vers l'interieur.
     pub fn stroke_round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: Color) {
+        if t > 0.0 && self.round_rect_fast(x, y, w, h, r, t, c) {
+            return;
+        }
+        self.stroke_round_rect_path(x, y, w, h, r, t, c);
+    }
+
+    /// Un rectangle arrondi (fond, ou contour de `t` px si `t > 0`) pose sur
+    /// des pixels entiers : les bandes droites par le chemin rapide, les
+    /// coins par leur masque, calcule une fois par rayon. Avant, chaque coin
+    /// retramait tout le contour du rectangle (huit fois pour un puits et son
+    /// bord). Faux si le rectangle ne s'y prete pas (bords fractionnaires,
+    /// trop petit pour ses coins) : le chemin general s'en charge.
+    #[allow(clippy::too_many_arguments)]
+    fn round_rect_fast(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        r: f32,
+        t: f32,
+        c: Color,
+    ) -> bool {
+        let (sx, sy) = (x + self.ox, y + self.oy);
+        let whole = sx.fract() == 0.0 && sy.fract() == 0.0 && w.fract() == 0.0 && h.fract() == 0.0;
+        let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
+        if !whole || r < 1.0 || c.a == 0 || t.is_nan() {
+            return false;
+        }
+        let k = if t > 0.0 {
+            r.ceil().max(t.ceil())
+        } else {
+            r.ceil()
+        };
+        if 2.0 * k >= w || 2.0 * k >= h || k > 64.0 {
+            return false;
+        }
+        let key = (r.to_bits(), t.to_bits());
+        if !self.k.corners.contains_key(&key) {
+            if self.k.corners.len() > 256 {
+                self.k.corners.clear();
+            }
+            let cs = corners_of(r, t, k as i32);
+            self.k.corners.insert(key, cs);
+        }
+        let ki = k as i32;
+        // Les bandes droites.
+        if t > 0.0 {
+            self.fill_rect(x + k, y, w - 2.0 * k, t, c);
+            self.fill_rect(x + k, y + h - t, w - 2.0 * k, t, c);
+            self.fill_rect(x, y + k, t, h - 2.0 * k, c);
+            self.fill_rect(x + w - t, y + k, t, h - 2.0 * k, c);
+        } else {
+            self.fill_rect(x, y + k, w, h - 2.0 * k, c);
+            self.fill_rect(x + k, y, w - 2.0 * k, k, c);
+            self.fill_rect(x + k, y + h - k, w - 2.0 * k, k, c);
+        }
+        // Les coins.
+        let (x0, y0) = (sx as i32, sy as i32);
+        let (x1, y1) = (x0 + w as i32 - ki, y0 + h as i32 - ki);
+        let src = c.premul();
+        let cs = &self.k.corners[&key];
+        let clip = self.clip;
+        let sw = self.s.w;
+        for (m, (qx, qy)) in cs.m.iter().zip([(x0, y0), (x1, y0), (x0, y1), (x1, y1)]) {
+            let q = IRect::new(qx, qy, cs.k, cs.k).intersect(&clip);
+            for py in q.y..q.bottom() {
+                let mrow = ((py - qy) * cs.k) as usize;
+                let drow = (py * sw) as usize;
+                for px in q.x..q.right() {
+                    let cov = m[mrow + (px - qx) as usize] as u32;
+                    if cov != 0 {
+                        let d = &mut self.s.px[drow + px as usize];
+                        *d = over(*d, src, cov);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stroke_round_rect_path(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: Color) {
         let mut p = std::mem::take(&mut self.k.path);
         p.clear();
         p.round_rect(x, y, w, h, r);
@@ -501,11 +808,16 @@ impl<'a> Canvas<'a> {
         self.k.path = p;
     }
 
+    #[inline]
     pub fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, paint: impl Into<Paint>) {
+        self.fill_circle_p(cx, cy, r, paint.into());
+    }
+
+    fn fill_circle_p(&mut self, cx: f32, cy: f32, r: f32, paint: Paint) {
         let mut p = std::mem::take(&mut self.k.path);
         p.clear();
         p.circle(cx, cy, r);
-        self.fill_path(&p, paint);
+        self.fill_path_p(&p, paint);
         self.k.path = p;
     }
 

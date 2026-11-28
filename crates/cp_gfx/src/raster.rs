@@ -175,6 +175,30 @@ impl Raster {
         }
     }
 
+    /// Compose la couverture d'une couleur pleine (premultipliee) dans les
+    /// pixels `px` (largeur `sw`), le champ pose en (`bx`, `by`). Memes
+    /// pixels que `sweep` suivi de `over` ; sans fermeture ni indice controle
+    /// par pixel (un disque coutait 6,5 ns par pixel de sa boite).
+    pub(crate) fn compose_solid(&self, px: &mut [u32], sw: usize, bx: usize, by: usize, src: u32) {
+        let stride = self.stride();
+        let opaque = src >> 24 == 255;
+        for y in 0..self.h {
+            let acc = &self.acc[y * stride..y * stride + self.w];
+            let o = (by + y) * sw + bx;
+            let row = &mut px[o..o + self.w];
+            let mut sum = 0.0f32;
+            for (d, &a) in row.iter_mut().zip(acc) {
+                sum += a;
+                let cov = (sum.abs().min(1.0) * 255.0 + 0.5) as u8 as u32;
+                if cov == 255 && opaque {
+                    *d = src;
+                } else if cov != 0 {
+                    *d = crate::color::over(*d, src, cov);
+                }
+            }
+        }
+    }
+
     /// La couverture totale (somme des couvertures, en pixels) : pour les tests.
     pub fn total(&self) -> f64 {
         let stride = self.stride();
