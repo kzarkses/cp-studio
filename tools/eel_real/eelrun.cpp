@@ -1,0 +1,315 @@
+// eelrun -- un JSFX JOUE par le vrai EEL2 (WDL de Cockos), sur un SCENARIO.
+//
+// POURQUOI CE FICHIER EXISTE (2026-11-29)
+// eelcheck juge qu'un JSFX compile et le fait tourner sur un signal fixe, sans
+// MIDI. Un instrument (le CP Sampler) ne se juge qu'en lui jouant des notes,
+// en reglant ses parametres et en lui faisant lire des fichiers : ce
+// programme le fait, a l'echantillon pres, avec le compilateur que REAPER
+// embarque. Les chaines et les fichiers sont ceux de eelhost.h (fichiers
+// .wav, et fichiers texte relus comme REAPER : relatif = dossier de l'effet,
+// puis Data/).
+//
+// usage : eelrun <fichier.jsfx> <scenario.txt>
+// Le scenario, une commande par ligne (# commente) :
+//   srate N          la frequence (48000 ; avant le premier run)
+//   block N          la taille des blocs (512)
+//   data DIR         le dossier Data/ (avec son separateur final)
+//   set N V          le curseur N prend la valeur V (avant le bloc suivant)
+//   note T P V       une note (canal 1) au frame T (absolu)
+//   off T P          sa fin
+//   cc T C V         un controleur
+//   run N            joue N frames
+//   print N...       ecrit les curseurs demandes
+//   dump FICHIER C   ecrit dans FICHIER les canaux 0..C-1 joues depuis le
+//                    debut (doubles entrelaces), a la fin
+// La sortie : une ligne « slider N = V » par curseur demande, puis « ok ».
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <vector>
+#include "ns-eel.h"
+#include "eelhost.h"
+
+extern "C" {
+void NSEEL_HOSTSTUB_EnterMutex(void) {}
+void NSEEL_HOSTSTUB_LeaveMutex(void) {}
+}
+
+static char *readall(const char *p) {
+  FILE *f = fopen(p, "rb");
+  if (!f) return NULL;
+  fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+  char *b = (char *)malloc(n + 1);
+  if (fread(b, 1, n, f) != (size_t)n) { fclose(f); free(b); return NULL; }
+  b[n] = 0; fclose(f); return b;
+}
+
+static const char *secnames[] = { "init", "slider", "block", "sample", "gfx", "serialize" };
+static char *sec[6]; static int secline[6]; static size_t seccap[6], seclen[6];
+
+typedef struct { char name[64]; double def; int index; } Sl;
+static Sl sl[256]; static int nsl = 0;
+static EEL_F *slv[257];
+static EEL_F *splv[64];
+
+static void secadd(int i, const char *s, size_t n) {
+  if (!sec[i]) { seccap[i] = 1 << 16; sec[i] = (char *)malloc(seccap[i]); sec[i][0] = 0; seclen[i] = 0; }
+  if (seclen[i] + n + 2 >= seccap[i]) {
+    seccap[i] = (seccap[i] + n + 2) * 2;
+    sec[i] = (char *)realloc(sec[i], seccap[i]);
+  }
+  memcpy(sec[i] + seclen[i], s, n); seclen[i] += n;
+  sec[i][seclen[i]++] = '\n'; sec[i][seclen[i]] = 0;
+}
+
+static void parse(char *src) {
+  int line = 1, cur = -1;
+  char *p = src;
+  while (*p) {
+    char *e = strchr(p, '\n');
+    size_t L = e ? (size_t)(e - p) : strlen(p);
+    if (L && p[L - 1] == '\r') L--;
+    int handled = 0;
+    if (p[0] == '@') {
+      for (int i = 0; i < 6; i++) {
+        size_t n = strlen(secnames[i]);
+        if (L >= n + 1 && !strncmp(p + 1, secnames[i], n) &&
+            (L == n + 1 || p[1 + n] == ' ' || p[1 + n] == '\t')) {
+          cur = i; secline[i] = line; handled = 1;
+          if (i == 4) secadd(i, "", 0);
+          else secadd(i, p + 1 + n, L - 1 - n);
+          break;
+        }
+      }
+    }
+    if (!handled) {
+      if (cur < 0) {
+        char buf[1024]; size_t c = L < 1023 ? L : 1023; memcpy(buf, p, c); buf[c] = 0;
+        int n; char *colon;
+        if (sscanf(buf, "slider%d:", &n) == 1 && n >= 1 && n <= 256 && (colon = strchr(buf, ':'))) {
+          char *s = colon + 1; char name[64] = {0}; double def = 0;
+          char *eq = strchr(s, '='); char *lt = strchr(s, '<');
+          if (eq && (!lt || eq < lt)) {
+            size_t k = (size_t)(eq - s); if (k > 63) k = 63;
+            memcpy(name, s, k); name[k] = 0; def = atof(eq + 1);
+          } else { sprintf(name, "slider%d", n); def = atof(s); }
+          if (nsl < 256) { strcpy(sl[nsl].name, name); sl[nsl].def = def; sl[nsl].index = n; nsl++; }
+        }
+      } else if (cur < 6) {
+        secadd(cur, p, L);
+      }
+    }
+    line++;
+    if (!e) break;
+    p = e + 1;
+  }
+}
+
+// --- le MIDI : une file d'evenements dates -----------------------------------
+struct Ev { long t; unsigned char b[3]; int len; };
+static std::vector<Ev> evq;      // a livrer (triee a l'insertion)
+static std::vector<Ev> blockq;   // ceux du bloc courant
+static size_t blockq_pos = 0;
+static long block_start = 0, block_len = 512;
+static std::vector<Ev> sent;     // ce que l'effet renvoie (compte seulement)
+
+static void evq_add(long t, int a, int b, int c, int len) {
+  Ev e; e.t = t; e.b[0] = (unsigned char)a; e.b[1] = (unsigned char)b; e.b[2] = (unsigned char)c; e.len = len;
+  size_t i = evq.size();
+  evq.push_back(e);
+  while (i > 0 && evq[i - 1].t > e.t) { evq[i] = evq[i - 1]; i--; }
+  evq[i] = e;
+}
+
+static HostCtx host;
+
+// midirecv_buf(offset, buf, maxlen) : rend la longueur, pose le decalage.
+static EEL_F NSEEL_CGEN_CALL f_midirecv_buf(void *o, INT_PTR np, EEL_F **a) {
+  (void)o; (void)np;
+  if (blockq_pos >= blockq.size()) return 0;
+  const Ev &e = blockq[blockq_pos++];
+  *a[0] = (EEL_F)(e.t - block_start);
+  unsigned int offs = (unsigned int)(*a[1] + 0.00001);
+  int valid = 0;
+  EEL_F *p = NSEEL_VM_getramptr(host.vm, offs, &valid);
+  if (!p || valid < e.len) return 0;
+  for (int k = 0; k < e.len; k++) p[k] = e.b[k];
+  return (EEL_F)e.len;
+}
+
+static EEL_F NSEEL_CGEN_CALL f_midisend_buf(void *o, INT_PTR np, EEL_F **a) {
+  (void)o; (void)np;
+  Ev e; e.t = block_start + (long)*a[0]; e.len = 0;
+  sent.push_back(e);
+  return *a[2];
+}
+
+static EEL_F NSEEL_CGEN_CALL f_zero(void *o, INT_PTR np, EEL_F **a) { (void)o; (void)np; (void)a; return 0; }
+// slider(n) et spl(n) rendent une REFERENCE, comme dans REAPER :
+// « spl(ch) += valeur » ecrit le canal (2026-11-29 : rendus par valeur, ces
+// ecritures se perdaient et un instrument restait muet dans le harnais).
+static EEL_F slider_dummy, spl_dummy;
+static EEL_F * NSEEL_CGEN_CALL f_slider(void *o, EEL_F *a) {
+  (void)o; int i = (int)(*a + 0.5);
+  return (i >= 1 && i <= 256 && slv[i]) ? slv[i] : &slider_dummy;
+}
+static EEL_F * NSEEL_CGEN_CALL f_spl(void *o, EEL_F *a) {
+  (void)o; int i = (int)(*a + 0.5);
+  return (i >= 0 && i < 64 && splv[i]) ? splv[i] : &spl_dummy;
+}
+
+static void gfx_register(void) {
+  static const struct { const char *name; int np; int exact; } G[] = {
+    { "gfx_lineto", 2, 0 }, { "gfx_rectto", 2, 1 }, { "gfx_rect", 4, 0 }, { "gfx_line", 4, 0 },
+    { "gfx_gradrect", 8, 0 }, { "gfx_muladdrect", 7, 0 }, { "gfx_deltablit", 9, 0 },
+    { "gfx_transformblit", 8, 1 }, { "gfx_circle", 3, 0 }, { "gfx_triangle", 6, 0 },
+    { "gfx_roundrect", 5, 0 }, { "gfx_arc", 5, 0 }, { "gfx_blurto", 2, 1 }, { "gfx_showmenu", 1, 1 },
+    { "gfx_setcursor", 1, 0 }, { "gfx_drawnumber", 2, 1 }, { "gfx_drawchar", 1, 1 },
+    { "gfx_drawstr", 1, 0 }, { "gfx_measurestr", 3, 1 }, { "gfx_measurechar", 3, 1 },
+    { "gfx_printf", 1, 0 }, { "gfx_setpixel", 3, 1 }, { "gfx_getpixel", 3, 1 },
+    { "gfx_getimgdim", 3, 1 }, { "gfx_setimgdim", 3, 1 }, { "gfx_loadimg", 2, 1 },
+    { "gfx_blitext", 3, 1 }, { "gfx_blit", 1, 0 }, { "gfx_setfont", 1, 0 }, { "gfx_getfont", 1, 0 },
+    { "gfx_set", 1, 0 }, { "gfx_getdropfile", 1, 0 }, { "gfx_getsyscol", 0, 0 }, { "gfx_getchar", 1, 0 },
+  };
+  for (size_t i = 0; i < sizeof(G) / sizeof(G[0]); i++)
+    NSEEL_addfunc_varparm_ex(G[i].name, G[i].np, G[i].exact, NSEEL_PProc_THIS,
+                             &f_zero, NSEEL_ADDFUNC_DESTINATION);
+}
+
+static void dirof(const char *path, char *out, size_t cap) {
+  const char *s1 = strrchr(path, '/'), *s2 = strrchr(path, 92);
+  const char *s = s1 > s2 ? s1 : s2;
+  size_t n = s ? (size_t)(s - path + 1) : 0;
+  if (n >= cap) n = cap - 1;
+  memcpy(out, path, n); out[n] = 0;
+}
+
+int main(int argc, char **argv) {
+  if (argc < 3) { printf("usage: eelrun file.jsfx scenario.txt\n"); return 2; }
+  char *src = readall(argv[1]);
+  if (!src) { printf("ERREUR lecture impossible : %s\n", argv[1]); return 2; }
+  char *scen = readall(argv[2]);
+  if (!scen) { printf("ERREUR scenario illisible : %s\n", argv[2]); return 2; }
+  parse(src);
+  dirof(argv[1], host_fxdir, sizeof(host_fxdir));
+
+  NSEEL_init();
+  host_register();
+  gfx_register();
+  NSEEL_addfunc_varparm("midirecv_buf", 3, NSEEL_PProc_THIS, &f_midirecv_buf);
+  NSEEL_addfunc_varparm("midisend_buf", 3, NSEEL_PProc_THIS, &f_midisend_buf);
+  NSEEL_addfunc_varparm("midirecv", 4, NSEEL_PProc_THIS, &f_zero);
+  NSEEL_addfunc_varparm("midisend", 3, NSEEL_PProc_THIS, &f_zero);
+  NSEEL_addfunc_retptr("slider", 1, NSEEL_PProc_THIS, &f_slider);
+  NSEEL_addfunc_retptr("spl", 1, NSEEL_PProc_THIS, &f_spl);
+  NSEEL_addfunc_varparm("slider_automate", 1, NSEEL_PProc_THIS, &f_zero);
+  NSEEL_addfunc_varparm("sliderchange", 1, NSEEL_PProc_THIS, &f_zero);
+
+  NSEEL_VMCTX vm = NSEEL_VM_alloc();
+  NSEEL_VM_SetCustomFuncThis(vm, &host);
+  NSEEL_VM_setramsize(vm, 33554432);
+  host_vm(&host, vm);
+  void *gram = NULL;
+  NSEEL_VM_SetGRAM(vm, &gram);
+
+  EEL_F *v_srate = NSEEL_VM_regvar(vm, "srate");
+  EEL_F *v_sb = NSEEL_VM_regvar(vm, "samplesblock");
+  EEL_F *v_tempo = NSEEL_VM_regvar(vm, "tempo");
+  EEL_F *v_ps = NSEEL_VM_regvar(vm, "play_state");
+  for (int c = 0; c < 64; c++) { char nm[16]; sprintf(nm, "spl%d", c); splv[c] = NSEEL_VM_regvar(vm, nm); }
+  for (int i = 0; i < nsl; i++) {
+    EEL_F *v = NSEEL_VM_regvar(vm, sl[i].name);
+    *v = sl[i].def; slv[sl[i].index] = v;
+  }
+  for (int i = 1; i <= 256; i++) {
+    if (!slv[i]) { char nm[16]; sprintf(nm, "slider%d", i); slv[i] = NSEEL_VM_regvar(vm, nm); }
+  }
+  double srate = 48000;
+  *v_srate = srate; *v_sb = 512; *v_tempo = 120; *v_ps = 1;
+
+  NSEEL_CODEHANDLE h[6] = {0}; int bad = 0;
+  for (int i = 0; i < 6; i++) {
+    if (!sec[i]) continue;
+    h[i] = NSEEL_code_compile_ex(vm, sec[i], secline[i], NSEEL_CODE_COMPILE_FLAG_COMMONFUNCS);
+    if (!h[i]) {
+      char *er = NSEEL_code_getcodeerror(vm);
+      printf("ERREUR @%s : %s\n", secnames[i], er ? er : "?");
+      bad = 1;
+    }
+  }
+  if (bad) return 1;
+  host_after_compile(&host, vm);
+
+  int inited = 0;
+  long frame = 0;
+  int nch_dump = 0; char dump_path[1024] = "";
+  std::vector<double> out;   // 16 canaux par frame
+  char *line = scen;
+  while (line && *line) {
+    char *e = strchr(line, '\n');
+    if (e) *e = 0;
+    char cmd[32] = ""; long a = 0, b = 0, c = 0; double v = 0; char arg[1024] = "";
+    if (line[0] != '#' && sscanf(line, "%31s", cmd) == 1) {
+      if (!strcmp(cmd, "srate")) { sscanf(line, "%*s %lf", &srate); *v_srate = srate; }
+      else if (!strcmp(cmd, "block")) { sscanf(line, "%*s %ld", &block_len); }
+      else if (!strcmp(cmd, "data")) { sscanf(line, "%*s %1023[^\r]", host_datadir); }
+      else if (!strcmp(cmd, "set")) {
+        sscanf(line, "%*s %ld %lf", &a, &v);
+        if (a >= 1 && a <= 256) *slv[a] = v;
+        if (inited && h[1]) NSEEL_code_execute(h[1]);
+      }
+      else if (!strcmp(cmd, "note")) { sscanf(line, "%*s %ld %ld %ld", &a, &b, &c); evq_add(a, 0x90, (int)b, (int)c, 3); }
+      else if (!strcmp(cmd, "off")) { sscanf(line, "%*s %ld %ld", &a, &b); evq_add(a, 0x80, (int)b, 0, 3); }
+      else if (!strcmp(cmd, "cc")) { sscanf(line, "%*s %ld %ld %ld", &a, &b, &c); evq_add(a, 0xB0, (int)b, (int)c, 3); }
+      else if (!strcmp(cmd, "dump")) { sscanf(line, "%*s %1023s %d", dump_path, &nch_dump); }
+      else if (!strcmp(cmd, "print")) {
+        char *q = line + strlen(cmd);
+        int n;
+        while (sscanf(q, "%d", &n) == 1) {
+          if (n >= 1 && n <= 256) printf("slider %d = %.6f\n", n, (double)*slv[n]);
+          while (*q == ' ') q++;
+          while (*q && *q != ' ') q++;
+        }
+      }
+      else if (!strcmp(cmd, "run")) {
+        sscanf(line, "%*s %ld", &a);
+        if (!inited) {
+          if (h[0]) NSEEL_code_execute(h[0]);
+          if (h[1]) NSEEL_code_execute(h[1]);
+          inited = 1;
+        }
+        long end = frame + a;
+        while (frame < end) {
+          long n = end - frame < block_len ? end - frame : block_len;
+          block_start = frame;
+          *v_sb = (EEL_F)n;
+          blockq.clear(); blockq_pos = 0;
+          size_t k = 0;
+          while (k < evq.size() && evq[k].t < frame + n) { blockq.push_back(evq[k]); k++; }
+          evq.erase(evq.begin(), evq.begin() + k);
+          if (h[2]) NSEEL_code_execute(h[2]);
+          for (long s = 0; s < n; s++) {
+            for (int ch = 0; ch < 16; ch++) *splv[ch] = 0;
+            if (h[3]) NSEEL_code_execute(h[3]);
+            for (int ch = 0; ch < 16; ch++) out.push_back((double)*splv[ch]);
+          }
+          frame += n;
+        }
+      }
+      (void)arg;
+    }
+    line = e ? e + 1 : NULL;
+  }
+  if (dump_path[0] && nch_dump > 0) {
+    FILE *df = fopen(dump_path, "wb");
+    if (df) {
+      size_t frames = out.size() / 16;
+      for (size_t f = 0; f < frames; f++)
+        fwrite(&out[f * 16], sizeof(double), (size_t)nch_dump, df);
+      fclose(df);
+    }
+  }
+  printf("ok frames %ld renvoyes %d\n", frame, (int)sent.size());
+  return 0;
+}

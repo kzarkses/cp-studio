@@ -1,0 +1,745 @@
+desc:CP Sampler
+//tags: instrument sampler drum
+//author: Cedric Pamalio
+// -----------------------------------------------------------------------------
+// UN KIT EST UNE PISTE QUI PORTE CET EFFET (CP Studio, le Sampler).
+//
+// Seize pads. Chaque reglage d'un pad est un PARAMETRE (quinze par pad) :
+// REAPER l'enregistre, l'automation le lit, FX Constellation le module.
+// L'ancien instrument (CP_KitSampler, octobre 2026) ne montrait que le volume
+// et recevait tout le reste par gmem -- qu'une extension n'atteint pas.
+//
+// LE CHEMIN D'UN SON arrive par une BOITE AUX LETTRES : CP Studio ecrit
+// Data/CP_Studio/sampler/<kit>.txt (une ligne « pad chemin » par pad charge),
+// puis monte le compteur (slider2). @block relit la boite quand le compteur
+// change et ne recharge que les pads dont le chemin a change. Un chemin
+// relatif se cherche dans le dossier de l'effet, puis dans Data/. Les chemins
+// vivent aussi dans l'etat de l'effet (@serialize) : un projet ouvert ailleurs,
+// sans la boite, se recharge seul ; une annulation ou un preset ne recharge
+// que ce qui a change.
+//
+// LE CHARGEMENT SE FAIT PAR MORCEAUX (CHUNK echantillons par bloc) : charger
+// un son ne fait pas de trou dans ce qui joue. Un seul pad a la fois.
+//
+// IL AJOUTE, IL NE REMPLACE PAS (spl += ...) : c'est la regle d'un instrument
+// dans REAPER ; « = » rendrait la piste muette des qu'il y entre.
+//
+// TROIS FILS : @block (la boite, le chargement, le MIDI) et @sample (le son)
+// tournent sur le fil audio ; @serialize et @gfx sur celui de l'interface.
+// Toute variable est globale : une section hors du fil audio prefixe les
+// siennes (zs_, gx_) et ne touche jamais aux voix -- elle leve un drapeau.
+//
+// Pas d'ecriture scientifique (1e-6 ne compile pas dans REAPER).
+// -----------------------------------------------------------------------------
+options:maxmem=33554432
+
+in_pin:in 1 L
+in_pin:in 1 R
+in_pin:in 2 L
+in_pin:in 2 R
+in_pin:in 3 L
+in_pin:in 3 R
+in_pin:in 4 L
+in_pin:in 4 R
+in_pin:in 5 L
+in_pin:in 5 R
+in_pin:in 6 L
+in_pin:in 6 R
+in_pin:in 7 L
+in_pin:in 7 R
+in_pin:in 8 L
+in_pin:in 8 R
+out_pin:out 1 L
+out_pin:out 1 R
+out_pin:out 2 L
+out_pin:out 2 R
+out_pin:out 3 L
+out_pin:out 3 R
+out_pin:out 4 L
+out_pin:out 4 R
+out_pin:out 5 L
+out_pin:out 5 R
+out_pin:out 6 L
+out_pin:out 6 R
+out_pin:out 7 L
+out_pin:out 7 R
+out_pin:out 8 L
+out_pin:out 8 R
+
+slider1:0<0,16777215,1>-Kit
+slider2:0<0,16777215,1>-Revision
+slider3:0<0,3,1>-Bank
+slider4:0<-60,12,0.1>-Gain (dB)
+slider5:36<0,127,1>-Pad 1 Key
+slider6:36<0,127,1>-Pad 1 Key high
+slider7:36<0,127,1>-Pad 1 Root
+slider8:0<-60,12,0.1>-Pad 1 Volume
+slider9:0<-1,1,0.01>-Pad 1 Pan
+slider10:0<-48,48,0.01>-Pad 1 Tune
+slider11:0<0,1,0.0001>-Pad 1 Start
+slider12:1<0,1,0.0001>-Pad 1 End
+slider13:0<0,2000,0.1>-Pad 1 Attack
+slider14:200<0,10000,0.1>-Pad 1 Decay
+slider15:1<0,1,0.001>-Pad 1 Sustain
+slider16:30<0,10000,0.1>-Pad 1 Release
+slider17:0<0,16,1>-Pad 1 Choke
+slider18:0<0,7,1>-Pad 1 Out
+slider19:0<0,31,1>-Pad 1 Flags
+slider20:37<0,127,1>-Pad 2 Key
+slider21:37<0,127,1>-Pad 2 Key high
+slider22:37<0,127,1>-Pad 2 Root
+slider23:0<-60,12,0.1>-Pad 2 Volume
+slider24:0<-1,1,0.01>-Pad 2 Pan
+slider25:0<-48,48,0.01>-Pad 2 Tune
+slider26:0<0,1,0.0001>-Pad 2 Start
+slider27:1<0,1,0.0001>-Pad 2 End
+slider28:0<0,2000,0.1>-Pad 2 Attack
+slider29:200<0,10000,0.1>-Pad 2 Decay
+slider30:1<0,1,0.001>-Pad 2 Sustain
+slider31:30<0,10000,0.1>-Pad 2 Release
+slider32:0<0,16,1>-Pad 2 Choke
+slider33:0<0,7,1>-Pad 2 Out
+slider34:0<0,31,1>-Pad 2 Flags
+slider35:38<0,127,1>-Pad 3 Key
+slider36:38<0,127,1>-Pad 3 Key high
+slider37:38<0,127,1>-Pad 3 Root
+slider38:0<-60,12,0.1>-Pad 3 Volume
+slider39:0<-1,1,0.01>-Pad 3 Pan
+slider40:0<-48,48,0.01>-Pad 3 Tune
+slider41:0<0,1,0.0001>-Pad 3 Start
+slider42:1<0,1,0.0001>-Pad 3 End
+slider43:0<0,2000,0.1>-Pad 3 Attack
+slider44:200<0,10000,0.1>-Pad 3 Decay
+slider45:1<0,1,0.001>-Pad 3 Sustain
+slider46:30<0,10000,0.1>-Pad 3 Release
+slider47:0<0,16,1>-Pad 3 Choke
+slider48:0<0,7,1>-Pad 3 Out
+slider49:0<0,31,1>-Pad 3 Flags
+slider50:39<0,127,1>-Pad 4 Key
+slider51:39<0,127,1>-Pad 4 Key high
+slider52:39<0,127,1>-Pad 4 Root
+slider53:0<-60,12,0.1>-Pad 4 Volume
+slider54:0<-1,1,0.01>-Pad 4 Pan
+slider55:0<-48,48,0.01>-Pad 4 Tune
+slider56:0<0,1,0.0001>-Pad 4 Start
+slider57:1<0,1,0.0001>-Pad 4 End
+slider58:0<0,2000,0.1>-Pad 4 Attack
+slider59:200<0,10000,0.1>-Pad 4 Decay
+slider60:1<0,1,0.001>-Pad 4 Sustain
+slider61:30<0,10000,0.1>-Pad 4 Release
+slider62:0<0,16,1>-Pad 4 Choke
+slider63:0<0,7,1>-Pad 4 Out
+slider64:0<0,31,1>-Pad 4 Flags
+slider65:40<0,127,1>-Pad 5 Key
+slider66:40<0,127,1>-Pad 5 Key high
+slider67:40<0,127,1>-Pad 5 Root
+slider68:0<-60,12,0.1>-Pad 5 Volume
+slider69:0<-1,1,0.01>-Pad 5 Pan
+slider70:0<-48,48,0.01>-Pad 5 Tune
+slider71:0<0,1,0.0001>-Pad 5 Start
+slider72:1<0,1,0.0001>-Pad 5 End
+slider73:0<0,2000,0.1>-Pad 5 Attack
+slider74:200<0,10000,0.1>-Pad 5 Decay
+slider75:1<0,1,0.001>-Pad 5 Sustain
+slider76:30<0,10000,0.1>-Pad 5 Release
+slider77:0<0,16,1>-Pad 5 Choke
+slider78:0<0,7,1>-Pad 5 Out
+slider79:0<0,31,1>-Pad 5 Flags
+slider80:41<0,127,1>-Pad 6 Key
+slider81:41<0,127,1>-Pad 6 Key high
+slider82:41<0,127,1>-Pad 6 Root
+slider83:0<-60,12,0.1>-Pad 6 Volume
+slider84:0<-1,1,0.01>-Pad 6 Pan
+slider85:0<-48,48,0.01>-Pad 6 Tune
+slider86:0<0,1,0.0001>-Pad 6 Start
+slider87:1<0,1,0.0001>-Pad 6 End
+slider88:0<0,2000,0.1>-Pad 6 Attack
+slider89:200<0,10000,0.1>-Pad 6 Decay
+slider90:1<0,1,0.001>-Pad 6 Sustain
+slider91:30<0,10000,0.1>-Pad 6 Release
+slider92:0<0,16,1>-Pad 6 Choke
+slider93:0<0,7,1>-Pad 6 Out
+slider94:0<0,31,1>-Pad 6 Flags
+slider95:42<0,127,1>-Pad 7 Key
+slider96:42<0,127,1>-Pad 7 Key high
+slider97:42<0,127,1>-Pad 7 Root
+slider98:0<-60,12,0.1>-Pad 7 Volume
+slider99:0<-1,1,0.01>-Pad 7 Pan
+slider100:0<-48,48,0.01>-Pad 7 Tune
+slider101:0<0,1,0.0001>-Pad 7 Start
+slider102:1<0,1,0.0001>-Pad 7 End
+slider103:0<0,2000,0.1>-Pad 7 Attack
+slider104:200<0,10000,0.1>-Pad 7 Decay
+slider105:1<0,1,0.001>-Pad 7 Sustain
+slider106:30<0,10000,0.1>-Pad 7 Release
+slider107:0<0,16,1>-Pad 7 Choke
+slider108:0<0,7,1>-Pad 7 Out
+slider109:0<0,31,1>-Pad 7 Flags
+slider110:43<0,127,1>-Pad 8 Key
+slider111:43<0,127,1>-Pad 8 Key high
+slider112:43<0,127,1>-Pad 8 Root
+slider113:0<-60,12,0.1>-Pad 8 Volume
+slider114:0<-1,1,0.01>-Pad 8 Pan
+slider115:0<-48,48,0.01>-Pad 8 Tune
+slider116:0<0,1,0.0001>-Pad 8 Start
+slider117:1<0,1,0.0001>-Pad 8 End
+slider118:0<0,2000,0.1>-Pad 8 Attack
+slider119:200<0,10000,0.1>-Pad 8 Decay
+slider120:1<0,1,0.001>-Pad 8 Sustain
+slider121:30<0,10000,0.1>-Pad 8 Release
+slider122:0<0,16,1>-Pad 8 Choke
+slider123:0<0,7,1>-Pad 8 Out
+slider124:0<0,31,1>-Pad 8 Flags
+slider125:44<0,127,1>-Pad 9 Key
+slider126:44<0,127,1>-Pad 9 Key high
+slider127:44<0,127,1>-Pad 9 Root
+slider128:0<-60,12,0.1>-Pad 9 Volume
+slider129:0<-1,1,0.01>-Pad 9 Pan
+slider130:0<-48,48,0.01>-Pad 9 Tune
+slider131:0<0,1,0.0001>-Pad 9 Start
+slider132:1<0,1,0.0001>-Pad 9 End
+slider133:0<0,2000,0.1>-Pad 9 Attack
+slider134:200<0,10000,0.1>-Pad 9 Decay
+slider135:1<0,1,0.001>-Pad 9 Sustain
+slider136:30<0,10000,0.1>-Pad 9 Release
+slider137:0<0,16,1>-Pad 9 Choke
+slider138:0<0,7,1>-Pad 9 Out
+slider139:0<0,31,1>-Pad 9 Flags
+slider140:45<0,127,1>-Pad 10 Key
+slider141:45<0,127,1>-Pad 10 Key high
+slider142:45<0,127,1>-Pad 10 Root
+slider143:0<-60,12,0.1>-Pad 10 Volume
+slider144:0<-1,1,0.01>-Pad 10 Pan
+slider145:0<-48,48,0.01>-Pad 10 Tune
+slider146:0<0,1,0.0001>-Pad 10 Start
+slider147:1<0,1,0.0001>-Pad 10 End
+slider148:0<0,2000,0.1>-Pad 10 Attack
+slider149:200<0,10000,0.1>-Pad 10 Decay
+slider150:1<0,1,0.001>-Pad 10 Sustain
+slider151:30<0,10000,0.1>-Pad 10 Release
+slider152:0<0,16,1>-Pad 10 Choke
+slider153:0<0,7,1>-Pad 10 Out
+slider154:0<0,31,1>-Pad 10 Flags
+slider155:46<0,127,1>-Pad 11 Key
+slider156:46<0,127,1>-Pad 11 Key high
+slider157:46<0,127,1>-Pad 11 Root
+slider158:0<-60,12,0.1>-Pad 11 Volume
+slider159:0<-1,1,0.01>-Pad 11 Pan
+slider160:0<-48,48,0.01>-Pad 11 Tune
+slider161:0<0,1,0.0001>-Pad 11 Start
+slider162:1<0,1,0.0001>-Pad 11 End
+slider163:0<0,2000,0.1>-Pad 11 Attack
+slider164:200<0,10000,0.1>-Pad 11 Decay
+slider165:1<0,1,0.001>-Pad 11 Sustain
+slider166:30<0,10000,0.1>-Pad 11 Release
+slider167:0<0,16,1>-Pad 11 Choke
+slider168:0<0,7,1>-Pad 11 Out
+slider169:0<0,31,1>-Pad 11 Flags
+slider170:47<0,127,1>-Pad 12 Key
+slider171:47<0,127,1>-Pad 12 Key high
+slider172:47<0,127,1>-Pad 12 Root
+slider173:0<-60,12,0.1>-Pad 12 Volume
+slider174:0<-1,1,0.01>-Pad 12 Pan
+slider175:0<-48,48,0.01>-Pad 12 Tune
+slider176:0<0,1,0.0001>-Pad 12 Start
+slider177:1<0,1,0.0001>-Pad 12 End
+slider178:0<0,2000,0.1>-Pad 12 Attack
+slider179:200<0,10000,0.1>-Pad 12 Decay
+slider180:1<0,1,0.001>-Pad 12 Sustain
+slider181:30<0,10000,0.1>-Pad 12 Release
+slider182:0<0,16,1>-Pad 12 Choke
+slider183:0<0,7,1>-Pad 12 Out
+slider184:0<0,31,1>-Pad 12 Flags
+slider185:48<0,127,1>-Pad 13 Key
+slider186:48<0,127,1>-Pad 13 Key high
+slider187:48<0,127,1>-Pad 13 Root
+slider188:0<-60,12,0.1>-Pad 13 Volume
+slider189:0<-1,1,0.01>-Pad 13 Pan
+slider190:0<-48,48,0.01>-Pad 13 Tune
+slider191:0<0,1,0.0001>-Pad 13 Start
+slider192:1<0,1,0.0001>-Pad 13 End
+slider193:0<0,2000,0.1>-Pad 13 Attack
+slider194:200<0,10000,0.1>-Pad 13 Decay
+slider195:1<0,1,0.001>-Pad 13 Sustain
+slider196:30<0,10000,0.1>-Pad 13 Release
+slider197:0<0,16,1>-Pad 13 Choke
+slider198:0<0,7,1>-Pad 13 Out
+slider199:0<0,31,1>-Pad 13 Flags
+slider200:49<0,127,1>-Pad 14 Key
+slider201:49<0,127,1>-Pad 14 Key high
+slider202:49<0,127,1>-Pad 14 Root
+slider203:0<-60,12,0.1>-Pad 14 Volume
+slider204:0<-1,1,0.01>-Pad 14 Pan
+slider205:0<-48,48,0.01>-Pad 14 Tune
+slider206:0<0,1,0.0001>-Pad 14 Start
+slider207:1<0,1,0.0001>-Pad 14 End
+slider208:0<0,2000,0.1>-Pad 14 Attack
+slider209:200<0,10000,0.1>-Pad 14 Decay
+slider210:1<0,1,0.001>-Pad 14 Sustain
+slider211:30<0,10000,0.1>-Pad 14 Release
+slider212:0<0,16,1>-Pad 14 Choke
+slider213:0<0,7,1>-Pad 14 Out
+slider214:0<0,31,1>-Pad 14 Flags
+slider215:50<0,127,1>-Pad 15 Key
+slider216:50<0,127,1>-Pad 15 Key high
+slider217:50<0,127,1>-Pad 15 Root
+slider218:0<-60,12,0.1>-Pad 15 Volume
+slider219:0<-1,1,0.01>-Pad 15 Pan
+slider220:0<-48,48,0.01>-Pad 15 Tune
+slider221:0<0,1,0.0001>-Pad 15 Start
+slider222:1<0,1,0.0001>-Pad 15 End
+slider223:0<0,2000,0.1>-Pad 15 Attack
+slider224:200<0,10000,0.1>-Pad 15 Decay
+slider225:1<0,1,0.001>-Pad 15 Sustain
+slider226:30<0,10000,0.1>-Pad 15 Release
+slider227:0<0,16,1>-Pad 15 Choke
+slider228:0<0,7,1>-Pad 15 Out
+slider229:0<0,31,1>-Pad 15 Flags
+slider230:51<0,127,1>-Pad 16 Key
+slider231:51<0,127,1>-Pad 16 Key high
+slider232:51<0,127,1>-Pad 16 Root
+slider233:0<-60,12,0.1>-Pad 16 Volume
+slider234:0<-1,1,0.01>-Pad 16 Pan
+slider235:0<-48,48,0.01>-Pad 16 Tune
+slider236:0<0,1,0.0001>-Pad 16 Start
+slider237:1<0,1,0.0001>-Pad 16 End
+slider238:0<0,2000,0.1>-Pad 16 Attack
+slider239:200<0,10000,0.1>-Pad 16 Decay
+slider240:1<0,1,0.001>-Pad 16 Sustain
+slider241:30<0,10000,0.1>-Pad 16 Release
+slider242:0<0,16,1>-Pad 16 Choke
+slider243:0<0,7,1>-Pad 16 Out
+slider244:0<0,31,1>-Pad 16 Flags
+slider245:0<0,65535,1>-Loaded
+slider246:0<0,65535,1>-Playing
+slider247:0<0,17,0.0001>-Loading
+slider248:0<0,65535,1>-Errors
+slider249:-1<-1,15,1>-Last pad
+slider250:0<0,1,0.0001>-Last position
+slider251:0<0,16777215,1>-Mailbox read
+
+@init
+// ext_noinit : @init ne repasse pas au depart du transport (le kit se
+// viderait au premier Play). Il repasse si la frequence change : ce qui est
+// charge reste (premier passage seulement pour vider).
+ext_noinit = 1;
+NP = 16;            // pads
+NPP = 15;           // parametres par pad
+S0 = 5;             // le premier parametre du premier pad
+NV = 32;            // voix
+PT = 0;             // l'etat des pads : 16 champs par pad
+VT = 1024;          // les voix : VSZ champs par voix
+VSZ = 28;
+MB = 4096;          // un message MIDI recu
+PLEN = 512;         // un chemin : 512 codes de caracteres
+PW = 8192;          // les chemins VOULUS (boite, etat), PLEN par pad
+PC = PW + 16 * 512; // les chemins CHARGES (ou en route)
+PAD0 = 1048576;     // la matiere des pads
+PADMEM = 2000000;   // par pad : ~21 s de stereo a 48 kHz
+CHUNK = 65536;      // lus par bloc
+zs_first != 1 ? (
+  memset(0, 0, PAD0);
+  loading_pad = -1;
+  last_rev = 0;
+  age_ctr = 0;
+  zs_first = 1;
+);
+
+// Le parametre k (0..14) du pad p.
+function ps(p k) ( slider(S0 + p * NPP + k) );
+
+// Un chemin en memoire (codes) -> une chaine.
+function path_str(dst src) local(o b) (
+  o = 0; b = #;
+  while (o < PLEN - 1 && src[o] > 0) ( str_setchar(b, o, src[o]); o += 1; );
+  strcpy_substr(dst, b, 0, o);
+  o;
+);
+
+// Deux chemins en memoire sont-ils les memes ?
+function path_same(a b) local(i d) (
+  i = 0; d = 0;
+  while (i < PLEN && d == 0 && (a[i] > 0 || b[i] > 0)) (
+    a[i] != b[i] ? d = 1;
+    i += 1;
+  );
+  d == 0;
+);
+
+// Une voix qui s'eteint en 5 ms (etouffement, vol, rechargement).
+function fast_release(o) (
+  o[10] = 4;
+  o[14] = max(o[9] / (0.005 * srate), 0.0001);
+  o[22] = 1;
+);
+
+// Le relacher : du niveau present a zero en Release.
+function rel_now(o) (
+  o[10] = 4;
+  o[14] = max(o[9] / o[15], 0.000001);
+);
+
+// Un relacher DATE : au frame `ofs` du bloc (le MIDI arrive par bloc, le son
+// tombe a l'echantillon). `fast` : en 5 ms.
+function release_at(o ofs fast) (
+  ofs > 0 ? (
+    o[24] = ofs; o[25] = fast;
+  ) : (
+    fast ? fast_release(o) : rel_now(o);
+    o[24] = -1;
+  );
+);
+
+function pad_kill(p) local(v o) (
+  v = 0;
+  loop(NV,
+    o = VT + v * VSZ;
+    (o[0] && o[1] == p) ? fast_release(o);
+    v += 1;
+  );
+);
+
+// Le pad p doit se (re)charger depuis son chemin voulu (vide : il se vide).
+function request_load(p) local(o w) (
+  o = PT + p * 16;
+  w = PW + p * PLEN;
+  pad_kill(p);
+  (o[4] == 2 && o[5] >= 0) ? file_close(o[5]);
+  loading_pad == p ? loading_pad = -1;
+  o[0] = 0; o[1] = 0; o[5] = -1; o[6] = 0; o[8] = 0;
+  memcpy(PC + p * PLEN, PW + p * PLEN, PLEN);
+  o[4] = w[0] > 0 ? 1 : 0;
+);
+
+// Une ligne de la boite : « pad chemin » (le pad compte depuis 0, toutes
+// banques ; ce qui n'est pas de cette banque est ignore).
+function parse_line(s) local(n c k idx L dst) (
+  L = strlen(s);
+  while (L > 0 && ((c = str_getchar(s, L - 1)) == 13 || c == 10)) ( L -= 1; );
+  k = 0; idx = 0; n = 0;
+  while (k < L && (c = str_getchar(s, k)) >= 48 && c <= 57) (
+    idx = idx * 10 + (c - 48); k += 1; n += 1;
+  );
+  (n > 0 && k < L && str_getchar(s, k) == 32) ? (
+    idx -= slider3 * NP;
+    (idx >= 0 && idx < NP) ? (
+      dst = PW + idx * PLEN;
+      memset(dst, 0, PLEN);
+      k += 1; c = 0;
+      while (k < L && c < PLEN - 1) ( dst[c] = str_getchar(s, k); c += 1; k += 1; );
+    );
+  );
+);
+
+// La boite aux lettres : tous les pads vides, sauf ceux qu'elle nomme ; un
+// pad dont le chemin change se recharge.
+function read_mailbox() local(h p) (
+  sprintf(#mb_name, "CP_Studio/sampler/%d.txt", slider1);
+  h = file_open(#mb_name);
+  h >= 0 ? (
+    file_text(h);
+    memset(PW, 0, NP * PLEN);
+    while (file_avail(h) > 0) (
+      #mb_line = "";
+      file_string(h, #mb_line);
+      parse_line(#mb_line);
+    );
+    file_close(h);
+    p = 0;
+    loop(NP,
+      path_same(PW + p * PLEN, PC + p * PLEN) ? 0 : request_load(p);
+      p += 1;
+    );
+    mb_seen = slider2;
+  ) : (
+    mb_err += 1;
+  );
+);
+
+// Un pas du chargement : un pad a la fois, CHUNK echantillons par bloc.
+function load_step() local(p o h n nch sr got) (
+  loading_pad < 0 ? (
+    p = 0;
+    while (p < NP && loading_pad < 0) (
+      o = PT + p * 16;
+      o[4] == 1 ? loading_pad = p;
+      p += 1;
+    );
+  );
+  loading_pad >= 0 ? (
+    o = PT + loading_pad * 16;
+    o[4] == 1 ? (
+      path_str(#ld_path, PC + loading_pad * PLEN);
+      h = file_open(#ld_path);
+      h >= 0 ? (
+        nch = 0; sr = 0;
+        file_riff(h, nch, sr);
+        (nch > 0 && sr > 0) ? (
+          o[2] = nch; o[3] = sr; o[5] = h; o[6] = 0;
+          o[7] = min(floor(PADMEM / nch) * nch, file_avail(h));
+          o[4] = 2;
+        ) : (
+          file_close(h); o[4] = 0; o[8] = 1; loading_pad = -1;
+        );
+      ) : (
+        o[4] = 0; o[8] = 1; loading_pad = -1;
+      );
+    );
+    (loading_pad >= 0 && o[4] == 2) ? (
+      n = min(CHUNK, o[7] - o[6]);
+      got = n > 0 ? file_mem(o[5], PAD0 + loading_pad * PADMEM + o[6], n) : 0;
+      o[6] += got;
+      (got < n || o[6] >= o[7]) ? (
+        file_close(o[5]); o[5] = -1;
+        o[1] = floor(o[6] / o[2]);
+        o[0] = o[1] >= 2 ? 1 : 0;
+        o[8] = o[0] ? 0 : 1;
+        o[4] = 0;
+        loading_pad = -1;
+      );
+    );
+  );
+);
+
+// Une voix pour le pad p, au decalage ofs du bloc.
+function start_voice(p ofs note vel) local(v o q best bage ch fr a b t fl dir rate g pan att dec) (
+  // L'etouffement : les autres voix du meme groupe s'eteignent.
+  ch = ps(p, 12);
+  ch > 0 ? (
+    v = 0;
+    loop(NV,
+      o = VT + v * VSZ;
+      (o[0] && o[10] != 4 && ps(o[1], 12) == ch) ? release_at(o, ofs, 1);
+      v += 1;
+    );
+  );
+  // Une voix libre, sinon la plus ancienne.
+  best = -1; v = 0;
+  loop(NV, o = VT + v * VSZ; (!o[0] && best < 0) ? best = v; v += 1; );
+  best < 0 ? (
+    bage = age_ctr + 1; v = 0;
+    loop(NV, o = VT + v * VSZ; o[20] < bage ? ( bage = o[20]; best = v; ); v += 1; );
+  );
+  q = PT + p * 16;
+  o = VT + best * VSZ;
+  fr = q[1];
+  a = floor(ps(p, 6) * fr); b = floor(ps(p, 7) * fr);
+  a > b ? ( t = a; a = b; b = t; );
+  a = max(0, min(a, fr - 2));
+  b = max(a + 2, min(b, fr));
+  fl = ps(p, 14);
+  dir = (fl & 1) ? -1 : 1;
+  rate = q[3] / srate * 2 ^ ((note - ps(p, 2) + ps(p, 5)) / 12);
+  o[0] = 1; o[1] = p; o[2] = note;
+  o[3] = dir > 0 ? a : b - 1;
+  o[4] = rate * dir;
+  o[5] = a; o[6] = b;
+  g = 10 ^ ((ps(p, 3) + slider4) / 20) * vel / 127;
+  pan = ps(p, 4);
+  o[7] = g * min(1, 1 - pan);
+  o[8] = g * min(1, 1 + pan);
+  att = ps(p, 8) * srate / 1000;
+  o[9] = att > 1 ? 0 : 1;
+  o[10] = att > 1 ? 1 : 2;
+  o[11] = att > 1 ? 1 / att : 1;
+  o[13] = ps(p, 10);
+  dec = ps(p, 9) * srate / 1000;
+  o[12] = dec > 1 ? (1 - o[13]) / dec : 1;
+  o[14] = 0;
+  o[15] = max(1, ps(p, 11) * srate / 1000);
+  o[16] = ofs;
+  o[17] = (fl & 4) ? 1 : 0;
+  o[18] = ((fl & 2) || o[17]) ? 1 : 0;
+  o[19] = ps(p, 13);
+  age_ctr += 1; o[20] = age_ctr;
+  // La fin de la plage : un one-shot s'eteint sur son release, un son tenu
+  // sur 2 ms (jamais un clic).
+  o[21] = o[18] ? 0.002 * srate : o[15];
+  o[22] = 0;
+  o[23] = q[2];
+  o[24] = -1; o[25] = 0;
+);
+
+function note_on(ofs note vel) local(p o any_solo lo hi fl) (
+  any_solo = 0; p = 0;
+  loop(NP, (ps(p, 14) & 16) ? any_solo = 1; p += 1; );
+  p = 0;
+  loop(NP,
+    o = PT + p * 16;
+    lo = ps(p, 0); hi = max(lo, ps(p, 1));
+    fl = ps(p, 14);
+    (o[0] && note >= lo && note <= hi && !(fl & 8) && (!any_solo || (fl & 16))) ?
+      start_voice(p, ofs, note, vel);
+    p += 1;
+  );
+);
+
+function note_off(ofs note) local(v o) (
+  v = 0;
+  loop(NV,
+    o = VT + v * VSZ;
+    (o[0] && o[2] == note && o[18] && o[10] != 4) ? release_at(o, ofs, 0);
+    v += 1;
+  );
+);
+
+// CC 120 (tout coupe) : 5 ms ; CC 123 (toutes les notes) : les sons tenus
+// relachent, les one-shots finissent.
+function all_off(ofs hard) local(v o) (
+  v = 0;
+  loop(NV,
+    o = VT + v * VSZ;
+    o[0] ? (
+      hard ? release_at(o, ofs, 1) : (o[18] && o[10] != 4) ? release_at(o, ofs, 0);
+    );
+    v += 1;
+  );
+);
+
+@block
+// Un etat relu (projet, annulation, preset) : les pads dont le chemin a
+// change se rechargent (le drapeau vient de @serialize, sur l'autre fil).
+zs_reload ? (
+  zs_reload = 0;
+  bp = 0;
+  loop(NP,
+    bq = PT + bp * 16;
+    (path_same(PW + bp * PLEN, PC + bp * PLEN) && (bq[0] || bq[4])) ? 0 : request_load(bp);
+    bp += 1;
+  );
+);
+slider2 != last_rev ? (
+  last_rev = slider2;
+  read_mailbox();
+);
+load_step();
+
+while ((mlen = midirecv_buf(mofs, MB, 256)) > 0) (
+  mlen <= 3 ? (
+    mst = MB[0] & 240;
+    (mst == 144 && MB[2] > 0) ? note_on(mofs, MB[1], MB[2]) :
+    (mst == 128 || mst == 144) ? note_off(mofs, MB[1]) :
+    (mst == 176 && (MB[1] == 120 || MB[1] == 123)) ? all_off(mofs, MB[1] == 120);
+  );
+  midisend_buf(mofs, MB, mlen);
+);
+
+// Ce que CP Studio lit (les sorties) : pads charges, pads qui jouent, le pad
+// en chargement et ou il en est, les erreurs, ce que joue la derniere voix.
+bl = 0; ba = 0; be = 0; bp = 0;
+loop(NP,
+  bq = PT + bp * 16;
+  bq[0] ? bl |= 2 ^ bp;
+  bq[8] ? be |= 2 ^ bp;
+  bp += 1;
+);
+bnew = -1; bage = -1; bv = 0;
+loop(NV,
+  bo = VT + bv * VSZ;
+  bo[0] ? (
+    ba |= 2 ^ bo[1];
+    bo[20] > bage ? ( bage = bo[20]; bnew = bv; );
+  );
+  bv += 1;
+);
+slider245 = bl;
+slider246 = ba;
+loading_pad >= 0 ? (
+  bq = PT + loading_pad * 16;
+  slider247 = loading_pad + 1 + 0.99 * bq[6] / max(1, bq[7]);
+) : ( slider247 = 0; );
+slider248 = be;
+bnew >= 0 ? (
+  bo = VT + bnew * VSZ;
+  slider249 = bo[1];
+  bq = PT + bo[1] * 16;
+  slider250 = bo[3] / max(1, bq[1]);
+) : (
+  slider249 = -1; slider250 = 0;
+);
+slider251 = mb_seen;
+
+@sample
+sv = 0;
+loop(NV,
+  so = VT + sv * VSZ;
+  so[0] ? (
+    // Un relacher date tombe a son echantillon.
+    so[24] > 0 ? ( so[24] -= 1; ) : so[24] == 0 ? (
+      so[25] ? fast_release(so) : rel_now(so);
+      so[24] = -1;
+    );
+    so[16] > 0 ? ( so[16] -= 1; ) : (
+      // L'enveloppe.
+      so[10] == 1 ? ( so[9] += so[11]; so[9] >= 1 ? ( so[9] = 1; so[10] = 2; ); ) :
+      so[10] == 2 ? ( so[9] -= so[12]; so[9] <= so[13] ? ( so[9] = so[13]; so[10] = 3; ); ) :
+      so[10] == 4 ? ( so[9] -= so[14]; so[9] <= 0 ? ( so[9] = 0; so[0] = 0; ); );
+      so[0] ? (
+        // La lecture : cubique (Hermite) sur quatre points de la plage.
+        snc = so[23];
+        sb = PAD0 + so[1] * PADMEM;
+        sip = floor(so[3]); sf = so[3] - sip;
+        si0 = max(so[5], sip - 1) * snc;
+        si1 = sip * snc;
+        si2 = min(so[6] - 1, sip + 1) * snc;
+        si3 = min(so[6] - 1, sip + 2) * snc;
+        sx0 = sb[si0]; sx1 = sb[si1]; sx2 = sb[si2]; sx3 = sb[si3];
+        syl = sx1 + 0.5 * sf * (sx2 - sx0 + sf * (2 * sx0 - 5 * sx1 + 4 * sx2 - sx3 + sf * (3 * (sx1 - sx2) + sx3 - sx0)));
+        snc > 1 ? (
+          sx0 = sb[si0 + 1]; sx1 = sb[si1 + 1]; sx2 = sb[si2 + 1]; sx3 = sb[si3 + 1];
+          syr = sx1 + 0.5 * sf * (sx2 - sx0 + sf * (2 * sx0 - 5 * sx1 + 4 * sx2 - sx3 + sf * (3 * (sx1 - sx2) + sx3 - sx0)));
+        ) : ( syr = syl; );
+        // La fin de la plage : une rampe jusqu'a zero (pas de clic).
+        sg = so[9];
+        so[17] ? 0 : (
+          srem = so[4] > 0 ? (so[6] - so[3]) / so[4] : (so[3] - so[5] + 1) / (0 - so[4]);
+          srem < so[21] ? sg *= max(0, srem / so[21]);
+        );
+        sch = so[19] * 2;
+        spl(sch) += syl * sg * so[7];
+        spl(sch + 1) += syr * sg * so[8];
+        so[3] += so[4];
+        so[4] > 0 ? (
+          so[3] >= so[6] ? ( so[17] ? ( so[3] -= so[6] - so[5]; ) : ( so[0] = 0; ); );
+        ) : (
+          so[3] < so[5] ? ( so[17] ? ( so[3] += so[6] - so[5]; ) : ( so[0] = 0; ); );
+        );
+      );
+    );
+  );
+  sv += 1;
+);
+
+@serialize
+// Les chemins voulus et le compteur lu ; la matiere ne se sauve pas (un
+// .RPP de cent megaoctets serait un defaut). Relu (projet, annulation,
+// preset) : @block recharge ce qui a change.
+zs_ver = 1;
+file_var(0, zs_ver);
+file_var(0, last_rev);
+file_mem(0, PW, NP * PLEN);
+file_avail(0) >= 0 ? zs_reload = 1;
+
+@gfx 420 360
+// Rien a regler ici : le kit se regle dans CP Studio (Sampler). Ce panneau
+// RACONTE ce qui est charge, pour repondre a « je n'entends rien ».
+gfx_clear = 0;
+gfx_r = gfx_g = gfx_b = 0.12; gfx_a = 1;
+gfx_x = 0; gfx_y = 0; gfx_rectto(gfx_w, gfx_h);
+gfx_setfont(1, "Arial", 14);
+gfx_r = gfx_g = gfx_b = 0.85;
+gfx_x = 10; gfx_y = 8;
+gfx_drawstr("CP Sampler: open it in CP Studio (Sampler)");
+gx_p = 0;
+loop(NP,
+  gx_o = PT + gx_p * 16;
+  gfx_x = 10; gfx_y = 30 + gx_p * 19;
+  gfx_r = gfx_g = gfx_b = gx_o[0] ? 0.85 : 0.45;
+  gfx_drawnumber(gx_p + 1, 0);
+  gfx_x = 40;
+  gx_o[0] ? (
+    path_str(#gx_name, PC + gx_p * PLEN);
+    gfx_drawstr(#gx_name);
+  ) : gx_o[8] ? gfx_drawstr("(not readable)") : gx_o[4] ? gfx_drawstr("(loading)") : gfx_drawstr("-");
+  gx_p += 1;
+);
