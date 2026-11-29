@@ -2058,7 +2058,7 @@ impl App {
         };
         ps.toggle_page(2);
         self.gt.arr.tracks[t].head.page = ps.clone();
-        self.gtab_act(GAct::PageSetup { t });
+        self.gtab_act(GAct::PageDone { t });
         let g = self.gt.arr.tracks[t].head.guid.clone();
         let saved = r
             .track_ext(&g, TKEYS[K_PAGE])
@@ -2073,13 +2073,53 @@ impl App {
             .get(t)
             .and_then(cp_tabview::print::whole_track)
             .map(|it| cp_tabview::print::pdf_with(&it, &ps, &mut self.text));
+        // Des notes placees a la main, une mesure elargie, de l'air, un
+        // texte : retenus, relus, ecrits ; puis Ctrl+Z defait cette mise en
+        // page (la precedente revient).
+        let mut ps2 = ps.clone();
+        ps2.set_place(1.0, 0.4);
+        ps2.set_width(1, 1.5);
+        ps2.set_space(1.0, 8.0);
+        ps2.texts.push(cp_tabview::page::PText {
+            q: 0.0,
+            dx: 0.0,
+            dy: -22.0,
+            text: "Intro: let ring".into(),
+            boxed: true,
+        });
+        self.gt.arr.tracks[t].head.page = ps2.clone();
+        self.gtab_act(GAct::PageDone { t });
+        self.gtab_sync();
+        let kept = self
+            .gt
+            .arr
+            .tracks
+            .get(t)
+            .is_some_and(|x| x.head.page == ps2);
+        let texts = self
+            .gt
+            .arr
+            .tracks
+            .get(t)
+            .and_then(cp_tabview::print::whole_track)
+            .map_or(0, |it| {
+                let l =
+                    cp_tabview::print::render_with(&it, &ps2, 100.0, &mut self.text, &mut |_| {});
+                l.pages.iter().map(|p| p.texts.len()).sum::<usize>()
+            });
+        r.main_on_command(40029); // Annuler
+        self.gtab_sync();
+        let undone = self.gt.arr.tracks.get(t).is_some_and(|x| x.head.page == ps);
         let line = format!(
-            "saved={} synced={} pdf_pages={} systems={} bytes={}",
+            "saved={} synced={} pdf_pages={} systems={} bytes={} kept={} texts={} undone={}",
             saved as u8,
             synced as u8,
             printed.as_ref().map_or(0, |p| p.pages),
             printed.as_ref().map_or(0, |p| p.systems),
-            printed.as_ref().map_or(0, |p| p.pdf.len())
+            printed.as_ref().map_or(0, |p| p.pdf.len()),
+            kept as u8,
+            texts,
+            undone as u8
         );
         self.r.ext_set(SECTION, "selftest_pages", &line, false);
     }
@@ -2761,11 +2801,36 @@ impl App {
             }
             GAct::FxMenu { t, idx, x, y } => self.gtab_fx_menu(t, idx, x, y),
             GAct::PageSetup { t } => {
-                // Retenue avec la guitare (dans le projet), sans pas
-                // d'annulation : c'est une mise en page, pas la musique.
+                // Pendant un geste : retenue avec la guitare (dans le
+                // projet), sans pas d'annulation (il vient a la fin du geste).
                 if let Some(h) = head(self, t) {
                     r.set_track_ext(&h.guid, TKEYS[K_PAGE], &h.page.to_line());
                     r.mark_dirty();
+                }
+            }
+            GAct::PageDone { t } => {
+                // Une mise en page finie : un pas d'annulation sur la
+                // piste (Ctrl+Z la defait, comme une note corrigee).
+                if let Some(h) = head(self, t) {
+                    r.undo_begin();
+                    r.set_track_ext(&h.guid, TKEYS[K_PAGE], &h.page.to_line());
+                    r.undo_end("CP Guitar Tab: layout", 1);
+                }
+            }
+            GAct::PageMenu { t, x, y, spot } => self.gtab_page_menu(t, x, y, spot),
+            GAct::PageLabel { t, i, spot, x, y } => {
+                let cur = self.gt.arr.pages_text_of(t, i);
+                let title = if i.is_some() { "Text" } else { "New text" };
+                let asked = self.gt.ph.text(title, &cur, x, y);
+                if self.gt.ph.pop.is_some() {
+                    self.gt.arr.mark();
+                    self.gtab_kick();
+                }
+                if let Some(v) = asked {
+                    if let Some(a) = self.gt.arr.pages_set_text(t, i, &spot, &v) {
+                        self.gtab_act(a);
+                    }
+                    self.gt.arr.mark();
                 }
             }
             GAct::PageText { t, which, x, y } => {
@@ -2790,7 +2855,7 @@ impl App {
                         }
                     }
                     self.gt.arr.mark();
-                    self.gtab_act(GAct::PageSetup { t });
+                    self.gtab_act(GAct::PageDone { t });
                 }
             }
             GAct::ExportTrack { t, pdf } => self.gtab_export_track(t, pdf),
@@ -3151,6 +3216,31 @@ impl App {
         self.gt.arr.tracks.get(t).map(|x| x.head.guid.clone())
     }
 
+    /// Le menu de la mise en page (clic droit sur la feuille, sans glisser).
+    fn gtab_page_menu(&mut self, t: usize, x: f32, y: f32, spot: cp_tabview::pages::Spot) {
+        let lines = self.gt.arr.pages_menu(&spot);
+        let items: Vec<Option<MenuItem<'_>>> = lines
+            .iter()
+            .map(|l| {
+                l.as_ref().map(|l| MenuItem {
+                    id: l.id,
+                    text: &l.text,
+                    checked: l.checked,
+                    enabled: l.enabled,
+                })
+            })
+            .collect();
+        let id = self.gtab_menu(x, y, &items);
+        if id == 0 {
+            return;
+        }
+        let _ = t;
+        if let Some(a) = self.gt.arr.pages_menu_pick(&spot, id, x, y) {
+            self.gtab_act(a);
+        }
+        self.gt.arr.mark();
+    }
+
     fn gtab_menu(&mut self, x: f32, y: f32, items: &[Option<MenuItem<'_>>]) -> u32 {
         let e = ui::flat_to_tree(items);
         self.gtab_tree(x, y, &e)
@@ -3371,7 +3461,7 @@ impl App {
                 if let Some(tr) = self.gt.arr.tracks.get_mut(t) {
                     tr.head.page.repeats = !tr.head.page.repeats;
                 }
-                self.gtab_act(GAct::PageSetup { t });
+                self.gtab_act(GAct::PageDone { t });
             }
             7 => {
                 if let Some(a) = self.gt.arr.toggle_free(t) {

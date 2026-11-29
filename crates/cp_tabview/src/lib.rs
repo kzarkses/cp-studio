@@ -17,7 +17,7 @@ pub mod draw;
 mod item;
 mod notes;
 pub mod page;
-mod pages;
+pub mod pages;
 pub mod print;
 #[cfg(test)]
 mod tests;
@@ -49,6 +49,18 @@ Right drag in the score or tab  select notes   \u{00b7}   elsewhere  select item
 Ctrl+click a note  add or remove it   \u{00b7}   Shift+click  add it\n\
 Drag a note  move the selected notes (Shift: no snap; up/down in the tab: strings)\n\
 Right-click  the palette (chords, arpeggios, bends, techniques...)   \u{00b7}   Alt+click a note  delete it";
+
+/// L'aide du mode Pages.
+pub const PAGES_HELP: &str = "Sheet\n\
+Click a note  select it (Ctrl: add or remove, Shift: add)   \u{00b7}   click elsewhere on a line  move the playhead\n\
+Right drag  select notes   \u{00b7}   right-click  the layout menu (break, join, pack, text...)\n\
+Drag the selected notes  place them on their line (their timing never changes)\n\
+\u{2190}\u{2192}  nudge them 1 mm (Shift: finer)   \u{00b7}   G  pack them   \u{00b7}   Shift+G  spread them evenly\n\
+Enter  new line before the selected notes   \u{00b7}   Shift+Enter  new page\n\
+Drag a barline  widen one bar, narrow the next   \u{00b7}   drag the grip at a line's end  move bars or notes to the next line\n\
+Drag the \u{2195} handle left of a line  space above it   \u{00b7}   click a \u{21b5} mark  remove that break\n\
+Double-click a note  back to the tracks   \u{00b7}   double-click a text  edit it   \u{00b7}   Del  delete the selected text\n\
+Wheel  scroll   \u{00b7}   Ctrl+wheel  zoom   \u{00b7}   middle drag  move the sheets   \u{00b7}   Ctrl+Z  undo";
 
 pub const TUNINGS: [(&str, [i32; 6]); 5] = [
     ("Standard E", [40, 45, 50, 55, 59, 64]),
@@ -766,9 +778,32 @@ pub enum Act {
     DockSwitch(usize),
     /// Les reglages d'une transcription neuve ont change : les retenir.
     SetDefaults(Detect),
-    /// La mise en page d'une guitare a change : la retenir avec elle.
+    /// La mise en page d'une guitare change (pendant un geste) : la retenir
+    /// avec elle.
     PageSetup {
         t: usize,
+    },
+    /// Une mise en page finie (un geste lache, un clic, un menu, une
+    /// touche) : la retenir, un pas d'annulation.
+    PageDone {
+        t: usize,
+    },
+    /// Le clic droit sur la feuille (sans glisser) : le menu de la mise en
+    /// page, a cet endroit.
+    PageMenu {
+        t: usize,
+        x: f32,
+        y: f32,
+        spot: pages::Spot,
+    },
+    /// Un texte de la feuille a taper : `i` (le corriger), aucun (un nouveau
+    /// a `spot`).
+    PageLabel {
+        t: usize,
+        i: Option<usize>,
+        spot: pages::Spot,
+        x: f32,
+        y: f32,
     },
     /// Un titre de la page a taper (0 titre, 1 sous-titre, 2 auteur).
     PageText {
@@ -915,6 +950,57 @@ enum Drag {
     PgHand {
         y0: f32,
         s0: f32,
+    },
+    /// Des notes choisies qu'on place le long de leur ligne (le plan est
+    /// dans `Pages`) ; `solo` : un simple clic la choisit seule.
+    PgPlace {
+        x0: f32,
+        moved: bool,
+        solo: Option<(i64, i32)>,
+    },
+    /// Une barre de mesure tiree (avant la mesure `m`) : les largeurs des
+    /// deux mesures (ecran) et leurs reglages au debut ; `q` : son instant
+    /// (un clic sans bouger y met la tete de lecture).
+    PgBar {
+        p: usize,
+        k: usize,
+        m: i64,
+        x0: f32,
+        wa: f32,
+        wb: f32,
+        ua: f32,
+        ub: f32,
+        q: f64,
+        moved: bool,
+    },
+    /// L'air au-dessus d'une ligne (sa cle), en millimetres.
+    PgSpace {
+        p: usize,
+        k: usize,
+        key: f64,
+        y0: f32,
+        v0: f32,
+        pxmm: f32,
+        moved: bool,
+    },
+    /// Un texte qu'on deplace : son decalage au debut, les pixels par unite
+    /// des portees.
+    PgText {
+        i: usize,
+        x0: f32,
+        y0: f32,
+        dx0: f32,
+        dy0: f32,
+        k: f32,
+        moved: bool,
+    },
+    /// Le lasso sur la feuille (clic droit glisse).
+    PgLasso {
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        moved: bool,
     },
     /// La poignee de la vue, appuyee : un glisser au-dela de quelques
     /// pixels la passe a REAPER.
@@ -1806,6 +1892,10 @@ impl Arr {
     /// sur une note, Supprimer l'efface.
     pub fn hover_edit(&mut self, e: cp_ui::HoverEdit) -> Option<Act> {
         use cp_ui::HoverEdit as H;
+        // Sur les feuilles, rien des pistes n'est sous la souris.
+        if self.pages.is_some() {
+            return None;
+        }
         let (x, y, m) = self.mouse;
         if e == H::Delete {
             if let Hit::Note { t, i, n } = self.hit(x, y) {
@@ -1860,6 +1950,9 @@ impl Arr {
     /// copie. Pendant un geste, le sien : deplacer des que la prise bouge.
     pub fn pointer(&self, x: f32, y: f32, m: Mods) -> cp_ui::Pointer {
         use cp_ui::Pointer as P;
+        if let Some(p) = self.pages_pointer(x, y) {
+            return p;
+        }
         match self.drag {
             Some(Drag::Item { moved: false, .. }) => return P::Arrow,
             Some(Drag::Item { copy, .. }) => {
@@ -2325,7 +2418,12 @@ impl Arr {
                     Some(Drag::Handle { .. })
                     | Some(Drag::PgSlider(_))
                     | Some(Drag::PgGrip { .. })
-                    | Some(Drag::PgHand { .. }) => {}
+                    | Some(Drag::PgHand { .. })
+                    | Some(Drag::PgPlace { .. })
+                    | Some(Drag::PgBar { .. })
+                    | Some(Drag::PgSpace { .. })
+                    | Some(Drag::PgText { .. })
+                    | Some(Drag::PgLasso { .. }) => {}
                     Some(Drag::Notes {
                         t,
                         i,
@@ -3324,6 +3422,10 @@ impl Arr {
     /// la date sous la souris, et la guitare sous elle (aucune sur la regle).
     /// Rien hors de la zone qui defile (en-tetes, inspecteur, barre).
     pub fn play_target(&self, x: f32, y: f32) -> Option<(f64, Option<usize>)> {
+        // Sur les feuilles : l'instant de la ligne sous la souris.
+        if self.pages.is_some() {
+            return self.pages_play_target(x, y);
+        }
         let l = self.lay;
         let inside = x >= l.sx && x < l.sx + l.sw && y >= l.top && y < l.bottom - l.hs_h;
         inside.then(|| (self.qn_of(x).max(0.0), self.track_at(y)))
@@ -3653,18 +3755,25 @@ impl Arr {
             ),
             Hit::Transcribe { .. } => "Transcribe this take".into(),
             Hit::AddTrack => "New guitar track".into(),
+            Hit::Help if self.pages.is_some() => PAGES_HELP.into(),
             Hit::Help => HELP.into(),
             Hit::ViewTracks => "Tracks".into(),
             Hit::ViewPages => "Pages: this guitar on its sheets, laid out for print".into(),
             Hit::PgDesk => return None,
             Hit::PgSeg { g: 3, .. } => "Bars per line".into(),
+            Hit::PgSeg { g: 4, v: 0 } => "The tuning, under the title".into(),
+            Hit::PgSeg { g: 4, v: 1 } => "The tempo (ad lib. when free)".into(),
+            Hit::PgSeg { g: 4, v: 2 } => "Bar numbers, at the start of each line".into(),
+            Hit::PgSeg { g: 4, .. } => "Page numbers".into(),
             Hit::PgSeg { .. } => return None,
             Hit::PgSlider(0) => "Staff size".into(),
             Hit::PgSlider(1) => "Page margins".into(),
             Hit::PgSlider(_) => "Space between lines".into(),
             Hit::PgCheck(_) => "Repeated passages written once".into(),
             Hit::PgText(_) => "Click to type".into(),
-            Hit::PgAuto => "Auto layout: remove your line and page breaks".into(),
+            Hit::PgAuto => {
+                "Auto layout: remove your breaks, note places, bar widths and line space".into()
+            }
             Hit::PgGuitar => "Next guitar".into(),
             Hit::PgZoom(_) => "Zoom (Ctrl+wheel on the sheets)".into(),
             Hit::PgFit(0) => "Fit the width".into(),
@@ -3791,6 +3900,9 @@ impl Arr {
     /// notes choisies au lasso (sans note retenue) prennent aussi les
     /// fleches, les techniques et les cases : avant, elles allaient a REAPER.
     pub fn wants_key(&self, k: u32, m: Mods) -> bool {
+        if self.pages_wants_key(k, m) {
+            return true;
+        }
         let chosen = !self.chosen_notes().is_empty();
         let note = self.sel.is_some_and(|s| s.n.is_some()) || chosen;
         let item = self.sel.is_some_and(|s| s.i.is_some()) || chosen;

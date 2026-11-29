@@ -22,7 +22,7 @@ use cp_tab::engrave::Engraved;
 use cp_ui::Theme;
 
 use crate::draw::{self, Geo, Warp};
-use crate::page::{Layout, NoteBox, PageGeo, PageSetup, Paper, SysGeo};
+use crate::page::{Layout, NoteBox, PageGeo, PageSetup, Paper, SysGeo, TextBox, free_q};
 use crate::{HBox, Hit, Item, Lanes, Track};
 
 /// La resolution du PDF, et celle du plan des pages (l'ecran coupe aux
@@ -105,6 +105,9 @@ const GAP: f32 = 8.0;
 /// L'ecart entre deux alterations de l'armure.
 const KEY_STEP: f32 = 6.0;
 const TAB_GAP: f32 = 11.0;
+/// Une note placee a la main s'arrete avant la barre qui ferme sa mesure
+/// (son chiffre ne la touche pas).
+pub(crate) const AREA_END: f32 = 14.0;
 
 /// Un systeme : les mesures `m0..m1` sur une ligne, chacune sur sa
 /// largeur (apres l'en-tete du systeme).
@@ -462,6 +465,9 @@ pub(crate) struct Titles {
     pub(crate) title: String,
     sub: String,
     comp: String,
+    /// L'en-tete montre l'accord, le tempo (ou « ad lib. »).
+    tuning: bool,
+    tempo: bool,
 }
 
 impl Titles {
@@ -475,6 +481,8 @@ impl Titles {
             },
             sub: setup.subtitle.trim().to_string(),
             comp: setup.composer.trim().to_string(),
+            tuning: setup.show_tuning,
+            tempo: setup.show_tempo,
         }
     }
 
@@ -488,27 +496,157 @@ impl Titles {
     }
 }
 
-/// La hauteur de l'en-tete de la premiere page.
+/// La hauteur de l'en-tete de la premiere page (sans l'accord ni le
+/// tempo, plus courte).
 fn head_h(t: &Titles) -> f32 {
-    s(64.0) + t.extra()
+    let info = if t.tuning || t.tempo { s(20.0) } else { 0.0 };
+    s(44.0) + info + t.extra()
+}
+
+/// L'air pose a la main au-dessus de la ligne `key` (pixels du rendu ; un
+/// air negatif ne fait jamais chevaucher deux lignes).
+fn space_px(setup: &PageSetup, key: f64) -> f32 {
+    mm(setup.space_of(key)).max(-(sys_gap() + s(10.0)))
 }
 
 /// Les pages : un systeme ouvre une page quand il ne tient plus sous le
 /// precedent, ou quand `forced` le dit (un saut de page pose a la main).
-fn paginate(starts: &[i64], h: f32, head: f32, forced: &dyn Fn(i64) -> bool) -> Vec<usize> {
+/// `extra` : l'air pose a la main au-dessus de chaque systeme.
+fn paginate(
+    starts: &[i64],
+    extra: &[f32],
+    h: f32,
+    head: f32,
+    forced: &dyn Fn(i64) -> bool,
+) -> Vec<usize> {
     let bottom = page_h() - margin_bottom();
     let gap = sys_gap();
     let mut out = vec![0usize];
     let mut y = margin_top() + head;
     for (k, &m) in starts.iter().enumerate() {
         let last = *out.last().unwrap_or(&0);
-        if k > last && (y + h > bottom || forced(m)) {
+        let need = extra.get(k).copied().unwrap_or(0.0) + h;
+        if k > last && (y + need > bottom || forced(m)) {
             out.push(k);
             y = margin_top();
         }
-        y += h + gap;
+        y += need + gap;
     }
     out
+}
+
+/// Les largeurs posees a la main : chaque mesure d'une ligne prend sa part,
+/// la ligne garde sa longueur (deux mesures voisines s'echangent la place).
+fn apply_widths(sys: &mut [System], setup: &PageSetup) {
+    if setup.widths.is_empty() {
+        return;
+    }
+    for sy in sys {
+        let total = sy.width();
+        let mut w: Vec<f32> = sy
+            .widths
+            .iter()
+            .enumerate()
+            .map(|(j, w)| w * setup.width_of(sy.m0 + j as i64))
+            .collect();
+        let sum: f32 = w.iter().sum();
+        if sum > 1e-3 {
+            for x in &mut w {
+                *x *= total / sum;
+            }
+        }
+        sy.widths = w;
+    }
+}
+
+/// La place des colonnes d'une ligne de jeu libre : `base` (celle du
+/// moteur), `pin` (celle posee a la main), entre `lo` et `hi`. Une place a
+/// la main qui croiserait la precedente est oubliee ; entre deux places
+/// tenues, les colonnes libres gardent leurs proportions ; avant la
+/// premiere et apres la derniere, leurs ecarts.
+pub(crate) fn place_cols(base: &[f32], pin: &[Option<f32>], lo: f32, hi: f32) -> Vec<f32> {
+    let n = base.len();
+    let mut anchors: Vec<(usize, f32)> = Vec::new();
+    for (k, p) in pin.iter().enumerate().take(n) {
+        let Some(x) = *p else { continue };
+        let x = x.clamp(lo, hi.max(lo));
+        if anchors
+            .last()
+            .is_none_or(|&(j, xj)| x > xj + 0.25 * (k - j) as f32)
+        {
+            anchors.push((k, x));
+        }
+    }
+    let Some(&(a0, x0)) = anchors.first() else {
+        return base.to_vec();
+    };
+    // La premiere et la derniere colonne, libres, restent a leur place si
+    // elles ne croisent rien.
+    if a0 > 0 && base[0] < x0 - 0.25 * a0 as f32 {
+        anchors.insert(0, (0, base[0]));
+    }
+    let (al, xl) = anchors[anchors.len() - 1];
+    if al + 1 < n && base[n - 1] > xl + 0.25 * (n - 1 - al) as f32 {
+        anchors.push((n - 1, base[n - 1]));
+    }
+    let mut out = base.to_vec();
+    let (a0, x0) = anchors[0];
+    for k in 0..a0 {
+        out[k] = (base[k] - base[a0] + x0).max(lo);
+    }
+    for w in anchors.windows(2) {
+        let ((a, xa), (b, xb)) = (w[0], w[1]);
+        let span = base[b] - base[a];
+        for (k, o) in out.iter_mut().enumerate().take(b + 1).skip(a) {
+            let t = if span > 1e-3 {
+                (base[k] - base[a]) / span
+            } else {
+                (k - a) as f32 / (b - a).max(1) as f32
+            };
+            *o = xa + t * (xb - xa);
+        }
+    }
+    let (al, xl) = anchors[anchors.len() - 1];
+    for k in al + 1..n {
+        out[k] = (base[k] - base[al] + xl).min(hi.max(xl));
+    }
+    out
+}
+
+/// Les textes poses sur la feuille dont l'instant est dans `[qa, qb)` : a
+/// `xq(q)` plus leur decalage, depuis le haut `top` du systeme. Leurs
+/// cadres sont retenus (ils se saisissent a l'ecran).
+#[allow(clippy::too_many_arguments)]
+fn draw_texts(
+    cv: &mut Canvas<'_>,
+    text: &mut TextCache,
+    ink: Color,
+    setup: &PageSetup,
+    qa: f64,
+    qb: f64,
+    xq: &dyn Fn(f64) -> f32,
+    top: f32,
+    out: &mut Vec<TextBox>,
+) {
+    for (i, t) in setup.texts.iter().enumerate() {
+        if t.text.trim().is_empty() || t.q < qa - 1e-9 || t.q >= qb - 1e-9 {
+            continue;
+        }
+        let (x, y) = (xq(t.q) + s(t.dx), top + s(t.dy));
+        // Un nom de partie : gras, encadre ; une indication : italique.
+        let (f, px) = if t.boxed {
+            (Font::new(0, s(11.0) as u16, 700), s(4.0))
+        } else {
+            (Font::new(0, s(10.5) as u16, 401), s(1.0))
+        };
+        let h = if t.boxed { s(18.0) } else { s(16.0) };
+        let w = text.measure(f, &t.text).ceil() + 2.0 * px;
+        if t.boxed {
+            cv.stroke_rect(x, y, w, h, s(0.8).max(1.0), ink);
+        }
+        text.draw_in(cv, f, x + px, y, w, h, &t.text, ink, Align::Left);
+        out.push(((x, y, w, h), i));
+    }
 }
 
 /// Le plan d'une partition en mesures : ses systemes (largeurs a 300 DPI)
@@ -531,7 +669,7 @@ fn plan_bars(eng: &Engraved, it: &mut Item, setup: &PageSetup, titles: &Titles) 
         .collect();
     let need = need_ppq(eng);
     let (first_w, w) = avail(key_w(eng.key.fifths, r.staff.is_some()));
-    let sys = systems_with(
+    let mut sys = systems_with(
         &need,
         &bq,
         &room,
@@ -541,8 +679,10 @@ fn plan_bars(eng: &Engraved, it: &mut Item, setup: &PageSetup, titles: &Titles) 
         &setup.joins,
         setup.per_line as usize,
     );
+    apply_widths(&mut sys, setup);
     let starts: Vec<i64> = sys.iter().map(|s| s.m0).collect();
-    let pages = paginate(&starts, r.h, head_h(titles), &|m| {
+    let extra: Vec<f32> = sys.iter().map(|s| space_px(setup, s.m0 as f64)).collect();
+    let pages = paginate(&starts, &extra, r.h, head_h(titles), &|m| {
         setup.page_breaks.contains(&m)
     });
     Plan { sys, pages }
@@ -584,8 +724,22 @@ pub fn render_with(
     text: &mut TextCache,
     page: &mut dyn FnMut(&Surface),
 ) -> Layout {
+    render_pages(item, setup, dpi, text, &|_| true, &mut |_, s| page(s))
+}
+
+/// Les pages que `want` demande seulement (les autres gardent leur place
+/// dans le plan, sans dessin ni geometrie) : un geste sur la feuille ne
+/// refait que celles a l'ecran. `page` recoit (rang, image).
+pub fn render_pages(
+    item: &Item,
+    setup: &PageSetup,
+    dpi: f32,
+    text: &mut TextCache,
+    want: &dyn Fn(usize) -> bool,
+    page: &mut dyn FnMut(usize, &Surface),
+) -> Layout {
     if item.free {
-        return render_free(item, setup, dpi, text, page);
+        return render_free(item, setup, dpi, text, want, page);
     }
     let mut it = item.clone();
     // Les fantomes sont des propositions : pas sur papier.
@@ -610,12 +764,18 @@ pub fn render_with(
         measures: eng.measures,
         systems: plan.sys.len(),
         free: false,
+        plan: Vec::new(),
     };
     let npages = plan.pages.len();
     let mut surf = Surface::new(paper.w_px(), paper.h_px());
     let mut scratch = Scratch::default();
     for (p, &k0) in plan.pages.iter().enumerate() {
         let k1 = plan.pages.get(p + 1).copied().unwrap_or(plan.sys.len());
+        layout.plan.push((k0, k1));
+        if !want(p) {
+            layout.pages.push(PageGeo::default());
+            continue;
+        }
         let mut cv = Canvas::new(&mut surf, &mut scratch);
         cv.clear(th.bg);
         let mut y = margin_top();
@@ -637,15 +797,18 @@ pub fn render_with(
             for w in &mut sy.widths {
                 *w *= f;
             }
+            y += space_px(setup, sy.m0 as f64);
+            let last = k + 1 == plan.sys.len();
             let mut g = draw_system(
                 &mut cv,
                 text,
                 &th,
                 &mut it,
                 &eng,
+                setup,
                 &sy,
                 k == 0,
-                k + 1 == plan.sys.len(),
+                last,
                 x0,
                 y,
                 r,
@@ -653,13 +816,44 @@ pub fn render_with(
                 &mut boxes,
             );
             g.manual = k > 0 && setup.breaks.contains(&sy.m0);
+            // Les textes de la ligne (avant la premiere : sur elle ; apres
+            // la derniere : sur elle).
+            let qa = if k == 0 {
+                f64::NEG_INFINITY
+            } else {
+                eng.qn(eng.bar_start(sy.m0))
+            };
+            let qb = if last {
+                f64::INFINITY
+            } else {
+                eng.qn(eng.bar_start(sy.m1))
+            };
+            let (q_lo, q_hi) = (
+                g.pts.first().map_or(0.0, |p| p.0),
+                g.pts.last().map_or(0.0, |p| p.0),
+            );
+            let pad = s(6.0);
+            let xq = |q: f64| g.x_of(q.clamp(q_lo, q_hi)).unwrap_or(g.x0) + pad;
+            draw_texts(
+                &mut cv,
+                text,
+                th.text,
+                setup,
+                qa,
+                qb,
+                &xq,
+                g.top,
+                &mut pg.texts,
+            );
             pg.systems.push(g);
             y += r.h + gap;
         }
-        page_number(&mut cv, text, &th, p, npages);
+        if setup.page_numbers {
+            page_number(&mut cv, text, &th, p, npages);
+        }
         pg.notes = note_boxes(&boxes, &it.doc);
         drop(cv);
-        page(&surf);
+        page(p, &surf);
         layout.pages.push(pg);
     }
     layout
@@ -770,7 +964,8 @@ fn render_free(
     setup: &PageSetup,
     dpi: f32,
     text: &mut TextCache,
-    page: &mut dyn FnMut(&Surface),
+    want: &dyn Fn(usize) -> bool,
+    page: &mut dyn FnMut(usize, &Surface),
 ) -> Layout {
     let mut it = item.clone();
     it.detect.ghosts = false;
@@ -800,7 +995,11 @@ fn render_free(
         let avail = cw - (s(HEAD) + kw) - s(6.0) - s(NOTE_GAP);
         let lines = free_lines_with(&cols, &ends, it.bpm, avail, &starts);
         let keys: Vec<i64> = lines.iter().map(|l| l.0 as i64).collect();
-        let pages = paginate(&keys, r.h, head_h(&titles), &|a| {
+        let extra: Vec<f32> = lines
+            .iter()
+            .map(|l| space_px(setup, free_q(cols[l.0].0)))
+            .collect();
+        let pages = paginate(&keys, &extra, r.h, head_h(&titles), &|a| {
             page_cuts.contains(&(a as usize))
         });
         (lines, pages)
@@ -825,6 +1024,7 @@ fn render_free(
         measures: 0,
         systems: lines.len(),
         free: true,
+        plan: Vec::new(),
     };
     let mut surf = Surface::new(paper.w_px(), paper.h_px());
     let mut scratch = Scratch::default();
@@ -835,6 +1035,11 @@ fn render_free(
     for p in 0..npages {
         let k0 = pages.get(p).copied().unwrap_or(0);
         let k1 = pages.get(p + 1).copied().unwrap_or(lines.len());
+        layout.plan.push((k0, k1));
+        if !want(p) {
+            layout.pages.push(PageGeo::default());
+            continue;
+        }
         let mut cv = Canvas::new(&mut surf, &mut scratch);
         cv.clear(th.bg);
         let mut y = margin_top();
@@ -847,6 +1052,8 @@ fn render_free(
             ..PageGeo::default()
         };
         for (k, (a, b, xs0)) in lines.iter().enumerate().take(k1).skip(k0) {
+            let key = free_q(cols[*a].0);
+            y += space_px(setup, key);
             let xs: Vec<f32> = xs0.iter().map(|x| x * fd).collect();
             let last = k + 1 == lines.len();
             let nat = xs.last().copied().unwrap_or(0.0);
@@ -859,9 +1066,16 @@ fn render_free(
             };
             let sx = x0 + head;
             let xr = x0 + cw;
+            // Les colonnes a la place du moteur, puis a celle posee a la
+            // main (le temps ne change pas, seulement la place).
+            let base: Vec<f32> = xs.iter().map(|&x| sx + x * f).collect();
+            let pins: Vec<Option<f32>> = (*a..*b)
+                .map(|c| setup.place_of(cols[c].0).map(|u| sx + u * avail))
+                .collect();
+            let placed = place_cols(&base, &pins, sx, sx + avail);
             let mut pts: Vec<(f64, f32)> = (*a..*b)
-                .zip(xs.iter())
-                .map(|(c, &x)| (cols[c].0, sx + x * f))
+                .zip(placed.iter())
+                .map(|(c, &x)| (cols[c].0, x))
                 .collect();
             let col_pts = pts.clone();
             // Apres la derniere colonne : la fin de ses notes, a sa place.
@@ -994,23 +1208,43 @@ fn render_free(
             pg.notes.extend(note_boxes(&boxes, &sub.doc));
             let top = staff.or(tabs).map_or(y, |v| v.0);
             let bot = tabs.or(staff).map_or(y, |v| v.1);
-            pg.systems.push(SysGeo {
+            let g = SysGeo {
                 top,
                 bot,
                 x0,
                 x1: xr,
                 m0: *a as i64,
                 m1: *b as i64,
+                key,
                 bars: Vec::new(),
+                bar_q: Vec::new(),
+                areas: vec![(sx, sx + avail)],
                 pts,
                 cols: col_pts,
                 manual: k > 0 && starts.contains(a),
-            });
+            };
+            // Les textes de la ligne.
+            let qa = if k == 0 {
+                f64::NEG_INFINITY
+            } else {
+                cols[*a].0
+            };
+            let qb = cols.get(*b).map_or(f64::INFINITY, |c| c.0);
+            let (q_lo, q_hi) = (
+                g.pts.first().map_or(0.0, |p| p.0),
+                g.pts.last().map_or(0.0, |p| p.0),
+            );
+            let fp = draw::free_pad(&geo);
+            let xq = |q: f64| g.x_of(q.clamp(q_lo, q_hi)).unwrap_or(sx) + fp;
+            draw_texts(&mut cv, text, ink, setup, qa, qb, &xq, top, &mut pg.texts);
+            pg.systems.push(g);
             y += r.h + sgap;
         }
-        page_number(&mut cv, text, &th, p, npages);
+        if setup.page_numbers {
+            page_number(&mut cv, text, &th, p, npages);
+        }
         drop(cv);
-        page(&surf);
+        page(p, &surf);
         layout.pages.push(pg);
     }
     layout
@@ -1031,17 +1265,22 @@ fn draw_free_header(
     draw_titles(cv, text, ink, titles, x0, y, cw);
     let yi = y + s(38.0) + titles.extra();
     let fi = Font::new(0, s(10.0) as u16, 400);
-    text.draw_in(
-        cv,
-        Font::new(0, s(11.0) as u16, 400),
-        x0,
-        yi - s(1.0),
-        s(120.0),
-        s(15.0),
-        "ad lib.",
-        ink,
-        Align::Left,
-    );
+    if titles.tempo {
+        text.draw_in(
+            cv,
+            Font::new(0, s(11.0) as u16, 401),
+            x0,
+            yi - s(1.0),
+            s(120.0),
+            s(15.0),
+            "ad lib.",
+            ink,
+            Align::Left,
+        );
+    }
+    if !titles.tuning {
+        return;
+    }
     let tun = it.detect.tuning();
     let names: Vec<&str> = tun
         .strings
@@ -1132,18 +1371,20 @@ fn draw_header(
     let fq = Font::new(3, s(15.0) as u16, 400);
     let note = '\u{2669}'.to_string();
     let nw = text.measure(fq, &note);
-    text.draw_in(
-        cv,
-        fq,
-        x0,
-        yi - s(3.0),
-        nw,
-        s(18.0),
-        &note,
-        ink,
-        Align::Left,
-    );
-    if it.bpm > 0.0 {
+    if titles.tempo {
+        text.draw_in(
+            cv,
+            fq,
+            x0,
+            yi - s(3.0),
+            nw,
+            s(18.0),
+            &note,
+            ink,
+            Align::Left,
+        );
+    }
+    if titles.tempo && it.bpm > 0.0 {
         let bpm = if (it.bpm - it.bpm.round()).abs() < 0.05 {
             format!("{}", it.bpm.round() as i64)
         } else {
@@ -1168,17 +1409,19 @@ fn draw_header(
         .iter()
         .map(|&p| NAMES[p.rem_euclid(12) as usize])
         .collect();
-    text.draw_in(
-        cv,
-        fi,
-        x0,
-        yi,
-        cw,
-        s(14.0),
-        &format!("Tuning: {}", names.join(" ")),
-        ink,
-        Align::Right,
-    );
+    if titles.tuning {
+        text.draw_in(
+            cv,
+            fi,
+            x0,
+            yi,
+            cw,
+            s(14.0),
+            &format!("Tuning: {}", names.join(" ")),
+            ink,
+            Align::Right,
+        );
+    }
     let _ = eng;
 }
 
@@ -1191,6 +1434,7 @@ fn draw_system(
     th: &Theme,
     it: &mut Item,
     eng: &Engraved,
+    setup: &PageSetup,
     sy: &System,
     first: bool,
     last: bool,
@@ -1235,6 +1479,51 @@ fn draw_system(
         let room = sig_room(eng, m) + rep_room(it, m);
         if j + 1 < bar_x.len() && room > 0.0 {
             pts.push((bstart(m), bx + room));
+        }
+    }
+    // Les colonnes de notes du systeme, et ou chacune peut se placer : sa
+    // mesure, de sa premiere note a un peu avant la barre qui la ferme.
+    let mut onsets: Vec<f64> = eng
+        .signs
+        .iter()
+        .filter(|sg| sg.measure >= sy.m0 && sg.measure < sy.m1)
+        .filter(|sg| eng.events.get(sg.ev).is_some_and(|e| !e.notes.is_empty()))
+        .map(|sg| eng.qn(sg.start))
+        .collect();
+    onsets.sort_by(f64::total_cmp);
+    onsets.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let bar_q: Vec<f64> = (0..bar_x.len()).map(|j| bstart(sy.m0 + j as i64)).collect();
+    let areas: Vec<(f32, f32)> = (0..bar_x.len().saturating_sub(1))
+        .map(|j| {
+            let m = sy.m0 + j as i64;
+            let a0 = bar_x[j] + sig_room(eng, m) + rep_room(it, m);
+            let a1 = (bar_x[j + 1] - rep_end_room(it, m) - s(AREA_END)).max(a0 + 1.0);
+            (a0, a1)
+        })
+        .collect();
+    // Les notes placees a la main : un point de plus sur l'axe (apres ceux
+    // du meme instant : la barre, son chiffrage). Une place qui croiserait
+    // sa voisine est oubliee.
+    for &q in &onsets {
+        let Some(u) = setup.place_of(q) else {
+            continue;
+        };
+        if pts.len() + 1 >= draw::WARP_N {
+            break;
+        }
+        let j = bar_q
+            .partition_point(|&b| b <= q + 1e-9)
+            .saturating_sub(1)
+            .min(areas.len().saturating_sub(1));
+        let Some(&(a0, a1)) = areas.get(j) else {
+            continue;
+        };
+        let x = a0 + u * (a1 - a0);
+        let k = pts.partition_point(|p| p.0 <= q + 1e-9);
+        let prev = if k > 0 { pts[k - 1].1 } else { f32::MIN };
+        let next = pts.get(k).map_or(f32::MAX, |p| p.1);
+        if x >= prev && x < next - 0.5 {
+            pts.insert(k, (q, x));
         }
     }
     let geo = Geo {
@@ -1422,7 +1711,7 @@ fn draw_system(
     }
     // Les changements de tempo du systeme : une noire et sa valeur,
     // au-dessus de la portee, a leur place.
-    if let Some(mt) = it.meter.clone() {
+    if let Some(mt) = it.meter.clone().filter(|_| setup.show_tempo) {
         let (q0, q1) = (eng.qn(eng.bar_start(sy.m0)), eng.qn(eng.bar_start(sy.m1)));
         for &(q, bpm) in mt
             .tempos
@@ -1464,7 +1753,7 @@ fn draw_system(
         }
     }
     // Le numero de la premiere mesure (des la deuxieme ligne).
-    if !first {
+    if !first && setup.bar_numbers {
         text.draw_in(
             cv,
             Font::new(0, s(8.0) as u16, 400),
@@ -1518,6 +1807,7 @@ fn draw_system(
         }
     }
     cv.pop_clip();
+    let cols = onsets.iter().map(|&q| (q, geo.x(q))).collect();
     SysGeo {
         top,
         bot,
@@ -1525,9 +1815,12 @@ fn draw_system(
         x1: xr,
         m0: sy.m0,
         m1: sy.m1,
+        key: sy.m0 as f64,
         bars: bar_x,
+        bar_q,
+        areas,
         pts,
-        cols: Vec::new(),
+        cols,
         manual: false,
     }
 }

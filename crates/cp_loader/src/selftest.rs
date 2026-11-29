@@ -2995,8 +2995,11 @@ impl SelfTest {
                     pg.contains("saved=1")
                         && pg.contains("synced=1")
                         && pg.contains("pdf_pages=2")
-                        && pg.contains("systems=3"),
-                    format!("Guitar Tab, mode Pages : mise en page retenue dans le projet, relue, et le PDF la suit (3 lignes, 2 pages) ; {pg}"),
+                        && pg.contains("systems=3")
+                        && pg.contains("kept=1")
+                        && pg.contains("texts=1")
+                        && pg.contains("undone=1"),
+                    format!("Guitar Tab, mode Pages : mise en page retenue dans le projet, relue, et le PDF la suit (3 lignes, 2 pages) ; notes placees, texte, air retenus ; Ctrl+Z defait une mise en page ; {pg}"),
                 );
                 return true;
             }

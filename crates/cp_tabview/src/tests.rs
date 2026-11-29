@@ -3223,7 +3223,12 @@ fn long_track(bars: usize) -> Arr {
     let mut v = arranger();
     v.tracks.truncate(1);
     v.tracks[0].items = vec![item("L", "Long", 0, bars, &raw)];
-    v.tracks[0].head.page = page::PageSetup::default();
+    // Sans reprises : la feuille a le temps des prises (le motif se
+    // repete, il tiendrait sinon en deux mesures).
+    v.tracks[0].head.page = page::PageSetup {
+        repeats: false,
+        ..page::PageSetup::default()
+    };
     v.rec.clear();
     v.playhead = None;
     v
@@ -3251,6 +3256,18 @@ fn la_mise_en_page_se_range_sur_une_ligne() {
     p.joins.insert(5);
     p.page_breaks.insert(12);
     p.free_breaks = vec![1.5, 3.25];
+    p.set_place(2.5, 0.25);
+    p.set_place(1.0, 0.75);
+    p.set_width(3, 1.4);
+    p.set_space(4.0, -3.5);
+    p.texts.push(page::PText {
+        q: 2.0,
+        dx: -3.5,
+        dy: -20.0,
+        text: "Intro ; let ring : 100% | ok".into(),
+        boxed: true,
+    });
+    p.bar_numbers = false;
     let line = p.to_line();
     assert!(!line.contains('\n'));
     let back = page::PageSetup::from_line(&line, &page::PageSetup::default());
@@ -3326,50 +3343,128 @@ fn les_coupes_font_les_lignes_et_les_pages() {
     );
 }
 
-/// Le mode Pages dans la fenetre : la barre l'ouvre, un clic sur une barre
-/// coupe la ligne, un clic sur la fin la recolle, la poignee passe une
-/// mesure a la ligne suivante, un double-clic sur une note ramene aux
-/// pistes, la note choisie.
+/// Un clic (bouger, appuyer, lacher) sur le mode Pages : ce qu'il demande.
+fn pclick(v: &mut Arr, x: f32, y: f32, b: Button, mods: Mods, dbl: bool) -> Option<Act> {
+    v.event(&Ev::Move { x, y, mods });
+    let a = v.event(&Ev::Down { x, y, b, dbl, mods });
+    let u = v.event(&Ev::Up { x, y, b, mods });
+    a.or(u)
+}
+
+/// Un glisser de `from` a `to` en quelques pas : ce que le lacher demande.
+fn pdrag(v: &mut Arr, b: Button, from: (f32, f32), to: (f32, f32), mods: Mods) -> Option<Act> {
+    v.event(&Ev::Move {
+        x: from.0,
+        y: from.1,
+        mods,
+    });
+    v.event(&Ev::Down {
+        x: from.0,
+        y: from.1,
+        b,
+        dbl: false,
+        mods,
+    });
+    for k in 1..=4 {
+        let f = k as f32 / 4.0;
+        v.event(&Ev::Move {
+            x: from.0 + (to.0 - from.0) * f,
+            y: from.1 + (to.1 - from.1) * f,
+            mods,
+        });
+    }
+    v.event(&Ev::Up {
+        x: to.0,
+        y: to.1,
+        b,
+        mods,
+    })
+}
+
+/// La premiere feuille a l'ecran, ses systemes, ses notes.
+fn sheet_geo(v: &Arr) -> ((f32, f32, f32, f32), Vec<page::SysGeo>, Vec<page::NoteBox>) {
+    let pg = v.pages.as_ref().unwrap();
+    let c = pg.cache.as_ref().expect("les feuilles rendues");
+    (
+        pg.rects[0],
+        c.lay.pages[0].systems.clone(),
+        c.lay.pages[0].notes.clone(),
+    )
+}
+
+/// Un point de la ligne `k` de la premiere feuille hors des notes (a
+/// l'ecran) : la tete de lecture s'y pose.
+fn line_spot(v: &Arr, k: usize) -> (f32, f32) {
+    let (r, sys, _) = sheet_geo(v);
+    let g = &sys[k];
+    let y = r.1 + g.top - 6.0;
+    let mut x = r.0 + g.x0 + (g.x1 - g.x0) * 0.3;
+    while x < r.0 + g.x1 {
+        if matches!(v.pages_hit(x, y), pages::PHit::Line { .. }) {
+            return (x, y);
+        }
+        x += 2.0;
+    }
+    panic!("aucun point libre sur la ligne {k}");
+}
+
+/// La note de la feuille (a l'ecran) d'une colonne de la ligne `k`.
+fn note_at_col(v: &Arr, k: usize, j: usize) -> ((f32, f32), (i64, i32)) {
+    let (r, sys, notes) = sheet_geo(v);
+    let q = sys[k].cols[j].0;
+    let d = |key: &(i64, i32)| (key.0 as f64 / 960.0 - q).abs();
+    let (b, key) = notes
+        .iter()
+        .filter(|(b, _)| b.1 > sys[k].top - 60.0 && b.1 < sys[k].bot + 20.0)
+        .min_by(|a, b| d(&a.1).total_cmp(&d(&b.1)))
+        .copied()
+        .filter(|n| d(&n.1) < 0.05)
+        .expect("une note de la colonne");
+    ((r.0 + b.0 + b.2 * 0.5, r.1 + b.1 + b.3 * 0.5), key)
+}
+
+/// Le mode Pages en mesures, a la souris et au clavier : la barre l'ouvre ;
+/// un clic choisit une note, ailleurs il pose la tete de lecture ; le clic
+/// droit ouvre le menu (la coupe y est) ; la marque d'une coupe se clique
+/// pour la retirer ; Entree coupe avant la note choisie ; une barre se
+/// tire ; la poignee passe une mesure a la ligne suivante ; le lasso
+/// choisit ; un double-clic ramene aux pistes.
 #[test]
 fn le_mode_pages_se_met_en_page_a_la_souris() {
     let (w, h) = (1600, 1000);
     let mut b = Bench::new(w, h);
     let mut v = long_track(24);
     let none = Mods::default();
-    let click = |v: &mut Arr, x: f32, y: f32, dbl: bool| {
-        v.event(&Ev::Move { x, y, mods: none });
-        let a = v.event(&Ev::Down {
-            x,
-            y,
-            b: Button::Left,
-            dbl,
-            mods: none,
-        });
-        let u = v.event(&Ev::Up {
-            x,
-            y,
-            b: Button::Left,
-            mods: none,
-        });
-        a.or(u)
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
     };
     b.draw(&mut v);
     let r = v.rect_of(Hit::ViewPages).expect("le bouton Pages");
-    click(&mut v, r.0 + r.2 * 0.5, r.1 + r.3 * 0.5, false);
+    pclick(
+        &mut v,
+        r.0 + r.2 * 0.5,
+        r.1 + r.3 * 0.5,
+        Button::Left,
+        none,
+        false,
+    );
     assert!(v.pages_on());
     b.draw(&mut v);
     b.shot(&mut v, "23_pages");
-    let geo = |v: &Arr| {
-        let pg = v.pages.as_ref().unwrap();
-        let c = pg.cache.as_ref().expect("les feuilles rendues");
-        (pg.rects[0], c.lay.pages[0].systems.clone())
-    };
-    let (r, sys) = geo(&v);
+    let (r, sys, _) = sheet_geo(&v);
     let g = sys[0].clone();
-    assert!(g.m1 - g.m0 >= 2);
-    // Survoler la deuxieme barre : elle s'allume.
-    let (x, y) = (r.0 + g.bars[1], r.1 + (g.top + g.bot) * 0.5);
-    v.event(&Ev::Move { x, y, mods: none });
+    assert!(g.m1 - g.m0 >= 3, "{g:?}");
+    assert_eq!(g.bar_q.len(), g.bars.len());
+    assert_eq!(g.areas.len() + 1, g.bars.len());
+    assert!(!g.cols.is_empty());
+    // Survoler la deuxieme barre : elle se vise (elle se tire).
+    let (bx, by) = (r.0 + g.bars[1], r.1 + (g.top + g.bot) * 0.5);
+    v.event(&Ev::Move {
+        x: bx,
+        y: by,
+        mods: none,
+    });
     assert_eq!(
         v.pages.as_ref().unwrap().hover,
         pages::PHit::Bar {
@@ -3378,30 +3473,103 @@ fn le_mode_pages_se_met_en_page_a_la_souris() {
             m: g.m0 + 1
         }
     );
+    // Un clic sur une note : choisie, sur la feuille et dans sa prise.
+    let j2 = g
+        .cols
+        .iter()
+        .position(|c| c.0 >= g.bar_q[1] + 0.1)
+        .expect("une colonne de la 2e mesure");
+    let ((nx, ny), key) = note_at_col(&v, 0, j2);
+    assert_eq!(pclick(&mut v, nx, ny, Button::Left, none, false), None);
+    assert!(v.pages_chosen().contains(&key));
+    assert!(v.tracks[0].items[0].sel_notes.contains(&key));
     b.draw(&mut v);
-    b.shot(&mut v, "24_pages_survol");
-    // Clic : la ligne s'arrete la.
-    assert_eq!(click(&mut v, x, y, false), Some(Act::PageSetup { t: 0 }));
+    b.shot(&mut v, "24_pages_choisie");
+    // Ailleurs sur la ligne : la tete de lecture y va, plus rien de choisi.
+    let (ex, ey) = line_spot(&v, 0);
+    let a = pclick(&mut v, ex, ey, Button::Left, none, false);
+    assert!(matches!(a, Some(Act::Seek(q)) if q > g.bar_q[0]), "{a:?}");
+    assert!(v.pages_chosen().is_empty());
+    assert!(v.tracks[0].items[0].sel_notes.is_empty());
+    // Le clic droit sur la deuxieme barre : le menu ; « Break line here ».
+    let a = pclick(&mut v, bx, by, Button::Right, none, false);
+    let Some(Act::PageMenu { spot, .. }) = a else {
+        panic!("{a:?}")
+    };
+    assert_eq!(spot.m, g.m0 + 1);
+    let menu = v.pages_menu(&spot);
+    assert!(menu.iter().flatten().any(|l| l.id == 1 && l.enabled));
+    assert!(menu.iter().flatten().any(|l| l.id == 7));
+    assert_eq!(
+        v.pages_menu_pick(&spot, 1, bx, by),
+        Some(Act::PageDone { t: 0 })
+    );
     assert!(v.tracks[0].head.page.breaks.contains(&(g.m0 + 1)));
     b.draw(&mut v);
-    let (r, sys) = geo(&v);
+    let (_, sys, _) = sheet_geo(&v);
     assert_eq!(
         sys[0].m1,
         g.m0 + 1,
         "la premiere ligne n'a plus qu'une mesure"
     );
-    // Clic sur sa fin : recollee.
-    let e = sys[0].clone();
-    let a = click(&mut v, r.0 + e.x1, r.1 + (e.top + e.bot) * 0.5, false);
-    assert_eq!(a, Some(Act::PageSetup { t: 0 }));
-    assert!(v.tracks[0].head.page.joins.contains(&(g.m0 + 1)));
-    assert!(!v.tracks[0].head.page.breaks.contains(&(g.m0 + 1)));
+    assert!(sys[1].manual);
+    // Sa marque, dans la marge de la ligne coupee : un clic la retire.
+    let mk = v.break_mark_rect(0, 1).expect("la marque de la coupe");
+    let a = pclick(
+        &mut v,
+        mk.0 + mk.2 * 0.5,
+        mk.1 + mk.3 * 0.5,
+        Button::Left,
+        none,
+        false,
+    );
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    assert!(!v.tracks[0].head.page.has_layout());
+    b.draw(&mut v);
+    // Entree : la ligne s'ouvre a la mesure de la note choisie.
+    let (_, sys, _) = sheet_geo(&v);
+    assert_eq!(sys[0].m1, g.m1);
+    let ((nx, ny), _) = note_at_col(&v, 0, j2);
+    pclick(&mut v, nx, ny, Button::Left, none, false);
+    assert!(v.wants_key(vk::RETURN, none));
+    let a = v.event(&Ev::Key {
+        vk: vk::RETURN,
+        mods: none,
+        text: None,
+    });
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    assert!(v.tracks[0].head.page.breaks.contains(&(g.m0 + 1)));
+    v.tracks[0].head.page.clear_layout();
+    b.draw(&mut v);
+    // Une barre tiree vers la droite : la mesure d'avant s'elargit, la
+    // ligne garde sa longueur.
+    let (r, sys, _) = sheet_geo(&v);
+    let g = sys[0].clone();
+    let (bx, by) = (r.0 + g.bars[1], r.1 + (g.top + g.bot) * 0.5);
+    let a = pdrag(&mut v, Button::Left, (bx, by), (bx + 30.0, by), none);
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    b.draw(&mut v);
+    let (_, sys, _) = sheet_geo(&v);
+    assert!(
+        (sys[0].bars[1] - (g.bars[1] + 30.0)).abs() < 1.5,
+        "{} -> {}",
+        g.bars[1],
+        sys[0].bars[1]
+    );
+    assert!(
+        (sys[0].bars[2] - g.bars[2]).abs() < 1.5,
+        "la barre suivante ne bouge pas"
+    );
+    assert!((sys[0].x1 - g.x1).abs() < 1.0);
+    assert_eq!(sys[0].m1, g.m1, "les lignes ne changent pas");
+    v.tracks[0].head.page.clear_layout();
     b.draw(&mut v);
     // La poignee tiree vers la gauche : la derniere mesure descend.
-    let (r, sys) = geo(&v);
+    let (_, sys, _) = sheet_geo(&v);
     let g = sys[0].clone();
     let n0 = g.m1 - g.m0;
-    let (gx, gy) = (r.0 + g.x1 + 6.0, r.1 + (g.top + g.bot) * 0.5);
+    let gr = v.grip_rect(0, 0).expect("la poignee");
+    let (gx, gy) = (gr.0 + gr.2 * 0.5, gr.1 + gr.3 * 0.5);
     v.event(&Ev::Move {
         x: gx,
         y: gy,
@@ -3411,48 +3579,216 @@ fn le_mode_pages_se_met_en_page_a_la_souris() {
         v.pages.as_ref().unwrap().hover,
         pages::PHit::Grip { .. }
     ));
-    v.event(&Ev::Down {
-        x: gx,
-        y: gy,
-        b: Button::Left,
-        dbl: false,
-        mods: none,
-    });
     let last_w = g.bars[g.bars.len() - 1] - g.bars[g.bars.len() - 2];
-    v.event(&Ev::Move {
-        x: gx - last_w * 0.7,
-        y: gy,
-        mods: none,
-    });
-    let a = v.event(&Ev::Up {
-        x: gx - last_w * 0.7,
-        y: gy,
-        b: Button::Left,
-        mods: none,
-    });
-    assert_eq!(a, Some(Act::PageSetup { t: 0 }));
-    b.draw(&mut v);
-    let (r, sys) = geo(&v);
-    assert_eq!(sys[0].m1 - sys[0].m0, n0 - 1, "une mesure de moins");
-    // Un double-clic sur une note : retour aux pistes, la note choisie.
-    let pg = v.pages.as_ref().unwrap();
-    let (nb, key) = pg.cache.as_ref().unwrap().lay.pages[0].notes[2];
-    let _ = sys;
-    click(
+    let a = pdrag(
         &mut v,
-        r.0 + nb.0 + nb.2 * 0.5,
-        r.1 + nb.1 + nb.3 * 0.5,
-        true,
+        Button::Left,
+        (gx, gy),
+        (gx - last_w * 0.7, gy),
+        none,
     );
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    b.draw(&mut v);
+    let (_, sys, _) = sheet_geo(&v);
+    assert_eq!(sys[0].m1 - sys[0].m0, n0 - 1, "une mesure de moins");
+    v.tracks[0].head.page.clear_layout();
+    b.draw(&mut v);
+    // Le lasso (clic droit glisse) sur la premiere mesure : ses notes.
+    let (r, sys, notes) = sheet_geo(&v);
+    let g = sys[0].clone();
+    let in_bar0: Vec<(i64, i32)> = notes
+        .iter()
+        .filter(|(b, _)| b.0 > g.bars[0] && b.0 + b.2 < g.bars[1] && b.1 < g.bot + 40.0)
+        .map(|n| n.1)
+        .collect();
+    assert!(!in_bar0.is_empty());
+    let a = pdrag(
+        &mut v,
+        Button::Right,
+        (r.0 + g.bars[0] + 2.0, r.1 + g.top - 40.0),
+        (r.0 + g.bars[1] - 2.0, r.1 + g.bot + 8.0),
+        none,
+    );
+    assert_eq!(a, None, "un lasso n'ouvre pas le menu");
+    let chosen = v.pages_chosen();
+    for k in &in_bar0 {
+        assert!(chosen.contains(k), "{k:?}");
+    }
+    assert!(v.pages.as_ref().unwrap().lasso.is_none());
+    // Ctrl+clic : une note de plus, une de moins.
+    let ((nx, ny), key) = note_at_col(&v, 0, j2);
+    pclick(&mut v, nx, ny, Button::Left, ctrl, false);
+    assert!(v.pages_chosen().contains(&key));
+    pclick(&mut v, nx, ny, Button::Left, ctrl, false);
+    assert!(!v.pages_chosen().contains(&key));
+    // Un double-clic sur une note : retour aux pistes, la note choisie.
+    let ((nx, ny), key) = note_at_col(&v, 0, 2);
+    pclick(&mut v, nx, ny, Button::Left, none, true);
     assert!(!v.pages_on());
     let s = v.sel.expect("une note choisie");
     let it = &v.tracks[0].items[s.i.unwrap()];
     assert_eq!(it.doc[s.n.unwrap()].key(), key);
 }
 
-/// En jeu libre, la coupe se pose entre deux notes.
+/// Placer les notes, en mesures : glissees, elles changent de place dans
+/// leur mesure (leurs voisines restent), jamais de temps ; le PDF les met
+/// au meme endroit de la mesure ; les fleches les poussent ; G les serre
+/// en paquet ; le menu les remet a leur place.
 #[test]
-fn en_jeu_libre_la_coupe_se_pose_entre_deux_notes() {
+fn les_notes_choisies_se_placent_sans_changer_de_temps() {
+    let (w, h) = (1600, 1000);
+    let mut b = Bench::new(w, h);
+    let mut v = long_track(12);
+    let none = Mods::default();
+    v.set_pages(Some(0));
+    b.draw(&mut v);
+    let times: Vec<(f64, f64)> = v.tracks[0].items[0]
+        .doc
+        .iter()
+        .map(|n| (n.qn0, n.qn1))
+        .collect();
+    let (_, sys, _) = sheet_geo(&v);
+    let g = sys[0].clone();
+    // La 2e mesure a huit colonnes : la 3e glisse de 5 pixels.
+    let cols1: Vec<usize> = (0..g.cols.len())
+        .filter(|&j| g.cols[j].0 >= g.bar_q[1] - 1e-9 && g.cols[j].0 < g.bar_q[2] - 1e-9)
+        .collect();
+    assert!(cols1.len() >= 6, "{cols1:?}");
+    let j = cols1[2];
+    let ((nx, ny), _) = note_at_col(&v, 0, j);
+    let a = pdrag(&mut v, Button::Left, (nx, ny), (nx + 5.0, ny), none);
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    b.draw(&mut v);
+    b.shot(&mut v, "26_pages_placee");
+    let (_, sys, _) = sheet_geo(&v);
+    let g2 = sys[0].clone();
+    assert!(
+        (g2.cols[j].1 - (g.cols[j].1 + 5.0)).abs() < 0.8,
+        "{} -> {}",
+        g.cols[j].1,
+        g2.cols[j].1
+    );
+    for &jj in &cols1 {
+        if jj != j {
+            assert!(
+                (g2.cols[jj].1 - g.cols[jj].1).abs() < 0.8,
+                "la colonne {jj} a bouge"
+            );
+        }
+    }
+    assert_eq!(g2.bars, g.bars, "les barres restent");
+    let after: Vec<(f64, f64)> = v.tracks[0].items[0]
+        .doc
+        .iter()
+        .map(|n| (n.qn0, n.qn1))
+        .collect();
+    assert_eq!(after, times, "le temps ne change pas");
+    // Le PDF : la meme place dans la mesure.
+    let it = print::whole_track(&v.tracks[0]).unwrap();
+    let setup = v.tracks[0].head.page.clone();
+    let l300 = print::render_with(&it, &setup, 300.0, &mut b.t, &mut |_| {});
+    let p300 = &l300.pages[0].systems[0];
+    let u = |sg: &page::SysGeo, j: usize| {
+        let (_, a0, a1) = sg.area_of(sg.cols[j].0).unwrap();
+        (sg.cols[j].1 - a0) / (a1 - a0)
+    };
+    assert!(
+        (u(p300, j) - u(&g2, j)).abs() < 0.01,
+        "{} {}",
+        u(p300, j),
+        u(&g2, j)
+    );
+    // Glissee trop loin : elle s'arrete avant sa voisine.
+    let ((nx, ny), _) = note_at_col(&v, 0, j);
+    pdrag(&mut v, Button::Left, (nx, ny), (nx + 400.0, ny), none);
+    b.draw(&mut v);
+    let (_, sys, _) = sheet_geo(&v);
+    assert!(
+        sys[0].cols[j].1 < sys[0].cols[cols1[3]].1,
+        "jamais au-dela de sa voisine"
+    );
+    // Les fleches : un millimetre.
+    let (pxmm, _) = v.pages_px().unwrap();
+    let x0 = sys[0].cols[cols1[1]].1;
+    let ((nx, ny), _) = note_at_col(&v, 0, cols1[1]);
+    pclick(&mut v, nx, ny, Button::Left, none, false);
+    let a = v.event(&Ev::Key {
+        vk: vk::LEFT,
+        mods: none,
+        text: None,
+    });
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    b.draw(&mut v);
+    let (_, sys, _) = sheet_geo(&v);
+    assert!(
+        (sys[0].cols[cols1[1]].1 - (x0 - pxmm)).abs() < 0.8,
+        "{x0} -> {}",
+        sys[0].cols[cols1[1]].1
+    );
+    // G : trois colonnes voisines serrees en paquet.
+    v.tracks[0].head.page.clear_layout();
+    b.draw(&mut v);
+    let mods_add = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    for (n, &jj) in cols1[3..6].iter().enumerate() {
+        let ((nx, ny), _) = note_at_col(&v, 0, jj);
+        pclick(
+            &mut v,
+            nx,
+            ny,
+            Button::Left,
+            if n == 0 { none } else { mods_add },
+            false,
+        );
+    }
+    assert_eq!(v.chosen_cols().len(), 3);
+    let a = v.event(&Ev::Key {
+        vk: 0x47,
+        mods: none,
+        text: None,
+    });
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    b.draw(&mut v);
+    b.shot(&mut v, "27_pages_paquet");
+    let (_, sys, _) = sheet_geo(&v);
+    let (_, k) = v.pages_px().unwrap();
+    let c = &sys[0].cols;
+    for w in cols1[3..6].windows(2) {
+        let d = c[w[1]].1 - c[w[0]].1;
+        assert!((d - 14.0 * k).abs() < 0.8, "un paquet serre : {d}");
+    }
+    // Le menu : les notes choisies reprennent leur place.
+    let (mx, my) = nx_of(&v, cols1[4]);
+    let a = pclick(&mut v, mx, my, Button::Right, none, false);
+    let Some(Act::PageMenu { spot, .. }) = a else {
+        panic!("{a:?}")
+    };
+    assert_eq!(
+        v.pages_menu_pick(&spot, 6, 0.0, 0.0),
+        Some(Act::PageDone { t: 0 })
+    );
+    assert!(
+        v.tracks[0]
+            .head
+            .page
+            .places
+            .iter()
+            .all(|p| p.0 < spot.q0 - 1e-9 || p.0 >= spot.q1 - 1e-9)
+    );
+}
+
+/// L'ecran de la note d'une colonne de la premiere ligne.
+fn nx_of(v: &Arr, j: usize) -> (f32, f32) {
+    note_at_col(v, 0, j).0
+}
+
+/// En jeu libre : Entree coupe avant la note choisie ; une note glissee
+/// change de place dans sa ligne ; un texte se pose par le menu, se
+/// deplace ; la poignee d'air donne de l'air a une ligne.
+#[test]
+fn en_jeu_libre_la_mise_en_page_se_fait_a_la_main() {
     let (w, h) = (1600, 1000);
     let mut b = Bench::new(w, h);
     let mut v = long_track(8);
@@ -3460,41 +3796,197 @@ fn en_jeu_libre_la_coupe_se_pose_entre_deux_notes() {
     for it in &mut v.tracks[0].items {
         it.free = true;
     }
+    let none = Mods::default();
     v.set_pages(Some(0));
     b.draw(&mut v);
-    let pg = v.pages.as_ref().unwrap();
-    let c = pg.cache.as_ref().expect("les feuilles");
+    let c = v.pages.as_ref().unwrap().cache.as_ref().unwrap();
     assert!(c.lay.free);
-    let r = pg.rects[0];
-    let g = c.lay.pages[0].systems[0].clone();
-    assert!(g.cols.len() >= 6);
-    let (a, bb) = (g.cols[3], g.cols[4]);
-    let (x, y) = (r.0 + (a.1 + bb.1) * 0.5, r.1 + (g.top + g.bot) * 0.5);
-    let none = Mods::default();
-    v.event(&Ev::Move { x, y, mods: none });
-    assert!(matches!(
-        v.pages.as_ref().unwrap().hover,
-        pages::PHit::Cut { .. }
-    ));
+    let (_, sys, _) = sheet_geo(&v);
+    let g = sys[0].clone();
+    assert!(g.cols.len() >= 8);
+    assert_eq!(g.areas.len(), 1);
+    // Une note glissee de 12 pixels : ses voisines restent.
+    let ((nx, ny), _) = note_at_col(&v, 0, 4);
+    let a = pdrag(&mut v, Button::Left, (nx, ny), (nx + 12.0, ny), none);
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    b.draw(&mut v);
+    let (_, sys, _) = sheet_geo(&v);
+    assert!((sys[0].cols[4].1 - (g.cols[4].1 + 12.0)).abs() < 0.8);
+    assert!((sys[0].cols[3].1 - g.cols[3].1).abs() < 0.8);
+    assert!((sys[0].cols[5].1 - g.cols[5].1).abs() < 0.8);
+    // Entree avec la 6e colonne choisie : la ligne suivante s'ouvre sur
+    // elle.
+    let q6 = g.cols[6].0;
+    let ((nx, ny), _) = note_at_col(&v, 0, 6);
+    pclick(&mut v, nx, ny, Button::Left, none, false);
+    let a = v.event(&Ev::Key {
+        vk: vk::RETURN,
+        mods: none,
+        text: None,
+    });
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    assert_eq!(v.tracks[0].head.page.free_breaks, vec![page::free_q(q6)]);
+    b.draw(&mut v);
+    let (_, sys, _) = sheet_geo(&v);
+    assert!((sys[1].cols[0].0 - q6).abs() < 1e-6);
+    assert!(sys[1].manual);
+    // Ce qui passe a la ligne reprend la place du moteur : la ligne
+    // suivante commence au debut de la portee.
+    assert!(
+        (sys[1].cols[0].1 - sys[1].areas[0].0).abs() < 1.0,
+        "{:?}",
+        sys[1].cols
+    );
+    // La colonne placee a la main avant la coupe garde sa place.
+    assert!((sys[0].cols[4].1 - (g.cols[4].1 + 12.0)).abs() < 0.8);
+    // Un texte par le menu, au clic droit.
+    let (ex, ey) = line_spot(&v, 1);
+    let a = pclick(&mut v, ex, ey - 20.0, Button::Right, none, false);
+    let Some(Act::PageMenu { spot, x, y, .. }) = a else {
+        panic!("{a:?}")
+    };
+    let a = v.pages_menu_pick(&spot, 7, x, y);
+    assert!(matches!(a, Some(Act::PageLabel { i: None, .. })), "{a:?}");
+    assert_eq!(
+        v.pages_set_text(0, None, &spot, "let ring"),
+        Some(Act::PageDone { t: 0 })
+    );
     b.draw(&mut v);
     b.shot(&mut v, "25_pages_libre");
-    let act = v.event(&Ev::Down {
-        x,
-        y,
+    let pg = v.pages.as_ref().unwrap();
+    let (r, _, _) = sheet_geo(&v);
+    let texts = &pg.cache.as_ref().unwrap().lay.pages[0].texts;
+    assert_eq!(texts.len(), 1);
+    let tb = texts[0].0;
+    assert!(
+        (r.0 + tb.0 - ex).abs() < 3.0 && (r.1 + tb.1 - (ey - 20.0)).abs() < 3.0,
+        "le texte ou le clic l'a pose : {tb:?} {ex} {ey}"
+    );
+    // Il se deplace.
+    let (tx, ty) = (r.0 + tb.0 + tb.2 * 0.5, r.1 + tb.1 + tb.3 * 0.5);
+    let a = pdrag(&mut v, Button::Left, (tx, ty), (tx + 20.0, ty + 10.0), none);
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    b.draw(&mut v);
+    let pg = v.pages.as_ref().unwrap();
+    let tb2 = pg.cache.as_ref().unwrap().lay.pages[0].texts[0].0;
+    assert!((tb2.0 - (tb.0 + 20.0)).abs() < 1.5 && (tb2.1 - (tb.1 + 10.0)).abs() < 1.5);
+    // Suppr l'efface (il est choisi).
+    assert!(v.wants_key(vk::DELETE, none));
+    let a = v.event(&Ev::Key {
+        vk: vk::DELETE,
+        mods: none,
+        text: None,
+    });
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    assert!(v.tracks[0].head.page.texts.is_empty());
+    b.draw(&mut v);
+    // L'air au-dessus de la deuxieme ligne : sa poignee tiree vers le bas.
+    let (_, sys, _) = sheet_geo(&v);
+    let top1 = sys[1].top;
+    let sr = v.space_rect(0, 1).expect("la poignee d'air");
+    let (sx, sy) = (sr.0 + sr.2 * 0.5, sr.1 + sr.3 * 0.5);
+    v.event(&Ev::Move {
+        x: sx,
+        y: sy,
+        mods: none,
+    });
+    assert!(matches!(
+        v.pages.as_ref().unwrap().hover,
+        pages::PHit::Space { k: 1, .. }
+    ));
+    let a = pdrag(&mut v, Button::Left, (sx, sy), (sx, sy + 24.0), none);
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    let (pxmm, _) = v.pages_px().unwrap();
+    let mm = v.tracks[0].head.page.space_of(sys[1].key);
+    assert!((mm - 24.0 / pxmm).abs() < 0.6, "{mm}");
+    b.draw(&mut v);
+    let (_, sys, _) = sheet_geo(&v);
+    assert!(
+        (sys[1].top - (top1 + mm * pxmm)).abs() < 1.5,
+        "{top1} -> {}",
+        sys[1].top
+    );
+}
+
+/// Le placement d'une ligne de jeu libre : les places posees a la main
+/// tiennent, les colonnes libres entre elles gardent leurs proportions, une
+/// place qui croiserait la precedente est oubliee.
+#[test]
+fn les_places_a_la_main_se_rangent_dans_leur_ligne() {
+    let base = [0.0, 10.0, 20.0, 30.0, 40.0];
+    let none = [None; 5];
+    assert_eq!(print::place_cols(&base, &none, 0.0, 100.0), base.to_vec());
+    // La 3e a 30 : la 2e se range entre la 1re et elle, la 4e et la 5e
+    // gardent leurs ecarts (la derniere reste a sa place).
+    let pin = [None, None, Some(30.0), None, None];
+    let x = print::place_cols(&base, &pin, 0.0, 100.0);
+    assert_eq!(x[0], 0.0);
+    assert!((x[1] - 15.0).abs() < 1e-4);
+    assert_eq!(x[2], 30.0);
+    assert!((x[3] - 35.0).abs() < 1e-4, "{x:?}");
+    assert_eq!(x[4], 40.0);
+    // Une place qui croiserait la precedente : oubliee.
+    let pin = [None, Some(30.0), Some(20.0), None, None];
+    let x = print::place_cols(&base, &pin, 0.0, 100.0);
+    assert_eq!(x[1], 30.0);
+    assert!(x[2] > x[1] && x[3] > x[2] && x[4] > x[3], "{x:?}");
+}
+
+/// Pendant un geste sur la feuille, seules les feuilles a l'ecran se
+/// refont (le geste reste fluide sur un long morceau) ; toutes se refont
+/// quand il finit.
+#[test]
+fn un_geste_ne_refait_que_les_feuilles_a_l_ecran() {
+    let mut b = Bench::new(1600, 1000);
+    let mut v = long_track(48);
+    let none = Mods::default();
+    v.set_pages(Some(0));
+    b.draw(&mut v);
+    let n = v
+        .pages
+        .as_ref()
+        .unwrap()
+        .cache
+        .as_ref()
+        .unwrap()
+        .surfs
+        .len();
+    assert!(n >= 3, "{n} feuilles");
+    let ((nx, ny), _) = note_at_col(&v, 0, 5);
+    v.event(&Ev::Move {
+        x: nx,
+        y: ny,
+        mods: none,
+    });
+    v.event(&Ev::Down {
+        x: nx,
+        y: ny,
         b: Button::Left,
         dbl: false,
         mods: none,
     });
-    assert_eq!(act, Some(Act::PageSetup { t: 0 }));
-    assert_eq!(v.tracks[0].head.page.free_breaks, vec![page::free_q(bb.0)]);
+    v.event(&Ev::Move {
+        x: nx + 4.0,
+        y: ny,
+        mods: none,
+    });
     b.draw(&mut v);
-    let pg = v.pages.as_ref().unwrap();
-    let g2 = &pg.cache.as_ref().unwrap().lay.pages[0].systems[1];
+    let c = v.pages.as_ref().unwrap().cache.as_ref().unwrap();
+    assert!(c.partial, "pendant le geste : en partie");
+    assert_eq!(c.surfs.len(), n);
     assert!(
-        (g2.cols[0].0 - bb.0).abs() < 1e-6,
-        "la ligne suivante commence a la coupe"
+        !c.lay.pages[n - 1].systems.is_empty(),
+        "la derniere garde sa geometrie"
     );
-    assert!(g2.manual);
+    v.event(&Ev::Up {
+        x: nx + 4.0,
+        y: ny,
+        b: Button::Left,
+        mods: none,
+    });
+    b.draw(&mut v);
+    let c = v.pages.as_ref().unwrap().cache.as_ref().unwrap();
+    assert!(!c.partial, "le geste fini : toutes refaites");
 }
 
 /// Le prix d'un nouveau rendu des feuilles (a chaque coupe, chaque reglage) :

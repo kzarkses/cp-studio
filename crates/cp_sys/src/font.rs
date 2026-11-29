@@ -210,6 +210,9 @@ impl GdiGlyphs {
             .cloned()
             .unwrap_or_else(|| wide("Segoe UI"));
         let h = *self.fonts.entry(f).or_insert_with(|| {
+            // Un poids impair : l'italique (401, un texte de jeu sur la
+            // partition : « let ring »).
+            let italic = (f.weight & 1) as u32;
             // SAFETY: nom de famille termine par zero ; police liberee au Drop.
             unsafe {
                 CreateFontW(
@@ -217,8 +220,8 @@ impl GdiGlyphs {
                     0,
                     0,
                     0,
-                    f.weight as i32,
-                    0,
+                    (f.weight & !1) as i32,
+                    italic,
                     0,
                     0,
                     1, // DEFAULT_CHARSET
