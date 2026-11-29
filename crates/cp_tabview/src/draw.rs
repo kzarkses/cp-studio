@@ -639,13 +639,22 @@ impl Arr {
         cv.fill_rect(0.0, 0.0, w, h, th.bg);
         self.draw_bar(cv, text, icons, th, &mut bx);
         cv.fill_rect(0.0, l.bar_h, w, 1.0, th.seam);
-        // L'apercu de la palette : ce que l'operation survolee donnerait.
-        self.swap_preview();
-        self.draw_tracks(cv, text, icons, th, &mut bx);
-        self.swap_preview();
-        if l.panel_w > 0.0 {
-            cv.fill_rect(l.panel_x - 1.0, l.top, 1.0, l.bottom - l.top, th.seam);
-            self.draw_panel(cv, text, icons, th, &mut bx);
+        if self.pages.is_some() {
+            // Le mode Pages : les feuilles, et le panneau de la page.
+            self.draw_pages(cv, text, th, &mut bx);
+            if l.panel_w > 0.0 {
+                cv.fill_rect(l.panel_x - 1.0, l.top, 1.0, l.bottom - l.top, th.seam);
+                self.draw_pages_panel(cv, text, icons, th, &mut bx);
+            }
+        } else {
+            // L'apercu de la palette : ce que l'operation survolee donnerait.
+            self.swap_preview();
+            self.draw_tracks(cv, text, icons, th, &mut bx);
+            self.swap_preview();
+            if l.panel_w > 0.0 {
+                cv.fill_rect(l.panel_x - 1.0, l.top, 1.0, l.bottom - l.top, th.seam);
+                self.draw_panel(cv, text, icons, th, &mut bx);
+            }
         }
         // Les onglets de la vue ancree : au pied des en-tetes des pistes,
         // par-dessus elles, et pousses apres elles (ils l'emportent).
@@ -660,7 +669,7 @@ impl Arr {
         self.boxes = bx;
     }
 
-    fn button(
+    pub(crate) fn button(
         &self,
         cv: &mut Canvas<'_>,
         text: &mut TextCache,
@@ -697,7 +706,7 @@ impl Arr {
     }
 
     /// Un bouton icone, carre. `fill` : plein de la couleur d'accent.
-    fn icon_button(
+    pub(crate) fn icon_button(
         &self,
         cv: &mut Canvas<'_>,
         icons: &mut IconCache,
@@ -755,9 +764,41 @@ impl Arr {
             th.accent,
             false,
         );
-        x += isz as f32 + s(16.0);
+        x += isz as f32 + s(12.0);
         let by = ((l.bar_h - s(24.0)) * 0.5).floor();
         let bh = s(24.0);
+        // Les pistes, ou les feuilles de la guitare (le mode Pages).
+        let pages = self.pages.is_some();
+        x += self.icon_button(
+            cv,
+            icons,
+            th,
+            bx,
+            x,
+            by,
+            bh,
+            Icon::List,
+            !pages,
+            Hit::ViewTracks,
+            false,
+        ) + s(1.0);
+        x += self.icon_button(
+            cv,
+            icons,
+            th,
+            bx,
+            x,
+            by,
+            bh,
+            Icon::File,
+            pages,
+            Hit::ViewPages,
+            false,
+        ) + s(14.0);
+        if pages {
+            self.draw_pages_bar(cv, text, icons, th, bx, x);
+            return;
+        }
         // L'ecoute : un casque, puis les trois choix.
         let hsz = s(14.0) as u16;
         icons.draw(
@@ -1965,7 +2006,7 @@ impl Arr {
     // L'inspecteur
     // -----------------------------------------------------------------------
 
-    fn slider(
+    pub(crate) fn slider(
         &self,
         cv: &mut Canvas<'_>,
         text: &mut TextCache,
@@ -2039,7 +2080,7 @@ impl Arr {
     }
 
     /// Une case a cocher et son mot, dans `x .. x + w`.
-    fn check_at(
+    pub(crate) fn check_at(
         &self,
         cv: &mut Canvas<'_>,
         text: &mut TextCache,
@@ -2137,7 +2178,7 @@ impl Arr {
     }
 
     /// Un trait de separation dans l'inspecteur ; `tag` : un mot a droite.
-    fn rule(
+    pub(crate) fn rule(
         &self,
         cv: &mut Canvas<'_>,
         text: &mut TextCache,

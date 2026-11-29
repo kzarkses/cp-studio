@@ -2902,6 +2902,7 @@ impl SelfTest {
                 let path = dir().join("riff.wav");
                 let _ = fs::write(&path, wav(&x, 1, sr, false));
                 r.ext_set("CP_Studio", "selftest_gtab", "", false);
+                r.ext_set("CP_Studio", "selftest_pages", "", false);
                 r.ext_set("CP_Studio", "selftest_editor", "", false);
                 // Le riff seul choisi : InsertMedia AJOUTE a la selection.
                 let unsel = r.command_text(40289);
@@ -2987,6 +2988,15 @@ impl SelfTest {
                 self.say(
                     ed.contains("bend=2.00,annule"),
                     format!("Editeur : un bend d'un ton ecrit, relu sur sa note, annule ; {ed}"),
+                );
+                // Le mode Pages : la mise en page dans le projet, et son PDF.
+                let pg = r.ext_get("CP_Studio", "selftest_pages").unwrap_or_default();
+                self.say(
+                    pg.contains("saved=1")
+                        && pg.contains("synced=1")
+                        && pg.contains("pdf_pages=2")
+                        && pg.contains("systems=3"),
+                    format!("Guitar Tab, mode Pages : mise en page retenue dans le projet, relue, et le PDF la suit (3 lignes, 2 pages) ; {pg}"),
                 );
                 return true;
             }

@@ -178,6 +178,32 @@ pub fn phrase_meter(notes: &[TNote], bpm: f64, grid: u32) -> Option<(f64, crate:
 }
 
 /// Ecrit une tablature (deja doigtee) en MusicXML.
+/// Les coupes de la mise en page dans un MusicXML : `<print new-system>`
+/// en tete des mesures qui ouvrent une ligne, `<print new-page>` de celles
+/// qui ouvrent une page (rangs de mesure, 0 : la premiere). MuseScore les
+/// respecte.
+pub fn with_breaks(xml: &str, lines: &[i64], pages: &[i64]) -> String {
+    let mut out = String::with_capacity(xml.len() + 64 * (lines.len() + pages.len()));
+    for l in xml.split_inclusive('\n') {
+        out.push_str(l);
+        let Some(n) = l
+            .trim()
+            .strip_prefix("<measure number=\"")
+            .and_then(|r| r.split('"').next())
+            .and_then(|n| n.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let m = n - 1;
+        if pages.contains(&m) {
+            out.push_str("      <print new-page=\"yes\"/>\n");
+        } else if lines.contains(&m) {
+            out.push_str("      <print new-system=\"yes\"/>\n");
+        }
+    }
+    out
+}
+
 pub fn write_musicxml(notes: &[TNote], spec: &ScoreSpec, dropped: usize) -> (String, Stats) {
     write_musicxml_in(notes, spec, dropped, false)
 }

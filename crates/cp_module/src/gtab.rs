@@ -48,6 +48,7 @@ use cp_tab::doc::{self, MidiQn, Sidecar};
 use cp_tab::model::{HOP, SR};
 use cp_tab::score::{ScoreSpec, TabNote, write_musicxml};
 use cp_tab::{Analysis, NoteParams, Posteriors, Progress, analyze, make_notes};
+use cp_tabview::page::PageSetup;
 use cp_tabview::{
     Act as GAct, Arr, Detect, Head, Item, Lane, Lanes, Listen, Rec, Sel, Sound, State, Synth,
     TakeInfo, Track,
@@ -60,7 +61,7 @@ const TITLE: &str = "Guitar Tab";
 const IDENT: &str = "cp_studio_guitartab";
 
 /// Les donnees privees lues sur chaque piste.
-const TKEYS: [&str; 7] = [
+const TKEYS: [&str; 8] = [
     "CPGT_role",
     "CPGT_tab",
     "CPGT_bus",
@@ -68,6 +69,7 @@ const TKEYS: [&str; 7] = [
     "CPGT_tuning",
     "CPGT_pan",
     "CPGT_free",
+    "CPGT_page",
 ];
 const K_ROLE: usize = 0;
 const K_TAB: usize = 1;
@@ -76,6 +78,8 @@ const K_LANES: usize = 3;
 const K_TUNING: usize = 4;
 const K_PAN: usize = 5;
 const K_FREE: usize = 6;
+/// La mise en page de la guitare (le mode Pages, l'export).
+const K_PAGE: usize = 7;
 /// ... et sur chaque item.
 const IKEYS: [&str; 5] = [
     "CPGT_midi",
@@ -1244,7 +1248,18 @@ impl App {
                     .unwrap_or_default(),
                 free: a.ext[K_FREE].as_deref() == Some("1"),
                 fx: self.gtab_fx_of(&a.guid),
+                page: PageSetup::default(),
             };
+            // Sa mise en page : celle retenue avec la guitare, sinon ses
+            // couches et le reglage des reprises d'avant.
+            let mut head = head;
+            let base = PageSetup {
+                repeats: self.gtab_repeats_on(),
+                ..PageSetup::of_lanes(head.lanes)
+            };
+            head.page = a.ext[K_PAGE]
+                .as_deref()
+                .map_or(base.clone(), |s| PageSetup::from_line(s, &base));
             // Les items MIDI de la piste tab, par GUID.
             let tab_items: HashMap<&str, &ItemSnap> = tab
                 .map(|t| t.items.iter().map(|i| (i.guid.as_str(), i)).collect())
@@ -2032,6 +2047,41 @@ impl App {
             None => "pas de MIDI".into(),
         };
         self.r.ext_set(SECTION, "selftest_editor", &ed, false);
+        // Le mode Pages : une mise en page retenue avec la guitare, relue du
+        // projet apres un rafraichissement, et le PDF qui la suit (une
+        // mesure par ligne, un saut de page a la troisieme).
+        let mut ps = PageSetup {
+            title: "Riff | page %".into(),
+            per_line: 1,
+            repeats: false,
+            ..self.gt.arr.tracks[t].head.page.clone()
+        };
+        ps.toggle_page(2);
+        self.gt.arr.tracks[t].head.page = ps.clone();
+        self.gtab_act(GAct::PageSetup { t });
+        let g = self.gt.arr.tracks[t].head.guid.clone();
+        let saved = r
+            .track_ext(&g, TKEYS[K_PAGE])
+            .map(|s| PageSetup::from_line(&s, &PageSetup::default()))
+            == Some(ps.clone());
+        self.gtab_sync();
+        let synced = self.gt.arr.tracks.get(t).is_some_and(|x| x.head.page == ps);
+        let printed = self
+            .gt
+            .arr
+            .tracks
+            .get(t)
+            .and_then(cp_tabview::print::whole_track)
+            .map(|it| cp_tabview::print::pdf_with(&it, &ps, &mut self.text));
+        let line = format!(
+            "saved={} synced={} pdf_pages={} systems={} bytes={}",
+            saved as u8,
+            synced as u8,
+            printed.as_ref().map_or(0, |p| p.pages),
+            printed.as_ref().map_or(0, |p| p.systems),
+            printed.as_ref().map_or(0, |p| p.pdf.len())
+        );
+        self.r.ext_set(SECTION, "selftest_pages", &line, false);
     }
 
     /// Les reprises dans les exports (menu de la piste ; oui par defaut).
@@ -2041,31 +2091,50 @@ impl App {
 
     /// La prise telle qu'elle s'exporte : compactee en reprises si elles
     /// sont demandees.
-    fn gtab_for_export(&self, it: &Item) -> Item {
+    fn gtab_for_export(&self, it: &Item, repeats: bool) -> Item {
         // Un jeu libre n'a pas de mesure a reprendre.
-        if self.gtab_repeats_on() && !it.free {
+        if repeats && !it.free {
             cp_tabview::print::with_repeats(it)
         } else {
             it.clone()
         }
     }
 
-    /// Ecrit la partition d'un item (MusicXML) dans `Guitar Tab/<nom>.musicxml`.
-    fn gtab_export_item(&self, it: &Item) -> (Option<PathBuf>, cp_tab::score::Stats) {
-        let spec = ScoreSpec {
-            meter: it.meter.clone(),
-            repeats: it.repeats.clone(),
-            title: it.name.clone(),
-            origin_qn: it.origin_qn,
-            sig: it.sig,
-            bpm: it.bpm,
-            grid: it.detect.grid,
-            tuning: it.detect.tuning(),
-        };
-        let (xml, st) = if it.free {
-            cp_tab::score::write_musicxml_free(&it.doc, &spec, it.dropped)
+    /// La mise en page d'un export : celle de la guitare `t` ; pour une prise
+    /// seule (`whole` faux), sans ses coupes ni ses titres (ils sont ceux de
+    /// la guitare entiere).
+    fn gtab_page(&self, t: usize, whole: bool) -> PageSetup {
+        let mut p = self
+            .gt
+            .arr
+            .tracks
+            .get(t)
+            .map(|x| x.head.page.clone())
+            .unwrap_or_default();
+        if !whole {
+            p.clear_layout();
+            p.title.clear();
+            p.subtitle.clear();
+        }
+        p
+    }
+
+    /// Ecrit la partition d'un item (MusicXML) dans `Guitar Tab/<nom>.musicxml`,
+    /// avec les coupes de ligne et de page de `page` (le meme plan que ses
+    /// feuilles).
+    fn gtab_export_item_with(
+        &self,
+        it: &Item,
+        page: Option<&PageSetup>,
+    ) -> (Option<PathBuf>, cp_tab::score::Stats) {
+        let (lines, pages) = page.map_or((Vec::new(), Vec::new()), |p| {
+            cp_tabview::print::plan_breaks(it, p)
+        });
+        let (xml, st) = self.gtab_musicxml(it);
+        let xml = if lines.is_empty() && pages.is_empty() {
+            xml
         } else {
-            write_musicxml(&it.doc, &spec, it.dropped)
+            cp_tab::score::with_breaks(&xml, &lines, &pages)
         };
         let dir = self.gtab_dir();
         let _ = std::fs::create_dir_all(&dir);
@@ -2076,6 +2145,29 @@ impl App {
                 .then_some(path),
             st,
         )
+    }
+
+    fn gtab_export_item(&self, it: &Item) -> (Option<PathBuf>, cp_tab::score::Stats) {
+        self.gtab_export_item_with(it, None)
+    }
+
+    /// Le MusicXML d'un item.
+    fn gtab_musicxml(&self, it: &Item) -> (String, cp_tab::score::Stats) {
+        let spec = ScoreSpec {
+            meter: it.meter.clone(),
+            repeats: it.repeats.clone(),
+            title: it.name.clone(),
+            origin_qn: it.origin_qn,
+            sig: it.sig,
+            bpm: it.bpm,
+            grid: it.detect.grid,
+            tuning: it.detect.tuning(),
+        };
+        if it.free {
+            cp_tab::score::write_musicxml_free(&it.doc, &spec, it.dropped)
+        } else {
+            write_musicxml(&it.doc, &spec, it.dropped)
+        }
     }
 
     /// La touche d'ecoute de Cedric (², SWS/BR « Play from mouse cursor
@@ -2178,7 +2270,8 @@ impl App {
         let Some(it) = self.gt.arr.item(t, i).cloned() else {
             return;
         };
-        self.gtab_write_pdf(&it, t);
+        let page = self.gtab_page(t, false);
+        self.gtab_write_pdf(&it, &page);
     }
 
     /// Une guitare entiere (ses items bout a bout) en PDF, ou en MusicXML.
@@ -2193,11 +2286,13 @@ impl App {
             self.gt.arr.status = "Nothing to export".into();
             return;
         };
+        // La mise en page de la guitare : exactement ses feuilles.
+        let page = self.gtab_page(t, true);
         if pdf {
-            self.gtab_write_pdf(&it, t);
+            self.gtab_write_pdf(&it, &page);
         } else {
-            let it = self.gtab_for_export(&it);
-            let (p, _) = self.gtab_export_item(&it);
+            let it = self.gtab_for_export(&it, page.repeats);
+            let (p, _) = self.gtab_export_item_with(&it, Some(&page));
             self.gt.arr.status = match p {
                 Some(p) => format!("Exported: {}", p.display()),
                 None => "Export failed".into(),
@@ -2207,11 +2302,10 @@ impl App {
 
     /// Les pages d'une partition (un item, ou une guitare reunie) ; les
     /// couches de la piste `t` decident (la partition, la tab, les deux).
-    fn gtab_write_pdf(&mut self, it: &Item, t: usize) {
-        let it = &self.gtab_for_export(it);
-        let lanes = self.gt.arr.tracks[t].head.lanes;
+    fn gtab_write_pdf(&mut self, it: &Item, page: &PageSetup) {
+        let it = &self.gtab_for_export(it, page.repeats);
         let t0 = std::time::Instant::now();
-        let p = cp_tabview::print::pdf(it, lanes, &mut self.text);
+        let p = cp_tabview::print::pdf_with(it, page, &mut self.text);
         let dir = self.gtab_dir();
         let _ = std::fs::create_dir_all(&dir);
         let path = free_path(&dir, &clean_name(&it.name), "pdf");
@@ -2666,6 +2760,40 @@ impl App {
                 }
             }
             GAct::FxMenu { t, idx, x, y } => self.gtab_fx_menu(t, idx, x, y),
+            GAct::PageSetup { t } => {
+                // Retenue avec la guitare (dans le projet), sans pas
+                // d'annulation : c'est une mise en page, pas la musique.
+                if let Some(h) = head(self, t) {
+                    r.set_track_ext(&h.guid, TKEYS[K_PAGE], &h.page.to_line());
+                    r.mark_dirty();
+                }
+            }
+            GAct::PageText { t, which, x, y } => {
+                let Some(h) = head(self, t) else { return };
+                let (title, cur) = match which {
+                    0 => ("Title", h.page.title.clone()),
+                    1 => ("Subtitle", h.page.subtitle.clone()),
+                    _ => ("Composer", h.page.composer.clone()),
+                };
+                let asked = self.gt.ph.text(title, &cur, x, y);
+                if self.gt.ph.pop.is_some() {
+                    self.gt.arr.mark();
+                    self.gtab_kick();
+                }
+                if let Some(v) = asked {
+                    if let Some(tr) = self.gt.arr.tracks.get_mut(t) {
+                        let v = v.trim().to_string();
+                        match which {
+                            0 => tr.head.page.title = v,
+                            1 => tr.head.page.subtitle = v,
+                            _ => tr.head.page.composer = v,
+                        }
+                    }
+                    self.gt.arr.mark();
+                    self.gtab_act(GAct::PageSetup { t });
+                }
+            }
+            GAct::ExportTrack { t, pdf } => self.gtab_export_track(t, pdf),
             GAct::SetDefaults(d) => {
                 self.gtab_keep("gtab_defaults", &d.to_text());
                 self.host
@@ -2924,7 +3052,8 @@ impl App {
             GAct::ExportPdf { t, i } => self.gtab_export_pdf(t, i),
             GAct::Export { t, i } => {
                 if let Some(it) = self.gt.arr.item(t, i).cloned() {
-                    let it = self.gtab_for_export(&it);
+                    let rep = self.gtab_page(t, false).repeats;
+                    let it = self.gtab_for_export(&it, rep);
                     let (p, _) = self.gtab_export_item(&it);
                     self.gt.arr.status = match p {
                         Some(p) => format!("Exported: {}", p.display()),
@@ -3193,7 +3322,7 @@ impl App {
             Some(MenuItem {
                 id: 6,
                 text: "Repeats in exports",
-                checked: self.gtab_repeats_on(),
+                checked: h.page.repeats,
                 enabled: !h.free,
             }),
             Some(MenuItem {
@@ -3239,8 +3368,10 @@ impl App {
             4 => self.gtab_export_track(t, true),
             5 => self.gtab_export_track(t, false),
             6 => {
-                let v = if self.gtab_repeats_on() { "0" } else { "1" };
-                self.keep("gt_repeats", v);
+                if let Some(tr) = self.gt.arr.tracks.get_mut(t) {
+                    tr.head.page.repeats = !tr.head.page.repeats;
+                }
+                self.gtab_act(GAct::PageSetup { t });
             }
             7 => {
                 if let Some(a) = self.gt.arr.toggle_free(t) {

@@ -16,6 +16,8 @@
 pub mod draw;
 mod item;
 mod notes;
+pub mod page;
+mod pages;
 pub mod print;
 #[cfg(test)]
 mod tests;
@@ -295,6 +297,8 @@ pub struct Head {
     pub free: bool,
     /// Les effets de la piste audio (l'ampli, la reverb...).
     pub fx: Vec<TrackFx>,
+    /// Sa mise en page (le mode Pages, l'export).
+    pub page: page::PageSetup,
 }
 
 /// Un effet de la guitare (sa piste audio), tel que la vue le montre : les
@@ -346,6 +350,7 @@ impl Default for Head {
             lanes: Lanes::default(),
             free: false,
             fx: Vec::new(),
+            page: page::PageSetup::default(),
         }
     }
 }
@@ -610,6 +615,24 @@ pub enum Hit {
     Tuning(usize),
     /// Le bouton FX de l'en-tete : la chaine de la guitare.
     Fx(usize),
+    /// La barre : les pistes, ou les feuilles (le mode Pages).
+    ViewTracks,
+    ViewPages,
+    /// Le mode Pages : le bureau (ses cibles sont sur les feuilles), le
+    /// panneau de la page, la barre.
+    PgDesk,
+    PgSeg {
+        g: u8,
+        v: u8,
+    },
+    PgSlider(u8),
+    PgCheck(u8),
+    PgText(u8),
+    PgAuto,
+    PgGuitar,
+    PgZoom(i8),
+    PgFit(u8),
+    PgExport(bool),
     /// Dans le panneau : un effet de la guitare choisie (rang montre), son
     /// interrupteur, et « ajouter ».
     FxRow(usize),
@@ -743,6 +766,22 @@ pub enum Act {
     DockSwitch(usize),
     /// Les reglages d'une transcription neuve ont change : les retenir.
     SetDefaults(Detect),
+    /// La mise en page d'une guitare a change : la retenir avec elle.
+    PageSetup {
+        t: usize,
+    },
+    /// Un titre de la page a taper (0 titre, 1 sous-titre, 2 auteur).
+    PageText {
+        t: usize,
+        which: u8,
+        x: f32,
+        y: f32,
+    },
+    /// Exporter la guitare entiere, avec sa mise en page.
+    ExportTrack {
+        t: usize,
+        pdf: bool,
+    },
     /// Le bouton FX : la chaine de la guitare (aucun effet : en ajouter un).
     TrackFx {
         t: usize,
@@ -864,6 +903,19 @@ pub enum Act {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Drag {
+    /// Le mode Pages : un curseur du panneau, la poignee au bout d'une
+    /// ligne (feuille, rang, depart, ecart), la main qui fait defiler.
+    PgSlider(u8),
+    PgGrip {
+        p: usize,
+        k: usize,
+        x0: f32,
+        dx: f32,
+    },
+    PgHand {
+        y0: f32,
+        s0: f32,
+    },
     /// La poignee de la vue, appuyee : un glisser au-dela de quelques
     /// pixels la passe a REAPER.
     Handle {
@@ -1067,6 +1119,8 @@ pub struct Arr {
     /// Les reglages d'une transcription neuve (ceux que Cedric a retenus,
     /// sinon ceux d'usine).
     pub defaults: Detect,
+    /// Le mode Pages (une guitare sur ses feuilles), s'il est ouvert.
+    pub pages: Option<pages::Pages>,
     /// Ce qui se passe (« Transcribing 45 % »).
     pub busy: Option<String>,
     pub status: String,
@@ -1365,6 +1419,7 @@ impl Arr {
             sel: None,
             range: None,
             defaults: Detect::default(),
+            pages: None,
             busy: None,
             status: String::new(),
             lay: Lay::default(),
@@ -1489,6 +1544,9 @@ impl Arr {
     /// REAPER).
     pub fn strokes(&self, th: &cp_ui::Theme) -> Vec<cp_gfx::layers::Stroke> {
         use cp_gfx::layers::Stroke;
+        if self.pages.is_some() {
+            return self.pages_strokes(th);
+        }
         let l = self.lay;
         let top = l.top as i32;
         let bot = self.tracks_bottom.min(l.bottom - l.hs_h).max(l.top) as i32;
@@ -1648,6 +1706,14 @@ impl Arr {
 
     /// Le battement : la tete de lecture suit, la page tourne.
     pub fn set_playhead(&mut self, qn: Option<f64>, playing: bool) {
+        if self.pages.is_some() {
+            self.playhead = qn;
+            self.playing = playing;
+            if self.pages_follow() {
+                self.dirty = true;
+            }
+            return;
+        }
         if qn != self.playhead || playing != self.playing {
             // La tete est un trait par-dessus la scene : elle ne la salit que
             // si une prise s'enregistre (elle grandit avec elle) ou si la fin
@@ -2189,6 +2255,12 @@ impl Arr {
 
     /// Un evenement de la fenetre ; rend ce que le module doit faire.
     pub fn event(&mut self, ev: &Ev) -> Option<Act> {
+        // Le mode Pages prend ses feuilles, son panneau et sa barre.
+        if self.pages.is_some() {
+            if let Some(r) = self.pages_event(ev) {
+                return r;
+            }
+        }
         // La palette : un clic sur une icone l'applique, un groupe survole
         // s'ouvre, un clic ailleurs (ou Echap) la ferme ; la molette sur un
         // rythme euclidien change ses coups, ailleurs elle la ferme.
@@ -2250,7 +2322,10 @@ impl Arr {
                     return None;
                 }
                 match self.drag {
-                    Some(Drag::Handle { .. }) => {}
+                    Some(Drag::Handle { .. })
+                    | Some(Drag::PgSlider(_))
+                    | Some(Drag::PgGrip { .. })
+                    | Some(Drag::PgHand { .. }) => {}
                     Some(Drag::Notes {
                         t,
                         i,
@@ -3016,6 +3091,22 @@ impl Arr {
             Hit::LaneToggle { t, lane } => self.toggle_lane(t, lane),
             Hit::FreeToggle(t) => self.toggle_free(t),
             Hit::Arm(t) => Some(Act::Arm { t }),
+            Hit::ViewPages => {
+                let t = self.pages_default_track()?;
+                self.set_pages(Some(t));
+                None
+            }
+            Hit::ViewTracks
+            | Hit::PgDesk
+            | Hit::PgSeg { .. }
+            | Hit::PgSlider(_)
+            | Hit::PgCheck(_)
+            | Hit::PgText(_)
+            | Hit::PgAuto
+            | Hit::PgGuitar
+            | Hit::PgZoom(_)
+            | Hit::PgFit(_)
+            | Hit::PgExport(_) => None,
             Hit::Fx(t) => Some(Act::TrackFx { t }),
             Hit::FxRow(k) => {
                 let t = self.sel_track()?;
@@ -3563,6 +3654,23 @@ impl Arr {
             Hit::Transcribe { .. } => "Transcribe this take".into(),
             Hit::AddTrack => "New guitar track".into(),
             Hit::Help => HELP.into(),
+            Hit::ViewTracks => "Tracks".into(),
+            Hit::ViewPages => "Pages: this guitar on its sheets, laid out for print".into(),
+            Hit::PgDesk => return None,
+            Hit::PgSeg { g: 3, .. } => "Bars per line".into(),
+            Hit::PgSeg { .. } => return None,
+            Hit::PgSlider(0) => "Staff size".into(),
+            Hit::PgSlider(1) => "Page margins".into(),
+            Hit::PgSlider(_) => "Space between lines".into(),
+            Hit::PgCheck(_) => "Repeated passages written once".into(),
+            Hit::PgText(_) => "Click to type".into(),
+            Hit::PgAuto => "Auto layout: remove your line and page breaks".into(),
+            Hit::PgGuitar => "Next guitar".into(),
+            Hit::PgZoom(_) => "Zoom (Ctrl+wheel on the sheets)".into(),
+            Hit::PgFit(0) => "Fit the width".into(),
+            Hit::PgFit(_) => "Whole pages".into(),
+            Hit::PgExport(true) => "Export PDF: exactly these pages".into(),
+            Hit::PgExport(false) => "Export MusicXML, with these line and page breaks".into(),
             Hit::Take(k) => format!("Take {}", k + 1),
             Hit::Slider(0) => "Onset sensitivity\nLower: more notes caught, and more noise".into(),
             Hit::Slider(1) => "Note sensitivity\nLower: softer notes kept".into(),

@@ -3198,3 +3198,326 @@ fn la_guitare_entiere_en_jeu_libre_s_exporte_sans_mesure() {
     assert!(!it.free);
     assert!(print::pdf(&it, v.tracks[0].head.lanes, &mut b.t).measures > 0);
 }
+
+// ---------------------------------------------------------------------------
+// Le mode Pages
+// ---------------------------------------------------------------------------
+
+/// Une guitare d'une seule longue prise : des accords et des croches qui
+/// alternent (les mesures n'ont pas toutes la meme largeur).
+fn long_track(bars: usize) -> Arr {
+    const EM: &[(usize, i32)] = &[(6, 0), (5, 2), (4, 2), (3, 0), (2, 0), (1, 0)];
+    const RUN: [&[(usize, i32)]; 4] = [&[(1, 0)], &[(1, 3)], &[(2, 1)], &[(3, 2)]];
+    let mut raw: Vec<Raw> = Vec::new();
+    for m in 0..bars {
+        if m % 2 == 0 {
+            for k in 0..4 {
+                raw.push((m, k as f64 * 4.0, 4.0, EM, ""));
+            }
+        } else {
+            for k in 0..8 {
+                raw.push((m, k as f64 * 2.0, 2.0, RUN[k % 4], ""));
+            }
+        }
+    }
+    let mut v = arranger();
+    v.tracks.truncate(1);
+    v.tracks[0].items = vec![item("L", "Long", 0, bars, &raw)];
+    v.tracks[0].head.page = page::PageSetup::default();
+    v.rec.clear();
+    v.playhead = None;
+    v
+}
+
+fn starts(l: &page::Layout) -> Vec<i64> {
+    l.pages
+        .iter()
+        .flat_map(|p| p.systems.iter().map(|s| s.m0))
+        .collect()
+}
+
+#[test]
+fn la_mise_en_page_se_range_sur_une_ligne() {
+    let mut p = page::PageSetup {
+        letter: true,
+        landscape: true,
+        size: 1.2,
+        per_line: 4,
+        title: "Riff | 1 % = ok".into(),
+        composer: "Moi".into(),
+        ..page::PageSetup::default()
+    };
+    p.breaks.extend([4, 8]);
+    p.joins.insert(5);
+    p.page_breaks.insert(12);
+    p.free_breaks = vec![1.5, 3.25];
+    let line = p.to_line();
+    assert!(!line.contains('\n'));
+    let back = page::PageSetup::from_line(&line, &page::PageSetup::default());
+    assert_eq!(back, p);
+    // Une ligne illisible garde la base.
+    let base = page::PageSetup {
+        repeats: false,
+        ..page::PageSetup::default()
+    };
+    assert_eq!(page::PageSetup::from_line("rien", &base), base);
+}
+
+/// Le moteur : les coupes, les recollages, les mesures par ligne, les sauts
+/// de page ; et le meme plan a la resolution de l'ecran et a celle du PDF.
+#[test]
+fn les_coupes_font_les_lignes_et_les_pages() {
+    let v = long_track(24);
+    let it = print::whole_track(&v.tracks[0]).unwrap();
+    let mut b = Bench::new(10, 10);
+    let base = page::PageSetup::default();
+    let mut render =
+        |s: &page::PageSetup, dpi: f32| print::render_with(&it, s, dpi, &mut b.t, &mut |_| {});
+    let l0 = render(&base, 300.0);
+    let s0 = starts(&l0);
+    assert!(s0.len() >= 4, "{s0:?}");
+    assert_eq!(
+        starts(&render(&base, 60.0)),
+        s0,
+        "l'ecran coupe comme le PDF"
+    );
+    assert_eq!(starts(&render(&base, 133.0)), s0);
+    // Une coupe au milieu de la premiere ligne.
+    let first = l0.pages[0].systems[0].clone();
+    assert!(first.m1 - first.m0 >= 2, "{first:?}");
+    let mut s = base.clone();
+    s.cut(first.m0 + 1);
+    let s1 = starts(&render(&s, 300.0));
+    assert!(s1.contains(&(first.m0 + 1)), "{s1:?}");
+    assert!(render(&s, 300.0).pages[0].systems[1].manual);
+    // La deuxieme ligne recollee a la premiere.
+    let mut s = base.clone();
+    s.join(s0[1]);
+    assert!(!starts(&render(&s, 300.0)).contains(&s0[1]));
+    // Deux mesures par ligne.
+    let mut s = base.clone();
+    s.per_line = 2;
+    let l = render(&s, 300.0);
+    let sys: Vec<&page::SysGeo> = l.pages.iter().flat_map(|p| p.systems.iter()).collect();
+    assert!(sys.iter().all(|g| g.m1 - g.m0 == 2), "{:?}", starts(&l));
+    // Un saut de page a la troisieme ligne.
+    let mut s = base.clone();
+    s.toggle_page(s0[2]);
+    let l = render(&s, 300.0);
+    assert_eq!(l.pages[1].systems[0].m0, s0[2]);
+    assert!(l.pages[1].manual);
+    // Ses barres : une par mesure, et la fin.
+    let g = &l0.pages[0].systems[0];
+    assert_eq!(g.bars.len() as i64, g.m1 - g.m0 + 1);
+    assert!(g.x_of(g.pts[0].0).is_some());
+    // Le MusicXML porte les memes coupes.
+    let (lines, pages) = print::plan_breaks(&it, &s);
+    assert_eq!(lines, starts(&l)[1..].to_vec());
+    assert_eq!(pages, vec![s0[2]]);
+    let xml = "<part>\n    <measure number=\"1\">\n    </measure>\n    <measure number=\"2\">\n    </measure>\n    <measure number=\"3\">\n    </measure>\n</part>\n";
+    let out = cp_tab::score::with_breaks(xml, &[1], &[2]);
+    assert!(
+        out.contains("<measure number=\"2\">\n      <print new-system=\"yes\"/>"),
+        "{out}"
+    );
+    assert!(
+        out.contains("<measure number=\"3\">\n      <print new-page=\"yes\"/>"),
+        "{out}"
+    );
+}
+
+/// Le mode Pages dans la fenetre : la barre l'ouvre, un clic sur une barre
+/// coupe la ligne, un clic sur la fin la recolle, la poignee passe une
+/// mesure a la ligne suivante, un double-clic sur une note ramene aux
+/// pistes, la note choisie.
+#[test]
+fn le_mode_pages_se_met_en_page_a_la_souris() {
+    let (w, h) = (1600, 1000);
+    let mut b = Bench::new(w, h);
+    let mut v = long_track(24);
+    let none = Mods::default();
+    let click = |v: &mut Arr, x: f32, y: f32, dbl: bool| {
+        v.event(&Ev::Move { x, y, mods: none });
+        let a = v.event(&Ev::Down {
+            x,
+            y,
+            b: Button::Left,
+            dbl,
+            mods: none,
+        });
+        let u = v.event(&Ev::Up {
+            x,
+            y,
+            b: Button::Left,
+            mods: none,
+        });
+        a.or(u)
+    };
+    b.draw(&mut v);
+    let r = v.rect_of(Hit::ViewPages).expect("le bouton Pages");
+    click(&mut v, r.0 + r.2 * 0.5, r.1 + r.3 * 0.5, false);
+    assert!(v.pages_on());
+    b.draw(&mut v);
+    b.shot(&mut v, "23_pages");
+    let geo = |v: &Arr| {
+        let pg = v.pages.as_ref().unwrap();
+        let c = pg.cache.as_ref().expect("les feuilles rendues");
+        (pg.rects[0], c.lay.pages[0].systems.clone())
+    };
+    let (r, sys) = geo(&v);
+    let g = sys[0].clone();
+    assert!(g.m1 - g.m0 >= 2);
+    // Survoler la deuxieme barre : elle s'allume.
+    let (x, y) = (r.0 + g.bars[1], r.1 + (g.top + g.bot) * 0.5);
+    v.event(&Ev::Move { x, y, mods: none });
+    assert_eq!(
+        v.pages.as_ref().unwrap().hover,
+        pages::PHit::Bar {
+            p: 0,
+            k: 0,
+            m: g.m0 + 1
+        }
+    );
+    b.draw(&mut v);
+    b.shot(&mut v, "24_pages_survol");
+    // Clic : la ligne s'arrete la.
+    assert_eq!(click(&mut v, x, y, false), Some(Act::PageSetup { t: 0 }));
+    assert!(v.tracks[0].head.page.breaks.contains(&(g.m0 + 1)));
+    b.draw(&mut v);
+    let (r, sys) = geo(&v);
+    assert_eq!(
+        sys[0].m1,
+        g.m0 + 1,
+        "la premiere ligne n'a plus qu'une mesure"
+    );
+    // Clic sur sa fin : recollee.
+    let e = sys[0].clone();
+    let a = click(&mut v, r.0 + e.x1, r.1 + (e.top + e.bot) * 0.5, false);
+    assert_eq!(a, Some(Act::PageSetup { t: 0 }));
+    assert!(v.tracks[0].head.page.joins.contains(&(g.m0 + 1)));
+    assert!(!v.tracks[0].head.page.breaks.contains(&(g.m0 + 1)));
+    b.draw(&mut v);
+    // La poignee tiree vers la gauche : la derniere mesure descend.
+    let (r, sys) = geo(&v);
+    let g = sys[0].clone();
+    let n0 = g.m1 - g.m0;
+    let (gx, gy) = (r.0 + g.x1 + 6.0, r.1 + (g.top + g.bot) * 0.5);
+    v.event(&Ev::Move {
+        x: gx,
+        y: gy,
+        mods: none,
+    });
+    assert!(matches!(
+        v.pages.as_ref().unwrap().hover,
+        pages::PHit::Grip { .. }
+    ));
+    v.event(&Ev::Down {
+        x: gx,
+        y: gy,
+        b: Button::Left,
+        dbl: false,
+        mods: none,
+    });
+    let last_w = g.bars[g.bars.len() - 1] - g.bars[g.bars.len() - 2];
+    v.event(&Ev::Move {
+        x: gx - last_w * 0.7,
+        y: gy,
+        mods: none,
+    });
+    let a = v.event(&Ev::Up {
+        x: gx - last_w * 0.7,
+        y: gy,
+        b: Button::Left,
+        mods: none,
+    });
+    assert_eq!(a, Some(Act::PageSetup { t: 0 }));
+    b.draw(&mut v);
+    let (r, sys) = geo(&v);
+    assert_eq!(sys[0].m1 - sys[0].m0, n0 - 1, "une mesure de moins");
+    // Un double-clic sur une note : retour aux pistes, la note choisie.
+    let pg = v.pages.as_ref().unwrap();
+    let (nb, key) = pg.cache.as_ref().unwrap().lay.pages[0].notes[2];
+    let _ = sys;
+    click(
+        &mut v,
+        r.0 + nb.0 + nb.2 * 0.5,
+        r.1 + nb.1 + nb.3 * 0.5,
+        true,
+    );
+    assert!(!v.pages_on());
+    let s = v.sel.expect("une note choisie");
+    let it = &v.tracks[0].items[s.i.unwrap()];
+    assert_eq!(it.doc[s.n.unwrap()].key(), key);
+}
+
+/// En jeu libre, la coupe se pose entre deux notes.
+#[test]
+fn en_jeu_libre_la_coupe_se_pose_entre_deux_notes() {
+    let (w, h) = (1600, 1000);
+    let mut b = Bench::new(w, h);
+    let mut v = long_track(8);
+    v.tracks[0].head.free = true;
+    for it in &mut v.tracks[0].items {
+        it.free = true;
+    }
+    v.set_pages(Some(0));
+    b.draw(&mut v);
+    let pg = v.pages.as_ref().unwrap();
+    let c = pg.cache.as_ref().expect("les feuilles");
+    assert!(c.lay.free);
+    let r = pg.rects[0];
+    let g = c.lay.pages[0].systems[0].clone();
+    assert!(g.cols.len() >= 6);
+    let (a, bb) = (g.cols[3], g.cols[4]);
+    let (x, y) = (r.0 + (a.1 + bb.1) * 0.5, r.1 + (g.top + g.bot) * 0.5);
+    let none = Mods::default();
+    v.event(&Ev::Move { x, y, mods: none });
+    assert!(matches!(
+        v.pages.as_ref().unwrap().hover,
+        pages::PHit::Cut { .. }
+    ));
+    b.draw(&mut v);
+    b.shot(&mut v, "25_pages_libre");
+    let act = v.event(&Ev::Down {
+        x,
+        y,
+        b: Button::Left,
+        dbl: false,
+        mods: none,
+    });
+    assert_eq!(act, Some(Act::PageSetup { t: 0 }));
+    assert_eq!(v.tracks[0].head.page.free_breaks, vec![page::free_q(bb.0)]);
+    b.draw(&mut v);
+    let pg = v.pages.as_ref().unwrap();
+    let g2 = &pg.cache.as_ref().unwrap().lay.pages[0].systems[1];
+    assert!(
+        (g2.cols[0].0 - bb.0).abs() < 1e-6,
+        "la ligne suivante commence a la coupe"
+    );
+    assert!(g2.manual);
+}
+
+/// Le prix d'un nouveau rendu des feuilles (a chaque coupe, chaque reglage) :
+/// 24 mesures, a la taille d'une page entiere sur l'ecran.
+#[test]
+#[ignore]
+fn banc_les_feuilles() {
+    let v = long_track(48);
+    let mut it = print::whole_track(&v.tracks[0]).unwrap();
+    it.doc.truncate(it.doc.len());
+    let mut b = Bench::new(10, 10);
+    let s = page::PageSetup {
+        repeats: false,
+        ..page::PageSetup::default()
+    };
+    for dpi in [60.0f32, 90.0, 300.0] {
+        let t0 = std::time::Instant::now();
+        let mut n = 0;
+        let l = print::render_with(&it, &s, dpi, &mut b.t, &mut |_| n += 1);
+        println!(
+            "banc feuilles {dpi} dpi : {n} page(s), {} systemes, {:.1} ms",
+            l.systems,
+            t0.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
