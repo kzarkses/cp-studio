@@ -1346,7 +1346,8 @@ impl Arr {
             strength: 1.0,
             swing: 0.0,
             euclid: cp_palette::EUCLID,
-            pal_last: cp_palette::Cat::default(),
+            // Guitar Tab s'ouvre sur les bends et glisses.
+            pal_last: cp_palette::Cat::Bend,
             gen_seed: 1,
             moving: Vec::new(),
             lasso_base: Vec::new(),

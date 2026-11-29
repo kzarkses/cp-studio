@@ -3282,6 +3282,11 @@ impl App {
     // -----------------------------------------------------------------------
 
     pub(crate) fn gtab_tick(&mut self) {
+        // La palette : le groupe survole assez longtemps s'ouvre.
+        if self.gt.win.is_some() && self.gt.arr.pal_poll() {
+            self.gt.arr.mark();
+            self.gtab_kick();
+        }
         // L'ecoute a la souris : son relachement a pu aller ailleurs (une
         // autre fenetre a pris le clavier).
         if let Some(vk) = self.gt.audition.as_ref().map(|a| a.vk) {

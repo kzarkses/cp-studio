@@ -2108,7 +2108,6 @@ impl Ed {
     }
 
     fn on_move(&mut self, x: f32, y: f32, mods: Mods) -> Vec<Act> {
-        let (px, py) = (self.mouse.0, self.mouse.1);
         self.mouse = (x, y, mods);
         self.guide_at(x, y);
         let Some(d) = self.drag.clone() else {
@@ -2120,21 +2119,32 @@ impl Ed {
             }
             if self.palette.is_some() {
                 match h {
-                    // Un groupe s'ouvre au survol, si l'on y va (pas en
-                    // descendant vers les icones du groupe ouvert).
-                    Hit::PalCat(k) if (x - px).abs() >= (y - py).abs() => {
-                        if let Some(p) = &mut self.palette {
-                            let c = p.cat_at(k).unwrap_or(p.cat);
-                            if p.cat != c {
-                                p.cat = c;
-                                p.preview = None;
-                                self.dirty = true;
-                            }
+                    // Un groupe s'ouvre apres un court arret dessus
+                    // (`cp_palette::DWELL`) : passer dessus en allant vers
+                    // les icones du groupe ouvert ne l'ouvre plus.
+                    Hit::PalCat(k) => {
+                        let now = std::time::Instant::now();
+                        if self.palette.as_mut().is_some_and(|p| p.hover_cat(k, now)) {
+                            self.dirty = true;
                         }
                     }
-                    Hit::PalOp(id) => self.pal_hover(Some(id)),
-                    Hit::Palette | Hit::PalCat(_) => {}
-                    _ => self.pal_hover(None),
+                    Hit::PalOp(id) => {
+                        if let Some(p) = &mut self.palette {
+                            p.leave_cats();
+                        }
+                        self.pal_hover(Some(id))
+                    }
+                    Hit::Palette => {
+                        if let Some(p) = &mut self.palette {
+                            p.leave_cats();
+                        }
+                    }
+                    _ => {
+                        if let Some(p) = &mut self.palette {
+                            p.leave_cats();
+                        }
+                        self.pal_hover(None)
+                    }
                 }
                 return Vec::new();
             }

@@ -196,6 +196,19 @@ impl Ed {
         }
     }
 
+    /// Au battement : le groupe survole assez longtemps s'ouvre. Vrai s'il
+    /// faut redessiner.
+    pub fn pal_poll(&mut self) -> bool {
+        let open = self
+            .palette
+            .as_mut()
+            .is_some_and(|p| p.poll(std::time::Instant::now()));
+        if open {
+            self.dirty = true;
+        }
+        open
+    }
+
     /// Survoler l'operation `id` : son resultat en apercu.
     pub(crate) fn pal_hover(&mut self, id: Option<u32>) {
         let cur = self

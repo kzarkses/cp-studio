@@ -55,8 +55,12 @@ impl Cat {
         Cat::More,
     ];
 
-    /// Ceux de Guitar Tab : les memes, et ses techniques.
+    /// Ceux de Guitar Tab : les bends et glisses d'abord, puis les
+    /// techniques de jeu (l'edition de base d'une guitare, Cedric
+    /// 2026-11-29), puis ceux de l'editeur.
     pub const TAB: [Cat; 10] = [
+        Cat::Bend,
+        Cat::Tech,
         Cat::Select,
         Cat::Edit,
         Cat::Time,
@@ -64,8 +68,6 @@ impl Cat {
         Cat::Chord,
         Cat::Arp,
         Cat::Euclid,
-        Cat::Bend,
-        Cat::Tech,
         Cat::More,
     ];
 
@@ -269,7 +271,16 @@ pub struct Palette<P> {
     pub preview: Option<(u32, P)>,
     /// Le cadre dessine : x, y, w, h.
     pub rect: (f32, f32, f32, f32),
+    /// Le groupe survole, et depuis quand : il ne s'ouvre qu'apres
+    /// [`DWELL`] (avant, il s'ouvrait au passage, et descendre en biais vers
+    /// les icones du groupe ouvert en ouvrait d'autres).
+    pub pending: Option<(u8, std::time::Instant)>,
 }
+
+/// Le temps qu'un groupe survole attend avant de s'ouvrir (Cedric,
+/// 2026-11-29 : « super jumpy, je dois passer autour avec mon curseur »).
+/// Un clic l'ouvre tout de suite.
+pub const DWELL: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl<P> Palette<P> {
     pub fn new(x: f32, y: f32, cats: &'static [Cat], cat: Cat) -> Palette<P> {
@@ -286,6 +297,47 @@ impl<P> Palette<P> {
             ok: Vec::new(),
             preview: None,
             rect: (0.0, 0.0, 0.0, 0.0),
+            pending: None,
+        }
+    }
+
+    /// La souris sur le groupe de rang `k` : il s'ouvrira s'il y reste
+    /// [`DWELL`]. Rend vrai si le groupe montre a change.
+    pub fn hover_cat(&mut self, k: u8, now: std::time::Instant) -> bool {
+        if self.cat_at(k).is_none_or(|c| c == self.cat) {
+            self.pending = None;
+            return false;
+        }
+        match self.pending {
+            Some((pk, _)) if pk == k => self.poll(now),
+            _ => {
+                self.pending = Some((k, now));
+                false
+            }
+        }
+    }
+
+    /// La souris a quitte les groupes : plus rien n'attend.
+    pub fn leave_cats(&mut self) {
+        self.pending = None;
+    }
+
+    /// Ouvre le groupe survole depuis [`DWELL`] ; vrai s'il s'est ouvert.
+    pub fn poll(&mut self, now: std::time::Instant) -> bool {
+        let Some((k, t0)) = self.pending else {
+            return false;
+        };
+        if now.saturating_duration_since(t0) < DWELL {
+            return false;
+        }
+        self.pending = None;
+        match self.cat_at(k) {
+            Some(c) if c != self.cat => {
+                self.cat = c;
+                self.preview = None;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -879,6 +931,40 @@ mod tests {
         assert_eq!(p.cat, Cat::Select);
         let p: Palette<()> = Palette::new(0.0, 0.0, &Cat::TAB, Cat::Tech);
         assert_eq!(p.cat, Cat::Tech);
-        assert_eq!(p.cat_at(8), Some(Cat::Tech));
+        // Guitar Tab : les bends et glisses d'abord, puis les techniques.
+        assert_eq!(p.cat_at(0), Some(Cat::Bend));
+        assert_eq!(p.cat_at(1), Some(Cat::Tech));
+    }
+}
+
+#[cfg(test)]
+mod dwell_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Un groupe ne s'ouvre qu'apres un arret dessus ; le traverser en allant
+    /// ailleurs n'ouvre rien ; quitter les groupes annule.
+    #[test]
+    fn un_groupe_s_ouvre_apres_un_arret() {
+        let mut p: Palette<()> = Palette::new(0.0, 0.0, &Cat::TAB, Cat::Bend);
+        assert_eq!(p.cat, Cat::Bend);
+        let t0 = Instant::now();
+        // Passer sur Tech puis Select, sans s'arreter.
+        assert!(!p.hover_cat(1, t0));
+        assert!(!p.hover_cat(2, t0 + Duration::from_millis(80)));
+        assert!(!p.poll(t0 + Duration::from_millis(200)));
+        assert_eq!(p.cat, Cat::Bend);
+        // Descendre vers les icones : plus rien n'attend.
+        p.leave_cats();
+        assert!(!p.poll(t0 + Duration::from_secs(2)));
+        assert_eq!(p.cat, Cat::Bend);
+        // S'arreter sur Tech.
+        let t1 = t0 + Duration::from_secs(3);
+        assert!(!p.hover_cat(1, t1));
+        assert!(p.hover_cat(1, t1 + DWELL));
+        assert_eq!(p.cat, Cat::Tech);
+        // Le groupe deja ouvert ne met rien en attente.
+        assert!(!p.hover_cat(1, t1 + DWELL * 2));
+        assert!(p.pending.is_none());
     }
 }

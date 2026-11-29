@@ -654,6 +654,10 @@ impl App {
         if self.ed.win.is_none() {
             return;
         }
+        // La palette : le groupe survole assez longtemps s'ouvre.
+        if self.ed.ed.pal_poll() {
+            self.ed_kick();
+        }
         // La saisie pas a pas : les notes jouees sur les claviers MIDI.
         if self.ed.ed.step_input {
             let ev = self.host.midi_notes();

@@ -1627,7 +1627,15 @@ fn la_palette_d_une_note_et_ses_gestes() {
         b.draw(v);
         // Le groupe de la marque, puis la marque.
         let id = MARK_OPS.iter().find(|x| x.1 == m).expect("une marque").0;
-        let cat = if id >= 110 { 8u8 } else { 7u8 };
+        let want = if id >= 110 {
+            cp_palette::Cat::Tech
+        } else {
+            cp_palette::Cat::Bend
+        };
+        let cat = cp_palette::Cat::TAB
+            .iter()
+            .position(|c| *c == want)
+            .unwrap() as u8;
         let c = v.rect_of(Hit::PalCat(cat)).expect("le groupe");
         click(
             v,
@@ -2805,7 +2813,13 @@ fn le_lasso_des_notes_et_leur_glisser() {
     assert!(v.palette.is_some());
     assert_eq!(v.tracks[0].items[0].chosen(), vec![0]);
     b.draw(&mut v);
-    let c = v.rect_of(Hit::PalCat(4)).expect("le groupe des accords");
+    let chords = cp_palette::Cat::TAB
+        .iter()
+        .position(|c| *c == cp_palette::Cat::Chord)
+        .unwrap() as u8;
+    let c = v
+        .rect_of(Hit::PalCat(chords))
+        .expect("le groupe des accords");
     v.event(&Ev::Down {
         x: c.0 + 4.0,
         y: c.1 + 4.0,

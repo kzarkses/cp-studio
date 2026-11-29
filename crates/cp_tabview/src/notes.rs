@@ -957,24 +957,47 @@ impl Arr {
         self.pal_hover(Some(id));
     }
 
-    /// La palette survolee : un groupe s'ouvre (si l'on y va de cote), une
-    /// operation montre son resultat.
-    pub(crate) fn pal_move(&mut self, h: Hit, dx: f32, dy: f32) {
+    /// La palette survolee : un groupe s'ouvre apres un court arret dessus
+    /// (`cp_palette::DWELL`), une operation montre son resultat.
+    pub(crate) fn pal_move(&mut self, h: Hit, _dx: f32, _dy: f32) {
+        let now = std::time::Instant::now();
         match h {
-            Hit::PalCat(k) if dx.abs() >= dy.abs() => {
-                if let Some(p) = &mut self.palette {
-                    let c = p.cat_at(k).unwrap_or(p.cat);
-                    if p.cat != c {
-                        p.cat = c;
-                        p.preview = None;
-                        self.dirty = true;
-                    }
+            Hit::PalCat(k) => {
+                if self.palette.as_mut().is_some_and(|p| p.hover_cat(k, now)) {
+                    self.dirty = true;
                 }
             }
-            Hit::PalOp(id) => self.pal_hover(Some(id)),
-            Hit::PalFrame | Hit::PalCat(_) => {}
-            _ => self.pal_hover(None),
+            Hit::PalOp(id) => {
+                if let Some(p) = &mut self.palette {
+                    p.leave_cats();
+                }
+                self.pal_hover(Some(id))
+            }
+            Hit::PalFrame => {
+                if let Some(p) = &mut self.palette {
+                    p.leave_cats();
+                }
+            }
+            _ => {
+                if let Some(p) = &mut self.palette {
+                    p.leave_cats();
+                }
+                self.pal_hover(None)
+            }
         }
+    }
+
+    /// Au battement : le groupe survole assez longtemps s'ouvre. Vrai s'il
+    /// faut redessiner.
+    pub fn pal_poll(&mut self) -> bool {
+        let open = self
+            .palette
+            .as_mut()
+            .is_some_and(|p| p.poll(std::time::Instant::now()));
+        if open {
+            self.dirty = true;
+        }
+        open
     }
 
     /// Dessine la palette par-dessus tout et retient ses cibles.

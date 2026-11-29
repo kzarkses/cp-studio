@@ -1068,10 +1068,15 @@ fn la_palette_du_clic_droit() {
         .count();
     assert_eq!(cats, 9);
     assert_eq!(v.palette.as_ref().unwrap().cat, Cat::Arp);
-    // Survoler les accords (en glissant de cote) : leurs pastilles.
+    // Passer sur les accords ne les ouvre pas (« super jumpy », 2026-11-29) ;
+    // s'y arreter un instant, si.
     let (cx, cy) = cell(&v, Hit::PalCat(4));
     mv(&mut v, cx - 30.0, cy, m0());
     mv(&mut v, cx, cy, m0());
+    assert_eq!(v.palette.as_ref().unwrap().cat, Cat::Arp);
+    assert!(!v.pal_poll());
+    std::thread::sleep(cp_palette::DWELL + std::time::Duration::from_millis(20));
+    assert!(v.pal_poll());
     assert_eq!(v.palette.as_ref().unwrap().cat, Cat::Chord);
     b.draw(&mut v);
     // Une seule note choisie : « Major » l'apercoit, rien ne change encore.
