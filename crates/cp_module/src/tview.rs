@@ -285,13 +285,13 @@ impl App {
                 "CP Transport: REAPER's transport must be docked at the top of the main window \
                  (right-click REAPER's transport > Dock transport > top of main window).\n",
             );
-            self.r.ext_set(SECTION, "transport_on", "0", true);
+            self.keep("transport_on", "0");
             return;
         }
         self.transport_adopt(hwnd);
         self.host.place_take(PLACE_TRANSPORT, Some(hwnd), true);
         self.transport_render(true);
-        self.r.ext_set(SECTION, "transport_on", "1", true);
+        self.keep("transport_on", "1");
     }
 
     pub(crate) fn transport_adopt(&mut self, hwnd: Hwnd) {
@@ -332,7 +332,7 @@ impl App {
             self.host.destroy_window(v.hwnd);
         }
         if user {
-            self.r.ext_set(SECTION, "transport_on", "0", true);
+            self.keep("transport_on", "0");
         }
     }
 
@@ -468,8 +468,7 @@ impl App {
         } else {
             self.tp.cfg = cfg;
         }
-        self.r
-            .ext_set(SECTION, "transport_seeded", &seeded.join("|"), true);
+        self.keep("transport_seeded", &seeded.join("|"));
     }
 
     fn save_items(&self) {
@@ -601,10 +600,21 @@ impl App {
         self.tp.clock = crate::clocksync::ClockSync::on(dev);
         self.tp.clock.delay_ms = delay;
         self.host.clock_device(dev);
-        self.r
-            .ext_set(SECTION, "ext_clock_dev", &dev.to_string(), true);
+        self.keep("ext_clock_dev", &dev.to_string());
         self.host
             .info(&format!("clock externe : entree MIDI {dev}"));
+    }
+
+    /// Le transport de REAPER est-il a l'ecran (fille de la fenetre
+    /// principale, comme le cherche la place du chargeur) ?
+    fn native_transport_visible(&self) -> bool {
+        let main = self.r.main_hwnd();
+        ui::is_visible(main)
+            && ui::children(main).into_iter().any(|h| {
+                ui::class_name(h) == "REAPERVirtWndDlgHost"
+                    && ui::window_text(h) == "Transport"
+                    && ui::is_visible(h)
+            })
     }
 
     pub(crate) fn transport_tick(&mut self) {
@@ -618,7 +628,8 @@ impl App {
             return;
         };
         let (st, _) = self.host.place_state(PLACE_TRANSPORT);
-        if st == PLACE_YIELDED || !win::is_window(hwnd) {
+        let alive = win::is_window(hwnd);
+        if st == PLACE_YIELDED || !alive {
             self.host
                 .info("CP Transport : le transport de REAPER est revenu, on lui laisse la place");
             self.tp.sp.close();
@@ -626,7 +637,13 @@ impl App {
             if let Some(v) = self.tp.view.take() {
                 self.host.destroy_window(v.hwnd);
             }
-            self.r.ext_set(SECTION, "transport_on", "0", true);
+            // Retenu « ferme » seulement si c'est Cedric : le transport de
+            // REAPER rallume ET visible. Une fenetre detruite, ou un transport
+            // natif disparu, c'est REAPER qui se ferme : CP Transport revient
+            // au prochain demarrage.
+            if alive && self.native_transport_visible() {
+                self.keep("transport_on", "0");
+            }
             return;
         }
         if self.tp.prompt {
@@ -1128,8 +1145,7 @@ impl App {
         if (M_CLOCK_DELAY..M_CLOCK_DELAY + DELAYS.len() as u32).contains(&k) {
             let d = DELAYS[(k - M_CLOCK_DELAY) as usize];
             self.tp.clock.delay_ms = d;
-            self.r
-                .ext_set(SECTION, "ext_clock_delay", &d.to_string(), true);
+            self.keep("ext_clock_delay", &d.to_string());
             return;
         }
         if k == M_CLOCK_OFF || k >= M_CLOCK_DEV {

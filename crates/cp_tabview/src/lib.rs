@@ -105,6 +105,23 @@ impl Detect {
         tuning_of(self.tuning)
     }
 
+    /// Les memes reglages de detection (l'accordage est celui de la piste,
+    /// pas un reglage de la transcription).
+    pub fn same_settings(&self, o: &Detect) -> bool {
+        Detect {
+            tuning: o.tuning,
+            ..self.clone()
+        } == *o
+    }
+
+    /// Ces reglages, sur l'accordage de `tuning`.
+    pub fn on_tuning(&self, tuning: usize) -> Detect {
+        Detect {
+            tuning,
+            ..self.clone()
+        }
+    }
+
     /// Le seuil d'une note fantome : sous celui des notes gardees.
     pub fn ghost_onset(&self) -> f32 {
         (self.onset * 0.6).max(0.08)
@@ -276,6 +293,37 @@ pub struct Head {
     /// Le jeu libre : ni mesure ni rythme, chaque note la ou elle sonne, la
     /// regle en secondes (une prise ad lib, sans tempo).
     pub free: bool,
+    /// Les effets de la piste audio (l'ampli, la reverb...).
+    pub fx: Vec<TrackFx>,
+}
+
+/// Un effet de la guitare (sa piste audio), tel que la vue le montre : les
+/// effets du systeme n'y sont jamais.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackFx {
+    pub name: String,
+    pub on: bool,
+    /// Sa vraie place dans la chaine de REAPER.
+    pub idx: usize,
+}
+
+impl TrackFx {
+    /// Le nom sans son format ni son editeur : « VST3: Amp (Vendor) » ->
+    /// « Amp ».
+    pub fn short(&self) -> &str {
+        let n = self.name.as_str();
+        let n = n.split_once(": ").map_or(n, |(a, b)| {
+            if a.len() <= 6 && !a.contains(' ') {
+                b
+            } else {
+                n
+            }
+        });
+        match n.rfind(" (") {
+            Some(k) if n.ends_with(')') && k > 0 => &n[..k],
+            _ => n,
+        }
+    }
 }
 
 impl Default for Head {
@@ -297,6 +345,7 @@ impl Default for Head {
             tuning: 0,
             lanes: Lanes::default(),
             free: false,
+            fx: Vec::new(),
         }
     }
 }
@@ -559,6 +608,13 @@ pub enum Hit {
         s: Sound,
     },
     Tuning(usize),
+    /// Le bouton FX de l'en-tete : la chaine de la guitare.
+    Fx(usize),
+    /// Dans le panneau : un effet de la guitare choisie (rang montre), son
+    /// interrupteur, et « ajouter ».
+    FxRow(usize),
+    FxPower(usize),
+    FxAdd,
     // La barre
     Listen(Listen),
     Split,
@@ -579,6 +635,10 @@ pub enum Hit {
     Check(u8),
     Grid(u32),
     KeepGhosts,
+    /// Retenir les reglages de cet item pour les prochaines transcriptions.
+    SaveDefaults,
+    /// Remettre cet item a ces reglages retenus.
+    LoadDefaults,
     Retranscribe,
     DeleteItem,
     Export,
@@ -681,6 +741,33 @@ pub enum Act {
     DockGrab,
     /// Un autre onglet du docker est clique : montrer sa vue.
     DockSwitch(usize),
+    /// Les reglages d'une transcription neuve ont change : les retenir.
+    SetDefaults(Detect),
+    /// Le bouton FX : la chaine de la guitare (aucun effet : en ajouter un).
+    TrackFx {
+        t: usize,
+    },
+    /// Ouvrir un effet (`idx` : sa vraie place dans la chaine).
+    FxOpen {
+        t: usize,
+        idx: usize,
+    },
+    FxEnable {
+        t: usize,
+        idx: usize,
+        on: bool,
+    },
+    /// Ajouter un effet a la guitare (le navigateur d'effets).
+    FxAdd {
+        t: usize,
+    },
+    /// Clic droit sur un effet.
+    FxMenu {
+        t: usize,
+        idx: usize,
+        x: f32,
+        y: f32,
+    },
     /// Ce qu'on entend a change ([`Arr::listen`], [`Arr::split`]).
     Listen,
     AddTrack,
@@ -972,6 +1059,9 @@ pub struct Arr {
     pub grid: Option<SnapGrid>,
     pub sel: Option<Sel>,
     pub range: Option<(f64, f64)>,
+    /// Les reglages d'une transcription neuve (ceux que Cedric a retenus,
+    /// sinon ceux d'usine).
+    pub defaults: Detect,
     /// Ce qui se passe (« Transcribing 45 % »).
     pub busy: Option<String>,
     pub status: String,
@@ -1268,6 +1358,7 @@ impl Arr {
             grid: None,
             sel: None,
             range: None,
+            defaults: Detect::default(),
             busy: None,
             status: String::new(),
             lay: Lay::default(),
@@ -2702,6 +2793,15 @@ impl Arr {
                 | Hit::Mute(t)
                 | Hit::Solo(t)
                 | Hit::Tuning(t) => Some(Act::TrackMenu { t, x, y }),
+                Hit::Fx(t) => Some(Act::FxAdd { t }),
+                Hit::FxRow(k) | Hit::FxPower(k) => {
+                    let t = self.sel_track()?;
+                    let idx = self.tracks.get(t)?.head.fx.get(k)?.idx;
+                    Some(Act::FxMenu { t, idx, x, y })
+                }
+                Hit::FxAdd => Some(Act::FxAdd {
+                    t: self.sel_track()?,
+                }),
                 Hit::DockHandle => Some(Act::ViewMenu { x, y }),
                 _ if y < self.lay.bar_h => Some(Act::ViewMenu { x, y }),
                 _ => {
@@ -2899,6 +2999,26 @@ impl Arr {
             Hit::LaneToggle { t, lane } => self.toggle_lane(t, lane),
             Hit::FreeToggle(t) => self.toggle_free(t),
             Hit::Arm(t) => Some(Act::Arm { t }),
+            Hit::Fx(t) => Some(Act::TrackFx { t }),
+            Hit::FxRow(k) => {
+                let t = self.sel_track()?;
+                let idx = self.tracks.get(t)?.head.fx.get(k)?.idx;
+                Some(Act::FxOpen { t, idx })
+            }
+            Hit::FxPower(k) => {
+                let t = self.sel_track()?;
+                // Montre tout de suite ; la relecture de REAPER confirmera.
+                let f = self.tracks.get_mut(t)?.head.fx.get_mut(k)?;
+                f.on = !f.on;
+                Some(Act::FxEnable {
+                    t,
+                    idx: f.idx,
+                    on: f.on,
+                })
+            }
+            Hit::FxAdd => Some(Act::FxAdd {
+                t: self.sel_track()?,
+            }),
             Hit::Input(t) => Some(Act::InputMenu { t, x, y }),
             Hit::Monitor(t) => Some(Act::Monitor { t }),
             Hit::Mute(t) => Some(Act::Mute { t }),
@@ -2968,6 +3088,19 @@ impl Arr {
                 let (t, i) = self.sel_item()?;
                 Some(Act::SetTake { t, i, k })
             }
+            // Double-clic : la valeur retenue (la marque sous le curseur).
+            Hit::Slider(k) if dbl => {
+                let (t, i) = self.sel_item()?;
+                let (range, def) = (self.range, self.defaults.clone());
+                let it = self.item_mut(t, i)?;
+                match k {
+                    0 => it.detect.onset = def.onset,
+                    1 => it.detect.frame = def.frame,
+                    _ => it.detect.min_ms = def.min_ms,
+                }
+                self.dirty = true;
+                Some(Act::Detect { t, i, range })
+            }
             Hit::Slider(k) => {
                 self.drag = Some(Drag::Slider(k));
                 self.set_slider(k, x)
@@ -3007,6 +3140,26 @@ impl Arr {
                 }
             }
             Hit::KeepGhosts => self.keep_ghosts(),
+            Hit::SaveDefaults => {
+                let (t, i) = self.sel_item()?;
+                let d = self.item(t, i)?.detect.clone();
+                if d.same_settings(&self.defaults) {
+                    return None;
+                }
+                self.defaults = d.on_tuning(0);
+                Some(Act::SetDefaults(self.defaults.clone()))
+            }
+            Hit::LoadDefaults => {
+                let (t, i) = self.sel_item()?;
+                let def = self.defaults.clone();
+                let it = self.item_mut(t, i)?;
+                if it.detect.same_settings(&def) {
+                    return None;
+                }
+                it.detect = def.on_tuning(it.detect.tuning);
+                it.touch();
+                Some(Act::Detect { t, i, range: None })
+            }
             Hit::Retranscribe => {
                 let (t, i) = self.sel_item()?;
                 if mods.shift && self.item(t, i)?.state == Some(State::Ready) {
@@ -3285,6 +3438,25 @@ impl Arr {
             }
             Hit::SoundPick { s, .. } => format!("Tab sound: {}", s.name()),
             Hit::Tuning(_) => "Tuning (click: next)".into(),
+            Hit::Fx(t) => {
+                let fx = &self.tracks.get(t)?.head.fx;
+                if fx.is_empty() {
+                    "FX: add an effect to this guitar".into()
+                } else {
+                    let names: Vec<&str> = fx.iter().map(|f| f.short()).collect();
+                    format!(
+                        "FX: {}\nClick: the chain \u{00b7} right-click: add",
+                        names.join(", ")
+                    )
+                }
+            }
+            Hit::FxRow(k) => {
+                let t = self.sel_track()?;
+                let f = self.tracks.get(t)?.head.fx.get(k)?;
+                format!("{}\nClick: open \u{00b7} right-click: more", f.name)
+            }
+            Hit::FxPower(_) => "On / bypass".into(),
+            Hit::FxAdd => "Add an effect to this guitar".into(),
             Hit::Header(_) => {
                 "Drag: move the guitar \u{00b7} right-click: lanes, rename, delete".into()
             }
@@ -3329,6 +3501,8 @@ impl Arr {
             Hit::Check(_) => "Ghosts: notes just under the threshold".into(),
             Hit::Grid(_) => "Rhythm grid".into(),
             Hit::KeepGhosts => "Keep the ghost notes".into(),
+            Hit::SaveDefaults => "Use these settings for new transcriptions".into(),
+            Hit::LoadDefaults => "Back to my default settings".into(),
             Hit::Retranscribe => {
                 let (t, i) = self.sel_item()?;
                 if self.item(t, i)?.state == Some(State::Ready) {

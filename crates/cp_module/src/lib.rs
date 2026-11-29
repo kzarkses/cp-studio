@@ -157,6 +157,13 @@ pub(crate) static DROP_SECTION: std::sync::Mutex<Option<(String, f64, f64)>> =
     std::sync::Mutex::new(None);
 
 /// Ce que le navigateur demande, branche sur le chargeur et REAPER.
+/// La porte des reglages retenus (voir [`App::keep`]).
+fn keep(r: &Reaper, key: &str, value: &str) {
+    if !crate::gtab::selftest() {
+        r.ext_set(SECTION, key, value, true);
+    }
+}
+
 struct Adapter<'a> {
     host: HostRef,
     r: Reaper,
@@ -270,8 +277,7 @@ impl BrowserHost for Adapter<'_> {
         self.ph.menu(x, y, &e)
     }
     fn save(&mut self, key: &str, value: &str) {
-        self.r
-            .ext_set(SECTION, &format!("browser_{key}"), value, true);
+        keep(&self.r, &format!("browser_{key}"), value);
     }
     fn window_items(&mut self) -> Vec<MenuEntry> {
         let handle = match self.r.ext_get(SECTION, "dock_handle").as_deref() {
@@ -568,6 +574,16 @@ impl App {
         self.r.ext_get(SECTION, key)
     }
 
+    /// Retient un reglage d'une session a l'autre : la SEULE porte vers
+    /// reaper-extstate.ini (garde : `une_seule_porte_vers_les_reglages`).
+    /// Jamais pendant l'auto-test, qui tourne avec la configuration de
+    /// Cedric : la nuit du 28 au 29, son essai « le transport de REAPER
+    /// revient » avait ecrit `transport_on=0`, et CP Transport ne s'ouvrait
+    /// plus au demarrage.
+    pub(crate) fn keep(&self, key: &str, value: &str) {
+        keep(&self.r, key, value);
+    }
+
     fn adapter_parts(&mut self) -> (Hwnd, Place) {
         self.view
             .as_ref()
@@ -649,7 +665,7 @@ impl App {
                 self.host
                     .warn("pas d'arrangement a remplacer : le navigateur s'ancre");
                 self.place = Place::Dock;
-                self.r.ext_set(SECTION, "browser_place", "dock", true);
+                self.keep("browser_place", "dock");
                 self.open_view();
                 return;
             }
@@ -659,7 +675,7 @@ impl App {
         } else {
             self.adopt(hwnd, place);
         }
-        self.r.ext_set(SECTION, "browser_open", "1", true);
+        self.keep("browser_open", "1");
     }
 
     fn adopt(&mut self, hwnd: Hwnd, place: Place) {
@@ -703,7 +719,7 @@ impl App {
                     r.right - r.left,
                     r.bottom - r.top
                 );
-                self.r.ext_set(SECTION, "browser_rect", &s, true);
+                self.keep("browser_rect", &s);
             }
         }
     }
@@ -722,7 +738,7 @@ impl App {
         }
         self.view = None;
         if user {
-            self.r.ext_set(SECTION, "browser_open", "0", true);
+            self.keep("browser_open", "0");
         }
     }
 
@@ -730,7 +746,7 @@ impl App {
     pub(crate) fn set_place(&mut self, p: Place) {
         let reopen = self.view.as_ref().is_some_and(|v| v.place != p);
         self.place = p;
-        self.r.ext_set(SECTION, "browser_place", p.key(), true);
+        self.keep("browser_place", p.key());
         if reopen {
             self.close_view(false);
         }
@@ -1371,7 +1387,7 @@ impl App {
 
     pub(crate) fn set_handle_mode(&mut self, m: u8) {
         let v = ["auto", "always", "never"][m.min(2) as usize];
-        self.r.ext_set(SECTION, "dock_handle", v, true);
+        self.keep("dock_handle", v);
         self.handle_tick();
     }
 
@@ -2184,5 +2200,37 @@ mod tests {
         assert!(!sv.perf);
         assert_eq!(sv.browser, bstate);
         assert!(decode(b"autre chose\n").is_none());
+    }
+
+    /// Un reglage retenu d'une session a l'autre passe par `App::keep`, qui
+    /// ne l'ecrit jamais pendant l'auto-test : un `ext_set(.., true)` ailleurs
+    /// laisserait l'auto-test changer la configuration de Cedric.
+    #[test]
+    fn une_seule_porte_vers_les_reglages() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut bad = Vec::new();
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().and_then(|x| x.to_str()) != Some("rs") {
+                continue;
+            }
+            let t = std::fs::read_to_string(&p).unwrap();
+            let mut rest = t.as_str();
+            while let Some(i) = rest.find(".ext_set(") {
+                let call = &rest[i..];
+                let end = call.find(';').unwrap_or(call.len());
+                let c: String = call[..end].split_whitespace().collect();
+                // La porte elle-meme (lib.rs, `keep`) est la seule permise.
+                let gate = p.ends_with("lib.rs") && c == ".ext_set(SECTION,key,value,true)";
+                if c.ends_with(",true)") && !gate {
+                    bad.push(format!("{} : {c}", p.display()));
+                }
+                rest = &call[end.min(call.len())..];
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "ecritures persistantes hors de keep : {bad:#?}"
+        );
     }
 }

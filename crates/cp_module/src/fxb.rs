@@ -240,7 +240,7 @@ fn post_pick(p: &mut PostInsert, id: u32) {
 impl App {
     fn fxb_keep(&self, key: &str, value: &str) {
         if !selftest() {
-            self.r.ext_set(SECTION, key, value, true);
+            self.keep(key, value);
         }
     }
 
@@ -517,6 +517,11 @@ impl App {
             return;
         }
         if let Some(g) = self.ses_track_at_screen(sx, sy) {
+            self.fxb_add(&plugins, None, Some(g), false);
+            return;
+        }
+        // Une guitare de Guitar Tab : sa piste audio (l'ampli, la reverb).
+        if let Some(g) = self.gtab_track_at_screen(sx, sy) {
             self.fxb_add(&plugins, None, Some(g), false);
             return;
         }

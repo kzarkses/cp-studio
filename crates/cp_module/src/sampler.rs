@@ -182,7 +182,7 @@ fn is_audio(f: &str) -> bool {
 impl App {
     fn smp_keep(&self, key: &str, value: &str) {
         if !selftest() {
-            self.r.ext_set(SECTION, key, value, true);
+            self.keep(key, value);
         }
     }
 

@@ -2848,3 +2848,173 @@ fn le_lasso_des_notes_et_leur_glisser() {
     }
     assert_eq!(it.chosen().len(), 3);
 }
+
+/// Les cibles (en-tetes, prises, notes, panneau) se posent en dessinant : une
+/// image partielle (un survol, une zone abimee) ne doit en perdre aucune.
+/// Avant, une zone a redessiner qui ne touchait pas le panneau en retirait les
+/// curseurs : apres un clic sur une prise, la souris filait vers un curseur
+/// du panneau et le clic tombait dans le vide tant qu'une image entiere
+/// n'etait pas passee (Cedric, 2026-11-29 : « je dois d'abord attendre un
+/// moment avant que le curseur vise correctement les boutons et sliders »).
+#[test]
+fn les_cibles_ne_dependent_pas_de_la_zone_redessinee() {
+    let (w, h) = (1600, 900);
+    let mut b = Bench::new(w, h);
+    let mut v = arranger();
+    v.select(Some(Sel {
+        t: 0,
+        i: Some(0),
+        n: None,
+    }));
+    b.draw(&mut v);
+    let full = v.boxes.clone();
+    assert!(
+        full.iter().any(|x| matches!(x.4, Hit::Slider(_))),
+        "le panneau montre ses curseurs"
+    );
+    assert!(full.iter().any(|x| matches!(x.4, Hit::Note { .. })));
+    let l = v.lay;
+    // Des zones a redessiner : dans le panneau, dans une piste, dans la barre,
+    // et un pixel tout en bas a gauche.
+    let zones = [
+        (l.panel_x + 10.0, l.top + 40.0, 30.0, 20.0),
+        (l.sx + 200.0, l.top + 120.0, 24.0, 24.0),
+        (8.0, 4.0, 40.0, 20.0),
+        (0.0, h as f32 - 1.0, 1.0, 1.0),
+    ];
+    for z in zones {
+        let mut cv = Canvas::new(&mut b.s, &mut b.k);
+        cv.push_clip(z.0, z.1, z.2, z.3);
+        v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th, w as f32, h as f32);
+        let lost: Vec<_> = full.iter().filter(|x| !v.boxes.contains(x)).collect();
+        assert!(lost.is_empty(), "zone {z:?} : cibles perdues {lost:?}");
+        assert_eq!(v.boxes.len(), full.len(), "zone {z:?}");
+    }
+}
+
+/// Le prix d'une image partielle (un survol dans le panneau) : la vue entiere
+/// est parcourue pour poser ses cibles, seule la zone est peinte.
+#[test]
+#[ignore]
+fn banc_survol_partiel() {
+    let (w, h) = (2560, 1300);
+    let mut b = Bench::new(w, h);
+    let mut v = arranger();
+    v.select(Some(Sel {
+        t: 0,
+        i: Some(0),
+        n: None,
+    }));
+    b.draw(&mut v);
+    let l = v.lay;
+    for (name, z) in [
+        ("panneau", (l.panel_x + 10.0, l.top + 40.0, 30.0, 20.0)),
+        ("piste", (l.sx + 200.0, l.top + 120.0, 24.0, 24.0)),
+    ] {
+        let n = 200;
+        let t0 = std::time::Instant::now();
+        for _ in 0..n {
+            let mut cv = Canvas::new(&mut b.s, &mut b.k);
+            cv.push_clip(z.0, z.1, z.2, z.3);
+            v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th, w as f32, h as f32);
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        println!("banc survol {name} : {ms:.3} ms");
+    }
+}
+
+#[test]
+fn le_nom_court_d_un_effet() {
+    let f = |n: &str| TrackFx {
+        name: n.into(),
+        on: true,
+        idx: 0,
+    };
+    assert_eq!(f("VST3: Amp Room (Vendor Inc)").short(), "Amp Room");
+    assert_eq!(f("JS: CP Studio/eq").short(), "CP Studio/eq");
+    assert_eq!(f("ReaComp").short(), "ReaComp");
+    assert_eq!(f("Mon effet: version 2").short(), "Mon effet: version 2");
+}
+
+/// Les effets de la guitare dans le panneau, et les reglages par defaut :
+/// retenus depuis un item, rendus a un autre, marques sous les curseurs.
+#[test]
+fn les_effets_et_les_reglages_par_defaut_du_panneau() {
+    let (w, h) = (1600, 900);
+    let mut b = Bench::new(w, h);
+    let mut v = arranger();
+    v.tracks[0].head.fx = vec![
+        TrackFx {
+            name: "VST3: Amp Room (Vendor)".into(),
+            on: true,
+            idx: 1,
+        },
+        TrackFx {
+            name: "ReaVerbate".into(),
+            on: false,
+            idx: 2,
+        },
+    ];
+    v.select(Some(Sel {
+        t: 0,
+        i: Some(0),
+        n: None,
+    }));
+    b.shot(&mut v, "22_effets_et_defauts");
+    let none = Mods::default();
+    let click = |v: &mut Arr, hit: Hit| {
+        let r = v.rect_of(hit).unwrap_or_else(|| panic!("{hit:?} montre"));
+        v.event(&Ev::Down {
+            x: r.0 + r.2 * 0.5,
+            y: r.1 + r.3 * 0.5,
+            b: Button::Left,
+            dbl: false,
+            mods: none,
+        })
+    };
+    // Le bouton FX de l'en-tete : la chaine.
+    assert_eq!(click(&mut v, Hit::Fx(0)), Some(Act::TrackFx { t: 0 }));
+    // Un effet : l'ouvrir, le couper (sa vraie place dans la chaine).
+    assert_eq!(
+        click(&mut v, Hit::FxRow(0)),
+        Some(Act::FxOpen { t: 0, idx: 1 })
+    );
+    assert_eq!(
+        click(&mut v, Hit::FxPower(1)),
+        Some(Act::FxEnable {
+            t: 0,
+            idx: 2,
+            on: true
+        })
+    );
+    assert!(v.tracks[0].head.fx[1].on);
+    assert_eq!(click(&mut v, Hit::FxAdd), Some(Act::FxAdd { t: 0 }));
+    // Les defauts : d'usine, l'item les a ; on en change un, on retient.
+    assert!(v.rect_of(Hit::LoadDefaults).is_none(), "deja les defauts");
+    v.tracks[0].items[0].detect.onset = 0.3;
+    v.mark();
+    b.draw(&mut v);
+    assert!(v.rect_of(Hit::LoadDefaults).is_some());
+    let a = click(&mut v, Hit::SaveDefaults);
+    let Some(Act::SetDefaults(d)) = a else {
+        panic!("{a:?}")
+    };
+    assert_eq!(d.onset, 0.3);
+    assert_eq!(v.defaults.onset, 0.3);
+    // Un autre item revient a ces defauts.
+    v.select(Some(Sel {
+        t: 0,
+        i: Some(1),
+        n: None,
+    }));
+    b.draw(&mut v);
+    assert_eq!(
+        click(&mut v, Hit::LoadDefaults),
+        Some(Act::Detect {
+            t: 0,
+            i: 1,
+            range: None
+        })
+    );
+    assert_eq!(v.tracks[0].items[1].detect.onset, 0.3);
+}

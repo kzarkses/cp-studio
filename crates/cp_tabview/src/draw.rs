@@ -1063,7 +1063,12 @@ impl Arr {
         let vis = (0.0, top, l.panel_x, (tb - top).max(0.0));
         let mut y = top - self.vscroll;
         let vz = self.vzoom;
-        if cv.push_clip(
+        // Toujours parcouru, meme hors de la zone a redessiner : les cibles
+        // (en-tetes, couches, prises, notes) se posent en dessinant, et une
+        // image partielle ailleurs les aurait effacees (le clic perdu sur le
+        // panneau de Cedric, 2026-11-29 ; garde :
+        // `les_cibles_ne_dependent_pas_de_la_zone_redessinee`).
+        cv.push_clip(
             0.0,
             top,
             if l.panel_w > 0.0 {
@@ -1072,7 +1077,8 @@ impl Arr {
                 l.w
             },
             vis.3,
-        ) {
+        );
+        {
             let mut tops: Vec<(f32, f32)> = Vec::new();
             for t in 0..self.tracks.len() {
                 let h = track_h(&self.tracks[t], th.scale, vz);
@@ -1271,13 +1277,49 @@ impl Arr {
             Align::Center,
         );
         push(bx, vis, tx, y + s(8.0), tw, s(19.0), Hit::Tuning(t));
+        // FX : la chaine de la guitare (allume : un effet qui travaille).
+        let fxw = s(24.0);
+        let fxx = tx - s(4.0) - fxw;
+        {
+            let live = hd.fx.iter().any(|f| f.on);
+            let hov = self.hover == Hit::Fx(t);
+            if hov || !hd.fx.is_empty() {
+                cv.fill_round_rect(
+                    fxx,
+                    y + s(8.0),
+                    fxw,
+                    s(19.0),
+                    s(3.0),
+                    if hov { th.hover } else { th.field },
+                );
+            }
+            let c = if live {
+                th.accent
+            } else if hd.fx.is_empty() {
+                th.text_faint
+            } else {
+                th.text_dim
+            };
+            text.draw_in(
+                cv,
+                Font::new(0, s(10.0) as u16, 700),
+                fxx,
+                y + s(8.0),
+                fxw,
+                s(19.0),
+                "FX",
+                c,
+                Align::Center,
+            );
+            push(bx, vis, fxx, y + s(8.0), fxw, s(19.0), Hit::Fx(t));
+        }
         let namex = x0 + nw + s(7.0);
         text.draw_in(
             cv,
             fname,
             namex,
             y + s(8.0),
-            (tx - namex - s(6.0)).max(0.0),
+            (fxx - namex - s(6.0)).max(0.0),
             s(19.0),
             &hd.name,
             th.text,
@@ -1756,13 +1798,15 @@ impl Arr {
                 _ => {}
             }
         }
-        // Les items, couche par couche.
-        if cv.push_clip(
+        // Les items, couche par couche (toujours parcourus : leurs cibles se
+        // posent en dessinant, meme hors de la zone a redessiner).
+        cv.push_clip(
             l.sx,
             vis.1.max(y0),
             l.sw,
             (vis.1 + vis.3).min(y0 + h) - vis.1.max(y0),
-        ) {
+        );
+        {
             // La prise qu'on glisse : elle quitte sa place (sauf une copie) et
             // se dessine, entiere, la ou elle irait.
             let drag = self.item_drag();
@@ -2137,10 +2181,9 @@ impl Arr {
         let w = l.panel_w;
         let pad = s(12.0);
         cv.fill_rect(x0, l.top, w, l.bottom - l.top, th.panel);
-        if !cv.push_clip(x0, l.top, w, l.bottom - l.top) {
-            cv.pop_clip();
-            return;
-        }
+        // Jamais de sortie anticipee hors de la zone a redessiner : les
+        // cibles du panneau se posent en dessinant.
+        cv.push_clip(x0, l.top, w, l.bottom - l.top);
         let fh = Font::new(0, s(12.5) as u16, 700);
         let f = Font::new(0, s(12.0) as u16, 400);
         let mut y = l.top + s(10.0);
@@ -2225,9 +2268,50 @@ impl Arr {
             }
             // La detection de cet item (ou du passage choisi).
             let det = self.tracks[t].items[i].detect.clone();
+            let def = self.defaults.clone();
+            let is_def = det.same_settings(&def);
             y += s(6.0);
             self.rule(cv, text, th, y, self.range.is_some().then_some("Passage"));
-            y += s(10.0);
+            // Sur le filet, a gauche : retenir ces reglages pour les
+            // prochaines transcriptions (allume : ce sont deja les miens), et
+            // y revenir quand ils different.
+            {
+                let bs = s(22.0);
+                let by = (y - bs * 0.5).round();
+                let mut ix = x0 + pad;
+                let n = if is_def { 1.0 } else { 2.0 };
+                cv.fill_rect(ix - s(4.0), by, n * (bs + s(4.0)) + s(4.0), bs, th.panel);
+                self.icon_button(
+                    cv,
+                    icons,
+                    th,
+                    bx,
+                    ix,
+                    by,
+                    bs,
+                    Icon::Save,
+                    is_def,
+                    Hit::SaveDefaults,
+                    false,
+                );
+                ix += bs + s(4.0);
+                if !is_def {
+                    self.icon_button(
+                        cv,
+                        icons,
+                        th,
+                        bx,
+                        ix,
+                        by,
+                        bs,
+                        Icon::History,
+                        false,
+                        Hit::LoadDefaults,
+                        false,
+                    );
+                }
+            }
+            y += s(16.0);
             y += self.slider(
                 cv,
                 text,
@@ -2238,7 +2322,7 @@ impl Arr {
                 (det.onset - 0.05) / 0.9,
                 &format!("{:.2}", det.onset),
                 Hit::Slider(0),
-                Some((0.5 - 0.05) / 0.9),
+                Some((def.onset - 0.05) / 0.9),
             );
             y += self.slider(
                 cv,
@@ -2250,7 +2334,7 @@ impl Arr {
                 (det.frame - 0.05) / 0.9,
                 &format!("{:.2}", det.frame),
                 Hit::Slider(1),
-                None,
+                Some((def.frame - 0.05) / 0.9),
             );
             y += self.slider(
                 cv,
@@ -2262,7 +2346,7 @@ impl Arr {
                 ((det.min_ms - 20.0) / 380.0) as f32,
                 &format!("{:.0} ms", det.min_ms),
                 Hit::Slider(2),
-                None,
+                Some(((def.min_ms - 20.0) / 380.0) as f32),
             );
             y += s(2.0);
             // Legato et fantomes cote a cote.
@@ -2426,7 +2510,87 @@ impl Arr {
                     sy.mono,
                     Hit::SynthMono,
                 );
+                y += s(26.0);
             }
+        }
+        // Les effets de la guitare choisie (sa piste audio) : allumer ou
+        // couper, ouvrir, et en ajouter (le navigateur d'effets).
+        if let Some(t) = self.sel_track() {
+            let fxs = self.tracks[t].head.fx.clone();
+            if y > l.top + s(12.0) {
+                y += s(4.0);
+                self.rule(cv, text, th, y, None);
+                y += s(10.0);
+            }
+            let rh = s(22.0);
+            let bh = rh - s(2.0);
+            let iw = w - 2.0 * pad;
+            let isz = s(13.0) as u16;
+            let io = ((bh - isz as f32) * 0.5).round();
+            for (k, fxi) in fxs.iter().enumerate() {
+                let hov = self.hover == Hit::FxRow(k);
+                cv.fill_round_rect(
+                    x0 + pad,
+                    y,
+                    iw,
+                    bh,
+                    s(3.0),
+                    if hov { th.hover } else { th.field },
+                );
+                let hp = self.hover == Hit::FxPower(k);
+                icons.draw(
+                    cv,
+                    Icon::Power,
+                    x0 + pad + io,
+                    y + io,
+                    isz,
+                    if fxi.on {
+                        th.accent
+                    } else if hp {
+                        th.text_dim
+                    } else {
+                        th.text_faint
+                    },
+                    false,
+                );
+                bx.push((x0 + pad, y, bh, bh, Hit::FxPower(k)));
+                text.draw_in(
+                    cv,
+                    f,
+                    x0 + pad + bh + s(2.0),
+                    y,
+                    (iw - bh - s(6.0)).max(0.0),
+                    bh,
+                    fxi.short(),
+                    if fxi.on { th.text } else { th.text_faint },
+                    Align::Left,
+                );
+                bx.push((x0 + pad + bh, y, iw - bh, bh, Hit::FxRow(k)));
+                y += rh;
+            }
+            let hov = self.hover == Hit::FxAdd;
+            if hov {
+                cv.fill_round_rect(x0 + pad, y, iw, bh, s(3.0), th.hover);
+            }
+            icons.draw(
+                cv,
+                Icon::Plus,
+                x0 + pad + io,
+                y + io,
+                isz,
+                if hov { th.text } else { th.text_dim },
+                false,
+            );
+            icons.draw(
+                cv,
+                Icon::Puzzle,
+                x0 + pad + bh + s(2.0),
+                y + io,
+                isz,
+                if hov { th.text_dim } else { th.text_faint },
+                false,
+            );
+            bx.push((x0 + pad, y, iw, bh, Hit::FxAdd));
         }
         cv.pop_clip();
     }

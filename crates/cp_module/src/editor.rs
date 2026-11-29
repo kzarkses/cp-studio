@@ -166,7 +166,7 @@ fn vol_of(db: f32) -> f64 {
 impl App {
     fn ed_keep(&self, key: &str, value: &str) {
         if !selftest() {
-            self.r.ext_set(SECTION, key, value, true);
+            self.keep(key, value);
         }
     }
 

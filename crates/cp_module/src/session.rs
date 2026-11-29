@@ -448,7 +448,7 @@ impl SPart {
 impl App {
     fn ses_keep(&self, key: &str, value: &str) {
         if !selftest() {
-            self.r.ext_set(SECTION, key, value, true);
+            self.keep(key, value);
         }
     }
 

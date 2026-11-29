@@ -222,7 +222,7 @@ impl App {
     /// Le reglage de l'accordeur (menu de la barre).
     pub(crate) fn tuner_set_mode(&mut self, m: TunerMode) {
         self.tp.tu.mode = m;
-        self.r.ext_set(SECTION, "tuner_mode", m.key(), true);
+        self.keep("tuner_mode", m.key());
         self.tuner_tick();
         self.tp.t.mark();
     }
@@ -237,7 +237,7 @@ impl App {
             .filter(|v| (400.0..=480.0).contains(v))
         {
             self.tp.tu.a4 = v;
-            self.r.ext_set(SECTION, "tuner_a4", &v.to_string(), true);
+            self.keep("tuner_a4", &v.to_string());
         }
     }
 }

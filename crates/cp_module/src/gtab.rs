@@ -520,7 +520,7 @@ impl App {
     /// configuration de Cedric).
     fn gtab_keep(&self, key: &str, value: &str) {
         if !selftest() {
-            self.r.ext_set(SECTION, key, value, true);
+            self.keep(key, value);
         }
     }
 
@@ -1243,6 +1243,7 @@ impl App {
                     .map(Lanes::from_text)
                     .unwrap_or_default(),
                 free: a.ext[K_FREE].as_deref() == Some("1"),
+                fx: self.gtab_fx_of(&a.guid),
             };
             // Les items MIDI de la piste tab, par GUID.
             let tab_items: HashMap<&str, &ItemSnap> = tab
@@ -1651,7 +1652,9 @@ impl App {
         it.takes = takes;
         it.active = is.active;
         it.midi = midi.is_some();
-        it.detect.tuning = head.tuning;
+        // Une prise neuve part des reglages retenus ; celle qui a les siens
+        // (sa tab gardee, son MIDI) les reprend plus bas.
+        it.detect = self.gt.arr.defaults.on_tuning(head.tuning);
         it.free = head.free;
         let src = Src {
             path: tk.path.clone(),
@@ -2638,6 +2641,36 @@ impl App {
                     self.dock_switch(h, i);
                 }
             }
+            GAct::TrackFx { t } => {
+                let Some(h) = head(self, t) else { return };
+                if h.fx.is_empty() {
+                    self.gtab_fx_add(&h.guid);
+                } else {
+                    r.track_fx_chain(&h.guid);
+                }
+            }
+            GAct::FxAdd { t } => {
+                if let Some(h) = head(self, t) {
+                    self.gtab_fx_add(&h.guid);
+                }
+            }
+            GAct::FxOpen { t, idx } => {
+                if let Some(h) = head(self, t) {
+                    r.track_fx_show(&h.guid, idx as i32);
+                }
+            }
+            GAct::FxEnable { t, idx, on } => {
+                if let Some(h) = head(self, t) {
+                    r.track_fx_enable(&h.guid, idx as i32, on);
+                    r.undo_point("CP Guitar Tab: bypass");
+                }
+            }
+            GAct::FxMenu { t, idx, x, y } => self.gtab_fx_menu(t, idx, x, y),
+            GAct::SetDefaults(d) => {
+                self.gtab_keep("gtab_defaults", &d.to_text());
+                self.host
+                    .info(&format!("Guitar Tab : reglages par defaut {}", d.to_text()));
+            }
             GAct::MoveItem { t, i, qn0, to } => {
                 // La prise et son MIDI bougent ensemble, en un pas
                 // d'annulation ; vers une autre guitare, le MIDI suit sur sa
@@ -2883,6 +2916,91 @@ impl App {
 
     /// Un menu en popover : 0 tant que le choix n'est pas fait ; le choix
     /// rejoue le geste (`crate::ask`).
+    /// Les effets d'une guitare (sa piste audio), sans ceux du systeme.
+    fn gtab_fx_of(&self, guid: &str) -> Vec<cp_tabview::TrackFx> {
+        let Some(tr) = self.r.fx_track(guid) else {
+            return Vec::new();
+        };
+        let (shown, real) = crate::fxb::shown_fx(&tr.fx);
+        shown
+            .into_iter()
+            .zip(real)
+            .map(|((name, on), idx)| cp_tabview::TrackFx { name, on, idx })
+            .collect()
+    }
+
+    /// Ajouter un effet a une guitare : notre navigateur d'effets pour sa
+    /// piste audio (celui de REAPER s'il est rendu a REAPER).
+    fn gtab_fx_add(&mut self, guid: &str) {
+        if self.fxb.st.set.steal {
+            self.fxb_open_for(guid);
+        } else {
+            self.r.select_only_track(guid);
+            self.r.track_fx_chain(guid);
+        }
+    }
+
+    /// Clic droit sur un effet de la guitare.
+    fn gtab_fx_menu(&mut self, t: usize, idx: usize, x: f32, y: f32) {
+        let Some(h) = self.gt.arr.tracks.get(t).map(|x| x.head.clone()) else {
+            return;
+        };
+        let on = h.fx.iter().find(|f| f.idx == idx).is_some_and(|f| f.on);
+        let mi = |id: u32, text: &'static str, checked: bool| {
+            Some(MenuItem {
+                id,
+                text,
+                checked,
+                enabled: true,
+            })
+        };
+        let items = [
+            mi(1, "Open", false),
+            mi(2, "Bypass", !on),
+            mi(3, "Delete", false),
+            None,
+            mi(4, "Open the guitar's FX chain", false),
+            mi(5, "Add an effect", false),
+        ];
+        let r = self.r;
+        match self.gtab_menu(x, y, &items) {
+            1 => r.track_fx_show(&h.guid, idx as i32),
+            2 => {
+                r.track_fx_enable(&h.guid, idx as i32, !on);
+                r.undo_point("CP Guitar Tab: bypass");
+            }
+            3 => {
+                r.undo_begin();
+                r.track_fx_delete(&h.guid, idx as i32);
+                r.undo_end("CP Guitar Tab: delete FX", -1);
+            }
+            4 => r.track_fx_chain(&h.guid),
+            5 => self.gtab_fx_add(&h.guid),
+            _ => {}
+        }
+    }
+
+    /// La piste audio de la guitare sous un point de l'ecran, si Guitar Tab
+    /// est la (un effet lache depuis le navigateur d'effets).
+    pub(crate) fn gtab_track_at_screen(&self, sx: i32, sy: i32) -> Option<String> {
+        let w = self.gt.win.as_ref()?;
+        if !ui::is_shown(w.hwnd) {
+            return None;
+        }
+        let (cx, cy) = ui::screen_to_client(w.hwnd, sx, sy);
+        let rc = ui::client_rect(w.hwnd);
+        if cx < 0 || cy < 0 || cx >= rc.right - rc.left || cy >= rc.bottom - rc.top {
+            return None;
+        }
+        let l = self.gt.arr.lay;
+        // Les pistes seulement (ni la barre, ni le panneau).
+        if (cy as f32) < l.top || (l.panel_w > 0.0 && cx as f32 >= l.panel_x) {
+            return None;
+        }
+        let t = self.gt.arr.track_at(cy as f32)?;
+        self.gt.arr.tracks.get(t).map(|x| x.head.guid.clone())
+    }
+
     fn gtab_menu(&mut self, x: f32, y: f32, items: &[Option<MenuItem<'_>>]) -> u32 {
         let e = ui::flat_to_tree(items);
         self.gtab_tree(x, y, &e)
@@ -3067,7 +3185,7 @@ impl App {
             5 => self.gtab_export_track(t, false),
             6 => {
                 let v = if self.gtab_repeats_on() { "0" } else { "1" };
-                r.ext_set(SECTION, "gt_repeats", v, true);
+                self.keep("gt_repeats", v);
             }
             7 => {
                 if let Some(a) = self.gt.arr.toggle_free(t) {
@@ -3678,6 +3796,11 @@ impl App {
         });
         // Des fichiers deposes (le navigateur, l'Explorateur) : WM_DROPFILES.
         cp_sys::shell::accept_files(hwnd, true);
+        // Les reglages d'une transcription neuve, retenus par Cedric.
+        self.gt.arr.defaults = self
+            .r
+            .ext_get(SECTION, "gtab_defaults")
+            .map_or_else(Detect::default, |s| Detect::from_text(&s));
         self.gtab_sync();
         self.gt.arr.mark();
         self.gtab_render(true);
