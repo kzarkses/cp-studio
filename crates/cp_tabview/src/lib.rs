@@ -57,7 +57,8 @@ Right drag  select notes   \u{00b7}   right-click  the layout menu (break, join,
 Drag the selected notes  place them on their line (their timing never changes)\n\
 \u{2190}\u{2192}  nudge them 1 mm (Shift: finer)   \u{00b7}   G  pack them   \u{00b7}   Shift+G  spread them evenly\n\
 Enter  new line before the selected notes   \u{00b7}   Shift+Enter  new page\n\
-Drag a barline  widen one bar, narrow the next   \u{00b7}   drag the grip at a line's end  move bars or notes to the next line\n\
+Drag a barline  widen one bar, narrow the next\n\
+Drag the grip at a line's end: into its notes  they go to the next line   \u{00b7}   into the space after them  the next notes come up there\n\
 Drag the \u{2195} handle left of a line  space above it   \u{00b7}   click a \u{21b5} mark  remove that break\n\
 Double-click a note  back to the tracks   \u{00b7}   double-click a text  edit it   \u{00b7}   Del  delete the selected text\n\
 Wheel  scroll   \u{00b7}   Ctrl+wheel  zoom   \u{00b7}   middle drag  move the sheets   \u{00b7}   Ctrl+Z  undo";

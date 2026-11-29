@@ -1421,7 +1421,7 @@ impl Arr {
                     Drag::PgSlider(_) => self.pages_end(t),
                     Drag::PgGrip { p, k, x0, .. } => {
                         self.drag = None;
-                        self.pages_grip(t, p, k, x - x0)
+                        self.pages_grip(t, p, k, x0, x)
                     }
                     Drag::PgHand { .. } => None,
                     Drag::PgPlace { moved, solo, .. } => {
@@ -1727,8 +1727,9 @@ impl Arr {
     /// vers la gauche, ses dernieres mesures (en jeu libre, ses dernieres
     /// notes) passent a la ligne suivante ; vers la droite, les premieres de
     /// la suivante remontent (en mesures).
-    fn pages_grip(&mut self, t: usize, p: usize, k: usize, dx: f32) -> Option<Act> {
-        let (sg, next, measures, free) = {
+    fn pages_grip(&mut self, t: usize, p: usize, k: usize, x0: f32, x: f32) -> Option<Act> {
+        let dx = x - x0;
+        let (sg, next, measures, free, r0) = {
             let pg = self.pages.as_ref()?;
             let sg = pg.sys(p, k)?.clone();
             let order = pg.order();
@@ -1737,30 +1738,17 @@ impl Arr {
                 .get(g + 1)
                 .and_then(|&(np, nk)| pg.sys(np, nk).cloned());
             let c = pg.cache.as_ref()?;
-            (sg, next, c.lay.measures, c.lay.free)
+            (sg, next, c.lay.measures, c.lay.free, pg.rects.get(p)?.0)
         };
         if let Some(pg) = self.pages.as_mut() {
             pg.before = None;
         }
         let near = NEAR * self.scale;
         if free {
-            if dx >= -near {
+            if dx.abs() < near {
                 return None;
             }
-            // La premiere colonne que la nouvelle fin laisse dehors (jamais
-            // la premiere de la ligne).
-            let end = sg.x1 + dx;
-            let j = sg
-                .cols
-                .iter()
-                .position(|c| c.1 > end)
-                .unwrap_or(sg.cols.len().saturating_sub(1))
-                .max(1);
-            let q = sg.cols.get(j)?.0;
-            return self.page_done(t, |s| {
-                s.cut_free(q);
-                free_reflow(s, q);
-            });
+            return self.pages_grip_free(t, &sg, next.as_ref(), x - r0);
         }
         if dx < -near {
             // Les mesures dont le debut passe a droite de la nouvelle fin.
@@ -1800,6 +1788,69 @@ impl Arr {
             self.dirty = true;
             None
         }
+    }
+
+    /// En jeu libre, la poignee lachee a `rel` (x sur la feuille) : la suite
+    /// de la ligne commence la (Cedric, 2026-11-29 : « je m'attends a ce que
+    /// les notes se retrouvent la ou j'ai lache »).
+    /// - Dans les notes de la ligne : celles d'apres passent a la ligne
+    ///   suivante.
+    /// - Dans le vide apres elles : les premieres notes de la ligne suivante
+    ///   remontent, la premiere ou la poignee est lachee, les autres a leurs
+    ///   ecarts, autant que la ligne en tient. Les notes de la ligne ne
+    ///   bougent pas.
+    fn pages_grip_free(
+        &mut self,
+        t: usize,
+        sg: &SysGeo,
+        next: Option<&SysGeo>,
+        rel: f32,
+    ) -> Option<Act> {
+        let last = sg.cols.last()?.1;
+        if rel < last - 1.0 {
+            let j = sg.cols.iter().position(|c| c.1 > rel)?.max(1);
+            let q = sg.cols.get(j)?.0;
+            return self.page_done(t, |s| {
+                s.cut_free(q);
+                free_reflow(s, q);
+            });
+        }
+        let next = next?;
+        let n0 = next.cols.first()?.1;
+        let (a0, a1) = sg.areas.first().copied()?;
+        let span = (a1 - a0).max(1.0);
+        let (_, kpx) = self.pages_px()?;
+        let from = rel.max(last + MIN_GAP * kpx).min(a1);
+        let mut pulled: Vec<(f64, f32)> = next
+            .cols
+            .iter()
+            .map(|c| (c.0, from + (c.1 - n0)))
+            .take_while(|c| c.1 <= a1 + 0.5)
+            .collect();
+        if pulled.is_empty() {
+            pulled.push((next.cols[0].0, from));
+        }
+        // Ou les lignes d'apres reprennent la place du moteur : depuis la
+        // premiere note qui reste en bas.
+        let rest = next
+            .cols
+            .get(pulled.len())
+            .map_or(pulled[pulled.len() - 1].0 + 1.0 / 960.0, |c| c.0);
+        let bake: Vec<(f64, f32)> = sg
+            .cols
+            .iter()
+            .map(|c| (c.0, ((c.1 - a0) / span).clamp(0.0, 1.0)))
+            .collect();
+        self.page_done(t, |s| {
+            free_reflow(s, rest);
+            for &(q, u) in &bake {
+                s.set_place(q, u);
+            }
+            for &(q, x) in &pulled {
+                s.join_free(q);
+                s.set_place(q, ((x - a0) / span).clamp(0.0, 1.0));
+            }
+        })
     }
 
     /// Une barre tiree : la mesure d'avant s'elargit, la suivante se
@@ -2206,7 +2257,7 @@ impl Arr {
             let at = spot.m.max(spot.m0);
             (spot.m > spot.m0, s.page_breaks.contains(&at), at > 0)
         };
-        let can_join = !spot.first && (spot.manual || !spot.free);
+        let can_join = !spot.first;
         let mut v = vec![
             line(1, "Break line here", false, can_break),
             line(2, "Page break here", page_on, can_page),
@@ -2240,20 +2291,33 @@ impl Arr {
             1 => self.pages_break_at(t, spot, false),
             2 => self.pages_break_at(t, spot, true),
             3 => {
+                // Toute la ligne remonte a la precedente (qui se resserre).
                 let sp = *spot;
+                let (qs, prev_q0) = {
+                    let c = self.pages.as_ref()?.cache.as_ref()?;
+                    let sys: Vec<&SysGeo> =
+                        c.lay.pages.iter().flat_map(|p| p.systems.iter()).collect();
+                    let g = sys.iter().position(|sg| near_q(sg.key, sp.key))?;
+                    let prev = g
+                        .checked_sub(1)
+                        .and_then(|g| sys[g].cols.first().map(|c| c.0))
+                        .unwrap_or(f64::NEG_INFINITY);
+                    let qs: Vec<f64> = sys[g].cols.iter().map(|c| c.0).collect();
+                    (qs, prev)
+                };
                 self.page_done(t, |s| {
                     if sp.free {
-                        s.unbreak_free(sp.q0);
-                        let prev = s
-                            .free_breaks
-                            .iter()
-                            .copied()
-                            .rfind(|&x| x < sp.q0 - 0.6 / 960.0)
-                            .unwrap_or(f64::NEG_INFINITY);
-                        s.clear_places(prev, sp.q0);
-                        free_reflow(s, sp.q0);
+                        s.clear_places(prev_q0, sp.q1);
+                        for &q in &qs {
+                            s.join_free(q);
+                        }
+                        if sp.q1.is_finite() {
+                            free_reflow(s, sp.q1);
+                        }
                     } else {
-                        s.join(sp.m0);
+                        for m in sp.m0..sp.m1 {
+                            s.join(m);
+                        }
                     }
                 })
             }

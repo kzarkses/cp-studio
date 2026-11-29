@@ -3256,6 +3256,8 @@ fn la_mise_en_page_se_range_sur_une_ligne() {
     p.joins.insert(5);
     p.page_breaks.insert(12);
     p.free_breaks = vec![1.5, 3.25];
+    p.join_free(4.5);
+    p.join_free(4.75);
     p.set_place(2.5, 0.25);
     p.set_place(1.0, 0.75);
     p.set_width(3, 1.4);
@@ -3987,6 +3989,203 @@ fn un_geste_ne_refait_que_les_feuilles_a_l_ecran() {
     b.draw(&mut v);
     let c = v.pages.as_ref().unwrap().cache.as_ref().unwrap();
     assert!(!c.partial, "le geste fini : toutes refaites");
+}
+
+/// Un jeu libre fait de phrases : dix croches, puis trois temps de
+/// silence. Chaque ligne y tient une phrase et finit dans le vide (le cas
+/// de Cedric, 2026-11-29).
+fn phrases_track(n: usize) -> Arr {
+    const RUN: [&[(usize, i32)]; 5] = [&[(1, 3)], &[(1, 5)], &[(2, 3)], &[(2, 5)], &[(3, 2)]];
+    let mut raw: Vec<Raw> = Vec::new();
+    for ph in 0..n {
+        for k in 0..10 {
+            raw.push((ph * 2, k as f64 * 2.0, 2.0, RUN[k % 5], ""));
+        }
+    }
+    let mut v = arranger();
+    v.tracks.truncate(1);
+    let mut it = item("P", "Phrases", 0, n * 2, &raw);
+    it.free = true;
+    v.tracks[0].items = vec![it];
+    v.tracks[0].head.free = true;
+    v.tracks[0].head.page = page::PageSetup {
+        repeats: false,
+        ..page::PageSetup::default()
+    };
+    v.rec.clear();
+    v.playhead = None;
+    v
+}
+
+/// Les lignes de toutes les feuilles : (premiere colonne, colonnes (q, x)).
+fn all_lines(v: &Arr) -> Vec<Vec<(f64, f32)>> {
+    let c = v.pages.as_ref().unwrap().cache.as_ref().unwrap();
+    c.lay
+        .pages
+        .iter()
+        .flat_map(|p| p.systems.iter().map(|s| s.cols.clone()))
+        .collect()
+}
+
+/// Le moteur du jeu libre : une coupe posee n'importe ou ne change jamais
+/// les lignes d'avant celle qu'elle coupe.
+#[test]
+fn en_jeu_libre_une_coupe_ne_change_pas_les_lignes_d_avant() {
+    let mut cols: Vec<(f64, Vec<usize>)> = Vec::new();
+    let mut ends = Vec::new();
+    // Des phrases de longueurs diverses, des silences de longueurs diverses.
+    let mut q = 0.0;
+    let mut k = 0;
+    for ph in 0..9 {
+        for _ in 0..(6 + ph % 4 * 3) {
+            cols.push((q, vec![k]));
+            ends.push(q + 0.4);
+            q += 0.5;
+            k += 1;
+        }
+        q += 1.0 + (ph % 3) as f64;
+    }
+    let none = std::collections::BTreeSet::new();
+    let base = print::free_lines_with(&cols, &ends, 120.0, 2000.0, &none, &none);
+    assert!(base.len() >= 4, "{base:?}");
+    for s in 1..cols.len() {
+        let starts: std::collections::BTreeSet<usize> = [s].into();
+        let l = print::free_lines_with(&cols, &ends, 120.0, 2000.0, &starts, &none);
+        for (a, b) in base.iter().zip(&l) {
+            if b.0 > s || a.1 > s {
+                break;
+            }
+            assert_eq!(
+                (a.0, a.1),
+                (b.0, b.1),
+                "une coupe a {s} change une ligne d'avant"
+            );
+        }
+        assert!(l.iter().any(|x| x.0 == s), "la coupe a {s} ouvre une ligne");
+    }
+    // Recollees : les colonnes d'une ligne remontent a la precedente.
+    let (a, b) = (base[1].0, base[1].1);
+    let joins: std::collections::BTreeSet<usize> = (a..b).collect();
+    let l = print::free_lines_with(&cols, &ends, 120.0, 2000.0, &none, &joins);
+    assert_eq!((l[0].0, l[0].1), (base[0].0, b));
+}
+
+/// La poignee au bout d'une ligne, en jeu libre : lachee dans le vide apres
+/// ses notes, les premieres de la ligne suivante remontent la ou elle est
+/// lachee ; lachee dans ses notes, celles d'apres descendent. Rien
+/// d'autre ne bouge. Le menu : couper, recoller.
+#[test]
+fn en_jeu_libre_la_poignee_fait_remonter_la_suite_la_ou_on_la_lache() {
+    let mut b = Bench::new(1600, 1000);
+    let mut v = phrases_track(8);
+    let none = Mods::default();
+    v.set_pages(Some(0));
+    b.draw(&mut v);
+    b.shot(&mut v, "28_pages_phrases");
+    let before = all_lines(&v);
+    assert!(before.len() >= 5, "{}", before.len());
+    assert!(before.iter().all(|l| l.len() == 10), "une phrase par ligne");
+    let (r, sys, _) = sheet_geo(&v);
+    let g = sys[1].clone();
+    let last = g.cols[9].1;
+    assert!(last < g.areas[0].1 * 0.7, "la ligne finit dans le vide");
+    // Lachee dans le vide, 40 pixels apres la derniere note.
+    let gr = v.grip_rect(0, 1).unwrap();
+    let (gx, gy) = (gr.0 + gr.2 * 0.5, gr.1 + gr.3 * 0.5);
+    let rel = last + 40.0;
+    let a = pdrag(&mut v, Button::Left, (gx, gy), (r.0 + rel, gy), none);
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    b.draw(&mut v);
+    b.shot(&mut v, "29_pages_remontees");
+    let after = all_lines(&v);
+    assert_eq!(after[0], before[0], "la ligne d'avant ne bouge pas");
+    let l1 = &after[1];
+    assert!(l1.len() > 10, "des notes sont remontees : {}", l1.len());
+    for j in 0..10 {
+        assert!(
+            (l1[j].1 - before[1][j].1).abs() < 0.8,
+            "la note {j} de la ligne reste"
+        );
+    }
+    assert!((l1[10].0 - before[2][0].0).abs() < 1e-6);
+    assert!((l1[10].1 - rel).abs() < 1.0, "{} ou {rel}", l1[10].1);
+    let pulled = l1.len() - 10;
+    // Les autres gardent leurs ecarts.
+    for j in 1..pulled.min(5) {
+        let d0 = before[2][j].1 - before[2][0].1;
+        assert!((l1[10 + j].1 - l1[10].1 - d0).abs() < 0.8);
+    }
+    // La suite : ce qui n'est pas remonte ouvre la ligne suivante.
+    assert!((after[2][0].0 - before[2].get(pulled).map_or(before[3][0].0, |c| c.0)).abs() < 1e-6);
+    // Lachee dans ses notes (entre la 4e et la 5e) : celles d'apres
+    // descendent, la ligne d'avant ne bouge pas.
+    let (r, sys, _) = sheet_geo(&v);
+    let g = sys[1].clone();
+    let rel = (g.cols[3].1 + g.cols[4].1) * 0.5;
+    let gr = v.grip_rect(0, 1).unwrap();
+    let (gx, gy) = (gr.0 + gr.2 * 0.5, gr.1 + gr.3 * 0.5);
+    let a = pdrag(&mut v, Button::Left, (gx, gy), (r.0 + rel, gy), none);
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    b.draw(&mut v);
+    let after2 = all_lines(&v);
+    assert_eq!(after2[0], before[0]);
+    assert_eq!(after2[1].len(), 4);
+    assert!((after2[2][0].0 - g.cols[4].0).abs() < 1e-6);
+    // « Break line here » au milieu de la 4e ligne : les trois premieres
+    // ne bougent pas.
+    let (ex, ey) = {
+        let (r, sys, _) = sheet_geo(&v);
+        let g = &sys[3];
+        (r.0 + (g.cols[5].1 + g.cols[6].1) * 0.5, r.1 + g.top - 6.0)
+    };
+    let top3 = all_lines(&v)[..3].to_vec();
+    let a = pclick(&mut v, ex, ey, Button::Right, none, false);
+    let Some(Act::PageMenu { spot, .. }) = a else {
+        panic!("{a:?}")
+    };
+    assert_eq!(
+        v.pages_menu_pick(&spot, 1, ex, ey),
+        Some(Act::PageDone { t: 0 })
+    );
+    b.draw(&mut v);
+    let l = all_lines(&v);
+    assert_eq!(
+        l[..3].to_vec(),
+        top3,
+        "couper plus bas ne change pas le haut"
+    );
+    assert_eq!(l[3].len(), 6);
+    // « Join with previous line » sur la 4e (sa moitie coupee) : elle
+    // remonte entiere sur la 3e.
+    let (ex, ey) = {
+        let (r, sys, _) = sheet_geo(&v);
+        let g = &sys[3];
+        (r.0 + g.cols[1].1, r.1 + g.top - 6.0)
+    };
+    let n2 = l[2].len();
+    let a = pclick(&mut v, ex, ey, Button::Right, none, false);
+    let Some(Act::PageMenu { spot, .. }) = a else {
+        panic!("{a:?}")
+    };
+    assert!(
+        v.pages_menu(&spot)
+            .iter()
+            .flatten()
+            .any(|m| m.id == 3 && m.enabled)
+    );
+    assert_eq!(
+        v.pages_menu_pick(&spot, 3, ex, ey),
+        Some(Act::PageDone { t: 0 })
+    );
+    b.draw(&mut v);
+    let l2 = all_lines(&v);
+    assert_eq!(l2[..2].to_vec(), top3[..2].to_vec());
+    assert_eq!(l2[2].len(), n2 + 6, "la ligne recollee");
+    let (_, sys, _) = sheet_geo(&v);
+    assert!(
+        sys[2].cols.last().unwrap().1 <= sys[2].areas[0].1 + 0.5,
+        "elle se resserre"
+    );
 }
 
 /// Le prix d'un nouveau rendu des feuilles (a chaque coupe, chaque reglage) :

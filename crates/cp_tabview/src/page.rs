@@ -62,6 +62,9 @@ pub struct PageSetup {
     /// En jeu libre : les instants qui ouvrent une ligne, une page.
     pub free_breaks: Vec<f64>,
     pub free_page_breaks: Vec<f64>,
+    /// En jeu libre : les instants qui n'ouvrent jamais une ligne (des notes
+    /// remontees a la ligne d'avant ; elle se resserre s'il le faut).
+    pub free_joins: Vec<f64>,
     /// Les notes placees a la main : une colonne (l'instant de ses notes, sur
     /// la feuille) et sa place, de 0 (le debut) a 1 (la fin) de sa mesure (en
     /// mesures) ou de sa ligne (en jeu libre). Le temps ne change pas :
@@ -103,6 +106,7 @@ impl Default for PageSetup {
             page_breaks: BTreeSet::new(),
             free_breaks: Vec::new(),
             free_page_breaks: Vec::new(),
+            free_joins: Vec::new(),
             places: Vec::new(),
             widths: BTreeMap::new(),
             space: Vec::new(),
@@ -184,6 +188,7 @@ impl PageSetup {
         self.page_breaks.clear();
         self.free_breaks.clear();
         self.free_page_breaks.clear();
+        self.free_joins.clear();
         self.places.clear();
         self.widths.clear();
         self.space.clear();
@@ -196,6 +201,7 @@ impl PageSetup {
             && self.page_breaks.is_empty()
             && self.free_breaks.is_empty()
             && self.free_page_breaks.is_empty()
+            && self.free_joins.is_empty()
             && self.places.is_empty()
             && self.widths.is_empty()
             && self.space.is_empty())
@@ -239,7 +245,25 @@ impl PageSetup {
         } else {
             self.free_breaks.push(q);
             self.free_breaks.sort_by(f64::total_cmp);
+            self.free_joins.retain(|&x| !near(x, q));
         }
+    }
+
+    /// En jeu libre : la note a `q` ne commence plus jamais une ligne (elle
+    /// reste sur la ligne d'avant).
+    pub fn join_free(&mut self, q: f64) {
+        let q = free_q(q);
+        self.unbreak_free(q);
+        if !self.free_joins.iter().any(|&x| near(x, q)) {
+            self.free_joins.push(q);
+            self.free_joins.sort_by(f64::total_cmp);
+        }
+    }
+
+    /// En jeu libre : les notes de `[q0, q1)` ne sont plus recollees.
+    pub fn unjoin_free(&mut self, q0: f64, q1: f64) {
+        let (a, b) = (q0 - 0.6 / 960.0, q1 - 0.6 / 960.0);
+        self.free_joins.retain(|&x| x < a || x >= b);
     }
 
     /// En jeu libre : une ligne s'ouvre a `q` (rien si elle s'y ouvre deja).
@@ -266,6 +290,7 @@ impl PageSetup {
                 self.free_breaks.push(q);
                 self.free_breaks.sort_by(f64::total_cmp);
             }
+            self.free_joins.retain(|&x| !near(x, q));
         }
     }
 
@@ -372,7 +397,7 @@ impl PageSetup {
             .join(";");
         let one = |s: &str| s.replace(['\t', '\n', '\r'], " ");
         format!(
-            "v\t2\npaper\t{}\nland\t{}\nscore\t{}\ntab\t{}\nsize\t{}\nmargin\t{}\nspacing\t{}\nper\t{}\nrep\t{}\ntitle\t{}\nsub\t{}\ncomp\t{}\nbr\t{}\njo\t{}\npb\t{}\nfbr\t{}\nfpb\t{}\npl\t{}\nwd\t{}\nsp\t{}\ntx\t{}\nshow\t{}{}{}{}\n",
+            "v\t2\npaper\t{}\nland\t{}\nscore\t{}\ntab\t{}\nsize\t{}\nmargin\t{}\nspacing\t{}\nper\t{}\nrep\t{}\ntitle\t{}\nsub\t{}\ncomp\t{}\nbr\t{}\njo\t{}\npb\t{}\nfbr\t{}\nfpb\t{}\nfjo\t{}\npl\t{}\nwd\t{}\nsp\t{}\ntx\t{}\nshow\t{}{}{}{}\n",
             if self.letter { "letter" } else { "a4" },
             b(self.landscape),
             b(self.score),
@@ -390,6 +415,7 @@ impl PageSetup {
             set(&self.page_breaks),
             qs(&self.free_breaks),
             qs(&self.free_page_breaks),
+            qs(&self.free_joins),
             pairs(&self.places),
             widths,
             pairs(&self.space),
@@ -496,6 +522,7 @@ impl PageSetup {
                 "pb" => p.page_breaks = set(v),
                 "fbr" => p.free_breaks = qs(v),
                 "fpb" => p.free_page_breaks = qs(v),
+                "fjo" => p.free_joins = qs(v),
                 "pl" => {
                     p.places = pairs(v)
                         .into_iter()

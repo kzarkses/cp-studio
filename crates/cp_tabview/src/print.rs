@@ -894,17 +894,24 @@ pub(crate) fn free_lines(
     bpm: f64,
     avail: f32,
 ) -> Vec<(usize, usize, Vec<f32>)> {
-    free_lines_with(cols, ends, bpm, avail, &BTreeSet::new())
+    free_lines_with(cols, ends, bpm, avail, &BTreeSet::new(), &BTreeSet::new())
 }
 
-/// Les lignes d'un jeu libre, une colonne de `starts` ouvrant toujours une
-/// ligne (les coupes de Cedric).
+/// Les lignes d'un jeu libre, avec les coupes de Cedric : une colonne de
+/// `starts` ouvre toujours une ligne, une de `joins` jamais.
+///
+/// Chaque ligne finit la ou le moteur la finirait sans les coupes (pleine,
+/// dans son dernier silence), ou avant, a une coupe de Cedric : une coupe
+/// posee plus loin ne change jamais une ligne d'avant (Cedric, 2026-11-29 :
+/// couper la fin d'une ligne faisait remonter des notes dans la precedente).
+/// Les colonnes recollees suivent leur ligne, qui se resserre s'il le faut.
 pub(crate) fn free_lines_with(
     cols: &[(f64, Vec<usize>)],
     ends: &[f64],
     bpm: f64,
     avail: f32,
     starts: &BTreeSet<usize>,
+    joins: &BTreeSet<usize>,
 ) -> Vec<(usize, usize, Vec<f32>)> {
     let sec = |q: f64| q * 60.0 / bpm.max(1.0);
     let pps = s(FREE_PPS);
@@ -912,30 +919,44 @@ pub(crate) fn free_lines_with(
         let dt = (sec(cols[k].0) - sec(cols[k - 1].0)).min(FREE_MAX_GAP_S);
         (dt as f32 * pps).max(s(NOTE_GAP))
     };
+    let n = cols.len();
     let mut out = Vec::new();
     let mut a = 0usize;
-    while a < cols.len() {
-        let mut xs = vec![0.0f32];
+    while a < n {
+        // La fin du moteur : pleine, la ligne se coupe plutot dans son
+        // dernier silence (passe son premier tiers).
+        let mut x = 0.0f32;
         let mut end = ends[a];
         let mut silence: Option<usize> = None;
         let mut b = a + 1;
-        while b < cols.len() && b - a < FREE_MAX_COLS && !starts.contains(&b) {
-            let x = xs[xs.len() - 1] + step(b);
-            if x > avail {
+        while b < n && b - a < FREE_MAX_COLS {
+            let nx = x + step(b);
+            if nx > avail {
                 break;
             }
             if sec(cols[b].0) - sec(end) > cp_tab::score::PHRASE_GAP_S {
                 silence = Some(b);
             }
             end = end.max(ends[b]);
-            xs.push(x);
+            x = nx;
             b += 1;
         }
-        if b < cols.len() && !starts.contains(&b) {
+        if b < n {
             if let Some(c) = silence.filter(|&c| c > a + (b - a) / 3) {
                 b = c;
-                xs.truncate(b - a);
             }
+        }
+        // Une coupe de Cedric avant elle : la ligne s'y arrete.
+        if let Some(&c) = starts.range(a + 1..b).next() {
+            b = c;
+        }
+        // Les notes recollees a la main restent sur la ligne.
+        while b < n && b - a < FREE_MAX_COLS && joins.contains(&b) && !starts.contains(&b) {
+            b += 1;
+        }
+        let mut xs = vec![0.0f32];
+        for k in a + 1..b {
+            xs.push(xs[xs.len() - 1] + step(k));
         }
         out.push((a, b, xs));
         a = b;
@@ -984,6 +1005,7 @@ fn render_free(
         .collect();
     let cuts = free_starts(&cols, &setup.free_breaks);
     let page_cuts = free_starts(&cols, &setup.free_page_breaks);
+    let joins = free_starts(&cols, &setup.free_joins);
     let mut starts = cuts.clone();
     starts.extend(page_cuts.iter().copied());
     // Le plan, a 300 DPI.
@@ -993,7 +1015,7 @@ fn render_free(
         let kw = key_w(fifths, r.staff.is_some());
         let cw = page_w() - 2.0 * margin_x();
         let avail = cw - (s(HEAD) + kw) - s(6.0) - s(NOTE_GAP);
-        let lines = free_lines_with(&cols, &ends, it.bpm, avail, &starts);
+        let lines = free_lines_with(&cols, &ends, it.bpm, avail, &starts, &joins);
         let keys: Vec<i64> = lines.iter().map(|l| l.0 as i64).collect();
         let extra: Vec<f32> = lines
             .iter()
@@ -1058,8 +1080,9 @@ fn render_free(
             let last = k + 1 == lines.len();
             let nat = xs.last().copied().unwrap_or(0.0);
             // Le temps garde la meme echelle d'une ligne a l'autre : seule
-            // une ligne presque pleine s'etire jusqu'au bord.
-            let f = if !last && nat > avail * 0.85 {
+            // une ligne presque pleine s'etire jusqu'au bord ; une ligne trop
+            // longue (des notes recollees) se resserre.
+            let f = if nat > avail || (!last && nat > avail * 0.85) {
                 avail / nat.max(1e-3)
             } else {
                 1.0
