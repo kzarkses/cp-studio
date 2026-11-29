@@ -3771,6 +3771,11 @@ impl App {
     // -----------------------------------------------------------------------
 
     /// La fenetre est-elle a la place de l'arrangement ?
+    /// La transcription en cours, en pour cent (l'icone du transport).
+    pub(crate) fn gtab_progress(&self) -> Option<u8> {
+        self.gt.job.as_ref().map(|j| j.last_pct.clamp(0, 100) as u8)
+    }
+
     pub(crate) fn gtab_in_band(&self) -> bool {
         let Some(w) = &self.gt.win else { return false };
         let (st, h) = self.host.place_state(PLACE_ARRANGE);

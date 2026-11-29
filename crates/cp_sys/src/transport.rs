@@ -104,6 +104,29 @@ impl Reaper {
         (div > 0.0).then_some(div)
     }
 
+    /// Pose la division de la grille du projet (en rondes), son swing
+    /// laisse tel quel.
+    pub fn set_project_grid(&self, div: f64) {
+        type F = unsafe extern "C" fn(*mut c_void, bool, *mut f64, *mut i32, *mut f64) -> i32;
+        // SAFETY: voir `project_grid` ; set = vrai, swing nul = inchange.
+        let Some(f) = (unsafe { self.api::<F>(c"GetSetProjectGrid") }) else {
+            return;
+        };
+        if div > 0.0 {
+            let mut d = div;
+            // SAFETY: `d` vit pendant l'appel.
+            unsafe {
+                f(
+                    std::ptr::null_mut(),
+                    true,
+                    &mut d,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+        }
+    }
+
     /// Le compteur de changements du projet : il bouge a chaque
     /// modification (et a chaque annulation). Tant qu'il ne bouge pas, rien
     /// n'est a relire.

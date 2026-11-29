@@ -173,7 +173,7 @@ impl Transport {
     }
 
     /// Le fond d'un bouton vide (texte, onglet) a la taille voulue.
-    fn blank(
+    pub(crate) fn blank(
         &mut self,
         cv: &mut Canvas<'_>,
         sk: &Skin,
@@ -190,7 +190,7 @@ impl Transport {
     }
 
     /// Un afficheur (temps, tempo, signature, vitesse).
-    fn field(
+    pub(crate) fn field(
         &mut self,
         cv: &mut Canvas<'_>,
         th: &Theme,
@@ -484,35 +484,35 @@ impl Transport {
         self.push(Hit::Rate, x, by, rw, bh);
         x += rw + th.s(14.0);
 
-        // --- le selecteur de vues, a droite
-        let vf = Font::new(0, th.s(13.0) as u16, 600);
-        let widths: Vec<f32> = self
-            .views
-            .iter()
-            .map(|v| text.measure(vf, &v.name).ceil() + th.s(22.0))
-            .collect();
-        let total: f32 = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
-        let mut vx = (w - th.s(6.0) - total).max(x);
-        let strip_end = vx - th.s(10.0);
-        for (i, &vw) in widths.iter().enumerate() {
-            let v = self.views[i].clone();
-            let hit = Hit::View(i);
-            let state = if v.active { 2 } else { idx(self, hit).min(1) };
-            self.blank(cv, sk, state, vx, by, vw, bh);
-            let c = if v.active { sk.on } else { sk.text };
-            text.draw_in(cv, vf, vx, by, vw, bh, &v.name, c, Align::Center);
-            if v.open && !v.active {
-                // Sous l'onglet, hors du texte.
-                let d = th.s(1.5).max(1.5);
-                cv.fill_circle(vx + vw * 0.5, (by + bh + th.s(2.5)).min(h - d), d, sk.on);
-            }
-            self.push(hit, vx, by, vw, bh);
-            vx += vw + gap;
-        }
-
-        // --- les icones, entre les deux : a leur taille, comme une barre
-        // d'outils de REAPER
+        // --- les modules, a droite : une icone et le petit ecran de sa place
         let slot = sk.blank.first().map_or(th.s(30.0), |n| n.img.h as f32);
+        let mink = crate::ModInk {
+            on: sk.on,
+            text: sk.text,
+            frame: sk.text_dim.fade(0.7),
+            busy: sk.pause,
+        };
+        let mw = self.modules_width(th, slot, gap);
+        let mx = (w - th.s(6.0) - mw).max(x);
+        let strip_end = mx - th.s(10.0);
+        self.draw_modules(cv, icons, th, Some(sk), &mink, mx, h, slot, gap);
+
+        // --- sa barre du TCP, avec les images de son theme
+        x = self.draw_tools(
+            cv,
+            text,
+            icons,
+            th,
+            Some(sk),
+            &mink,
+            x,
+            h,
+            slot,
+            gap,
+            strip_end,
+        );
+
+        // --- ses actions : a leur taille, comme une barre d'outils de REAPER
         for i in 0..self.items.len() {
             let it = self.items[i].clone();
             let hit = Hit::Item(i);

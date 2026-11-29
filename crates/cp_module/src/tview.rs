@@ -13,8 +13,10 @@ use cp_sys::transport::{fmt, play};
 use cp_sys::ui::{self, MenuEntry, MenuItem};
 use cp_sys::win::{self, Hwnd, WinMsg};
 use cp_theme::{Frames, ThemeFiles};
-use cp_transport::{Act, Glyph, Item, RecMode, Skin, Status, ViewTab, fmt_bpm, initials};
-use cp_ui::{Button, Ev, Theme};
+use cp_transport::{
+    Act, Glyph, Item, Placed, RecMode, Side, Skin, Status, Tool, ViewTab, fmt_bpm, initials,
+};
+use cp_ui::{Button, Ev, Icon, Theme};
 
 use crate::items::{self, ItemCfg};
 use crate::{App, Place, SECTION, hi16, lo16, mods, msg};
@@ -65,6 +67,30 @@ const DELAYS: [f64; 7] = [-20.0, -10.0, -5.0, 0.0, 5.0, 10.0, 20.0];
 const M_REC_NORMAL: u32 = 30;
 const M_REC_TIMESEL: u32 = 31;
 const M_REC_ITEMS: u32 = 32;
+/// La grille : 200 + le rang de la note, triolet, pointee, reglages.
+const M_GRID: u32 = 200;
+const M_GRID_T: u32 = 220;
+const M_GRID_DOT: u32 = 221;
+const M_GRID_SET: u32 = 222;
+/// Le ripple : eteint, par piste, toutes les pistes.
+const M_RIPPLE: u32 = 230;
+
+/// Les boutons de sa barre du TCP que le transport connait.
+const SNAP: i32 = 1157;
+const GRID: i32 = 40145;
+const LOCK: i32 = 1135;
+const RIPPLE: i32 = 1162;
+
+/// Ce que fait le clic droit de REAPER sur ses boutons, trouve par le NOM de
+/// l'action (0 : introuvable, le clic droit ne fait rien) : les reglages de
+/// la grille, du verrouillage, du metronome ; les trois modes du ripple.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RightCmds {
+    grid: i32,
+    lock: i32,
+    metro: i32,
+    ripple: [i32; 3],
+}
 
 /// La fenetre du transport.
 pub(crate) struct TView {
@@ -116,6 +142,14 @@ pub(crate) struct TPart {
     pop_theme: Option<Theme>,
     /// La souris, dans la barre (une saisie s'ouvre la ou on a clique).
     mouse: (f32, f32),
+    /// Sa barre du TCP : reaper-menu.ini, sa date, ce qu'on en a lu, et la
+    /// commande de chaque bouton montre.
+    menu_file: PathBuf,
+    menu_seen: Option<std::time::SystemTime>,
+    tools_cfg: Vec<items::ToolCfg>,
+    tools_cmd: Vec<i32>,
+    tools_sig: Vec<(i32, bool, Option<usize>)>,
+    right: Option<RightCmds>,
 }
 
 impl TPart {
@@ -148,6 +182,12 @@ impl TPart {
             sp: Default::default(),
             pop_theme: None,
             mouse: (0.0, 0.0),
+            menu_file: res.join("reaper-menu.ini"),
+            menu_seen: None,
+            tools_cfg: Vec::new(),
+            tools_cmd: Vec::new(),
+            tools_sig: Vec::new(),
+            right: None,
         }
     }
 }
@@ -365,84 +405,407 @@ impl App {
             } else {
                 RecMode::Normal
             },
+            grid: r.project_grid().map(items::grid_label),
         }
     }
 
-    /// Les vues du selecteur : Arrange, puis chaque application.
+    /// Les modules, a droite : Arrange, puis chaque application, et ou vit
+    /// sa vue (l'ordre est celui de `Act::View`).
     pub(crate) fn view_tabs(&self) -> Vec<ViewTab> {
         let (st, holder) = self.host.place_state(PLACE_ARRANGE);
         let bh = self.view.as_ref().map(|v| v.hwnd);
         let browser_in_band = st == PLACE_HELD && holder.is_some() && holder == bh;
-        let browser_open_elsewhere = self
-            .view
-            .as_ref()
-            .is_some_and(|v| v.place != Place::Arrange);
+        let tab = |name: &str, icon: Icon, place: Placed| ViewTab {
+            name: name.into(),
+            icon,
+            place,
+            busy: None,
+        };
+        let mut gt = tab(
+            "Guitar Tab",
+            Icon::Guitar,
+            self.placed(
+                self.gt.win.as_ref().map(|w| (w.hwnd, w.place)),
+                self.gtab_in_band(),
+            ),
+        );
+        // Une transcription en cours se voit sur l'icone.
+        gt.busy = self.gtab_progress();
         vec![
-            ViewTab {
-                name: "Arrange".into(),
-                active: st != PLACE_HELD,
-                open: false,
-            },
-            ViewTab {
-                name: "Browser".into(),
-                active: browser_in_band,
-                open: browser_open_elsewhere,
-            },
-            ViewTab {
-                name: "Guitar Tab".into(),
-                active: self.gtab_in_band(),
-                open: self
-                    .gt
-                    .win
-                    .as_ref()
-                    .is_some_and(|w| w.place != Place::Arrange),
-            },
-            ViewTab {
-                name: "Editor".into(),
-                active: self.ed_in_band(),
-                open: self
-                    .ed
-                    .win
-                    .as_ref()
-                    .is_some_and(|w| w.place != Place::Arrange),
-            },
-            ViewTab {
-                name: "Session".into(),
-                active: self.ses_in_band(),
-                open: self
-                    .ses
-                    .win
-                    .as_ref()
-                    .is_some_and(|w| w.place != Place::Arrange),
-            },
-            ViewTab {
-                name: "FX".into(),
-                active: self.fxb_in_band(),
-                open: self
-                    .fxb
-                    .win
-                    .as_ref()
-                    .is_some_and(|w| w.place != Place::Arrange),
-            },
-            ViewTab {
-                name: "Constellation".into(),
-                active: self.fxc_in_band(),
-                open: self
-                    .fxc
-                    .win
-                    .as_ref()
-                    .is_some_and(|w| w.place != Place::Arrange),
-            },
-            ViewTab {
-                name: "Sampler".into(),
-                active: self.smp_in_band(),
-                open: self
-                    .smp
-                    .win
-                    .as_ref()
-                    .is_some_and(|w| w.place != Place::Arrange),
-            },
+            tab(
+                "Arrange",
+                Icon::List,
+                Placed::Main {
+                    front: st != PLACE_HELD,
+                },
+            ),
+            tab(
+                "Browser",
+                Icon::FolderSearch,
+                self.placed(
+                    self.view.as_ref().map(|v| (v.hwnd, v.place)),
+                    browser_in_band,
+                ),
+            ),
+            gt,
+            tab(
+                "Editor",
+                Icon::Piano,
+                self.placed(
+                    self.ed.win.as_ref().map(|w| (w.hwnd, w.place)),
+                    self.ed_in_band(),
+                ),
+            ),
+            tab(
+                "Session",
+                Icon::Grid,
+                self.placed(
+                    self.ses.win.as_ref().map(|w| (w.hwnd, w.place)),
+                    self.ses_in_band(),
+                ),
+            ),
+            tab(
+                "FX Browser",
+                Icon::Puzzle,
+                self.placed(
+                    self.fxb.win.as_ref().map(|w| (w.hwnd, w.place)),
+                    self.fxb_in_band(),
+                ),
+            ),
+            tab(
+                "FX Constellation",
+                Icon::Move,
+                self.placed(
+                    self.fxc.win.as_ref().map(|w| (w.hwnd, w.place)),
+                    self.fxc_in_band(),
+                ),
+            ),
+            tab(
+                "Sampler",
+                Icon::Drum,
+                self.placed(
+                    self.smp.win.as_ref().map(|w| (w.hwnd, w.place)),
+                    self.smp_in_band(),
+                ),
+            ),
         ]
+    }
+
+    /// Ou vit une vue, et si elle se voit (un docker cache l'onglet qui
+    /// n'est pas devant ; son cote vient de REAPER).
+    fn placed(&self, w: Option<(Hwnd, Place)>, in_band: bool) -> Placed {
+        let Some((h, p)) = w else {
+            return Placed::Closed;
+        };
+        let shown = ui::is_visible(h);
+        match p {
+            Place::Arrange => Placed::Main { front: in_band },
+            Place::Float => Placed::Float { shown },
+            Place::Dock => {
+                let side = match self.r.dock_of(h).map(|d| self.r.dock_position(d)) {
+                    Some(0) => Side::Bottom,
+                    Some(1) => Side::Left,
+                    Some(2) => Side::Top,
+                    Some(3) => Side::Right,
+                    // Un docker flottant : une fenetre a part.
+                    _ => return Placed::Float { shown },
+                };
+                Placed::Dock { side, shown }
+            }
+        }
+    }
+
+    /// Un clic sur un module : le montrer la ou il vit ; deja devant, le
+    /// cacher (vue principale : l'Arrange revient, le module reste gare ;
+    /// ancre ou flottant : il se ferme).
+    fn view_click(&mut self, i: usize) {
+        use crate::WinOp as W;
+        let p = self.view_tabs().get(i).map_or(Placed::Closed, |t| t.place);
+        const OPEN: [W; 8] = [
+            W::ViewArrange,
+            W::ViewBrowser,
+            W::GtabOpen,
+            W::EdOpen,
+            W::SesOpen,
+            W::FxbOpen,
+            W::FxcOpen,
+            W::SmpOpen,
+        ];
+        const CLOSE: [W; 8] = [
+            W::ViewArrange,
+            W::Close,
+            W::GtabClose,
+            W::EdClose,
+            W::SesClose,
+            W::FxbClose,
+            W::FxcClose,
+            W::SmpClose,
+        ];
+        let i = i.min(7);
+        let op = if i == 0 {
+            W::ViewArrange
+        } else if !p.visible() {
+            OPEN[i]
+        } else if matches!(p, Placed::Main { .. }) {
+            W::ViewArrange
+        } else {
+            CLOSE[i]
+        };
+        self.queue(op);
+    }
+
+    // -----------------------------------------------------------------------
+    // Sa barre du TCP
+    // -----------------------------------------------------------------------
+
+    /// Une action de REAPER par son nom : `guess` si son nom a ces mots, sinon
+    /// la premiere de 40000 a 43000 qui les a ; 0 : aucune.
+    fn find_cmd(&self, guess: i32, words: &[&str]) -> i32 {
+        let ok = |c: i32| {
+            let n = self.r.command_text(c).to_lowercase();
+            !n.is_empty() && words.iter().all(|w| n.contains(w))
+        };
+        if ok(guess) {
+            return guess;
+        }
+        (40000..=43000).find(|&c| ok(c)).unwrap_or(0)
+    }
+
+    /// Les actions des clics droits, trouvees une fois (et dites au journal :
+    /// une action renommee par une autre version de REAPER s'y verrait).
+    pub(crate) fn right_cmds(&mut self) -> RightCmds {
+        if let Some(c) = self.tp.right {
+            return c;
+        }
+        let c = RightCmds {
+            grid: self.find_cmd(40071, &["snap/grid", "settings"]),
+            lock: self.find_cmd(40277, &["lock settings"]),
+            metro: self.find_cmd(40363, &["metronome", "settings"]),
+            ripple: [
+                self.find_cmd(40309, &["ripple editing", "off"]),
+                self.find_cmd(40310, &["ripple editing", "per-track"]),
+                self.find_cmd(40311, &["ripple editing", "all tracks"]),
+            ],
+        };
+        let name = |k: i32| {
+            if k == 0 {
+                "introuvable".to_string()
+            } else {
+                format!("{k} \u{ab} {} \u{bb}", self.r.command_text(k))
+            }
+        };
+        self.host.info(&format!(
+            "CP Transport : clics droits : grille {} ; verrou {} ; metronome {} ; ripple {} / {} / {}",
+            name(c.grid),
+            name(c.lock),
+            name(c.metro),
+            name(c.ripple[0]),
+            name(c.ripple[1]),
+            name(c.ripple[2])
+        ));
+        self.tp.right = Some(c);
+        c
+    }
+
+    /// Le mode du ripple : 0 eteint, 1 par piste, 2 toutes les pistes.
+    fn ripple_mode(&self, c: &RightCmds) -> Option<usize> {
+        if c.ripple.contains(&0) {
+            return None;
+        }
+        c.ripple.iter().position(|&k| self.r.toggle_state(k) == 1)
+    }
+
+    /// L'image d'un bouton : celle que Cedric a choisie, sinon celle que
+    /// REAPER lui donne ; sa variante d'etat du theme (`_on`, `_off`, et
+    /// `_one`/`_all` pour le ripple) si elle existe. Vrai : l'image montre
+    /// deja l'etat.
+    fn tool_glyph(
+        &mut self,
+        cmd: i32,
+        icon: Option<&str>,
+        on: bool,
+        ripple: Option<usize>,
+        name: &str,
+        scale: f32,
+    ) -> (Glyph, bool) {
+        let base = icon
+            .map(|f| {
+                f.strip_suffix(".png")
+                    .or_else(|| f.strip_suffix(".PNG"))
+                    .unwrap_or(f)
+                    .to_string()
+            })
+            .or_else(|| items::tool_base(cmd).map(String::from));
+        if let Some(b) = base {
+            if cmd == RIPPLE {
+                if let Some(m) = ripple {
+                    let v = ["_off", "_one", "_all"][m.min(2)];
+                    if let Some(f) = self.image(&format!("{b}{v}.png"), scale) {
+                        return (Glyph::Frames(f), true);
+                    }
+                }
+            }
+            let v = if on { "_on" } else { "_off" };
+            if let Some(f) = self.image(&format!("{b}{v}.png"), scale) {
+                return (Glyph::Frames(f), true);
+            }
+            if let Some(f) = self.image(&format!("{b}.png"), scale) {
+                return (Glyph::Frames(f), false);
+            }
+        }
+        (Glyph::Text(initials(name)), false)
+    }
+
+    /// Relit sa barre du TCP (reaper-menu.ini, quand il change) et l'etat de
+    /// chaque bouton. Le metronome n'y est pas : il est deja pres du tempo.
+    pub(crate) fn refresh_tools(&mut self) {
+        let seen = std::fs::metadata(&self.tp.menu_file)
+            .and_then(|m| m.modified())
+            .ok();
+        if seen != self.tp.menu_seen {
+            self.tp.menu_seen = seen;
+            let text = std::fs::read(&self.tp.menu_file)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            self.tp.tools_cfg = items::main_toolbar(&text);
+            self.tp.tools_sig.clear();
+        }
+        let scale = self.tp.view.as_ref().map_or(1.0, |v| v.theme.scale);
+        let rc = self.right_cmds();
+        let ripple = self.ripple_mode(&rc);
+        let cfg = self.tp.tools_cfg.clone();
+        let mut out: Vec<Tool> = Vec::new();
+        let mut cmds = Vec::new();
+        let mut sig = Vec::new();
+        let mut sep = false;
+        for c in &cfg {
+            sep |= c.sep;
+            let cmd = self.resolve(&c.cmd);
+            if cmd == 0 || cmd == cmd::METRONOME {
+                continue;
+            }
+            let on = if cmd == RIPPLE {
+                ripple.map_or(self.r.toggle_state(cmd) == 1, |m| m > 0)
+            } else {
+                self.r.toggle_state(cmd) == 1
+            };
+            sig.push((cmd, on, if cmd == RIPPLE { ripple } else { None }));
+            let name = self.r.command_text(cmd);
+            let (glyph, own) = self.tool_glyph(cmd, c.icon.as_deref(), on, ripple, &name, scale);
+            let right = match cmd {
+                SNAP | GRID if rc.grid != 0 => Some("Right-click: grid settings"),
+                LOCK if rc.lock != 0 => Some("Right-click: lock settings"),
+                RIPPLE if !rc.ripple.contains(&0) => {
+                    Some("Click: on / off \u{00b7} right-click: ripple mode")
+                }
+                _ => None,
+            };
+            out.push(Tool {
+                item: Item {
+                    id: c.cmd.clone(),
+                    name,
+                    glyph,
+                    on,
+                    open: false,
+                },
+                sep: sep && !out.is_empty(),
+                right: right.map(String::from),
+                own,
+            });
+            cmds.push(cmd);
+            sep = false;
+        }
+        if sig == self.tp.tools_sig {
+            return;
+        }
+        self.tp.tools_sig = sig;
+        self.tp.tools_cmd = cmds;
+        self.tp.t.tools = out;
+        self.tp.t.mark();
+    }
+
+    /// Clic droit sur un bouton de sa barre : ce que REAPER y fait.
+    fn tool_menu(&mut self, i: usize, x: f32, y: f32) {
+        let Some(&c) = self.tp.tools_cmd.get(i) else {
+            return;
+        };
+        let rc = self.right_cmds();
+        match c {
+            SNAP | GRID if rc.grid != 0 => self.r.main_on_command(rc.grid),
+            LOCK if rc.lock != 0 => self.r.main_on_command(rc.lock),
+            RIPPLE if !rc.ripple.contains(&0) => {
+                let m = self.ripple_mode(&rc).unwrap_or(0);
+                let e = vec![
+                    MenuEntry::check(M_RIPPLE, "Ripple off", m == 0),
+                    MenuEntry::check(M_RIPPLE + 1, "Ripple per track", m == 1),
+                    MenuEntry::check(M_RIPPLE + 2, "Ripple all tracks", m == 2),
+                ];
+                let k = self.transport_menu(x, y, &e);
+                if (M_RIPPLE..M_RIPPLE + 3).contains(&k) {
+                    self.r.main_on_command(rc.ripple[(k - M_RIPPLE) as usize]);
+                }
+            }
+            _ => {}
+        }
+        self.tp.tools_sig.clear();
+        self.refresh_tools();
+    }
+
+    /// La division de la grille, en popover : la note, triolet ou pointee,
+    /// et les reglages de REAPER.
+    fn grid_menu(&mut self, x: f32, y: f32) {
+        use items::GridKind as K;
+        let cur = self.r.project_grid().and_then(items::grid_parts);
+        let (n0, k0) = cur.unwrap_or((16, K::Straight));
+        let mut e: Vec<MenuEntry> = items::GRID_NOTES
+            .iter()
+            .enumerate()
+            .map(|(j, n)| {
+                MenuEntry::check(
+                    M_GRID + j as u32,
+                    format!("1/{n}"),
+                    cur.is_some_and(|c| c.0 == *n),
+                )
+            })
+            .collect();
+        e.push(MenuEntry::Sep);
+        e.push(MenuEntry::check(M_GRID_T, "Triplet", k0 == K::Triplet));
+        e.push(MenuEntry::check(M_GRID_DOT, "Dotted", k0 == K::Dotted));
+        e.push(MenuEntry::Sep);
+        e.push(MenuEntry::item(M_GRID_SET, "Grid settings\u{2026}"));
+        let k = self.transport_menu(x, y, &e);
+        let set = match k {
+            k if (M_GRID..M_GRID + items::GRID_NOTES.len() as u32).contains(&k) => Some(
+                items::grid_div(items::GRID_NOTES[(k - M_GRID) as usize], k0),
+            ),
+            M_GRID_T => Some(items::grid_div(
+                n0,
+                if k0 == K::Triplet {
+                    K::Straight
+                } else {
+                    K::Triplet
+                },
+            )),
+            M_GRID_DOT => Some(items::grid_div(
+                n0,
+                if k0 == K::Dotted {
+                    K::Straight
+                } else {
+                    K::Dotted
+                },
+            )),
+            M_GRID_SET => {
+                let c = self.right_cmds().grid;
+                if c != 0 {
+                    self.r.main_on_command(c);
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(d) = set {
+            self.r.set_project_grid(d);
+        }
     }
 
     fn load_items(&mut self) {
@@ -462,7 +825,7 @@ impl App {
             .map(String::from)
             .collect();
         let migrated = items::migrate(&mut cfg);
-        if items::seed_tools(&mut cfg, &mut seeded) || migrated {
+        if items::drop_module_tools(&mut cfg, &mut seeded) || migrated {
             self.tp.cfg = cfg;
             self.save_items();
         } else {
@@ -585,6 +948,7 @@ impl App {
         if changed {
             self.tp.t.mark();
         }
+        self.refresh_tools();
     }
 
     /// Le battement : l'etat de lecture, les icones, la liste des actions,
@@ -859,20 +1223,34 @@ impl App {
                 }
             }
             Act::ItemMenu { i, x, y } => self.item_menu(i, x, y),
+            Act::Tool(i) => {
+                if let Some(&c) = self.tp.tools_cmd.get(i) {
+                    if !cp_sys::module::Module::on_action(self, c) {
+                        r.main_on_command(c);
+                    }
+                }
+                self.tp.tools_sig.clear();
+                self.refresh_tools();
+            }
+            Act::ToolMenu { i, x, y } => self.tool_menu(i, x, y),
+            Act::GridMenu { x, y } => self.grid_menu(x, y),
+            Act::GridSettings => {
+                let c = self.right_cmds().grid;
+                if c != 0 {
+                    r.main_on_command(c);
+                }
+            }
+            Act::MetronomeSettings => {
+                let c = self.right_cmds().metro;
+                if c != 0 {
+                    r.main_on_command(c);
+                }
+            }
             Act::AddItem => self.add_item(),
             Act::BarMenu { x, y } => self.bar_menu(x, y),
             Act::RecordMenu { x, y } => self.record_menu(x, y),
             // Les vues changent au battement, jamais pendant un message.
-            Act::View(i) => self.queue(match i {
-                0 => crate::WinOp::ViewArrange,
-                1 => crate::WinOp::ViewBrowser,
-                2 => crate::WinOp::GtabOpen,
-                3 => crate::WinOp::EdOpen,
-                4 => crate::WinOp::SesOpen,
-                5 => crate::WinOp::FxbOpen,
-                6 => crate::WinOp::FxcOpen,
-                _ => crate::WinOp::SmpOpen,
-            }),
+            Act::View(i) => self.view_click(i),
             // La place d'une vue, depuis son icone : le popover de l'ecran.
             Act::ViewMenu { i, x, y } => match i {
                 1 => self.browser_place_menu(x, y),

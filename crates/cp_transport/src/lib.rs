@@ -5,12 +5,17 @@
 //! - le transport : debut, stop, lecture, pause, enregistrement, boucle ;
 //! - le compteur (mesures.temps et temps), le tempo (glisser, molette,
 //!   double-clic pour le taper), la signature, Tap, le metronome, la vitesse ;
-//! - les ICONES : les actions de Cedric et celles de CP Studio, dans l'ordre
-//!   qu'il choisit (clic droit : ajouter, retirer, deplacer) ;
-//! - le SELECTEUR DE VUES : Arrange et chaque application de CP Studio. Une
-//!   vue est une destination, pas un interrupteur : cliquer deux fois ne fait
-//!   rien de plus que la premiere fois. Clic droit : sa place (dans
-//!   l'arrangement, ancree, flottante).
+//! - SA BARRE DU TCP ([`Tool`]) : les boutons de la barre principale de
+//!   REAPER (magnetisme, grille et sa division, ripple, groupes...), dans
+//!   son ordre, avec les images de son theme ; clic droit : ce que REAPER
+//!   fait (les reglages) ;
+//! - ses ACTIONS : ses scripts, dans l'ordre qu'il choisit (clic droit :
+//!   deplacer, retirer) ;
+//! - les MODULES, a droite : Arrange et une icone par application de CP
+//!   Studio. Sous chaque icone, un petit ecran dit ou vit la vue
+//!   ([`Placed`]) : plein, visible ; creux, ouverte mais cachee ; rien,
+//!   fermee. Un clic la montre la ou elle vit (et la cache si elle est deja
+//!   devant) ; clic droit : sa place.
 //!
 //! Ce crate ne connait ni Windows ni REAPER : il recoit l'etat de lecture
 //! ([`Status`]), dessine, et traduit chaque geste en une [`Act`] que le module
@@ -64,6 +69,8 @@ pub struct Status {
     pub repeat: bool,
     pub metronome: bool,
     pub rec_mode: RecMode,
+    /// La division de la grille du projet (« 1/16 », « 1/8T »).
+    pub grid: Option<String>,
 }
 
 impl Default for Status {
@@ -78,6 +85,7 @@ impl Default for Status {
             repeat: false,
             metronome: false,
             rec_mode: RecMode::Normal,
+            grid: None,
         }
     }
 }
@@ -110,14 +118,94 @@ pub struct Item {
     pub open: bool,
 }
 
-/// Une vue du selecteur.
+/// Un bouton de sa barre du TCP : une action de REAPER, et ce que le clic
+/// droit y fait (la bulle le dit).
+#[derive(Clone, Debug)]
+pub struct Tool {
+    pub item: Item,
+    /// Un trait avant lui (un separateur de la barre de REAPER).
+    pub sep: bool,
+    /// La ligne de la bulle pour le clic droit (« Right-click: grid
+    /// settings ») ; aucune : le clic droit ne fait rien.
+    pub right: Option<String>,
+    /// L'image montre deja l'etat (sa variante `_on`, `_off`, `_all` du
+    /// theme) : ses vignettes suivent la souris, pas l'etat.
+    pub own: bool,
+}
+
+/// Le cote d'un docker de REAPER.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Bottom,
+    Left,
+    Top,
+    Right,
+}
+
+/// Ou vit la vue d'un module, et si elle se voit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Placed {
+    #[default]
+    Closed,
+    /// A la place de l'arrangement ; `front` : devant (sinon garee derriere
+    /// une autre).
+    Main {
+        front: bool,
+    },
+    /// Dans un docker ; `shown` : son onglet est devant.
+    Dock {
+        side: Side,
+        shown: bool,
+    },
+    Float {
+        shown: bool,
+    },
+}
+
+impl Placed {
+    /// A l'ecran.
+    pub fn visible(self) -> bool {
+        matches!(
+            self,
+            Placed::Main { front: true }
+                | Placed::Dock { shown: true, .. }
+                | Placed::Float { shown: true }
+        )
+    }
+
+    /// Ce que dit la bulle.
+    pub fn words(self) -> &'static str {
+        match self {
+            Placed::Closed => "closed",
+            Placed::Main { front: true } => "main view",
+            Placed::Main { front: false } => "main view, behind another",
+            Placed::Dock { shown: false, .. } => "docked, tab hidden",
+            Placed::Dock {
+                side: Side::Bottom, ..
+            } => "docked at the bottom",
+            Placed::Dock {
+                side: Side::Left, ..
+            } => "docked on the left",
+            Placed::Dock {
+                side: Side::Top, ..
+            } => "docked at the top",
+            Placed::Dock {
+                side: Side::Right, ..
+            } => "docked on the right",
+            Placed::Float { shown: true } => "floating",
+            Placed::Float { shown: false } => "floating, hidden",
+        }
+    }
+}
+
+/// Un module, a droite : son icone, ou vit sa vue, ce qu'il fait.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewTab {
     pub name: String,
-    /// A l'ecran a la place de l'arrangement (ou l'arrangement lui-meme).
-    pub active: bool,
-    /// Ouverte ailleurs (ancree ou flottante) : un point.
-    pub open: bool,
+    pub icon: Icon,
+    pub place: Placed,
+    /// Un travail en cours (Guitar Tab qui transcrit), en pour cent.
+    pub busy: Option<u8>,
 }
 
 /// Ce que vise la souris.
@@ -138,6 +226,10 @@ pub enum Hit {
     Rate,
     Item(usize),
     Add,
+    /// Un bouton de sa barre du TCP.
+    Tool(usize),
+    /// La division de la grille.
+    Grid,
     View(usize),
     /// L'accordeur, dans son emplacement.
     Tuner,
@@ -173,6 +265,22 @@ pub enum Act {
         x: f32,
         y: f32,
     },
+    /// Un bouton de sa barre du TCP : clic, clic droit.
+    Tool(usize),
+    ToolMenu {
+        i: usize,
+        x: f32,
+        y: f32,
+    },
+    /// La division de la grille : la choisir (popover), ou les reglages de
+    /// REAPER (clic droit).
+    GridMenu {
+        x: f32,
+        y: f32,
+    },
+    GridSettings,
+    /// Clic droit sur le metronome : ses reglages (la fenetre de REAPER).
+    MetronomeSettings,
     /// Ajouter une action (la liste des actions de REAPER).
     AddItem,
     /// Clic droit sur Rec : le mode d'enregistrement.
@@ -210,6 +318,57 @@ struct Box_ {
     h: f32,
 }
 
+/// L'action de la grille de REAPER (« Show arrange view grid ») : la
+/// division de la grille se pose juste apres son bouton.
+pub const GRID_TOOL: &str = "40145";
+
+/// Les encres des modules et de la barre du TCP (du theme, ou vectorielles).
+#[derive(Clone, Copy, Debug)]
+pub struct ModInk {
+    pub on: Color,
+    pub text: Color,
+    pub frame: Color,
+    pub busy: Color,
+}
+
+/// Le petit ecran d'une place : son cadre, et la zone de la vue, pleine si
+/// elle se voit, creuse sinon ; rien pour une vue fermee.
+pub fn place_glyph(
+    cv: &mut Canvas<'_>,
+    p: Placed,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    on: Color,
+    dim: Color,
+    frame: Color,
+) {
+    if p == Placed::Closed {
+        return;
+    }
+    let (x, y, w, h) = (x.round(), y.round(), w.round(), h.round());
+    cv.stroke_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 1.0, frame);
+    let band = (h * 0.32).round().max(2.0);
+    let side = (w * 0.26).round().max(2.0);
+    let (rx, ry, rw, rh) = match p {
+        Placed::Main { .. } => (x + 3.0, y + 2.0, w - 6.0, h - 4.0),
+        Placed::Dock { side: s, .. } => match s {
+            Side::Bottom => (x + 1.0, y + h - 1.0 - band, w - 2.0, band),
+            Side::Top => (x + 1.0, y + 1.0, w - 2.0, band),
+            Side::Left => (x + 1.0, y + 1.0, side, h - 2.0),
+            Side::Right => (x + w - 1.0 - side, y + 1.0, side, h - 2.0),
+        },
+        Placed::Float { .. } => (x + (w * 0.35).round(), y + 2.0, (w * 0.5).round(), h - 4.0),
+        Placed::Closed => return,
+    };
+    if p.visible() {
+        cv.fill_rect(rx, ry, rw, rh, on);
+    } else {
+        cv.stroke_rect(rx + 0.5, ry + 0.5, rw - 1.0, rh - 1.0, 1.0, dim);
+    }
+}
+
 /// Les couleurs propres au transport.
 const GREEN: u32 = 0x5BD07A;
 const RED: u32 = 0xE5534B;
@@ -217,6 +376,8 @@ const AMBER: u32 = 0xF0B44C;
 
 pub struct Transport {
     pub st: Status,
+    /// Sa barre du TCP.
+    pub tools: Vec<Tool>,
     pub items: Vec<Item>,
     pub views: Vec<ViewTab>,
     /// Ce que l'accordeur entend (aucune note : `None`).
@@ -368,6 +529,7 @@ impl Transport {
     pub fn new() -> Transport {
         Transport {
             st: Status::default(),
+            tools: Vec::new(),
             items: Vec::new(),
             views: Vec::new(),
             tuner: None,
@@ -442,7 +604,18 @@ impl Transport {
             Hit::Bpm => "Tempo: drag or wheel (Shift: fine), double-click to type".into(),
             Hit::Sig => "Time signature (project settings)".into(),
             Hit::Tap => "Tap tempo".into(),
-            Hit::Metronome => "Metronome".into(),
+            Hit::Metronome => "Metronome\nRight-click: metronome settings".into(),
+            Hit::Tool(i) => {
+                let tl = self.tools.get(i)?;
+                match &tl.right {
+                    Some(r) => format!("{}\n{r}", tl.item.name),
+                    None => tl.item.name.clone(),
+                }
+            }
+            Hit::Grid => format!(
+                "Grid: {}\nClick: division \u{00b7} right-click: grid settings",
+                self.st.grid.as_deref().unwrap_or("?")
+            ),
             Hit::Rate => "Play rate: drag or wheel, double-click for 1.00".into(),
             Hit::Add => "Add an action to CP Transport".into(),
             Hit::Tuner => {
@@ -457,7 +630,17 @@ impl Transport {
                 if i == 0 {
                     format!("{}: REAPER's tracks", v.name)
                 } else {
-                    format!("{}  (right-click: where it lives)", v.name)
+                    let busy = v.busy.map_or(String::new(), |p| format!(" \u{00b7} {p} %"));
+                    format!(
+                        "{} \u{00b7} {}{busy}\nClick: {} \u{00b7} right-click: where it lives",
+                        v.name,
+                        v.place.words(),
+                        match v.place {
+                            Placed::Closed => "open",
+                            p if p.visible() => "hide",
+                            _ => "show",
+                        }
+                    )
                 }
             }
         })
@@ -513,6 +696,9 @@ impl Transport {
                 match b {
                     Button::Right => match h {
                         Hit::Item(i) => Some(Act::ItemMenu { i, x, y }),
+                        Hit::Tool(i) => Some(Act::ToolMenu { i, x, y }),
+                        Hit::Grid => Some(Act::GridSettings),
+                        Hit::Metronome => Some(Act::MetronomeSettings),
                         Hit::View(i) => Some(Act::ViewMenu { i, x, y }),
                         Hit::Record => Some(Act::RecordMenu { x, y }),
                         _ => Some(Act::BarMenu { x, y }),
@@ -581,6 +767,8 @@ impl Transport {
                 // cible : un geste commence ailleurs ne lance rien.
                 match h {
                     Hit::Item(i) => Some(Act::Item(i)),
+                    Hit::Tool(i) => Some(Act::Tool(i)),
+                    Hit::Grid => Some(Act::GridMenu { x, y }),
                     Hit::Add => Some(Act::AddItem),
                     Hit::View(i) => Some(Act::View(i)),
                     Hit::Sig => Some(Act::EditSig),
@@ -903,44 +1091,32 @@ impl Transport {
         self.push(Hit::Rate, x, by, rw, bh);
         x += rw + th.s(14.0);
 
-        // --- le selecteur de vues, a droite
-        let vf = th.font_bold();
-        let mut widths = Vec::with_capacity(self.views.len());
-        for v in &self.views {
-            widths.push(text.measure(vf, &v.name).ceil() + th.s(22.0));
-        }
-        let total: f32 =
-            widths.iter().sum::<f32>() + th.s(2.0) * widths.len().saturating_sub(1) as f32;
-        let mut vx = (w - th.s(6.0) - total).max(x);
-        let strip_end = vx - th.s(10.0);
-        if !self.views.is_empty() {
-            cv.fill_round_rect(
-                vx - th.s(2.0),
-                by - th.s(1.0),
-                total + th.s(4.0),
-                bh + th.s(2.0),
-                r + th.s(1.0),
-                th.field,
-            );
-        }
-        for i in 0..self.views.len() {
-            let vw = widths[i];
-            let v = self.views[i].clone();
-            let hit = Hit::View(i);
-            if v.active {
-                cv.fill_round_rect(vx, by, vw, bh, r, th.sel);
-            } else if let Some(c) = self.bg_for(hit, th) {
-                cv.fill_round_rect(vx, by, vw, bh, r, c);
-            }
-            let c = if v.active { th.text } else { th.text_dim };
-            text.draw_in(cv, vf, vx, by, vw, bh, &v.name, c, Align::Center);
-            if v.open && !v.active {
-                let d = th.s(2.0).max(1.5);
-                cv.fill_circle(vx + vw * 0.5, by + bh - th.s(4.0), d, th.accent);
-            }
-            self.push(hit, vx, by, vw, bh);
-            vx += vw + th.s(2.0);
-        }
+        // --- les modules, a droite
+        let mink = ModInk {
+            on: th.accent,
+            text: th.text_dim,
+            frame: th.text_faint,
+            busy: hex(AMBER),
+        };
+        let mw = self.modules_width(th, bw, th.s(2.0));
+        let mx = (w - th.s(6.0) - mw).max(x);
+        let strip_end = mx - th.s(10.0);
+        self.draw_modules(cv, icons, th, None, &mink, mx, h, bw, th.s(2.0));
+
+        // --- sa barre du TCP
+        x = self.draw_tools(
+            cv,
+            text,
+            icons,
+            th,
+            None,
+            &mink,
+            x,
+            h,
+            bw,
+            th.s(2.0),
+            strip_end,
+        );
 
         // --- les icones, entre les deux
         let isz2 = th.s(20.0) as u16;
@@ -1042,6 +1218,247 @@ impl Transport {
                 self.push(Hit::Tuner, tx, by, tw, bh);
             }
         }
+    }
+
+    /// La largeur des modules (a droite).
+    pub(crate) fn modules_width(&self, th: &Theme, slot: f32, gap: f32) -> f32 {
+        let n = self.views.len() as f32;
+        if n == 0.0 {
+            return 0.0;
+        }
+        // Un trait entre Arrange et les applications.
+        n * slot + (n - 1.0) * gap + th.s(9.0)
+    }
+
+    /// Les modules : une icone, et dessous le petit ecran de sa place.
+    pub(crate) fn draw_modules(
+        &mut self,
+        cv: &mut Canvas<'_>,
+        icons: &mut IconCache,
+        th: &Theme,
+        sk: Option<&Skin>,
+        ink: &ModInk,
+        mut x: f32,
+        h: f32,
+        slot: f32,
+        gap: f32,
+    ) {
+        let sy = ((h - slot) * 0.5).floor();
+        let isz = th.s(16.0) as u16;
+        let (gw, gh) = (th.s(14.0).round(), th.s(9.0).round());
+        let inner = isz as f32 + th.s(3.0) + gh;
+        let iy = (sy + (slot - inner) * 0.5).round();
+        for i in 0..self.views.len() {
+            let v = self.views[i].clone();
+            let hit = Hit::View(i);
+            let vis = v.place.visible();
+            let state = if self.pressed == hit {
+                2
+            } else if self.hover == hit {
+                1
+            } else {
+                0
+            };
+            match sk {
+                Some(sk) => {
+                    // Visible : le bouton allume du theme ; sinon vide au repos.
+                    let st = if vis { 2 } else { state };
+                    if vis || state > 0 {
+                        self.blank(cv, sk, st, x, sy, slot, slot);
+                    }
+                }
+                None => {
+                    if vis {
+                        cv.fill_round_rect(x, sy, slot, slot, th.s(4.0), th.sel);
+                    } else if let Some(c) = self.bg_for(hit, th) {
+                        cv.fill_round_rect(x, sy, slot, slot, th.s(4.0), c);
+                    }
+                }
+            }
+            let c = if vis {
+                ink.on
+            } else if v.place == Placed::Closed {
+                ink.text.fade(0.55)
+            } else {
+                ink.text
+            };
+            icons.draw(
+                cv,
+                v.icon,
+                x + ((slot - isz as f32) * 0.5).round(),
+                iy,
+                isz,
+                c,
+                false,
+            );
+            let gx = x + ((slot - gw) * 0.5).round();
+            let gy = iy + isz as f32 + th.s(3.0).round();
+            place_glyph(cv, v.place, gx, gy, gw, gh, ink.on, ink.text, ink.frame);
+            if let Some(p) = v.busy {
+                // Le travail en cours : un trait qui avance au pied du bouton.
+                let bw = ((slot - 4.0) * (p.min(100) as f32 / 100.0))
+                    .max(2.0)
+                    .round();
+                cv.fill_rect(
+                    x + 2.0,
+                    sy + slot - th.s(2.0),
+                    bw,
+                    th.s(2.0).max(1.0),
+                    ink.busy,
+                );
+            }
+            self.push(hit, x, sy, slot, slot);
+            x += slot + gap;
+            if i == 0 {
+                // Arrange, puis les applications.
+                cv.fill_rect(
+                    (x + th.s(3.0)).round(),
+                    sy + slot * 0.2,
+                    1.0,
+                    slot * 0.6,
+                    ink.frame.fade(0.6),
+                );
+                x += th.s(9.0);
+            }
+        }
+    }
+
+    /// Sa barre du TCP, a partir de `x` ; rend le `x` suivant. La division de
+    /// la grille suit le bouton de la grille.
+    pub(crate) fn draw_tools(
+        &mut self,
+        cv: &mut Canvas<'_>,
+        text: &mut TextCache,
+        icons: &mut IconCache,
+        th: &Theme,
+        sk: Option<&Skin>,
+        ink: &ModInk,
+        mut x: f32,
+        h: f32,
+        slot: f32,
+        gap: f32,
+        end: f32,
+    ) -> f32 {
+        let sy = ((h - slot) * 0.5).floor();
+        for i in 0..self.tools.len() {
+            let tl = self.tools[i].clone();
+            let it = &tl.item;
+            if tl.sep && i > 0 {
+                cv.fill_rect(
+                    (x + th.s(3.0)).round(),
+                    sy + slot * 0.2,
+                    1.0,
+                    slot * 0.6,
+                    ink.frame.fade(0.6),
+                );
+                x += th.s(8.0);
+            }
+            let iw = match &it.glyph {
+                Glyph::Frames(f) => f.w() as f32,
+                _ => slot,
+            };
+            if x + iw > end {
+                break;
+            }
+            let hit = Hit::Tool(i);
+            let state = if (it.on && !tl.own) || self.pressed == hit {
+                2
+            } else if self.hover == hit {
+                1
+            } else {
+                0
+            };
+            match &it.glyph {
+                Glyph::Frames(f) => {
+                    if let Some(img) = f.get(state) {
+                        let y = ((h - img.h as f32) * 0.5).floor();
+                        cv.draw_image(img, x, y, 1.0);
+                    }
+                }
+                g => {
+                    match sk {
+                        Some(sk) => {
+                            if state > 0 {
+                                self.blank(cv, sk, state, x, sy, slot, slot);
+                            }
+                        }
+                        None => {
+                            if it.on {
+                                cv.fill_round_rect(
+                                    x,
+                                    sy,
+                                    slot,
+                                    slot,
+                                    th.s(4.0),
+                                    th.accent.with_alpha(50),
+                                );
+                            } else if let Some(c) = self.bg_for(hit, th) {
+                                cv.fill_round_rect(x, sy, slot, slot, th.s(4.0), c);
+                            }
+                        }
+                    }
+                    let c = if it.on { ink.on } else { ink.text };
+                    match g {
+                        Glyph::Image(img) => cv.draw_image(
+                            img,
+                            x + ((slot - img.w as f32) * 0.5).round(),
+                            ((h - img.h as f32) * 0.5).round(),
+                            1.0,
+                        ),
+                        Glyph::Icon(icon) => {
+                            let isz = th.s(18.0) as u16;
+                            icons.draw(
+                                cv,
+                                *icon,
+                                x + ((slot - isz as f32) * 0.5).round(),
+                                ((h - isz as f32) * 0.5).round(),
+                                isz,
+                                c,
+                                false,
+                            );
+                        }
+                        Glyph::Text(t) => text.draw_in(
+                            cv,
+                            Font::new(0, th.s(11.0) as u16, 700),
+                            x,
+                            sy,
+                            slot,
+                            slot,
+                            t,
+                            c,
+                            Align::Center,
+                        ),
+                        Glyph::Frames(_) => {}
+                    }
+                }
+            }
+            self.push(hit, x, sy, iw, slot);
+            x += iw + gap;
+            // La division de la grille, juste apres le bouton de la grille.
+            if it.id == GRID_TOOL {
+                if let Some(g) = self.st.grid.clone() {
+                    let face = sk.map_or(1, |s| s.face);
+                    let f = Font::new(face, th.s(12.0) as u16, 700);
+                    let gw = text.measure(f, "1/128T").ceil() + th.s(10.0);
+                    if x + gw > end {
+                        break;
+                    }
+                    let by = sy + th.s(3.0);
+                    let bh = slot - th.s(6.0);
+                    match sk {
+                        Some(sk) => self.field(cv, th, sk, Hit::Grid, x, by, gw, bh),
+                        None => {
+                            let c = self.bg_for(Hit::Grid, th).unwrap_or(th.field);
+                            cv.fill_round_rect(x, by, gw, bh, th.s(3.0), c);
+                        }
+                    }
+                    text.draw_in(cv, f, x, by, gw, bh, &g, ink.on, Align::Center);
+                    self.push(Hit::Grid, x, by, gw, bh);
+                    x += gw + gap;
+                }
+            }
+        }
+        x + th.s(6.0)
     }
 
     /// L'accordeur a la place du compteur : a l'arret, une note entendue.

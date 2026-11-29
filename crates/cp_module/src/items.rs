@@ -6,8 +6,12 @@
 //! courant, puis dans `Data/toolbar_icons`, comme REAPER le fait pour ses
 //! barres d'outils), `lucide:<Nom>`, ou rien (des initiales).
 //!
-//! Les outils de CP Studio s'y ajoutent d'eux-memes, UNE fois : si Cedric en
-//! retire un, il ne revient pas (la liste des deja-ajoutes est gardee a cote).
+//! Les modules de CP Studio n'y sont plus (2026-11-29) : ils ont chacun leur
+//! icone a droite du transport, qui dit ou vit leur vue. Ceux qu'on y avait
+//! poses s'en retirent UNE fois.
+//!
+//! Sa barre du TCP vient de `reaper-menu.ini`, section `[Main toolbar]`
+//! ([`main_toolbar`]) : le transport la suit, elle n'est pas recopiee.
 
 use std::collections::HashMap;
 
@@ -78,23 +82,142 @@ pub fn serialize(items: &[ItemCfg]) -> String {
     s
 }
 
-/// Ajoute les outils pas encore poses. Rend vrai si la liste a change.
-pub fn seed_tools(items: &mut Vec<ItemCfg>, seeded: &mut Vec<String>) -> bool {
-    let mut changed = false;
-    for (id, icon, _) in TOOLS {
-        if seeded.iter().any(|s| s == id) {
+/// La marque « les modules ont quitte la liste », gardee avec les
+/// deja-ajoutes.
+const MODULES_RIGHT: &str = "modules_right";
+
+/// Retire, UNE fois, les modules de CP Studio de la liste d'actions (ils ont
+/// leur icone a droite). Rend vrai si la liste a change.
+pub fn drop_module_tools(items: &mut Vec<ItemCfg>, seeded: &mut Vec<String>) -> bool {
+    if seeded.iter().any(|s| s == MODULES_RIGHT) {
+        return false;
+    }
+    seeded.push(MODULES_RIGHT.to_string());
+    let n = items.len();
+    items.retain(|c| !TOOLS.iter().any(|t| t.0 == c.id));
+    items.len() != n
+}
+
+/// Un bouton de la barre principale de REAPER (`[Main toolbar]` de
+/// reaper-menu.ini) : son action, son image si Cedric l'a changee, un
+/// separateur avant lui.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolCfg {
+    pub cmd: String,
+    pub icon: Option<String>,
+    pub sep: bool,
+}
+
+/// La barre principale de REAPER, dans son ordre (`item_N=<action> <nom>`,
+/// `icon_N=<image>`, `-1` : un separateur).
+pub fn main_toolbar(ini: &str) -> Vec<ToolCfg> {
+    let mut inside = false;
+    let mut items: Vec<(usize, String)> = Vec::new();
+    let mut icons: HashMap<usize, String> = HashMap::new();
+    for l in ini.lines() {
+        let l = l.trim();
+        if l.starts_with('[') {
+            inside = l.eq_ignore_ascii_case("[Main toolbar]");
             continue;
         }
-        seeded.push(id.to_string());
-        if !items.iter().any(|c| c.id == id) {
-            items.push(ItemCfg {
-                id: id.to_string(),
-                icon: icon.to_string(),
-            });
-            changed = true;
+        if !inside {
+            continue;
+        }
+        let Some((k, v)) = l.split_once('=') else {
+            continue;
+        };
+        if let Some(n) = k.strip_prefix("item_").and_then(|n| n.parse().ok()) {
+            let cmd = v.split_whitespace().next().unwrap_or("").to_string();
+            items.push((n, cmd));
+        } else if let Some(n) = k.strip_prefix("icon_").and_then(|n| n.parse().ok()) {
+            icons.insert(n, v.trim().to_string());
         }
     }
-    changed
+    items.sort_by_key(|x| x.0);
+    let mut out = Vec::new();
+    let mut sep = false;
+    for (n, cmd) in items {
+        if cmd == "-1" {
+            sep = !out.is_empty();
+            continue;
+        }
+        if cmd.is_empty() {
+            continue;
+        }
+        out.push(ToolCfg {
+            cmd,
+            icon: icons.get(&n).cloned(),
+            sep,
+        });
+        sep = false;
+    }
+    out
+}
+
+/// L'image que REAPER donne d'office a une action de sa barre (le theme la
+/// porte en `<nom>`, `<nom>_on`, `<nom>_off`).
+pub fn tool_base(cmd: i32) -> Option<&'static str> {
+    Some(match cmd {
+        40364 => "toolbar_metro",
+        40041 => "toolbar_xfade",
+        1156 => "toolbar_group",
+        1162 => "toolbar_ripple",
+        40070 => "toolbar_envitem",
+        40145 => "toolbar_grid",
+        1157 => "toolbar_snap",
+        1135 => "toolbar_lock",
+        42616 => "toolbar_marquee_cursor_selection",
+        42618 => "toolbar_razor",
+        _ => return None,
+    })
+}
+
+/// Une division de grille : sa note (1 = la ronde... 128) et sa forme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GridKind {
+    Straight,
+    Triplet,
+    Dotted,
+}
+
+pub const GRID_NOTES: [u32; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+
+/// La division de REAPER (en rondes : 0.0625 = la double croche) en note et
+/// forme ; `None` : une valeur libre.
+pub fn grid_parts(div: f64) -> Option<(u32, GridKind)> {
+    for n in GRID_NOTES {
+        let base = 1.0 / n as f64;
+        for (k, f) in [
+            (GridKind::Straight, 1.0),
+            (GridKind::Triplet, 2.0 / 3.0),
+            (GridKind::Dotted, 1.5),
+        ] {
+            if (div - base * f).abs() < 1e-6 * base.max(1e-3) + 1e-9 {
+                return Some((n, k));
+            }
+        }
+    }
+    None
+}
+
+/// La division en rondes d'une note et d'une forme.
+pub fn grid_div(n: u32, k: GridKind) -> f64 {
+    let base = 1.0 / n.max(1) as f64;
+    match k {
+        GridKind::Straight => base,
+        GridKind::Triplet => base * 2.0 / 3.0,
+        GridKind::Dotted => base * 1.5,
+    }
+}
+
+/// « 1/16 », « 1/8T », « 1/4. », ou la valeur libre (« 0.150 »).
+pub fn grid_label(div: f64) -> String {
+    match grid_parts(div) {
+        Some((n, GridKind::Straight)) => format!("1/{n}"),
+        Some((n, GridKind::Triplet)) => format!("1/{n}T"),
+        Some((n, GridKind::Dotted)) => format!("1/{n}."),
+        None => format!("{div:.3}"),
+    }
 }
 
 /// Les scripts connus de REAPER (reaper-kb.ini, lignes « SCR ») : leur
@@ -183,14 +306,66 @@ mod tests {
     }
 
     #[test]
-    fn un_outil_retire_ne_revient_pas() {
-        let mut items = Vec::new();
-        let mut seeded = Vec::new();
-        assert!(seed_tools(&mut items, &mut seeded));
-        assert_eq!(items.len(), TOOLS.len());
-        items.clear();
-        assert!(!seed_tools(&mut items, &mut seeded));
-        assert!(items.is_empty());
+    fn les_modules_quittent_la_liste_une_fois() {
+        let mut items = vec![
+            ItemCfg {
+                id: "_RSabc".into(),
+                icon: String::new(),
+            },
+            ItemCfg {
+                id: "_CPSTUDIO_GUITARTAB".into(),
+                icon: "png:toolbar_misc_guitar.png".into(),
+            },
+            ItemCfg {
+                id: "_CPSTUDIO_SAMPLER".into(),
+                icon: "lucide:Drum".into(),
+            },
+        ];
+        let mut seeded = vec!["_CPSTUDIO_GUITARTAB".to_string()];
+        assert!(drop_module_tools(&mut items, &mut seeded));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "_RSabc");
+        // Remis a la main ensuite : il reste.
+        items.push(ItemCfg {
+            id: "_CPSTUDIO_EDITOR".into(),
+            icon: String::new(),
+        });
+        assert!(!drop_module_tools(&mut items, &mut seeded));
+        assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn la_barre_principale_de_reaper_se_lit() {
+        let ini = "[Floating toolbar 1]\nitem_0=1 Autre\n[Main toolbar]\ndefault=7bb3\n\
+                   icon_2=toolbar_Toggle_auto-crossfade_on_split_alt.png\nicon_13=toolbar_audio_waveform.png\n\
+                   item_0=40364 Enable metronome\nitem_1=40041 Enable auto-crossfade\n\
+                   item_2=40912 Options: Toggle crossfade on split\nitem_7=1157 Enable snapping\n\
+                   item_9=-1\nitem_10=42616 Marquee selection\nitem_12=-1\nitem_13=42073 Peaks: Toggle spectral peaks\n\
+                   tbf_4=1\n[Other]\nitem_0=5 x\n";
+        let v = main_toolbar(ini);
+        let cmds: Vec<&str> = v.iter().map(|c| c.cmd.as_str()).collect();
+        assert_eq!(cmds, ["40364", "40041", "40912", "1157", "42616", "42073"]);
+        assert_eq!(
+            v[2].icon.as_deref(),
+            Some("toolbar_Toggle_auto-crossfade_on_split_alt.png")
+        );
+        assert!(!v[3].sep && v[4].sep && v[5].sep);
+        assert_eq!(v[5].icon.as_deref(), Some("toolbar_audio_waveform.png"));
+    }
+
+    #[test]
+    fn la_division_de_la_grille_se_nomme() {
+        assert_eq!(grid_label(0.0625), "1/16");
+        assert_eq!(grid_label(0.25), "1/4");
+        assert_eq!(grid_label(1.0), "1/1");
+        assert_eq!(grid_label(1.0 / 24.0), "1/16T");
+        assert_eq!(grid_label(0.375), "1/4.");
+        assert_eq!(grid_label(0.15), "0.150");
+        for n in GRID_NOTES {
+            for k in [GridKind::Straight, GridKind::Triplet, GridKind::Dotted] {
+                assert_eq!(grid_parts(grid_div(n, k)), Some((n, k)));
+            }
+        }
     }
 
     #[test]

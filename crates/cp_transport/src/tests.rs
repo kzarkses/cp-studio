@@ -76,6 +76,7 @@ fn sample() -> Transport {
         repeat: true,
         metronome: true,
         rec_mode: RecMode::Normal,
+        grid: None,
     };
     let mut img = Surface::new(90, 30);
     for y in 4..26 {
@@ -106,19 +107,114 @@ fn sample() -> Transport {
             open: false,
         },
     ];
-    t.views = vec![
-        ViewTab {
-            name: "Arrange".into(),
-            active: true,
-            open: false,
-        },
-        ViewTab {
-            name: "Browser".into(),
-            active: false,
-            open: true,
-        },
-    ];
+    t.views = sample_views();
+    t.tools = sample_tools(|_| None);
+    t.st.grid = Some("1/16".into());
     t
+}
+
+/// Arrange (cache derriere Guitar Tab), le navigateur ancre en bas, Guitar
+/// Tab devant (en train de transcrire), FX Constellation garee, la Session
+/// fermee, l'editeur ancre a droite (onglet cache), le FX Browser flottant.
+fn sample_views() -> Vec<ViewTab> {
+    let v = |name: &str, icon: Icon, place: Placed| ViewTab {
+        name: name.into(),
+        icon,
+        place,
+        busy: None,
+    };
+    let mut gt = v("Guitar Tab", Icon::Guitar, Placed::Main { front: true });
+    gt.busy = Some(45);
+    vec![
+        v("Arrange", Icon::List, Placed::Main { front: false }),
+        v(
+            "Browser",
+            Icon::FolderSearch,
+            Placed::Dock {
+                side: Side::Bottom,
+                shown: true,
+            },
+        ),
+        gt,
+        v(
+            "Editor",
+            Icon::Piano,
+            Placed::Dock {
+                side: Side::Right,
+                shown: false,
+            },
+        ),
+        v("Session", Icon::Grid, Placed::Closed),
+        v("FX", Icon::Puzzle, Placed::Float { shown: true }),
+        v("Constellation", Icon::Move, Placed::Main { front: false }),
+    ]
+}
+
+/// Sa barre du TCP : magnetisme, grille (et sa division), | ripple, groupes.
+/// `img` : l'image du theme d'une icone, si on l'a.
+fn sample_tools(img: impl Fn(&str) -> Option<cp_theme::Frames>) -> Vec<Tool> {
+    let tool =
+        |id: &str, name: &str, base: &str, icon: Icon, on: bool, sep: bool, right: Option<&str>| {
+            Tool {
+                item: Item {
+                    id: id.into(),
+                    name: name.into(),
+                    glyph: img(base).map_or(Glyph::Icon(icon), Glyph::Frames),
+                    on,
+                    open: false,
+                },
+                sep,
+                right: right.map(String::from),
+                own: false,
+            }
+        };
+    vec![
+        tool(
+            "1157",
+            "Enable snapping",
+            "toolbar_snap",
+            Icon::Magnet,
+            true,
+            false,
+            Some("Right-click: grid settings"),
+        ),
+        tool(
+            "40145",
+            "Show arrange view grid",
+            "toolbar_grid",
+            Icon::Grid,
+            true,
+            false,
+            Some("Right-click: grid settings"),
+        ),
+        tool(
+            "1162",
+            "Toggle ripple editing",
+            "toolbar_ripple",
+            Icon::Bars,
+            false,
+            true,
+            Some("Right-click: ripple mode"),
+        ),
+        tool(
+            "1156",
+            "Enable grouping",
+            "toolbar_group",
+            Icon::Link,
+            true,
+            false,
+            None,
+        ),
+        tool(
+            "1135",
+            "Enable locking",
+            "toolbar_lock",
+            Icon::Lock,
+            false,
+            false,
+            Some("Right-click: lock settings"),
+        ),
+    ]
 }
 
 #[test]
@@ -144,8 +240,16 @@ fn la_barre_se_dessine_et_chaque_cible_a_sa_place() {
         Hit::Item(1),
         Hit::Item(2),
         Hit::Add,
+        Hit::Tool(0),
+        Hit::Tool(1),
+        Hit::Grid,
+        Hit::Tool(2),
+        Hit::Tool(3),
+        Hit::Tool(4),
         Hit::View(0),
         Hit::View(1),
+        Hit::View(2),
+        Hit::View(6),
     ];
     let rects: Vec<_> = all.iter().map(|&h| (h, t.rect_of(h).unwrap())).collect();
     for (i, (ha, a)) in rects.iter().enumerate() {
@@ -159,9 +263,57 @@ fn la_barre_se_dessine_et_chaque_cible_a_sa_place() {
         }
         assert_eq!(t.hit(a.0 + a.2 * 0.5, a.1 + a.3 * 0.5), *ha);
     }
-    // Le selecteur est colle a droite.
-    let v = t.rect_of(Hit::View(1)).unwrap();
+    // Les modules sont colles a droite.
+    let v = t.rect_of(Hit::View(6)).unwrap();
     assert!(v.0 + v.2 > 2540.0);
+    // La division de la grille suit le bouton de la grille.
+    let (g, gr) = (
+        t.rect_of(Hit::Tool(1)).unwrap(),
+        t.rect_of(Hit::Grid).unwrap(),
+    );
+    assert!(gr.0 >= g.0 + g.2 && gr.0 < g.0 + g.2 + 10.0);
+}
+
+/// Sa barre du TCP et les modules : le clic part au relachement, le clic
+/// droit dit ce que REAPER ferait ; la bulle dit ou vit la vue.
+#[test]
+fn la_barre_du_tcp_et_les_modules() {
+    let mut b = Bench::new(2560, 36);
+    let mut t = sample();
+    b.draw(&mut t);
+    let (x, y) = center(&t, Hit::Tool(0));
+    assert_eq!(t.event(&down(x, y, Button::Left, false)), None);
+    assert_eq!(t.event(&up(x, y)), Some(Act::Tool(0)));
+    assert_eq!(
+        t.event(&down(x, y, Button::Right, false)),
+        Some(Act::ToolMenu { i: 0, x, y })
+    );
+    let (x, y) = center(&t, Hit::Grid);
+    t.event(&down(x, y, Button::Left, false));
+    assert_eq!(t.event(&up(x, y)), Some(Act::GridMenu { x, y }));
+    assert_eq!(
+        t.event(&down(x, y, Button::Right, false)),
+        Some(Act::GridSettings)
+    );
+    let (x, y) = center(&t, Hit::Metronome);
+    assert_eq!(
+        t.event(&down(x, y, Button::Right, false)),
+        Some(Act::MetronomeSettings)
+    );
+    let l = t.label(Hit::View(2)).unwrap();
+    assert!(
+        l.contains("Guitar Tab \u{00b7} main view \u{00b7} 45 %"),
+        "{l}"
+    );
+    assert!(l.contains("Click: hide"), "{l}");
+    let l = t.label(Hit::View(3)).unwrap();
+    assert!(
+        l.contains("docked, tab hidden") && l.contains("Click: show"),
+        "{l}"
+    );
+    let l = t.label(Hit::View(4)).unwrap();
+    assert!(l.contains("closed") && l.contains("Click: open"), "{l}");
+    assert!(t.label(Hit::Tool(1)).unwrap().contains("grid settings"));
 }
 
 #[test]
@@ -319,8 +471,8 @@ fn arrete_et_en_enregistrement() {
     b.shot(&mut t, "stopped");
     t.st.play = PLAYING | RECORDING;
     t.st.rate = 1.25;
-    t.views[0].active = false;
-    t.views[1].active = true;
+    t.views[0].place = Placed::Main { front: true };
+    t.views[2].place = Placed::Main { front: false };
     b.shot(&mut t, "recording");
     // Une barre etroite : les icones cedent avant le selecteur.
     let mut b = Bench::new(900, 36);
@@ -397,18 +549,14 @@ fn habille_du_vrai_theme() {
                 open: false,
             },
         ];
-        t.views = vec![
-            ViewTab {
-                name: "Arrange".into(),
-                active: true,
-                open: false,
-            },
-            ViewTab {
-                name: "Browser".into(),
-                active: false,
-                open: true,
-            },
-        ];
+        t.views = sample_views();
+        t.tools = sample_tools(|base| {
+            theme
+                .image(&format!("{base}_on"), scale)
+                .or_else(|| theme.image(base, scale))
+                .map(|(i, s)| cp_theme::Frames::toolbar(&i).rescaled(s, scale))
+        });
+        t.st.grid = Some("1/16".into());
         // Trois bandes : a l'arret ; en lecture (boucle, metronome, survol) ;
         // en enregistrement, pause, vitesse changee, icone allumee.
         let mut full = Surface::new(w, h * 3);
@@ -417,6 +565,7 @@ fn habille_du_vrai_theme() {
                 beats: "2.1.00".into(),
                 time: "0:02.142".into(),
                 bpm: 112.0,
+                grid: Some("1/16".into()),
                 ..Status::default()
             };
             match band {
