@@ -2529,10 +2529,19 @@ impl SelfTest {
                     .unwrap_or_default();
                 let w: Vec<&str> = st.split_whitespace().collect();
                 let before2 = self.hush2.as_ref().map(|x| x.1.clone()).unwrap_or_default();
+                // Rendues : toutes les pistes tenues, dans l'ordre ou elles
+                // l'ont ete (les colonnes lancees plus tot dans l'auto-test
+                // aussi, depuis que lancer une colonne tait sa piste) ; les
+                // deux d'ici en dernier : « CPS hush » (normale) puis « CPS
+                // hush lanes » (ses lanes d'avant).
+                let n = w.len();
                 self.say(
                     // (`left` : les pistes encore tenues, celle d'une colonne
                     // qui joue jusqu'a sa frontiere.)
-                    w.len() == 4 && w[2].starts_with("0/") && w[3] == before2,
+                    n >= 4
+                        && w[1] == "left=0"
+                        && w[2..n - 1].iter().all(|x| x.starts_with("0/"))
+                        && w[n - 1] == before2,
                     format!(
                         "Session : Back to Arrangement rend chaque piste telle qu'elle etait ; {st} (attendu : 0/.. puis {before2})"
                     ),

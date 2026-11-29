@@ -1809,7 +1809,7 @@ impl Arr {
         {
             // La prise qu'on glisse : elle quitte sa place (sauf une copie) et
             // se dessine, entiere, la ou elle irait.
-            let drag = self.item_drag();
+            let drags = self.item_drags();
             let lay = ItemLay {
                 lanes: &lane_ys,
                 shown: lanes,
@@ -1830,7 +1830,7 @@ impl Arr {
                 .map(|i| self.shown_pick(t, i, &lasso))
                 .collect();
             for (i, it) in self.tracks[t].items.iter_mut().enumerate() {
-                if drag.is_some_and(|d| d.0 == t && d.1 == i && !d.4) {
+                if drags.iter().any(|d| d.0 == t && d.1 == i && !d.4) {
                     continue;
                 }
                 let is_sel = sel.is_some_and(|x| x.t == t && x.i == Some(i));
@@ -1869,7 +1869,7 @@ impl Arr {
                     }
                 }
             }
-            if let Some((dt, di, q, to, _)) = drag {
+            for &(dt, di, q, to, _) in &drags {
                 if to == t {
                     // La prise qu'on glisse est choisie (la couche saisie),
                     // comme dans l'arrangement.

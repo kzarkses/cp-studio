@@ -313,6 +313,9 @@ pub fn whole_track(tr: &Track) -> Option<Item> {
         bpm: first.bpm,
         detect: first.detect.clone(),
         dropped: items.iter().map(|it| it.dropped).sum(),
+        // Une guitare en jeu libre s'exporte sans mesure (avant, l'item
+        // reuni retombait en mesures : Cedric, 2026-11-29).
+        free: tr.head.free || items.iter().any(|it| it.free),
         ..Item::default()
     };
     it.set_doc(doc);

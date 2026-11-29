@@ -3032,3 +3032,169 @@ fn les_effets_et_les_reglages_par_defaut_du_panneau() {
     );
     assert_eq!(v.tracks[0].items[1].detect.onset, 0.3);
 }
+
+/// Plusieurs notes choisies (au lasso, sans note retenue) : la fleche
+/// change leur corde a toutes, en un pas ; la fleche de cote les deplace
+/// toutes d'un pas de grille ; une case tapee les change toutes. Avant, les
+/// fleches allaient a REAPER (pas de note retenue) ou ne touchaient qu'une
+/// note (Cedric, 2026-11-29).
+#[test]
+fn les_touches_agissent_sur_toutes_les_notes_choisies() {
+    let mut v = arranger();
+    let none = Mods::default();
+    v.select(None);
+    // Trois notes de l'accord de Mi, une seule au-dessus de la corde la plus
+    // aigue (elles peuvent toutes monter).
+    let it = &v.tracks[0].items[0];
+    let q = it.doc[0].qn0;
+    let chord: Vec<usize> = (0..it.doc.len())
+        .filter(|&n| (it.doc[n].qn0 - q).abs() < 1e-9 && it.doc[n].string >= 2)
+        .take(3)
+        .collect();
+    assert_eq!(chord.len(), 3);
+    for &n in &chord {
+        v.choose(0, 0, n, Pick::Add);
+    }
+    assert!(v.wants_key(vk::UP, none));
+    assert!(v.wants_key(vk::RIGHT, none));
+    let before: Vec<(usize, i32)> = v.tracks[0].items[0]
+        .chosen()
+        .iter()
+        .map(|&n| {
+            let x = &v.tracks[0].items[0].doc[n];
+            (x.string, x.pitch)
+        })
+        .collect();
+    let key = |v: &mut Arr, k: u32| {
+        v.event(&Ev::Key {
+            vk: k,
+            mods: Mods::default(),
+            text: None,
+        })
+    };
+    let a = key(&mut v, vk::DOWN);
+    assert!(
+        matches!(a, Some(Act::EditedItems { ref items, .. }) if items == &vec![(0, 0)]),
+        "{a:?}"
+    );
+    let after: Vec<(usize, i32)> = v.tracks[0].items[0]
+        .chosen()
+        .iter()
+        .map(|&n| {
+            let x = &v.tracks[0].items[0].doc[n];
+            (x.string, x.pitch)
+        })
+        .collect();
+    assert_eq!(after.len(), 3, "toujours choisies");
+    for (b, a) in before.iter().zip(&after) {
+        assert_eq!(a.1, b.1, "meme hauteur");
+        assert_eq!(a.0 + 1, b.0, "une corde plus grave");
+    }
+    // De cote : toutes d'un pas.
+    let q0: Vec<f64> = v.tracks[0].items[0]
+        .chosen()
+        .iter()
+        .map(|&n| v.tracks[0].items[0].doc[n].qn0)
+        .collect();
+    let a = key(&mut v, vk::RIGHT);
+    assert!(matches!(a, Some(Act::EditedItems { .. })), "{a:?}");
+    let mut q1: Vec<f64> = v.tracks[0].items[0]
+        .chosen()
+        .iter()
+        .map(|&n| v.tracks[0].items[0].doc[n].qn0)
+        .collect();
+    q1.sort_by(f64::total_cmp);
+    assert_eq!(q1.len(), 3);
+    for (a, b) in q0.iter().zip(&q1) {
+        assert!((b - a - 0.25).abs() < 1e-9, "{a} -> {b}");
+    }
+    // Une case : toutes la prennent, sur leur corde.
+    let a = key(&mut v, 0x33);
+    assert!(matches!(a, Some(Act::EditedItems { .. })), "{a:?}");
+    let it = &v.tracks[0].items[0];
+    let ch = it.chosen();
+    assert_eq!(ch.len(), 3);
+    assert!(ch.iter().all(|&n| it.doc[n].fret == 3));
+}
+
+/// Des prises choisies dans REAPER (ici leur MIDI) : en glisser une les
+/// emmene toutes, du meme pas, en un geste.
+#[test]
+fn les_prises_choisies_glissent_ensemble() {
+    let (w, h) = (1600, 900);
+    let mut b = Bench::new(w, h);
+    let mut v = arranger();
+    v.tracks[0].items[0].picked = (false, true);
+    v.tracks[0].items[1].picked = (false, true);
+    v.tracks[1].items[0].picked = (false, true);
+    b.draw(&mut v);
+    let r = v
+        .rect_of(Hit::Item {
+            t: 0,
+            i: 0,
+            lane: Lane::Audio,
+        })
+        .expect("la prise");
+    let (x, y) = (r.0 + r.2 * 0.5, r.1 + r.3 * 0.5);
+    let none = Mods::default();
+    let q0: Vec<f64> = [(0, 0), (0, 1), (1, 0)]
+        .iter()
+        .map(|&(t, i)| v.tracks[t].items[i].qn0)
+        .collect();
+    v.event(&Ev::Down {
+        x,
+        y,
+        b: Button::Left,
+        dbl: false,
+        mods: none,
+    });
+    let dx = v.zoom * v.scale * 2.0;
+    v.event(&Ev::Move {
+        x: x + dx,
+        y,
+        mods: Mods {
+            shift: true,
+            ..none
+        },
+    });
+    // Pendant le geste, les trois se dessinent a leur nouvelle place.
+    assert_eq!(v.item_drags().len(), 3);
+    b.draw(&mut v);
+    let a = v.event(&Ev::Up {
+        x: x + dx,
+        y,
+        b: Button::Left,
+        mods: Mods {
+            shift: true,
+            ..none
+        },
+    });
+    let Some(Act::MoveItems { moves }) = a else {
+        panic!("{a:?}")
+    };
+    assert_eq!(moves.len(), 3);
+    let d = moves[0].2 - q0[0];
+    assert!((d - 2.0).abs() < 1e-6, "{d}");
+    for (k, m) in moves.iter().enumerate() {
+        assert!((m.2 - q0[k] - d).abs() < 1e-9, "{m:?}");
+    }
+    // Une prise non choisie glisse seule.
+    v.tracks[0].items[0].picked = (false, false);
+    assert!(v.drag_group(0, 0, q0[0] + 1.0).is_empty());
+}
+
+/// La guitare entiere en jeu libre s'exporte sans mesure.
+#[test]
+fn la_guitare_entiere_en_jeu_libre_s_exporte_sans_mesure() {
+    let mut v = arranger();
+    v.tracks[0].head.free = true;
+    let it = print::whole_track(&v.tracks[0]).unwrap();
+    assert!(it.free);
+    let mut b = Bench::new(10, 10);
+    let p = print::pdf(&it, v.tracks[0].head.lanes, &mut b.t);
+    assert_eq!(p.measures, 0, "aucune mesure");
+    v.tracks[0].head.free = false;
+    let it = print::whole_track(&v.tracks[0]).unwrap();
+    assert!(!it.free);
+    assert!(print::pdf(&it, v.tracks[0].head.lanes, &mut b.t).measures > 0);
+}

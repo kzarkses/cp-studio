@@ -798,6 +798,11 @@ pub enum Act {
         qn0: f64,
         to: usize,
     },
+    /// Plusieurs prises choisies glissees ensemble, du meme pas (chacune
+    /// dans sa guitare) : (piste, item, nouveau debut).
+    MoveItems {
+        moves: Vec<(usize, usize, f64)>,
+    },
     /// ... copiee (Ctrl, comme dans l'arrangement).
     CopyItem {
         t: usize,
@@ -2649,6 +2654,17 @@ impl Arr {
                         if copy {
                             return Some(Act::CopyItem { t, i, qn0, to });
                         }
+                        // Choisie avec d'autres : toutes bougent ensemble.
+                        let group = self.drag_group(t, i, qn0);
+                        if group.len() > 1 {
+                            let moves: Vec<(usize, usize, f64)> = group
+                                .into_iter()
+                                .filter(|&(tt, ii, q)| {
+                                    self.item(tt, ii).is_some_and(|x| (x.qn0 - q).abs() > 1e-9)
+                                })
+                                .collect();
+                            return (!moves.is_empty()).then_some(Act::MoveItems { moves });
+                        }
                         let it = self.item(t, i)?;
                         if (it.qn0 - qn0).abs() < 1e-9 && to == t {
                             return None;
@@ -3239,6 +3255,59 @@ impl Arr {
 
     /// Le geste en cours sur une prise : (piste, item, debut vise, guitare,
     /// copie).
+    /// Les prises choisies dans REAPER qui suivent la prise (t, i) amenee a
+    /// `q` : toutes du meme pas, aucune avant le debut du projet ; vide si
+    /// elle n'est pas choisie, ou seule.
+    pub(crate) fn drag_group(&self, t: usize, i: usize, q: f64) -> Vec<(usize, usize, f64)> {
+        let Some(it) = self.item(t, i) else {
+            return Vec::new();
+        };
+        let picked = |x: &Item| x.picked.0 || x.picked.1;
+        if !picked(it) {
+            return Vec::new();
+        }
+        let all: Vec<(usize, usize, f64)> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .flat_map(|(tt, tr)| {
+                tr.items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, x)| picked(x))
+                    .map(move |(ii, x)| (tt, ii, x.qn0))
+            })
+            .collect();
+        if all.len() <= 1 {
+            return Vec::new();
+        }
+        let lo = all.iter().map(|a| a.2).fold(f64::INFINITY, f64::min);
+        let d = (q - it.qn0).max(-lo);
+        all.into_iter()
+            .map(|(tt, ii, q0)| (tt, ii, q0 + d))
+            .collect()
+    }
+
+    /// Ce qui se dessine pendant le glisser d'une prise : elle, et les
+    /// prises choisies qui la suivent (pas pour une copie).
+    pub(crate) fn item_drags(&self) -> Vec<(usize, usize, f64, usize, bool)> {
+        let Some((t, i, q, to, copy)) = self.item_drag() else {
+            return Vec::new();
+        };
+        let group = if copy {
+            Vec::new()
+        } else {
+            self.drag_group(t, i, q)
+        };
+        if group.len() <= 1 {
+            return vec![(t, i, q, to, copy)];
+        }
+        group
+            .into_iter()
+            .map(|(tt, ii, qq)| (tt, ii, qq, tt, false))
+            .collect()
+    }
+
     pub(crate) fn item_drag(&self) -> Option<(usize, usize, f64, usize, bool)> {
         match self.drag {
             Some(Drag::Item {
@@ -3542,6 +3611,11 @@ impl Arr {
                 self.range = None;
                 None
             }
+            // Plusieurs notes choisies : les fleches les deplacent (d'un pas
+            // de grille) au lieu de passer a la note voisine.
+            vk::LEFT | vk::RIGHT if self.chosen_notes().len() > 1 => {
+                self.nudge_chosen(if k == vk::RIGHT { 1.0 } else { -1.0 })
+            }
             vk::LEFT | vk::RIGHT => {
                 let s = self.sel?;
                 let i = s.i?;
@@ -3561,6 +3635,12 @@ impl Arr {
                 self.focus_note(s.t, i, Some(next));
                 None
             }
+            // La corde voisine : toutes les notes choisies (Cedric,
+            // 2026-11-29), sinon la note retenue.
+            vk::UP | vk::DOWN if !self.chosen_notes().is_empty() => {
+                let dir = if k == vk::UP { 1 } else { -1 };
+                self.on_chosen("CP Guitar Tab: string", |it, n| it.change_string(n, dir))
+            }
             vk::UP => self.change_string(1),
             vk::DOWN => self.change_string(-1),
             vk::DELETE | vk::BACK => {
@@ -3575,6 +3655,8 @@ impl Arr {
                     _ => None,
                 }
             }
+            0x48 if !m.ctrl && self.chosen_notes().len() > 1 => self.tech_chosen(Tech::Hammer),
+            0x50 if !m.ctrl && self.chosen_notes().len() > 1 => self.tech_chosen(Tech::Pull),
             0x48 if !m.ctrl => self.set_tech(Tech::Hammer), // H
             0x50 if !m.ctrl => self.set_tech(Tech::Pull),   // P
             0x30..=0x39 | 0x60..=0x69 => {
@@ -3587,27 +3669,100 @@ impl Arr {
                     _ => d,
                 };
                 self.digit = Some((fret, Instant::now()));
-                self.set_fret(fret)
+                if self.chosen_notes().len() > 1 {
+                    self.on_chosen("CP Guitar Tab: fret", |it, n| it.set_fret(n, fret))
+                } else {
+                    self.set_fret(fret)
+                }
             }
             _ => None,
         }
     }
 
-    /// Les touches que la fenetre traite (les autres vont a REAPER).
+    /// Les touches que la fenetre traite (les autres vont a REAPER). Des
+    /// notes choisies au lasso (sans note retenue) prennent aussi les
+    /// fleches, les techniques et les cases : avant, elles allaient a REAPER.
     pub fn wants_key(&self, k: u32, m: Mods) -> bool {
-        let note = self.sel.is_some_and(|s| s.n.is_some());
-        let item = self.sel.is_some_and(|s| s.i.is_some());
+        let chosen = !self.chosen_notes().is_empty();
+        let note = self.sel.is_some_and(|s| s.n.is_some()) || chosen;
+        let item = self.sel.is_some_and(|s| s.i.is_some()) || chosen;
         match k {
             vk::SPACE | vk::ESCAPE => true,
             0x5A | 0x52 if m.ctrl => true,
             0x52 => !m.ctrl && !m.alt,
             vk::LEFT | vk::RIGHT => item,
             vk::UP | vk::DOWN => note,
-            vk::DELETE | vk::BACK => item || !self.chosen_notes().is_empty(),
+            vk::DELETE | vk::BACK => item,
             0x48 | 0x50 => note && !m.ctrl,
             0x30..=0x39 | 0x60..=0x69 => note,
             _ => false,
         }
+    }
+
+    /// Applique `f` a chaque note choisie, dans chaque item : un seul pas
+    /// d'annulation. Les notes restent choisies (une case changee change la
+    /// cle de la note).
+    fn on_chosen(
+        &mut self,
+        label: &'static str,
+        mut f: impl FnMut(&mut Item, usize) -> Option<()>,
+    ) -> Option<Act> {
+        let mut items = Vec::new();
+        for (t, tr) in self.tracks.iter_mut().enumerate() {
+            for (i, it) in tr.items.iter_mut().enumerate() {
+                let idx = it.chosen();
+                if idx.is_empty() {
+                    continue;
+                }
+                let mut changed = false;
+                for &n in &idx {
+                    changed |= f(it, n).is_some();
+                }
+                it.sel_notes = idx
+                    .iter()
+                    .filter_map(|&n| it.doc.get(n).map(|x| x.key()))
+                    .collect();
+                if changed {
+                    it.touch();
+                    items.push((t, i));
+                }
+            }
+        }
+        self.dirty = true;
+        (!items.is_empty()).then_some(Act::EditedItems { items, label })
+    }
+
+    /// Une technique sur toutes les notes choisies : posee, ou retiree si
+    /// elles l'ont toutes deja.
+    fn tech_chosen(&mut self, tech: Tech) -> Option<Act> {
+        let all = self.chosen_notes().iter().all(|&(t, i, n)| {
+            self.item(t, i)
+                .and_then(|it| it.doc.get(n))
+                .is_some_and(|x| x.tech == tech)
+        });
+        let to = if all { Tech::Plain } else { tech };
+        self.on_chosen("CP Guitar Tab: technique", |it, n| {
+            let x = it.doc.get_mut(n)?;
+            x.tech = to;
+            x.locked = true;
+            Some(())
+        })
+    }
+
+    /// Les notes choisies d'un pas de grille (celle de REAPER, sinon celle
+    /// de l'item ; une double croche en jeu libre), chacune dans son item.
+    fn nudge_chosen(&mut self, dir: f64) -> Option<Act> {
+        let (t, i, n) = *self.chosen_notes().first()?;
+        let g = self.pal_grid(t, i);
+        let step = if g > 0.0 { g } else { 0.25 };
+        self.notes_drag_begin();
+        self.notes_drag_to(dir * step, 0);
+        let items = self.notes_drag_end((t, i, n));
+        self.dirty = true;
+        (!items.is_empty()).then_some(Act::EditedItems {
+            items,
+            label: "CP Guitar Tab: move notes",
+        })
     }
 
     /// Ce que dit la ligne d'etat de la note choisie.

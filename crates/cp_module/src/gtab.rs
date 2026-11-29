@@ -2700,6 +2700,27 @@ impl App {
                 r.refresh_arrange();
                 self.gtab_sync();
             }
+            GAct::MoveItems { moves } => {
+                // Plusieurs prises choisies, du meme pas, chacune avec son
+                // MIDI, en un pas d'annulation.
+                r.undo_begin();
+                for (t, i, qn0) in moves {
+                    let Some(it) = self.gt.arr.item(t, i).cloned() else {
+                        continue;
+                    };
+                    let pos = r.qn_to_time(qn0);
+                    r.set_item_value(&it.guid, "D_POSITION", pos);
+                    if let Some(m) = r
+                        .item_ext(&it.guid, "CPGT_midi")
+                        .filter(|g| r.item_ext(g, "CPGT_src").as_deref() == Some(it.guid.as_str()))
+                    {
+                        r.set_item_value(&m, "D_POSITION", pos);
+                    }
+                }
+                r.undo_end("CP Guitar Tab: move takes", -1);
+                r.refresh_arrange();
+                self.gtab_sync();
+            }
             GAct::TrimItem { t, i, qn0, qn1 } => {
                 // Comme dans l'arrangement : le son reste ou il sonne (un bord
                 // gauche rogne decale la source d'autant) ; le MIDI suit, en

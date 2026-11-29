@@ -549,7 +549,7 @@ impl Arr {
 
     /// La grille des operations (noires) : celle de REAPER, sinon celle de
     /// l'item ; aucune en jeu libre.
-    fn pal_grid(&self, t: usize, i: usize) -> f64 {
+    pub(crate) fn pal_grid(&self, t: usize, i: usize) -> f64 {
         let Some(it) = self.item(t, i) else {
             return 0.25;
         };
