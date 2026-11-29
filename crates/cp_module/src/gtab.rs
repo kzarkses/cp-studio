@@ -3114,6 +3114,15 @@ impl App {
             .items
             .iter()
             .any(|it| !it.doc.is_empty());
+        // Des prises qui attendent leur transcription (ni faites, ni en
+        // file) : « Transcribe all takes ».
+        let todo: Vec<usize> = self.gt.arr.tracks[t]
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| matches!(it.state, Some(State::Idle) | Some(State::Failed(_))))
+            .map(|(i, _)| i)
+            .collect();
         // Les couches de la piste, cochees quand elles sont montrees.
         let lane = |id: u32, l: Lane| {
             Some(MenuItem {
@@ -3142,6 +3151,12 @@ impl App {
                 enabled: true,
             }),
             None,
+            Some(MenuItem {
+                id: 8,
+                text: "Transcribe all takes",
+                checked: false,
+                enabled: !todo.is_empty(),
+            }),
             Some(MenuItem {
                 id: 4,
                 text: "Export PDF",
@@ -3180,6 +3195,25 @@ impl App {
                 if let Some(a) = self.gt.arr.toggle_lane(t, Lane::ALL[(k - 10) as usize]) {
                     self.gtab_act(a);
                 }
+            }
+            // Toute la guitare d'un coup : chaque prise pas encore
+            // transcrite part en file, dans l'ordre du temps ; celles qui le
+            // sont gardent leurs corrections.
+            8 => {
+                let guids: Vec<String> = todo
+                    .iter()
+                    .filter_map(|&i| self.gt.arr.item(t, i).map(|it| it.guid.clone()))
+                    .collect();
+                for g in &guids {
+                    if let Some((tt, i)) = self.gtab_find(g) {
+                        self.gtab_act(GAct::Transcribe { t: tt, i });
+                    }
+                }
+                self.host.info(&format!(
+                    "Guitar Tab : « {} », {} prise(s) a transcrire",
+                    h.name,
+                    guids.len()
+                ));
             }
             4 => self.gtab_export_track(t, true),
             5 => self.gtab_export_track(t, false),
