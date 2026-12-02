@@ -66,6 +66,7 @@ pub(crate) fn draw_map(
     let s = th.scale;
     v.circle_geo = None;
     v.tris.clear();
+    v.ph_geo = None;
     let Some(h) = d.harmony else {
         tx_in(
             cv,
@@ -93,6 +94,7 @@ pub(crate) fn draw_map(
     let map_b = r.bottom() - 12.0 * s;
     let row_h = (map_b - map_t) / 12.0;
     let xat = |b: f32| r.x + lm + b * xb;
+    v.ph_geo = Some((r.x + lm, xb, r.y + tm, map_b - r.y - tm));
     let pmin = h.notes.iter().map(|n| n.p).min().unwrap_or(60) as f32 - 1.0;
     let pmax = h.notes.iter().map(|n| n.p).max().unwrap_or(72) as f32 + 1.0;
     let py = |p: u8| {
@@ -373,16 +375,6 @@ pub(crate) fn draw_map(
             cv.stroke_circle(pr.right() - 1.0, pr.y + 1.0, 3.5 * s, 1.0, INK);
         }
         v.put(pr, t);
-    }
-    if let Some(ph) = d.playhead {
-        let x = xat(ph as f32);
-        cv.fill_rect(
-            x.round(),
-            r.y + tm,
-            1.5 * s,
-            map_b - r.y - tm,
-            rgb(255, 255, 255).fade(0.85),
-        );
     }
 }
 

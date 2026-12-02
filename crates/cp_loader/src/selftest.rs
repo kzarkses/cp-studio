@@ -53,6 +53,8 @@ pub struct SelfTest {
     probe: Probe,
     ui_at: Option<Instant>,
     keys_step: u8,
+    /// Harmony : le dernier etat de ses sons journalise.
+    hmy_seen: Option<String>,
     /// La piste de l'auto-test du navigateur d'effets (effacee a la fin).
     fxb_track: Option<String>,
     /// La mesure du silence de l'arrangement (lanes fixes) : sa piste, la
@@ -235,6 +237,7 @@ pub fn requested() -> Option<SelfTest> {
         probe: (0, None, 0.0, 1.0, Vec::new()),
         ui_at: None,
         keys_step: 0,
+        hmy_seen: None,
         fxb_track: None,
         hush: None,
         hush_peak: 0.0,
@@ -1902,19 +1905,43 @@ impl SelfTest {
                 }
                 act("state");
                 let st = out();
+                // Les sons s'ecrivent dans un fil a part la premiere fois :
+                // on les attend (20 s au plus).
+                if field(&st, "clips") != "49" && t < 20.0 {
+                    if self.hmy_seen.as_deref() != Some(field(&st, "snd").as_str()) {
+                        self.hmy_seen = Some(field(&st, "snd"));
+                        crate::log(
+                            cp_abi::LOG_INFO,
+                            &format!("[selftest] Harmony attend ses sons ({t:.1} s) : {st}"),
+                        );
+                    }
+                    return false;
+                }
                 self.say(
                     field(&st, "saved") == "1" && field(&st, "reloaded_cur") == "Fm7",
                     format!("Harmony : le tableau garde dans le projet et relu ({st})"),
                 );
                 self.say(
                     field(&st, "clips") == "49",
-                    "Harmony : les 49 cordes chargees dans le moteur".into(),
+                    format!(
+                        "Harmony : les 49 cordes et leur salle chargees dans le moteur ({t:.1} s)"
+                    ),
+                );
+                act("perf");
+                let st = out();
+                let ms = |k: &str| field(&st, k).parse::<f64>().unwrap_or(999.0);
+                // Une image entiere tient dans deux images a 60 Hz ; un
+                // survol ne redessine que ce qui change.
+                self.say(
+                    ms("orbit") < 33.0 && ms("tonnetz") < 33.0 && ms("hover_avg") < ms("orbit"),
+                    format!("Harmony : les images dans REAPER ({st})"),
                 );
                 act("play");
                 let st = out();
                 self.say(
-                    field(&st, "voices").parse::<u32>().unwrap_or(0) >= 3,
-                    format!("Harmony : un accord joue par le moteur ({st})"),
+                    field(&st, "voices").parse::<u32>().unwrap_or(0) >= 6
+                        && field(&st, "wet").parse::<u32>().unwrap_or(0) >= 3,
+                    format!("Harmony : un accord joue par le moteur, corde et salle ({st})"),
                 );
                 act("clean");
                 let st = out();

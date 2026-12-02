@@ -42,6 +42,90 @@ fn le_decoupage_est_au_pixel_pour_toutes_les_primitives() {
 }
 
 #[test]
+fn un_polygone_convexe_depose_son_aire_et_se_coupe_sans_couture() {
+    // Un triangle penche, a sommets fractionnaires : son aire, a 1 % pres.
+    let tri = [pt(10.3, 50.7), pt(70.9, 44.2), pt(31.6, 3.4)];
+    let area = 0.5
+        * ((tri[1].x - tri[0].x) * (tri[2].y - tri[0].y)
+            - (tri[2].x - tri[0].x) * (tri[1].y - tri[0].y))
+            .abs();
+    let mut s = Surface::new(80, 60);
+    let mut k = Scratch::default();
+    Canvas::new(&mut s, &mut k).fill_convex(&tri, rgb(255, 255, 255));
+    let got = alpha_sum(&s, IRect::new(0, 0, 80, 60));
+    assert!(
+        (got - f64::from(area)).abs() < f64::from(area) * 0.01,
+        "{got} pour {area}"
+    );
+    // Proche du chemin exact, pixel par pixel.
+    let mut e = Surface::new(80, 60);
+    let mut p = Path::new();
+    p.move_to(tri[0].x, tri[0].y);
+    p.line_to(tri[1].x, tri[1].y);
+    p.line_to(tri[2].x, tri[2].y);
+    p.close();
+    Canvas::new(&mut e, &mut k).fill_path(&p, rgb(255, 255, 255));
+    for (a, b) in s.px.iter().zip(&e.px) {
+        assert!(
+            ((a >> 24) as i32 - (b >> 24) as i32).abs() <= 40,
+            "{a:08x} {b:08x}"
+        );
+    }
+    // Dessine par morceaux (les zones d'une image partielle) : les memes
+    // pixels qu'en entier.
+    let mut parts = Surface::new(80, 60);
+    for (x, y, w, h) in [(0, 0, 37, 60), (37, 0, 43, 23), (37, 23, 43, 37)] {
+        let mut cv = Canvas::new(&mut parts, &mut k);
+        cv.push_clip(x as f32, y as f32, w as f32, h as f32);
+        cv.fill_convex(&tri, rgb(255, 255, 255));
+        cv.pop_clip();
+    }
+    assert_eq!(parts.px, s.px);
+    // L'origine deplace le polygone.
+    let mut o = Surface::new(80, 60);
+    {
+        let mut cv = Canvas::new(&mut o, &mut k);
+        cv.push_origin(5.0, 0.0);
+        cv.fill_convex(
+            &[pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 10.0), pt(0.0, 10.0)],
+            rgb(9, 9, 9),
+        );
+        cv.pop_origin();
+    }
+    assert_eq!(o.get(4, 5) >> 24, 0);
+    assert_eq!(o.get(5, 5) >> 24, 255);
+    assert_eq!(o.get(14, 9) >> 24, 255);
+    assert_eq!(o.get(15, 5) >> 24, 0);
+    // Un triangle aux bords raides (une ligne du milieu par ligne de
+    // pixels) : son aire, et proche du chemin exact.
+    let steep = [pt(20.2, 5.5), pt(35.7, 55.1), pt(8.9, 41.3)];
+    let area = 0.5
+        * ((steep[1].x - steep[0].x) * (steep[2].y - steep[0].y)
+            - (steep[2].x - steep[0].x) * (steep[1].y - steep[0].y))
+            .abs();
+    let mut s = Surface::new(80, 60);
+    Canvas::new(&mut s, &mut k).fill_convex(&steep, rgb(255, 255, 255));
+    let got = alpha_sum(&s, IRect::new(0, 0, 80, 60));
+    assert!(
+        (got - f64::from(area)).abs() < f64::from(area) * 0.01,
+        "{got} pour {area}"
+    );
+    let mut p = Path::new();
+    p.move_to(steep[0].x, steep[0].y);
+    p.line_to(steep[1].x, steep[1].y);
+    p.line_to(steep[2].x, steep[2].y);
+    p.close();
+    let mut e = Surface::new(80, 60);
+    Canvas::new(&mut e, &mut k).fill_path(&p, rgb(255, 255, 255));
+    for (a, b) in s.px.iter().zip(&e.px) {
+        assert!(
+            ((a >> 24) as i32 - (b >> 24) as i32).abs() <= 40,
+            "{a:08x} {b:08x}"
+        );
+    }
+}
+
+#[test]
 fn un_rectangle_fractionnaire_depose_son_aire() {
     let mut s = Surface::new(40, 40);
     let mut k = Scratch::default();

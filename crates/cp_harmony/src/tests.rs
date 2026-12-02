@@ -375,3 +375,64 @@ fn les_idees_et_le_morceau() {
     assert_eq!(b.played.len(), 1);
     assert!(b.ideas.is_empty() && b.song.is_empty());
 }
+
+/// Le temps du cerveau (a lancer a la main :
+/// `cargo test -p cp_harmony mesure -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn mesure_le_temps_du_cerveau() {
+    use std::time::Instant;
+    let c = Chord::new(0, Q::Maj7, false);
+    let h = Hint {
+        key: Key::C,
+        role: "I".into(),
+    };
+    let t = Instant::now();
+    for _ in 0..20 {
+        let _ = scored(&c, Key::C, Some(&h), None);
+    }
+    eprintln!("scored {:.2} ms", t.elapsed().as_secs_f64() * 50.0);
+    let t = Instant::now();
+    let mut props = Vec::new();
+    for _ in 0..20 {
+        props = propose(&c, Key::C, Some(&h), None, Style::Jazz);
+    }
+    eprintln!("propose {:.2} ms", t.elapsed().as_secs_f64() * 50.0);
+    let t = Instant::now();
+    for _ in 0..5 {
+        let _ = journey(&c, Key::C, Some(&h), Key::major(4), Style::Jazz);
+    }
+    eprintln!("journey {:.2} ms", t.elapsed().as_secs_f64() * 200.0);
+    let t = Instant::now();
+    let v = voicings(&c, None).into_iter().next();
+    for p in props.iter().take(8) {
+        let _ = voicings(&p.chord, v.as_ref());
+    }
+    eprintln!(
+        "voicings x8 (froid) {:.2} ms",
+        t.elapsed().as_secs_f64() * 1000.0
+    );
+    let t = Instant::now();
+    for p in props.iter().take(8) {
+        let _ = voicings(&p.chord, v.as_ref());
+    }
+    eprintln!(
+        "voicings x8 (chaud) {:.2} ms",
+        t.elapsed().as_secs_f64() * 1000.0
+    );
+    let mel: Vec<(Option<u8>, f64)> = [
+        76u8, 74, 72, 71, 69, 67, 69, 71, 74, 72, 76, 77, 76, 74, 76, 67, 69,
+    ]
+    .iter()
+    .zip([
+        3.0, 1.0, 2.0, 1.0, 1.0, 3.0, 1.0, 2.0, 2.0, 3.0, 1.0, 2.0, 1.0, 1.0, 2.0, 2.0, 4.0,
+    ])
+    .map(|(&p, d)| (Some(p), d))
+    .collect();
+    let t = Instant::now();
+    for _ in 0..5 {
+        let _ = harmonize(&mel, 4.0, &[]);
+    }
+    eprintln!("harmonize {:.2} ms", t.elapsed().as_secs_f64() * 200.0);
+    let _ = MOODS.len();
+}

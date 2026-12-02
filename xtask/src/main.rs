@@ -213,7 +213,7 @@ fn reaper_test() -> ExitCode {
         let _ = fs::remove_file(dir.join(f));
     }
     let mut done = [false; 6];
-    while !result.exists() && t0.elapsed() < Duration::from_secs(90) {
+    while !result.exists() && t0.elapsed() < Duration::from_secs(150) {
         for (i, (f, suffix)) in snaps.iter().enumerate() {
             let p = dir.join(f);
             if !done[i] && p.exists() {
@@ -249,7 +249,7 @@ fn reaper_test() -> ExitCode {
             }
         }
         Err(_) => {
-            eprintln!("pas de verdict en 90 s (voir cp_studio.log)");
+            eprintln!("pas de verdict en 150 s (voir cp_studio.log)");
             ExitCode::FAILURE
         }
     }

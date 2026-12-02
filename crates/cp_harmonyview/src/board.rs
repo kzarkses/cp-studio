@@ -677,8 +677,14 @@ fn song(
 }
 
 /// Ce qui se glisse, sous la souris.
-pub(crate) fn draw_ghost(v: &View, cv: &mut Canvas<'_>, text: &mut TextCache, th: &Theme) {
-    let Some((src, drop)) = v.dnd() else { return };
+/// L'etiquette de ce qui se glisse, a la souris ; rend son cadre.
+pub(crate) fn draw_ghost(
+    v: &View,
+    cv: &mut Canvas<'_>,
+    text: &mut TextCache,
+    th: &Theme,
+) -> Option<R> {
+    let (src, drop) = v.dnd()?;
     let s = th.scale;
     let (mx, my) = (v.mouse.0 + 12.0 * s, v.mouse.1 + 12.0 * s);
     let f = font(12.5 * s, 600);
@@ -725,6 +731,12 @@ pub(crate) fn draw_ghost(v: &View, cv: &mut Canvas<'_>, text: &mut TextCache, th
         tx_in(cv, text, f, x, my + 3.0 * s, *w, 26.0 * s, &it.0, it.1, 0.5);
         x += w + 3.0 * s;
     }
+    Some(R::new(
+        mx - 2.0 * s,
+        my - 2.0 * s,
+        total + 4.0 * s,
+        36.0 * s,
+    ))
 }
 
 impl View {

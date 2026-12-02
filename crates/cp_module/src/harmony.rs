@@ -17,12 +17,17 @@
 //! REAPER. Plan et etat : `ROADMAP_Harmony.md`.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 use cp_abi::{
     PLACE_ARRANGE, PLACE_HELD, VIEW_DOCK, VIEW_FLOAT, VIEW_PLACED, WM_CP_ACCEL, WM_CP_FRAME,
 };
 use cp_gfx::IRect;
+use cp_gfx::layers::Stroke;
 use cp_harmony::brain::{Home, Reading, journey, propose, scored, tk_of, uniq_readings};
 use cp_harmony::melody::{Harmony, MelNote, Pin, harmonize};
 use cp_harmony::theory::{Chord, Key, Q};
@@ -149,14 +154,38 @@ struct Mark {
     played: Option<u32>,
 }
 
+/// Les deux sons d'une note : la corde et sa salle (clip, frames).
+#[derive(Clone, Copy, Debug, Default)]
+struct NoteClips {
+    dry: Option<(u32, i64)>,
+    wet: Option<(u32, i64)>,
+}
+
+/// Le fil qui ecrit les sons qui manquent (la premiere fois : une seconde
+/// ou deux de calcul, hors du fil de REAPER).
+struct SoundJob {
+    handle: Option<JoinHandle<Result<(), String>>>,
+    cancel: Arc<AtomicBool>,
+}
+
 /// Le son de l'outil.
 #[derive(Default)]
 struct Snd {
     made: bool,
     sr: f64,
-    tickets: Vec<(u8, u32)>,
-    clips: HashMap<u8, (u32, i64)>,
-    voices: Vec<u32>,
+    dir: Option<PathBuf>,
+    job: Option<SoundJob>,
+    /// Les chargements a demander : (note, salle ?) ; le moteur ne garde
+    /// que ses 64 derniers tickets, on en tient 24 au plus.
+    queue: Vec<(u8, bool)>,
+    /// Les chargements en cours : (note, salle ?, ticket).
+    tickets: Vec<(u8, bool, u32)>,
+    /// Les notes dont la corde ou la salle est chargee.
+    loading: HashMap<u8, NoteClips>,
+    /// Les notes pretes (corde et salle).
+    clips: HashMap<u8, NoteClips>,
+    /// Les voix lancees : (voix, salle ?).
+    voices: Vec<(u32, bool)>,
     sched: Vec<SNote>,
     next: usize,
     marks: Vec<Mark>,
@@ -183,6 +212,8 @@ pub(crate) struct HmPart {
     project: Option<(usize, String)>,
     ticks: u32,
     last_frame: Instant,
+    /// Ce qui etait allume a la derniere image.
+    lit: Playing,
 }
 
 fn default_state() -> State {
@@ -248,6 +279,7 @@ impl HmPart {
             project: None,
             ticks: 0,
             last_frame: Instant::now(),
+            lit: Playing::default(),
         }
     }
 
@@ -581,7 +613,8 @@ impl App {
     // Le son
     // -----------------------------------------------------------------------
 
-    /// Prepare les cordes : ecrites une fois, chargees dans le moteur.
+    /// Prepare les cordes : ecrites une fois (par un fil a part), chargees
+    /// dans le moteur.
     fn hmy_sound_prepare(&mut self) {
         if self.hmy.snd.made {
             return;
@@ -600,36 +633,107 @@ impl App {
             return;
         };
         let _ = std::fs::create_dir_all(&dir);
-        let want = 44 + (sr * pluck::SECONDS) as u64 * 2;
-        for m in pluck::LOW..=pluck::HIGH {
-            let p = dir.join(format!("pluck_{}_{m}.wav", sr as u32));
-            let ok = std::fs::metadata(&p).is_ok_and(|md| md.len() == want);
-            if !ok {
-                let w = pluck::wav16(&pluck::pluck(m, sr), sr as u32);
-                if let Err(e) = std::fs::write(&p, w) {
-                    self.host.error(&format!("Harmony : son non ecrit ({e})"));
-                    continue;
-                }
-            }
-            let t = self.host.audio_load(&p.to_string_lossy());
+        self.hmy.snd.dir = Some(dir.clone());
+        let (ds, ws) = pluck::wav_sizes(sr);
+        let size_ok = |p: PathBuf, n: u64| std::fs::metadata(p).is_ok_and(|md| md.len() == n);
+        let missing: Vec<u8> = (pluck::LOW..=pluck::HIGH)
+            .filter(|&m| {
+                !(size_ok(snd_path(&dir, sr, m, false), ds)
+                    && size_ok(snd_path(&dir, sr, m, true), ws))
+            })
+            .collect();
+        if missing.is_empty() {
+            self.hmy_sound_load();
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c2 = cancel.clone();
+        let handle = std::thread::Builder::new()
+            .name("cp_harmony_sound".into())
+            .spawn(move || write_sounds(&dir, sr, &missing, &c2))
+            .ok();
+        if handle.is_none() {
+            self.host.error("Harmony : le fil des sons n'a pas demarre");
+            return;
+        }
+        self.hmy.snd.job = Some(SoundJob { handle, cancel });
+    }
+
+    /// Met en file les deux sons de chaque note.
+    fn hmy_sound_load(&mut self) {
+        self.hmy.snd.queue = (pluck::LOW..=pluck::HIGH)
+            .rev()
+            .flat_map(|m| [(m, true), (m, false)])
+            .collect();
+        self.hmy_sound_feed();
+    }
+
+    /// Demande au moteur les sons de la file, 24 en cours au plus.
+    fn hmy_sound_feed(&mut self) {
+        let Some(dir) = self.hmy.snd.dir.clone() else {
+            return;
+        };
+        let sr = self.hmy.snd.sr;
+        while self.hmy.snd.tickets.len() < 24 {
+            let Some((m, wet)) = self.hmy.snd.queue.pop() else {
+                break;
+            };
+            let t = self
+                .host
+                .audio_load(&snd_path(&dir, sr, m, wet).to_string_lossy());
             if t != 0 {
-                self.hmy.snd.tickets.push((m, t));
+                self.hmy.snd.tickets.push((m, wet, t));
             }
         }
     }
 
     fn hmy_sound_poll(&mut self) {
+        // Le fil a fini d'ecrire : les sons se chargent.
+        let done = self
+            .hmy
+            .snd
+            .job
+            .as_ref()
+            .is_some_and(|j| j.handle.as_ref().is_none_or(|h| h.is_finished()));
+        if done {
+            let out = self
+                .hmy
+                .snd
+                .job
+                .take()
+                .and_then(|mut j| j.handle.take())
+                .and_then(|h| h.join().ok());
+            match out {
+                Some(Ok(())) => self.hmy_sound_load(),
+                Some(Err(e)) => self.host.error(&format!("Harmony : sons non ecrits ({e})")),
+                None => self.host.error("Harmony : le fil des sons s'est arrete"),
+            }
+        }
+        self.hmy_sound_feed();
         if self.hmy.snd.tickets.is_empty() {
             return;
         }
         let pending = std::mem::take(&mut self.hmy.snd.tickets);
-        for (m, t) in pending {
+        for (m, wet, t) in pending {
             match self.host.audio_poll(t) {
-                AudioLoad::Pending => self.hmy.snd.tickets.push((m, t)),
-                AudioLoad::Failed(_) => {}
+                AudioLoad::Pending => self.hmy.snd.tickets.push((m, wet, t)),
+                AudioLoad::Failed(e) => self
+                    .host
+                    .error(&format!("Harmony : son {m} non charge ({e})")),
                 AudioLoad::Ready(clip) => {
                     let frames = self.host.audio_info(clip).map_or(0, |i| i.frames);
-                    self.hmy.snd.clips.insert(m, (clip, frames));
+                    let snd = &mut self.hmy.snd;
+                    let nc = snd.loading.entry(m).or_default();
+                    if wet {
+                        nc.wet = Some((clip, frames));
+                    } else {
+                        nc.dry = Some((clip, frames));
+                    }
+                    if nc.dry.is_some() && nc.wet.is_some() {
+                        let nc = *nc;
+                        snd.loading.remove(&m);
+                        snd.clips.insert(m, nc);
+                    }
                 }
             }
         }
@@ -637,8 +741,10 @@ impl App {
 
     /// Coupe tout ce qui sonne et tout ce qui etait programme.
     fn hmy_stop(&mut self) {
-        for v in self.hmy.snd.voices.drain(..) {
-            self.host.audio_stop(v, 0.04);
+        // La corde se tait vite ; la salle s'eteint plus doucement (dans la
+        // maquette elle venait apres le volume des notes).
+        for (v, wet) in self.hmy.snd.voices.drain(..) {
+            self.host.audio_stop(v, if wet { 0.8 } else { 0.04 });
         }
         self.hmy.snd.sched.clear();
         self.hmy.snd.next = 0;
@@ -665,18 +771,28 @@ impl App {
             while p > pluck::HIGH {
                 p -= 12;
             }
-            let Some(&(clip, frames)) = snd.clips.get(&p) else {
+            let Some(&nc) = snd.clips.get(&p) else {
                 continue;
             };
             let at = n.at.max(now);
-            let v = self
-                .host
-                .audio_play_at(0, clip, 0, frames, false, n.gain, Some(at));
-            if v != 0 {
-                if n.len > 0 {
-                    self.host.audio_stop_at(v, at + n.len, 0.06);
+            // La corde (ecrite plus fort, jouee d'autant plus bas) et sa
+            // salle, a la meme frame ; a la fin de sa duree la corde se tait
+            // en 0,12 s, la salle en 0,9 s.
+            let parts = [
+                (false, nc.dry, pluck::DRY_GAIN, 0.12),
+                (true, nc.wet, pluck::WET_GAIN, 0.9),
+            ];
+            for (wet, clip, k, fade) in parts {
+                let Some((clip, frames)) = clip else { continue };
+                let v = self
+                    .host
+                    .audio_play_at(0, clip, 0, frames, false, n.gain / k, Some(at));
+                if v != 0 {
+                    if n.len > 0 {
+                        self.host.audio_stop_at(v, at + n.len, fade);
+                    }
+                    snd.voices.push((v, wet));
                 }
-                snd.voices.push(v);
             }
         }
         if snd.voices.len() > 256 {
@@ -1409,6 +1525,14 @@ impl App {
             self.host.frames(w.hwnd, false);
         }
         self.hmy_stop();
+        // Le fil des sons s'arrete avant le module (aucun fil ne lui
+        // survit).
+        if let Some(mut j) = self.hmy.snd.job.take() {
+            j.cancel.store(true, Ordering::Relaxed);
+            if let Some(h) = j.handle.take() {
+                let _ = h.join();
+            }
+        }
         self.r.ext_set(SECTION, "hmy_hwnd", &h.to_string(), false);
     }
 
@@ -1548,6 +1672,7 @@ impl App {
             st,
             midi_names,
             win,
+            lit,
             ..
         } = &mut self.hmy;
         let Some(w) = win.as_mut() else {
@@ -1556,24 +1681,41 @@ impl App {
         if w.frame.resize(cw, ch) || force {
             view.mark();
         }
-        if !view.dirty() {
-            w.frame.show(w.hwnd, &[], &[]);
-            return;
+        // Ce qui est allume change (un accord, une section) : l'image se
+        // refait. Sinon la lecture ne redessine rien.
+        if playing != *lit {
+            *lit = playing;
+            view.mark();
         }
-        view.clean();
-        let damage = vec![IRect::new(0, 0, cw, ch)];
-        let d = data(st, playing, playhead, midi_names, can_undo, msg.as_deref());
-        let (text, icons, th) = (&mut self.text, &mut self.icons, &w.theme);
-        w.frame.paint(&damage, &mut self.scratch, |cv| {
-            view.draw(cv, text, icons, th, &d, cw as f32, ch as f32);
-        });
-        w.frame.show(w.hwnd, &damage, &[]);
+        if view.dirty() {
+            // Seules les zones qui changent se redessinent et partent a
+            // l'ecran (un survol : deux cibles, pas la fenetre).
+            let damage: Vec<IRect> = view
+                .take_damage(cw as f32, ch as f32)
+                .iter()
+                .map(|r| {
+                    let (x0, y0) = (r.x.floor() as i32, r.y.floor() as i32);
+                    let (x1, y1) = (r.right().ceil() as i32, r.bottom().ceil() as i32);
+                    IRect::new(x0, y0, x1 - x0, y1 - y0)
+                })
+                .collect();
+            let d = data(st, playing, midi_names, can_undo, msg.as_deref());
+            let (text, icons, th) = (&mut self.text, &mut self.icons, &w.theme);
+            w.frame.paint(&damage, &mut self.scratch, |cv| {
+                view.draw(cv, text, icons, th, &d, cw as f32, ch as f32);
+            });
+            let strokes = hmy_strokes(view, playhead);
+            w.frame.show(w.hwnd, &damage, &strokes);
+        } else {
+            let strokes = hmy_strokes(view, playhead);
+            w.frame.show(w.hwnd, &[], &strokes);
+        }
     }
 
     /// Un evenement pour la vue ; ce qu'elle rend s'execute.
     fn hmy_feed(&mut self, ev: Ev) {
         let th = self.hmy_theme();
-        let (playing, playhead) = self.hmy_playing();
+        let (playing, _) = self.hmy_playing();
         let can_undo = !self.hmy.undo.is_empty();
         let acts = {
             let HmPart {
@@ -1582,7 +1724,7 @@ impl App {
                 midi_names,
                 ..
             } = &mut self.hmy;
-            let d = data(st, playing, playhead, midi_names, can_undo, None);
+            let d = data(st, playing, midi_names, can_undo, None);
             view.event(&d, &th, &ev)
         };
         if !acts.is_empty() {
@@ -1599,7 +1741,7 @@ impl App {
                 midi_names,
                 ..
             } = &self.hmy;
-            let d = data(st, Playing::default(), None, midi_names, true, None);
+            let d = data(st, Playing::default(), midi_names, true, None);
             view.tip(&d)
         };
         let Some(w) = self.hmy.win.as_mut() else {
@@ -1648,7 +1790,7 @@ impl App {
                 midi_names,
                 ..
             } = &self.hmy;
-            let d = data(st, Playing::default(), None, midi_names, true, None);
+            let d = data(st, Playing::default(), midi_names, true, None);
             view.hover_chord(&d)
         };
         match (c, self.hmy.hover) {
@@ -1740,15 +1882,12 @@ impl App {
                 let moving_view = self.hmy.view.advance(dt);
                 self.hmy_pump();
                 let sounding = self.hmy_sounding();
-                if sounding {
-                    self.hmy.view.mark();
-                }
                 self.hmy_render(false);
                 let idle = self.hmy.win.as_ref().is_none_or(|w| w.frame.idle());
                 if !moving_view && !sounding && !self.hmy.view.holding() && idle {
                     self.hmy_want_frames(false);
-                    // La derniere image sans rien d'allume.
-                    self.hmy.view.mark();
+                    // La derniere image : ce qui s'eteint, la tete de
+                    // lecture qui part (rien si rien n'a change).
                     self.hmy_render(false);
                 }
                 Some(0)
@@ -1920,7 +2059,7 @@ impl App {
     pub(crate) fn hmy_state_line(&self) -> String {
         let st = &self.hmy.st;
         format!(
-            "open={} cur={} ctx={} props={} played={} ideas={} song={} clips={} mode={:?}",
+            "open={} cur={} ctx={} props={} played={} ideas={} song={} clips={} snd={}/{}/{} mode={:?}",
             self.hmy.win.is_some() as u8,
             st.cur.name(),
             st.ctx.name(),
@@ -1929,6 +2068,9 @@ impl App {
             st.board.ideas.len(),
             st.board.song.len(),
             self.hmy.snd.clips.len(),
+            self.hmy.snd.job.is_some() as u8,
+            self.hmy.snd.tickets.len() + self.hmy.snd.queue.len(),
+            self.hmy.snd.loading.len(),
             st.mode
         )
     }
@@ -1981,13 +2123,110 @@ impl App {
                     self.hmy_state_line()
                 )
             }
+            "perf" => {
+                // Dans la vraie fenetre : une image entiere (Orbit, puis
+                // Tonnetz), et la souris qui traverse la carte.
+                let Some(hwnd) = self.hmy.win.as_ref().map(|w| w.hwnd) else {
+                    return r.ext_set(SECTION, "selftest_hmy", "perf closed", false);
+                };
+                let rc = ui::client_rect(hwnd);
+                let (w, h) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
+                let full = |app: &mut App| {
+                    app.hmy.view.mark();
+                    let t = Instant::now();
+                    app.hmy_render(false);
+                    t.elapsed().as_secs_f64() * 1000.0
+                };
+                let orbit = full(self);
+                let mut hov: Vec<f64> = Vec::new();
+                let mut worst = (0.0f64, String::new());
+                for k in 0..60 {
+                    let x = w * 0.05 + k as f32 * w * 0.011;
+                    let y = h * (0.3 + 0.04 * (k % 7) as f32);
+                    let t = Instant::now();
+                    let before = self.hmy.view.hover_name();
+                    let th = self.hmy_theme();
+                    let d = {
+                        let HmPart {
+                            view,
+                            st,
+                            midi_names,
+                            ..
+                        } = &mut self.hmy;
+                        let d = data(st, Playing::default(), midi_names, true, None);
+                        view.event(
+                            &d,
+                            &th,
+                            &Ev::Move {
+                                x,
+                                y,
+                                mods: cp_ui::Mods::default(),
+                            },
+                        );
+                        view.damage_area(w, h)
+                    };
+                    self.hmy_render(false);
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    if ms > worst.0 {
+                        worst = (
+                            ms,
+                            format!(
+                                "{}->{}:{:.0}%",
+                                before,
+                                self.hmy.view.hover_name(),
+                                d / (w * h) * 100.0
+                            ),
+                        );
+                    }
+                    hov.push(ms);
+                }
+                // Le chemin entier d'un evenement (la vue, les gestes, l'horloge
+                // d'images qui repart apres un repos).
+                let mut feed = Vec::new();
+                for k in 0..30 {
+                    if k % 10 == 0 {
+                        self.hmy_want_frames(false);
+                    }
+                    let t = Instant::now();
+                    self.hmy_feed(Ev::Move {
+                        x: w * 0.1 + k as f32 * w * 0.02,
+                        y: h * 0.5,
+                        mods: cp_ui::Mods::default(),
+                    });
+                    feed.push((k, t.elapsed().as_secs_f64() * 1000.0));
+                }
+                let t = Instant::now();
+                self.hmy_want_frames(false);
+                self.hmy_want_frames(true);
+                let clock = t.elapsed().as_secs_f64() * 1000.0;
+                let fmax = feed
+                    .iter()
+                    .fold((0, 0.0f64), |a, v| if v.1 > a.1 { *v } else { a });
+                self.hmy_act(vec![Act::Map(MapKind::Tonnetz)]);
+                let tz = full(self);
+                self.hmy_act(vec![Act::Map(MapKind::Orbit)]);
+                full(self);
+                let avg = hov.iter().sum::<f64>() / hov.len() as f64;
+                let max = hov.iter().fold(0.0f64, |a, v| a.max(*v));
+                format!(
+                    "perf size={}x{} orbit={orbit:.2} tonnetz={tz:.2} hover_avg={avg:.2} hover_max={max:.2} worst={} feed_max={:.2}@{} clock={clock:.2}",
+                    w as i32,
+                    h as i32,
+                    worst.1.replace(' ', ""),
+                    fmax.1,
+                    fmax.0
+                )
+            }
             "play" => {
                 self.hmy_sound_poll();
-                let before = self.hmy.snd.voices.len();
+                // Rejouer coupe ce qui sonnait : les voix sont celles de
+                // l'accord (corde et salle de chaque note).
                 self.hmy_act(vec![Act::Replay]);
+                let wet = self.hmy.snd.voices.iter().filter(|v| v.1).count();
                 format!(
-                    "play voices={} clips={}",
-                    self.hmy.snd.voices.len() - before,
+                    "play voices={} wet={} clips={}",
+                    self.hmy.snd.voices.len(),
+                    wet,
                     self.hmy.snd.clips.len()
                 )
             }
@@ -2005,10 +2244,66 @@ impl App {
 }
 
 /// Ce que la vue montre.
+/// Le fichier d'un son : la corde ou la salle de la note `m` a `sr` Hz.
+fn snd_path(dir: &Path, sr: f64, m: u8, wet: bool) -> PathBuf {
+    dir.join(format!(
+        "h{}_{}_{m}_{}.wav",
+        pluck::VERSION,
+        sr as u32,
+        if wet { "wet" } else { "dry" }
+    ))
+}
+
+/// Ecrit les sons des notes `missing` (dans un fil a part), puis efface un
+/// par un les sons de la premiere version (pluck_<sr>_<note>.wav).
+fn write_sounds(dir: &Path, sr: f64, missing: &[u8], cancel: &AtomicBool) -> Result<(), String> {
+    let room = pluck::Room::new(sr);
+    for &m in missing {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let v = pluck::voice(m, &room);
+        let dry = pluck::wav16(&v.dry, 1, sr as u32, pluck::DRY_GAIN);
+        let wet = pluck::wav16(&v.wet, 2, sr as u32, pluck::WET_GAIN);
+        std::fs::write(snd_path(dir, sr, m, false), dry).map_err(|e| e.to_string())?;
+        std::fs::write(snd_path(dir, sr, m, true), wet).map_err(|e| e.to_string())?;
+    }
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let old = name
+                .strip_prefix("pluck_")
+                .and_then(|x| x.strip_suffix(".wav"))
+                .is_some_and(|x| {
+                    let mut it = x.split('_');
+                    let ok = |p: Option<&str>| {
+                        p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                    };
+                    ok(it.next()) && ok(it.next()) && it.next().is_none()
+                });
+            if old {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// La tete de lecture de la melodie, en trait par-dessus l'image.
+fn hmy_strokes(view: &View, playhead: Option<f64>) -> Vec<Stroke> {
+    playhead
+        .and_then(|b| view.playhead_stroke(b))
+        .map(|(r, c)| Stroke {
+            r: IRect::new(r.x as i32, r.y as i32, r.w as i32, r.h.ceil() as i32),
+            c,
+        })
+        .into_iter()
+        .collect()
+}
+
 fn data<'a>(
     st: &'a State,
     playing: Playing,
-    playhead: Option<f64>,
     midi: &'a str,
     can_undo: bool,
     msg: Option<&'a str>,
@@ -2042,7 +2337,6 @@ fn data<'a>(
         pins: &st.pins,
         slot: st.slot,
         route_voicings: &st.rv,
-        playhead,
     }
 }
 

@@ -319,8 +319,10 @@ impl View {
         self.boxes.clear();
         self.w = w;
         self.h = h;
+        self.s = th.scale;
         cv.clear(th.bg);
         let lay = layout(th, d.mode, w, h);
+        self.lay = lay;
         match d.mode {
             Mode::Chords => map::draw(self, cv, text, th, d, lay.map),
             Mode::Melody => melody::draw_map(self, cv, text, th, d, lay.map),
@@ -329,17 +331,17 @@ impl View {
             let bgp = th.bg.mix(th.text, 0.035);
             cv.fill_rect(p.x, p.y, p.w, p.h, bgp);
             cv.fill_rect(p.x, p.y, 1.0, p.h, th.bg.mix(th.text, 0.12));
-            if cv.push_clip(p.x, p.y, p.w, p.h) {
-                match d.mode {
-                    Mode::Chords => panel::draw(self, cv, text, icons, th, d, p),
-                    Mode::Melody => melody::draw_panel(self, cv, text, icons, th, d, p),
-                }
+            // Toujours dessine : ses cibles se posent en dessinant.
+            cv.push_clip(p.x, p.y, p.w, p.h);
+            match d.mode {
+                Mode::Chords => panel::draw(self, cv, text, icons, th, d, p),
+                Mode::Melody => melody::draw_panel(self, cv, text, icons, th, d, p),
             }
             cv.pop_clip();
         }
         board::draw(self, cv, text, icons, th, d, lay.board);
         self.draw_bar(cv, text, icons, th, d, lay.bar);
-        board::draw_ghost(self, cv, text, th);
+        self.ghost_r = board::draw_ghost(self, cv, text, th);
         if let Some(p) = self.pop.as_mut() {
             p.layout(th, text, w, h);
             p.draw(cv, th, text, icons);

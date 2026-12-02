@@ -180,7 +180,6 @@ impl World {
             pins: &[],
             slot: 1,
             route_voicings: &self.rv,
-            playhead: None,
         }
     }
 }
@@ -590,4 +589,269 @@ fn en_melody_un_accord_de_la_carte_s_epingle() {
         }]
     );
     let _ = Step::of_played;
+}
+
+/// Le temps d'une image entiere, vue par vue (a lancer a la main :
+/// `cargo test -p cp_harmonyview mesure -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn mesure_le_temps_d_une_image() {
+    let mut w = world();
+    let (bw, bh) = std::env::var("CP_BENCH")
+        .ok()
+        .and_then(|s| {
+            let (a, b) = s.split_once('x')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        })
+        .unwrap_or((1100, 720));
+    let mut b = Bench::new(bw, bh);
+    let views: [(&str, Mode, MapKind); 4] = [
+        ("orbit", Mode::Chords, MapKind::Orbit),
+        ("circle", Mode::Chords, MapKind::Circle),
+        ("tonnetz", Mode::Chords, MapKind::Tonnetz),
+        ("melody", Mode::Melody, MapKind::Orbit),
+    ];
+    for (name, mode, map) in views {
+        w.mode = mode;
+        w.map = map;
+        let d = w.data();
+        let mut v = View::new();
+        b.draw(&mut v, &d);
+        let n = 40;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            let (cw, ch) = (b.s.w as f32, b.s.h as f32);
+            let mut cv = Canvas::new(&mut b.s, &mut b.k);
+            v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th, &d, cw, ch);
+        }
+        let ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
+        let th = b.th.clone();
+        let t = std::time::Instant::now();
+        for k in 0..400 {
+            let x = 100.0 + (k % 200) as f32 * 4.0;
+            let y = 100.0 + (k / 2 % 100) as f32 * 4.0;
+            v.event(&d, &th, &Ev::Move { x, y, mods: M });
+        }
+        let mv = t.elapsed().as_secs_f64() * 1000.0 / 400.0;
+        eprintln!("{name}: image {ms:.2} ms, mouvement {mv:.3} ms");
+    }
+}
+
+/// Redessine seulement les zones que la vue demande, comme le module ; rend
+/// leur aire.
+fn redraw_damage(b: &mut Bench, v: &mut View, d: &Data) -> f32 {
+    let (w, h) = (b.s.w as f32, b.s.h as f32);
+    let mut area = 0.0;
+    for r in v.take_damage(w, h) {
+        let (x0, y0) = (r.x.floor(), r.y.floor());
+        let (x1, y1) = (r.right().ceil(), r.bottom().ceil());
+        area += (x1 - x0) * (y1 - y0);
+        let mut cv = Canvas::new(&mut b.s, &mut b.k);
+        if cv.push_clip(x0, y0, x1 - x0, y1 - y0) {
+            v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th, d, w, h);
+        }
+    }
+    area
+}
+
+/// L'image entiere, dessinee a neuf ailleurs (la meme vue).
+fn full_image(b: &mut Bench, v: &mut View, d: &Data) -> Vec<u32> {
+    let (w, h) = (b.s.w, b.s.h);
+    let mut s = Surface::new(w, h);
+    let mut cv = Canvas::new(&mut s, &mut b.k);
+    v.draw(
+        &mut cv,
+        &mut b.t,
+        &mut b.icons,
+        &b.th,
+        d,
+        w as f32,
+        h as f32,
+    );
+    s.px
+}
+
+/// Deux pixels pareils a l'oeil : deux niveaux d'ecart au plus par canal
+/// (l'anticrenelage d'un bord coupe s'arrondit parfois d'un niveau).
+fn near(a: u32, c: u32) -> bool {
+    (0..4).all(|k| ((a >> (k * 8)) & 255).abs_diff((c >> (k * 8)) & 255) <= 2)
+}
+
+fn same_as_full(b: &mut Bench, v: &mut View, d: &Data, what: &str) {
+    let full = full_image(b, v, d);
+    let bad =
+        b.s.px
+            .iter()
+            .zip(&full)
+            .filter(|(a, c)| !near(**a, **c))
+            .count();
+    if let Some(i) = b.s.px.iter().zip(&full).position(|(a, c)| !near(*a, *c)) {
+        let w = b.s.w as usize;
+        eprintln!(
+            "premier pixel faux : ({}, {}) {:08x} au lieu de {:08x}",
+            i % w,
+            i / w,
+            b.s.px[i],
+            full[i]
+        );
+    }
+    if bad > 0 {
+        let p = std::env::temp_dir().join("cp_harmony_partial.png");
+        std::fs::write(&p, png::encode(&b.s)).unwrap();
+    }
+    assert_eq!(
+        bad, 0,
+        "{what} : {bad} pixels differents d'une image entiere"
+    );
+}
+
+#[test]
+fn le_survol_ne_redessine_que_ce_qui_change_et_juste() {
+    let mut w = world();
+    let mut b = Bench::new(1440, 900);
+    let th = b.th.clone();
+    let whole = 1440.0 * 900.0;
+    for (name, mode, map) in [
+        ("orbit", Mode::Chords, MapKind::Orbit),
+        ("circle", Mode::Chords, MapKind::Circle),
+        ("tonnetz", Mode::Chords, MapKind::Tonnetz),
+        ("melody", Mode::Melody, MapKind::Orbit),
+    ] {
+        w.mode = mode;
+        w.map = map;
+        let d = w.data();
+        let mut v = View::new();
+        b.draw(&mut v, &d);
+        v.take_damage(1440.0, 900.0);
+        // Le centre de chaque cible, quelques triangles, des points du cercle.
+        let mut pts: Vec<(f32, f32)> = v.boxes.iter().map(|x| mid(x.0)).collect();
+        pts.extend(v.tris.iter().step_by(9).map(|(p, _)| {
+            (
+                (p[0].0 + p[1].0 + p[2].0) / 3.0,
+                (p[0].1 + p[1].1 + p[2].1) / 3.0,
+            )
+        }));
+        if let Some((cx, cy, big, ..)) = v.circle_geo {
+            for k in 0..24 {
+                let a = k as f32 * std::f32::consts::PI / 12.0 + 0.1;
+                let rr = big * if k % 2 == 0 { 0.92 } else { 0.7 };
+                pts.push((cx + a.cos() * rr, cy + a.sin() * rr));
+            }
+        }
+        assert!(pts.len() > 10, "{name}");
+        let mut small = 0;
+        for (k, p) in pts.iter().enumerate() {
+            v.event(
+                &d,
+                &th,
+                &Ev::Move {
+                    x: p.0,
+                    y: p.1,
+                    mods: M,
+                },
+            );
+            let area = redraw_damage(&mut b, &mut v, &d);
+            if area > 0.0 && area < whole * 0.5 {
+                small += 1;
+            }
+            same_as_full(&mut b, &mut v, &d, &format!("{name}, survol {k} en {p:?}"));
+        }
+        assert!(
+            small > pts.len() / 2,
+            "{name} : {small} survols partiels sur {}",
+            pts.len()
+        );
+    }
+}
+
+#[test]
+fn une_vue_neuve_se_dessine_entiere() {
+    let w = world();
+    let d = w.data();
+    let mut b = Bench::new(640, 480);
+    let mut v = View::new();
+    let area = redraw_damage(&mut b, &mut v, &d);
+    assert_eq!(area, 640.0 * 480.0);
+    assert!(v.dirty() || !v.boxes.is_empty());
+    // Une autre taille : entiere encore.
+    let mut b2 = Bench::new(700, 500);
+    let area = redraw_damage(&mut b2, &mut v, &d);
+    assert_eq!(area, 700.0 * 500.0);
+    assert_eq!(redraw_damage(&mut b2, &mut v, &d), 0.0);
+}
+
+#[test]
+fn glisser_animer_et_le_menu_se_redessinent_juste() {
+    let w = world();
+    let d = w.data();
+    let mut b = Bench::new(1440, 900);
+    let th = b.th.clone();
+    let mut v = View::new();
+    b.draw(&mut v, &d);
+    v.take_damage(1440.0, 900.0);
+    // Un accord joue glisse jusque sur la carte, image apres image.
+    let last = w.board.played.last().unwrap().id;
+    let from = mid(v.rect_of(T::Played(last)).unwrap());
+    press(&mut v, &d, &th, Button::Left, from);
+    redraw_damage(&mut b, &mut v, &d);
+    for k in 1..=12 {
+        let t = k as f32 / 12.0;
+        let p = (from.0 + (500.0 - from.0) * t, from.1 + (300.0 - from.1) * t);
+        v.event(
+            &d,
+            &th,
+            &Ev::Move {
+                x: p.0,
+                y: p.1,
+                mods: M,
+            },
+        );
+        redraw_damage(&mut b, &mut v, &d);
+        same_as_full(&mut b, &mut v, &d, &format!("glisser, pas {k}"));
+    }
+    release(&mut v, &d, &th, Button::Left, (500.0, 300.0), M);
+    redraw_damage(&mut b, &mut v, &d);
+    same_as_full(&mut b, &mut v, &d, "glisser, lache");
+    // Un autre accord : la carte s'anime, seule.
+    let mut w2 = world();
+    let c = w2.props[3].chord;
+    w2.cur = c;
+    w2.props = propose(&c, Key::C, None, None, Style::Jazz);
+    let d2 = w2.data();
+    v.mark();
+    redraw_damage(&mut b, &mut v, &d2);
+    let mut frames = 0;
+    while v.advance(0.016) {
+        let area = redraw_damage(&mut b, &mut v, &d2);
+        assert!(
+            area < 1440.0 * 900.0 * 0.9,
+            "une animation redessine la fenetre"
+        );
+        same_as_full(&mut b, &mut v, &d2, &format!("animation, image {frames}"));
+        frames += 1;
+        assert!(frames < 200);
+    }
+    assert!(frames > 3, "{frames}");
+    // Le menu d'un accord : son survol redessine ses cadres.
+    let s1 = w.board.played[1].id;
+    let at = mid(v.rect_of(T::Played(s1)).unwrap());
+    press(&mut v, &d, &th, Button::Right, at);
+    release(&mut v, &d, &th, Button::Right, at, M);
+    assert!(v.pop.is_some());
+    redraw_damage(&mut b, &mut v, &d);
+    let pr = v.pop.as_ref().unwrap().rects()[0];
+    for k in 0..8 {
+        let p = (pr.x + pr.w * 0.5, pr.y + 6.0 + k as f32 * pr.h / 8.0);
+        v.event(
+            &d,
+            &th,
+            &Ev::Move {
+                x: p.0,
+                y: p.1,
+                mods: M,
+            },
+        );
+        redraw_damage(&mut b, &mut v, &d);
+        same_as_full(&mut b, &mut v, &d, &format!("menu, survol {k}"));
+    }
 }

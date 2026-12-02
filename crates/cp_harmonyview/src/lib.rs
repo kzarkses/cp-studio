@@ -129,8 +129,6 @@ pub struct Data<'a> {
     pub slot: usize,
     /// Le doigte de chaque accord de la route choisie.
     pub route_voicings: &'a [Option<Voicing>],
-    /// Ou en est la lecture de la melodie (temps).
-    pub playhead: Option<f64>,
 }
 
 /// D'ou viennent des accords glisses.
@@ -449,7 +447,18 @@ pub struct View {
     pub(crate) hover: Option<T>,
     pub(crate) boxes: Vec<(R, T)>,
     drag: Option<Drag>,
+    /// Tout est a redessiner.
     dirty: bool,
+    /// Sinon, ces zones seulement (le survol, une animation, un glisser).
+    damage: Vec<R>,
+    /// La mise en page et l'echelle de la derniere image.
+    pub(crate) lay: draw::Lay,
+    pub(crate) s: f32,
+    /// L'etiquette qui suit la souris pendant un glisser.
+    pub(crate) ghost_r: Option<R>,
+    /// La carte de la melodie : (x du temps 0, pixels par temps, haut,
+    /// hauteur), pour sa tete de lecture.
+    pub(crate) ph_geo: Option<(f32, f32, f32, f32)>,
     /// La selection du tableau.
     pub(crate) zone: Option<Zone>,
     pub(crate) sel: Vec<u32>,
@@ -491,6 +500,11 @@ impl View {
             boxes: Vec::new(),
             drag: None,
             dirty: true,
+            damage: Vec::new(),
+            lay: draw::Lay::default(),
+            s: 1.0,
+            ghost_r: None,
+            ph_geo: None,
             zone: None,
             sel: Vec::new(),
             anchor: None,
@@ -515,11 +529,101 @@ impl View {
     }
 
     pub fn dirty(&self) -> bool {
-        self.dirty
+        self.dirty || !self.damage.is_empty()
     }
 
     pub fn clean(&mut self) {
         self.dirty = false;
+        self.damage.clear();
+    }
+
+    /// Ce qu'il faut redessiner (en pixels), puis plus rien : la vue entiere
+    /// (`w` x `h`, la taille de l'image a venir), ou quelques zones. Une vue
+    /// jamais dessinee, ou d'une autre taille, se dessine entiere.
+    pub fn take_damage(&mut self, w: f32, h: f32) -> Vec<R> {
+        let whole = R::new(0.0, 0.0, w, h);
+        let out = if self.dirty || self.w != w || self.h != h {
+            vec![whole]
+        } else {
+            let mut v: Vec<R> = Vec::new();
+            for r in self.damage.drain(..) {
+                if r.w <= 0.0 || r.h <= 0.0 {
+                    continue;
+                }
+                // Deux zones qui se touchent n'en font qu'une.
+                if let Some(o) = v.iter_mut().find(|o| touches(o, &r)) {
+                    *o = union(o, &r);
+                } else {
+                    v.push(r);
+                }
+            }
+            if v.len() > 4 {
+                let all = v.iter().skip(1).fold(v[0], |a, b| union(&a, b));
+                v = vec![all];
+            }
+            v
+        };
+        self.clean();
+        out
+    }
+
+    /// La tete de lecture de la melodie au temps `beat` : un trait pose
+    /// par-dessus l'image (elle avance sans rien redessiner).
+    pub fn playhead_stroke(&self, beat: f64) -> Option<(R, cp_gfx::Color)> {
+        let (x0, xb, y, h) = self.ph_geo?;
+        let x = (x0 + beat as f32 * xb).round();
+        let w = (1.5 * self.s).round().max(1.0);
+        Some((R::new(x, y, w, h), cp_gfx::rgb(255, 255, 255).fade(0.85)))
+    }
+
+    /// L'aire a redessiner a la prochaine image (pour les mesures).
+    pub fn damage_area(&self, w: f32, h: f32) -> f32 {
+        if self.dirty || self.w != w || self.h != h {
+            return w * h;
+        }
+        self.damage.iter().map(|r| r.w * r.h).sum()
+    }
+
+    /// Ce qui est sous la souris (pour les mesures).
+    pub fn hover_name(&self) -> String {
+        format!("{:?}", self.hover)
+    }
+
+    /// Une zone a redessiner.
+    fn hurt(&mut self, r: R) {
+        if !self.dirty {
+            self.damage.push(r);
+        }
+    }
+
+    /// Ce que montre une cible (elle change d'aspect au survol) : ses boites
+    /// de la derniere image, un peu elargies (le trait de survol deborde).
+    fn touch(&mut self, t: Option<T>) {
+        let Some(t) = t else { return };
+        let m = 4.0 * self.s;
+        let grow = |r: R| R::new(r.x - m, r.y - m, r.w + 2.0 * m, r.h + 2.0 * m);
+        let mut rs: Vec<R> = self
+            .boxes
+            .iter()
+            .filter(|b| b.1 == t)
+            .map(|b| grow(b.0))
+            .collect();
+        for (p, _) in self.tris.iter().filter(|b| b.1 == t) {
+            let x0 = p.iter().map(|q| q.0).fold(f32::MAX, f32::min);
+            let x1 = p.iter().map(|q| q.0).fold(f32::MIN, f32::max);
+            let y0 = p.iter().map(|q| q.1).fold(f32::MAX, f32::min);
+            let y1 = p.iter().map(|q| q.1).fold(f32::MIN, f32::max);
+            rs.push(grow(R::new(x0, y0, x1 - x0, y1 - y0)));
+        }
+        if let (T::KeySec(_), Some((cx, cy, big, ..))) = (t, self.circle_geo) {
+            rs.push(grow(R::new(cx - big, cy - big, big * 2.0, big * 2.0)));
+        }
+        if rs.is_empty() {
+            self.dirty = true;
+        }
+        for r in rs {
+            self.hurt(r);
+        }
     }
 
     /// Un geste tient la souris.
@@ -557,7 +661,8 @@ impl View {
         moving |= self.center.step(k);
         moving |= self.tz_view.step(k);
         if moving {
-            self.dirty = true;
+            let m = self.lay.map;
+            self.hurt(m);
         }
         moving
     }
@@ -622,8 +727,10 @@ impl View {
                     self.target(x, y)
                 };
                 if hv != self.hover {
+                    let old = self.hover;
                     self.hover = hv;
-                    self.dirty = true;
+                    self.touch(old);
+                    self.touch(hv);
                 }
                 out
             }
@@ -745,7 +852,18 @@ impl View {
             Drag::Dnd { src, .. } => {
                 let drop = self.find_drop(d, &src, x, y);
                 self.drag = Some(Drag::Dnd { src, drop });
-                self.dirty = true;
+                // L'etiquette quitte sa place et prend la nouvelle ; les
+                // marques de depot sont dans le tableau.
+                let b = self.lay.board;
+                self.hurt(b);
+                match self.ghost_r {
+                    Some(g) => {
+                        let s = self.s;
+                        self.hurt(g);
+                        self.hurt(R::new(x + 12.0 * s, y + 12.0 * s, g.w, g.h));
+                    }
+                    None => self.dirty = true,
+                }
             }
             Drag::Resize {
                 idea, step, x0, b0, ..
@@ -759,7 +877,8 @@ impl View {
                     b0,
                     beats,
                 });
-                self.dirty = true;
+                let b = self.lay.board;
+                self.hurt(b);
             }
             Drag::RightSel { zone, a, .. } => {
                 if let Some(t @ (T::Played(u) | T::Step(_, u))) = self.target(x, y) {
@@ -974,7 +1093,8 @@ impl View {
         };
         self.zone = Some(zone);
         self.sel = ids[x.min(y)..=x.max(y)].to_vec();
-        self.dirty = true;
+        let b = self.lay.board;
+        self.hurt(b);
     }
 
     fn key(&mut self, d: &Data, vk: u32, m: Mods) -> Vec<Act> {
@@ -1220,10 +1340,17 @@ impl View {
             self.mouse = (x, y);
         }
         let before = p.stamp();
+        let was: Vec<R> = p.rects().to_vec();
         let out = p.event(ev);
         let c = p.ctx;
         if p.stamp() != before {
-            self.dirty = true;
+            // Le menu change (survol, sous-menu) : ses cadres d'avant et
+            // d'apres.
+            let now: Vec<R> = p.rects().to_vec();
+            let m = 3.0 * self.s;
+            for r in was.into_iter().chain(now) {
+                self.hurt(R::new(r.x - m, r.y - m, r.w + 2.0 * m, r.h + 2.0 * m));
+            }
         }
         let Some(o) = out else {
             return Vec::new();
@@ -1567,4 +1694,19 @@ pub(crate) fn step_of(p: &Proposal, beats: u8) -> Step {
         after: Some(p.after),
         hint: Some(p.hint()),
     }
+}
+
+fn touches(a: &R, b: &R) -> bool {
+    a.x <= b.right() && b.x <= a.right() && a.y <= b.bottom() && b.y <= a.bottom()
+}
+
+fn union(a: &R, b: &R) -> R {
+    let x = a.x.min(b.x);
+    let y = a.y.min(b.y);
+    R::new(
+        x,
+        y,
+        a.right().max(b.right()) - x,
+        a.bottom().max(b.bottom()) - y,
+    )
 }

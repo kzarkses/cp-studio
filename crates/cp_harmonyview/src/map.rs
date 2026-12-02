@@ -21,15 +21,17 @@ pub(crate) fn draw(
 ) {
     v.circle_geo = None;
     v.tris.clear();
+    v.ph_geo = None;
     if r.w < 40.0 || r.h < 40.0 {
         return;
     }
-    if cv.push_clip(r.x, r.y, r.w, r.h) {
-        match d.map {
-            MapKind::Orbit => orbit(v, cv, text, th, d, r),
-            MapKind::Circle => circle(v, cv, text, th, d, r),
-            MapKind::Tonnetz => tonnetz(v, cv, text, th, d, r),
-        }
+    // Toujours dessinee, meme hors de la zone a refaire : ses cibles se
+    // posent en dessinant (une image partielle les effacait).
+    cv.push_clip(r.x, r.y, r.w, r.h);
+    match d.map {
+        MapKind::Orbit => orbit(v, cv, text, th, d, r),
+        MapKind::Circle => circle(v, cv, text, th, d, r),
+        MapKind::Tonnetz => tonnetz(v, cv, text, th, d, r),
     }
     cv.pop_clip();
 }
@@ -601,10 +603,33 @@ fn tonnetz(v: &mut View, cv: &mut Canvas<'_>, text: &mut TextCache, th: &Theme, 
     let (vx, vy) = (v.tz_view.x, v.tz_view.y);
     let (cx, cy) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
     let scr = |p: (f32, f32)| (cx + (p.0 - vx) * ts, cy + (p.1 - vy) * ts);
-    let j0 = (-vy / H3).round() as i32;
-    let i0 = (vx - j0 as f32 * 0.5).round() as i32;
-    let ri = (r.w / ts * 0.5).ceil() as i32 + 3;
-    let rj = (r.h / (ts * H3) * 0.5).ceil() as i32 + 3;
+    // Les rangees visibles, et dans chacune les colonnes visibles (le reseau
+    // penche d'une demi-maille par rangee).
+    let (wy0, wy1) = (vy + (r.y - ts - cy) / ts, vy + (r.bottom() + ts - cy) / ts);
+    let (jlo, jhi) = (
+        (-wy1 / H3).floor() as i32 - 1,
+        (-wy0 / H3).ceil() as i32 + 1,
+    );
+    let (wx0, wx1) = (vx + (r.x - ts - cx) / ts, vx + (r.right() + ts - cx) / ts);
+    let cols = |j: i32| {
+        let h = j as f32 * 0.5;
+        ((wx0 - h).floor() as i32 - 1, (wx1 - h).ceil() as i32 + 1)
+    };
+    let clip = cv.clip();
+    let (k0x, k0y, k1x, k1y) = (
+        clip.x as f32 - 2.0,
+        clip.y as f32 - 2.0,
+        clip.right() as f32 + 2.0,
+        clip.bottom() as f32 + 2.0,
+    );
+    // Les 24 couleurs de triade, une fois par image.
+    let tints: Vec<cp_gfx::Color> = (0..24u8)
+        .map(|n| chord_color(Key::new(n % 12, n >= 12), 0.35))
+        .collect();
+    // Le joint entre deux triangles : chacun recule de 0,75 px vers son
+    // centre (le fond passe entre eux), au lieu d'un contour par triangle.
+    let rin = ts * 0.288_675;
+    let shrink = ((rin - 0.75 * s) / rin).max(0.0);
     // Les triades des propositions, chacune a sa place la plus proche.
     let mut pm: Vec<((i32, i32, bool), usize)> = Vec::new();
     for (k, p) in d.props.iter().take(10).enumerate() {
@@ -621,13 +646,24 @@ fn tonnetz(v: &mut View, cv: &mut Canvas<'_>, text: &mut TextCache, th: &Theme, 
     let fv = font(11.0 * s, 400);
     let mut labels: Vec<(f32, f32, String, bool)> = Vec::new();
     let mut cur_path: Option<Path> = None;
-    for i in i0 - ri..=i0 + ri {
-        for j in j0 - rj..=j0 + rj {
+    for j in jlo..=jhi {
+        let (ilo, ihi) = cols(j);
+        for i in ilo..=ihi {
             for major in [true, false] {
                 let c = corners(i, j, major);
-                let pts: Vec<(f32, f32)> = c.iter().map(|&(a, b)| scr(l2w(a, b))).collect();
+                let pts: [(f32, f32); 3] = [
+                    scr(l2w(c[0].0, c[0].1)),
+                    scr(l2w(c[1].0, c[1].1)),
+                    scr(l2w(c[2].0, c[2].1)),
+                ];
+                let bx0 = pts[0].0.min(pts[1].0).min(pts[2].0);
+                let bx1 = pts[0].0.max(pts[1].0).max(pts[2].0);
+                let by0 = pts[0].1.min(pts[1].1).min(pts[2].1);
+                let by1 = pts[0].1.max(pts[1].1).max(pts[2].1);
+                if bx1 < r.x || bx0 > r.right() || by1 < r.y || by0 > r.bottom() {
+                    continue;
+                }
                 let root = tri_root(i, j, major);
-                let k = Key::new(root, !major);
                 let pk = pm.iter().find(|x| x.0 == (i, j, major)).map(|x| x.1);
                 let is_cur = cur_tri == Some((i, j, major));
                 let t = match pk {
@@ -642,24 +678,45 @@ fn tonnetz(v: &mut View, cv: &mut Canvas<'_>, text: &mut TextCache, th: &Theme, 
                 } else {
                     0.15
                 };
-                let mut path = Path::new();
-                path.move_to(pts[0].0, pts[0].1);
-                path.line_to(pts[1].0, pts[1].1);
-                path.line_to(pts[2].0, pts[2].1);
-                path.close();
-                cv.fill_path(
-                    &path,
-                    chord_color(k, 0.35).fade(if hov { (alpha + 0.25).min(1.0) } else { alpha }),
+                v.tris.push((pts, t));
+                let g = (
+                    (pts[0].0 + pts[1].0 + pts[2].0) / 3.0,
+                    (pts[0].1 + pts[1].1 + pts[2].1) / 3.0,
                 );
-                cv.stroke_path(&path, 1.5 * s, th.bg);
-                v.tris.push(([pts[0], pts[1], pts[2]], t));
-                let g = scr(centroid(c));
                 if is_cur {
+                    let mut path = Path::new();
+                    path.move_to(pts[0].0, pts[0].1);
+                    path.line_to(pts[1].0, pts[1].1);
+                    path.line_to(pts[2].0, pts[2].1);
+                    path.close();
                     cur_path = Some(path);
                     labels.push((g.0, g.1, d.cur.name(), true));
                 } else if let Some(k) = pk {
                     labels.push((g.0, g.1, d.props[k].chord.name(), false));
                 }
+                // Hors de la zone a refaire : la cible suffit.
+                if bx1 < k0x || bx0 > k1x || by1 < k0y || by0 > k1y {
+                    continue;
+                }
+                let inset =
+                    |p: (f32, f32)| (g.0 + (p.0 - g.0) * shrink, g.1 + (p.1 - g.1) * shrink);
+                let (a, b, e) = (inset(pts[0]), inset(pts[1]), inset(pts[2]));
+                let tint = tints[usize::from(root) + if major { 0 } else { 12 }];
+                // Sur le fond uni, la couleur translucide est connue d'avance :
+                // opaque, le remplissage pose les pixels sans les melanger.
+                let al: f32 = if hov {
+                    (alpha + 0.25_f32).min(1.0)
+                } else {
+                    alpha
+                };
+                cv.fill_convex(
+                    &[
+                        cp_gfx::pt(a.0, a.1),
+                        cp_gfx::pt(b.0, b.1),
+                        cp_gfx::pt(e.0, e.1),
+                    ],
+                    th.bg.mix(tint, al),
+                );
             }
         }
     }
@@ -689,10 +746,15 @@ fn tonnetz(v: &mut View, cv: &mut Canvas<'_>, text: &mut TextCache, th: &Theme, 
         );
     }
     // Les notes aux noeuds.
-    for i in i0 - ri..=i0 + ri + 1 {
-        for j in j0 - rj..=j0 + rj + 1 {
+    for j in jlo..=jhi + 1 {
+        let (ilo, ihi) = cols(j);
+        for i in ilo..=ihi + 1 {
             let (x, y) = scr(l2w(i, j));
-            if x < r.x - 12.0 || x > r.right() + 12.0 || y < r.y - 12.0 || y > r.bottom() + 12.0 {
+            let m = 12.0 * s;
+            if x < r.x - m || x > r.right() + m || y < r.y - m || y > r.bottom() + m {
+                continue;
+            }
+            if x < k0x - m || x > k1x + m || y < k0y - m || y > k1y + m {
                 continue;
             }
             cv.fill_circle(x, y, 10.0 * s, th.bg.mix(th.text, 0.06));

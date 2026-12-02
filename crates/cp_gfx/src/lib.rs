@@ -472,6 +472,119 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Un polygone CONVEXE plein, d'une couleur, sans champ d'accumulation :
+    /// chaque ligne de pixels est une plage [xl, xr] prise en son milieu (en
+    /// quatre sous-lignes si un bord est couche, plus pres de l'horizontale
+    /// que de 45 degres) ; un pixel de bord recoit la moyenne des parts de
+    /// largeur couvertes (fois la part de hauteur), l'interieur commun se
+    /// remplit (opaque) ou se compose sans calcul. Un bord penche est juste a
+    /// un huitieme pres ; un bord horizontal ou vertical, exact. Pour de
+    /// grandes surfaces : les triangles du Tonnetz coutaient 13 ms par image
+    /// par `fill_path`, dont le champ couvre la boite entiere de chacun.
+    pub fn fill_convex(&mut self, pts: &[Pt], c: Color) {
+        const S: usize = 4;
+        let n = pts.len();
+        if n < 3 {
+            return;
+        }
+        let (ox, oy) = (self.ox, self.oy);
+        let (mut y0, mut y1) = (f32::MAX, f32::MIN);
+        for q in pts {
+            y0 = y0.min(q.y + oy);
+            y1 = y1.max(q.y + oy);
+        }
+        // Un bord couche (ni horizontal ni raide) : quatre sous-lignes.
+        let lying = (0..n).any(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+            dy >= 1e-6 && dx > dy
+        });
+        let m = if lying { S } else { 1 };
+        let iy0 = (y0.floor() as i32).max(self.clip.y);
+        let iy1 = (y1.ceil() as i32).min(self.clip.bottom());
+        let (cx0, cx1) = (self.clip.x, self.clip.right());
+        let src = c.premul();
+        let opaque = c.a == 255;
+        // La plage du polygone a une hauteur (vide : xl >= xr).
+        let span = |ym: f32| {
+            let (mut xl, mut xr) = (f32::MAX, f32::MIN);
+            for i in 0..n {
+                let (a, b) = (pts[i], pts[(i + 1) % n]);
+                let (ax, ay, bx, by) = (a.x + ox, a.y + oy, b.x + ox, b.y + oy);
+                let (lo, hi) = if ay < by { (ay, by) } else { (by, ay) };
+                if ym < lo || ym > hi {
+                    continue;
+                }
+                if hi - lo < 1e-6 {
+                    xl = xl.min(ax.min(bx));
+                    xr = xr.max(ax.max(bx));
+                    continue;
+                }
+                let x = ax + (bx - ax) * (ym - ay) / (by - ay);
+                xl = xl.min(x);
+                xr = xr.max(x);
+            }
+            (xl, xr)
+        };
+        for py in iy0..iy1 {
+            let ys = y0.max(py as f32);
+            let ye = y1.min(py as f32 + 1.0);
+            let fy = ye - ys;
+            if fy <= 0.0 {
+                continue;
+            }
+            let mut xs = [(f32::MAX, f32::MIN); S];
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            let (mut in_lo, mut in_hi) = (f32::MIN, f32::MAX);
+            for (k, x) in xs[..m].iter_mut().enumerate() {
+                *x = span(ys + (k as f32 + 0.5) * fy / m as f32);
+                if x.0 < x.1 {
+                    lo = lo.min(x.0);
+                    hi = hi.max(x.1);
+                }
+                in_lo = in_lo.max(x.0);
+                in_hi = in_hi.min(x.1);
+            }
+            if lo >= hi {
+                continue;
+            }
+            let ix0 = (lo.floor() as i32).max(cx0);
+            let ix1 = (hi.ceil() as i32).min(cx1);
+            if ix0 >= ix1 {
+                continue;
+            }
+            let row = (py * self.s.w) as usize;
+            let mx0 = (in_lo.ceil() as i32).clamp(ix0, ix1);
+            let mx1 = (in_hi.floor() as i32).clamp(mx0, ix1);
+            let part = fy / m as f32 * 255.0;
+            let edge = |px: i32| -> u32 {
+                let (a, b) = (px as f32, px as f32 + 1.0);
+                let w: f32 = xs[..m]
+                    .iter()
+                    .map(|x| (x.1.min(b) - x.0.max(a)).clamp(0.0, 1.0))
+                    .sum();
+                (w * part + 0.5) as u32
+            };
+            for px in ix0..mx0 {
+                let d = &mut self.s.px[row + px as usize];
+                *d = over(*d, src, edge(px));
+            }
+            let run = &mut self.s.px[row + mx0 as usize..row + mx1 as usize];
+            let cov = (fy * 255.0 + 0.5) as u32;
+            if cov >= 255 && opaque {
+                run.fill(src);
+            } else {
+                for d in run {
+                    *d = over(*d, src, cov);
+                }
+            }
+            for px in mx1..ix1 {
+                let d = &mut self.s.px[row + px as usize];
+                *d = over(*d, src, edge(px));
+            }
+        }
+    }
+
     /// Un cadre de `t` px a l'interieur du rectangle.
     pub fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32, t: f32, c: Color) {
         self.fill_rect(x, y, w, t, c);
