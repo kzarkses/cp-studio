@@ -1,0 +1,18 @@
+[package]
+name = "cp_harmonyview"
+description = "La vue de CP Harmony : Orbit, Circle, Tonnetz, le panneau, Played / Ideas / Song, le mode Melody ; sans Windows"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cp_gfx = { path = "../cp_gfx" }
+cp_harmony = { path = "../cp_harmony" }
+cp_ui = { path = "../cp_ui" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+cp_sys = { path = "../cp_sys" }

@@ -48,7 +48,7 @@ l'implémentation ») : https://claude.ai/artifact/GPLb4NrHwzzfnF2Kmg4gzz
    exactement ce que rendait la maquette (mêmes propositions, chemins,
    doigtés, humeurs ; les sorties de référence viennent de son code joué par
    Node).
-2. **La vue, `cp_harmonyview`** : Orbit, Circle, Tonnetz, le panneau (l'accord
+2. **La vue, `cp_harmonyview`** — FAITE le 2026-12-02 : Orbit, Circle, Tonnetz, le panneau (l'accord
    joué, ses lectures, son doigté, les huit suivants, les chemins), le
    tableau Played / Ideas / Song et ses gestes, le mode Melody (la carte des
    routes, les humeurs, le clavier de saisie). Fini quand chaque geste de la

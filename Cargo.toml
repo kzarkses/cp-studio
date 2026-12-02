@@ -47,6 +47,12 @@ opt-level = 3
 [profile.dev.package.cp_editview]
 opt-level = 3
 
+[profile.dev.package.cp_harmonyview]
+opt-level = 3
+
+[profile.dev.package.cp_harmony]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 debug = "line-tables-only"
