@@ -51,6 +51,7 @@ mod fxc_sync;
 mod fxc_test;
 mod grip;
 mod gtab;
+mod harmony;
 mod items;
 mod native;
 mod sampler;
@@ -389,6 +390,9 @@ pub(crate) enum WinOp {
     SmpOpen,
     SmpClose,
     SmpPlace(Place),
+    HmyOpen,
+    HmyClose,
+    HmyPlace(Place),
 }
 
 /// La fenetre du navigateur.
@@ -447,6 +451,15 @@ pub(crate) struct App {
     cmd_fxc_test: i32,
     cmd_smp: i32,
     cmd_smp_test: i32,
+    cmd_hmy: i32,
+    cmd_hmy_test: i32,
+    /// Harmony : accords, propositions, melodie, idees et morceau.
+    hmy: harmony::HmPart,
+    /// Les notes des claviers MIDI de ce battement (lues une fois,
+    /// partagees : la saisie pas a pas de l'editeur, Harmony).
+    midi_ev: Vec<u32>,
+    /// Le chargeur ecoute les claviers.
+    midi_on: bool,
     /// Le Sampler : le kit de la piste choisie, sa fenetre.
     smp: sampler::SmPart,
     /// FX Constellation : la piste suivie, son modele, sa fenetre.
@@ -813,6 +826,9 @@ impl App {
                 WinOp::SmpOpen => self.smp_open(),
                 WinOp::SmpClose => self.smp_close(true),
                 WinOp::SmpPlace(p) => self.smp_set_place(p),
+                WinOp::HmyOpen => self.hmy_open(),
+                WinOp::HmyClose => self.hmy_close(true),
+                WinOp::HmyPlace(p) => self.hmy_set_place(p),
             }
         }
         if self.tp.view.is_some() {
@@ -1712,6 +1728,15 @@ impl Module for App {
         } else {
             0
         };
+        let cmd_hmy = host.register_action("CPSTUDIO_HARMONY", "CP Studio: Harmony - open");
+        let cmd_hmy_test = if crate::gtab::selftest() {
+            host.register_action(
+                "CPSTUDIO_HARMONY_SELFTEST",
+                "CP Studio: Harmony - self-test step",
+            )
+        } else {
+            0
+        };
         let tp = tview::TPart::new(&r);
         // La clock externe retenue : le chargeur l'ecoute de nouveau.
         if tp.clock.dev >= 0 {
@@ -1748,6 +1773,11 @@ impl Module for App {
             cmd_smp,
             cmd_smp_test,
             smp: sampler::SmPart::new(&r),
+            cmd_hmy,
+            cmd_hmy_test,
+            hmy: harmony::HmPart::new(&r),
+            midi_ev: Vec::new(),
+            midi_on: false,
             ed: editor::EPart::new(&r),
             ses: session::SPart::new(&r),
             gt: gtab::GPart::new(&r),
@@ -1833,6 +1863,9 @@ impl Module for App {
                 if app.ext("smp_open").as_deref() == Some("1") {
                     app.queue(WinOp::SmpOpen);
                 }
+                if app.ext("hmy_open").as_deref() == Some("1") {
+                    app.queue(WinOp::HmyOpen);
+                }
             }
         }
         // Guitar Tab : sa fenetre reprise apres un rechargement, et sa prise.
@@ -1881,6 +1914,15 @@ impl Module for App {
             .filter(|&h| h.0 != 0 && win::is_window(h));
         if let Some(h) = sh {
             app.smp_adopt(h);
+        }
+        // Harmony : sa fenetre reprise.
+        let hh = app
+            .ext("hmy_hwnd")
+            .and_then(|v| v.parse::<isize>().ok())
+            .map(Hwnd)
+            .filter(|&h| h.0 != 0 && win::is_window(h));
+        if let Some(h) = hh {
+            app.hmy_adopt(h);
         }
         // FX Constellation : sa fenetre reprise.
         let ch = app
@@ -1934,6 +1976,8 @@ impl Module for App {
         self.fxb_shutdown();
         self.fxc_shutdown();
         self.smp_shutdown();
+        self.hmy_shutdown();
+        self.host.midi_listen(false);
         // Les fenetres restent au chargeur : le module suivant les reprend.
         // Elles ne recevront plus d'images d'ici la.
         if let Some(v) = &self.view {
@@ -1969,11 +2013,18 @@ impl Module for App {
             self.handle_tick();
         }
         self.gtab_tick();
+        // Les notes des claviers, lues une fois pour tous.
+        self.midi_ev = if self.midi_on {
+            self.host.midi_notes()
+        } else {
+            Vec::new()
+        };
         self.ed_tick();
         self.ses_tick();
         self.fxb_tick();
         self.fxc_tick();
         self.smp_tick();
+        self.hmy_tick();
         // Les infobulles sont au-dessus de tout : une autre application
         // devant, elles se cachent.
         if !ui::foreground_is_ours() {
@@ -2027,6 +2078,14 @@ impl Module for App {
         }
         if cmd == self.cmd_smp {
             self.smp_toggle();
+            return true;
+        }
+        if cmd == self.cmd_hmy {
+            self.hmy_toggle();
+            return true;
+        }
+        if cmd != 0 && cmd == self.cmd_hmy_test {
+            self.hmy_selftest();
             return true;
         }
         if cmd != 0 && cmd == self.cmd_smp_test {
@@ -2175,6 +2234,9 @@ impl Module for App {
             return Some(r);
         }
         if let Some(r) = self.smp_wnd(m) {
+            return Some(r);
+        }
+        if let Some(r) = self.hmy_wnd(m) {
             return Some(r);
         }
         self.browser_wnd(m)

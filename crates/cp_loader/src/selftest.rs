@@ -199,6 +199,8 @@ enum Phase {
     FxBrowser,
     /// Le Sampler : un kit, un son, sa boite aux lettres, un pad qui sonne.
     Sampler,
+    /// Harmony : un accord par la carte, une idee, le projet, le son.
+    Harmony,
     /// FX Constellation : suivre un parametre, le pad, une source, deux
     /// sources (le Mod Mix en tete), ROLL, un preset, le Sound Gen, le
     /// sequenceur, l'etat de la piste.
@@ -1358,6 +1360,7 @@ impl SelfTest {
             | Phase::FxBrowser
             | Phase::Fxc
             | Phase::Sampler
+            | Phase::Harmony
             | Phase::DockGrip
             | Phase::Done => {}
         }
@@ -1738,6 +1741,13 @@ impl SelfTest {
                 if self.smp_tick(r) {
                     self.keys_step = 0;
                     self.ui_at = Some(Instant::now());
+                    self.phase = Phase::Harmony;
+                }
+            }
+            Phase::Harmony => {
+                if self.hmy_tick(r) {
+                    self.keys_step = 0;
+                    self.ui_at = Some(Instant::now());
                     self.phase = Phase::DockGrip;
                 }
             }
@@ -1833,6 +1843,82 @@ impl SelfTest {
                 act("clean");
                 let st = out();
                 self.say(st.starts_with("cleaned"), format!("Sampler : {st}"));
+                true
+            }
+            _ => true,
+        }
+    }
+
+    /// Harmony : l'outil ouvert, Fm7 (ii de Eb) joue par la carte, une idee
+    /// gardee et mise dans le morceau ; le tableau relu du projet, les
+    /// cordes chargees dans le moteur ; un accord qui sonne.
+    fn hmy_tick(&mut self, r: &cp_sys::reaper::Reaper) -> bool {
+        let t = self.ui_at.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        let act = |step: &str| {
+            r.ext_set("CP_Studio", "selftest_hmy_step", step, false);
+            r.ext_set("CP_Studio", "selftest_hmy", "", false);
+            let c = r.named_command("_CPSTUDIO_HARMONY_SELFTEST");
+            if c != 0 {
+                r.main_on_command(c);
+            }
+            c != 0
+        };
+        let out = || r.ext_get("CP_Studio", "selftest_hmy").unwrap_or_default();
+        let field = |st: &str, k: &str| -> String {
+            st.split_whitespace()
+                .find_map(|w| w.strip_prefix(&format!("{k}=")))
+                .unwrap_or("")
+                .to_string()
+        };
+        match self.keys_step {
+            0 => {
+                if t < 0.3 {
+                    return false;
+                }
+                if !act("run") {
+                    self.say(false, "Harmony : l'action de test n'existe pas".into());
+                    return true;
+                }
+                let st = out();
+                self.say(
+                    field(&st, "fm7") == "ii_·_E♭"
+                        && field(&st, "cur") == "Fm7"
+                        && field(&st, "ctx") == "E♭",
+                    format!("Harmony : Fm7, le ii de Eb, joue par la carte ({st})"),
+                );
+                self.say(
+                    field(&st, "ideas") == "1"
+                        && field(&st, "song") == "1"
+                        && field(&st, "open") == "1",
+                    "Harmony : une idee gardee, mise dans le morceau".into(),
+                );
+                self.keys_step = 1;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            1 => {
+                if t < 1.5 {
+                    return false;
+                }
+                act("state");
+                let st = out();
+                self.say(
+                    field(&st, "saved") == "1" && field(&st, "reloaded_cur") == "Fm7",
+                    format!("Harmony : le tableau garde dans le projet et relu ({st})"),
+                );
+                self.say(
+                    field(&st, "clips") == "49",
+                    "Harmony : les 49 cordes chargees dans le moteur".into(),
+                );
+                act("play");
+                let st = out();
+                self.say(
+                    field(&st, "voices").parse::<u32>().unwrap_or(0) >= 3,
+                    format!("Harmony : un accord joue par le moteur ({st})"),
+                );
+                act("clean");
+                let st = out();
+                self.say(st.starts_with("cleaned"), format!("Harmony : {st}"));
                 true
             }
             _ => true,

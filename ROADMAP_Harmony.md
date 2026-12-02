@@ -54,7 +54,8 @@ l'implémentation ») : https://claude.ai/artifact/GPLb4NrHwzzfnF2Kmg4gzz
    routes, les humeurs, le clavier de saisie). Fini quand chaque geste de la
    maquette rend sa `Act` dans les tests et que les planches PNG montrent les
    vues.
-3. **L'application dans REAPER** (`cp_module/src/harmony.rs`) : son icône, ses
+3. **L'application dans REAPER** (`cp_module/src/harmony.rs`) — FAITE le
+   2026-12-02, `reaper-test` PASS : son icône, ses
    places (arrangement, docker, flottante), le clavier MIDI en direct (des
    accords pour la carte, des notes pour la mélodie), le son, le tableau
    gardé dans le projet. Fini quand `reaper-test` ouvre l'outil, lui fait

@@ -486,7 +486,7 @@ impl App {
             match a {
                 Act::Commit(label) => self.ed_commit(label),
                 Act::Seek(q) => r.set_edit_cursor(r.qn_to_time(q)),
-                Act::StepListen(on) => self.host.midi_listen(on),
+                Act::StepListen(_) => self.midi_listen_sync(false),
                 Act::DockGrab => {
                     if let Some(h) = self.ed.win.as_ref().map(|w| w.hwnd) {
                         self.dock_grab(h);
@@ -660,7 +660,7 @@ impl App {
         }
         // La saisie pas a pas : les notes jouees sur les claviers MIDI.
         if self.ed.ed.step_input {
-            let ev = self.host.midi_notes();
+            let ev = self.midi_ev.clone();
             if !ev.is_empty() {
                 let acts = self.ed.ed.step_notes(&ev);
                 self.ed_act(acts);
@@ -962,7 +962,7 @@ impl App {
         self.ed_audition_off();
         if self.ed.ed.step_input {
             self.ed.ed.step_input = false;
-            self.host.midi_listen(false);
+            self.midi_listen_sync(false);
         }
         let in_band = self.ed_in_band();
         if let Some(w) = &mut self.ed.win {

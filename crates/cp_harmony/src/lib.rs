@@ -23,6 +23,7 @@ pub mod board;
 pub mod brain;
 pub mod detect;
 pub mod melody;
+pub mod pluck;
 pub mod theory;
 pub mod voicing;
 

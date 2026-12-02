@@ -488,6 +488,14 @@ impl App {
                     self.smp_in_band(),
                 ),
             ),
+            tab(
+                "Harmony",
+                Icon::Palette,
+                self.placed(
+                    self.hmy.win.as_ref().map(|w| (w.hwnd, w.place)),
+                    self.hmy_in_band(),
+                ),
+            ),
         ]
     }
 
@@ -521,7 +529,7 @@ impl App {
     fn view_click(&mut self, i: usize) {
         use crate::WinOp as W;
         let p = self.view_tabs().get(i).map_or(Placed::Closed, |t| t.place);
-        const OPEN: [W; 8] = [
+        const OPEN: [W; 9] = [
             W::ViewArrange,
             W::ViewBrowser,
             W::GtabOpen,
@@ -530,8 +538,9 @@ impl App {
             W::FxbOpen,
             W::FxcOpen,
             W::SmpOpen,
+            W::HmyOpen,
         ];
-        const CLOSE: [W; 8] = [
+        const CLOSE: [W; 9] = [
             W::ViewArrange,
             W::Close,
             W::GtabClose,
@@ -540,8 +549,9 @@ impl App {
             W::FxbClose,
             W::FxcClose,
             W::SmpClose,
+            W::HmyClose,
         ];
-        let i = i.min(7);
+        let i = i.min(8);
         let op = if i == 0 {
             W::ViewArrange
         } else if !p.visible() {
@@ -1283,6 +1293,11 @@ impl App {
                     let e = self.smp_place_entries();
                     let id = self.transport_menu(x, y, &e);
                     self.smp_place_pick(id);
+                }
+                8 => {
+                    let e = self.hmy_place_entries();
+                    let id = self.transport_menu(x, y, &e);
+                    self.hmy_place_pick(id);
                 }
                 _ => {}
             },

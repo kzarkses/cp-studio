@@ -26,7 +26,7 @@ pub struct ItemCfg {
 /// Les outils de CP Studio a poser dans la barre : (action, icone, icone de
 /// secours si le theme et `Data/toolbar_icons` n'ont pas la premiere). Les
 /// icones natives d'abord : elles ont la finesse et les couleurs du theme.
-pub const TOOLS: [(&str, &str, &str); 6] = [
+pub const TOOLS: [(&str, &str, &str); 7] = [
     (
         "_CPSTUDIO_GUITARTAB",
         "png:toolbar_misc_guitar.png",
@@ -37,6 +37,7 @@ pub const TOOLS: [(&str, &str, &str); 6] = [
     ("_CPSTUDIO_FXBROWSER", "lucide:Puzzle", "lucide:Puzzle"),
     ("_CPSTUDIO_FXCONSTELLATION", "lucide:Move", "lucide:Move"),
     ("_CPSTUDIO_SAMPLER", "lucide:Drum", "lucide:Drum"),
+    ("_CPSTUDIO_HARMONY", "lucide:Palette", "lucide:Palette"),
 ];
 
 /// L'icone de secours d'un outil de CP Studio.
