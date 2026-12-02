@@ -253,6 +253,109 @@ pub fn wav16(samples: &[f32], nch: u16, sr: u32, gain: f64) -> Vec<u8> {
     out
 }
 
+/// Un WAV 16 bits (celui de `wav16`) relu : (voies, taux, echantillons
+/// entre -1 et 1, entrelaces).
+pub fn read_wav16(b: &[u8]) -> Option<(u16, u32, Vec<f32>)> {
+    if b.len() < 12 || &b[..4] != b"RIFF" || &b[8..12] != b"WAVE" {
+        return None;
+    }
+    let u16_at = |i: usize| Some(u16::from_le_bytes([*b.get(i)?, *b.get(i + 1)?]));
+    let u32_at = |i: usize| {
+        Some(u32::from_le_bytes([
+            *b.get(i)?,
+            *b.get(i + 1)?,
+            *b.get(i + 2)?,
+            *b.get(i + 3)?,
+        ]))
+    };
+    let mut i = 12;
+    let mut fmt: Option<(u16, u32, u16)> = None;
+    while i + 8 <= b.len() {
+        let id = &b[i..i + 4];
+        let len = u32_at(i + 4)? as usize;
+        let body = i + 8;
+        if id == b"fmt " {
+            fmt = Some((u16_at(body + 2)?, u32_at(body + 4)?, u16_at(body + 14)?));
+        } else if id == b"data" {
+            let (nch, sr, bits) = fmt?;
+            if bits != 16 {
+                return None;
+            }
+            let end = (body + len).min(b.len());
+            let x = b[body..end]
+                .chunks_exact(2)
+                .map(|c| f32::from(i16::from_le_bytes([c[0], c[1]])) / 32767.0)
+                .collect();
+            return Some((nch, sr, x));
+        }
+        i = body + len + (len & 1);
+    }
+    None
+}
+
+/// Une note a rendre : sa hauteur, son debut et sa fin (s), son volume.
+#[derive(Clone, Copy, Debug)]
+pub struct RNote {
+    pub p: u8,
+    pub t0: f64,
+    pub t1: f64,
+    pub gain: f64,
+}
+
+/// Des notes rendues en stereo entrelacee (`len` s a `sr` Hz) avec les sons
+/// `voices` (la corde et sa salle de chaque hauteur, a leur niveau de la
+/// maquette), comme le moteur les joue : a la fin de sa note, la corde se
+/// tait en 0,12 s et la salle en 0,9 s. La fin du rendu se fond en 20 ms.
+pub fn render(
+    notes: &[RNote],
+    len: f64,
+    sr: f64,
+    voices: &std::collections::HashMap<u8, Voice>,
+) -> Vec<f32> {
+    let n = (len * sr).max(0.0) as usize;
+    let mut out = vec![0.0f32; n * 2];
+    for nt in notes {
+        let Some(v) = voices.get(&nt.p) else { continue };
+        let s0 = (nt.t0 * sr).round().max(0.0) as usize;
+        let e = (nt.t1 * sr).round().max(0.0) as usize;
+        let env = |i: usize, fade: f64| -> f32 {
+            if i < e {
+                1.0
+            } else {
+                (1.0 - (i - e) as f64 / (fade * sr)).max(0.0) as f32
+            }
+        };
+        let g = nt.gain as f32;
+        for (k, d) in v.dry.iter().enumerate() {
+            let i = s0 + k;
+            let a = env(i, 0.12);
+            if i >= n || a <= 0.0 {
+                break;
+            }
+            let x = d * g * a;
+            out[2 * i] += x;
+            out[2 * i + 1] += x;
+        }
+        for (k, w) in v.wet.chunks_exact(2).enumerate() {
+            let i = s0 + k;
+            let a = env(i, 0.9);
+            if i >= n || a <= 0.0 {
+                break;
+            }
+            out[2 * i] += w[0] * g * a;
+            out[2 * i + 1] += w[1] * g * a;
+        }
+    }
+    let fo = ((0.02 * sr) as usize).min(n);
+    for k in 0..fo {
+        let a = k as f32 / fo as f32;
+        let i = n - 1 - k;
+        out[2 * i] *= a;
+        out[2 * i + 1] *= a;
+    }
+    out
+}
+
 /// La taille du fichier d'une corde et de sa salle a `sr` Hz.
 pub fn wav_sizes(sr: f64) -> (u64, u64) {
     let sr = rate(sr);
@@ -344,6 +447,48 @@ mod tests {
         assert!(v.wet[..2 * 500].iter().all(|s| s.abs() < 1e-6));
         let diff: f64 = v.wet.chunks(2).map(|c| f64::from(c[0] - c[1]).abs()).sum();
         assert!(diff > 1.0);
+    }
+
+    #[test]
+    fn une_suite_rendue_sonne_et_se_relit() {
+        let sr = 48000.0;
+        let room = Room::new(sr);
+        let mut voices = std::collections::HashMap::new();
+        for p in [48u8, 52, 55] {
+            voices.insert(p, voice(p, &room));
+        }
+        let notes = [
+            RNote {
+                p: 48,
+                t0: 0.0,
+                t1: 0.5,
+                gain: 0.5,
+            },
+            RNote {
+                p: 52,
+                t0: 0.02,
+                t1: 0.5,
+                gain: 0.42,
+            },
+            RNote {
+                p: 55,
+                t0: 0.04,
+                t1: 0.5,
+                gain: 0.42,
+            },
+        ];
+        let x = render(&notes, 2.0, sr, &voices);
+        assert_eq!(x.len(), 2 * 96000);
+        let peak = |a: usize, b: usize| x[2 * a..2 * b].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        // Ca sonne, sans saturer ; la corde s'est tue, la salle s'eteint.
+        assert!(peak(0, 24000) > 0.1 && peak(0, 24000) < 0.9);
+        assert!(peak(40000, 48000) < peak(0, 24000) * 0.2);
+        assert!(peak(90000, 96000) < 1e-3);
+        // Le WAV ecrit se relit.
+        let w = wav16(&x, 2, 48000, 1.0);
+        let (nch, r, y) = read_wav16(&w).unwrap();
+        assert_eq!((nch, r, y.len()), (2, 48000, x.len()));
+        assert!((y[1000] - x[1000]).abs() < 1e-4);
     }
 
     #[test]

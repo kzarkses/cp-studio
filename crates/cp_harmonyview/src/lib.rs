@@ -239,6 +239,9 @@ pub enum Act {
     RemoveSection(usize),
     PlayIdea(u32),
     PlaySong(usize),
+    /// Ecrire une idee, ou le morceau, dans Guitar Tab.
+    SendIdea(u32),
+    SendSong,
     ClearAll,
     // Melody
     AddNote(u8),
@@ -291,6 +294,7 @@ pub(crate) enum T {
     IdeaHead(u32),
     IdeaName(u32),
     IdeaPlay(u32),
+    IdeaSend(u32),
     IdeaDup(u32),
     IdeaDel(u32),
     IdeaLane(u32),
@@ -301,6 +305,7 @@ pub(crate) enum T {
     Section(usize),
     Lane,
     PlaySong,
+    SendSong,
     ClearAll,
     Dur(usize),
     Rest,
@@ -1042,6 +1047,8 @@ impl View {
             }
             T::Keep => vec![Act::Keep(self.played_sel())],
             T::IdeaPlay(i) => vec![Act::PlayIdea(i)],
+            T::IdeaSend(i) => vec![Act::SendIdea(i)],
+            T::SendSong => vec![Act::SendSong],
             T::IdeaDup(i) => vec![Act::DupIdea(i)],
             T::IdeaDel(i) => vec![Act::DeleteIdea(i)],
             T::IdeaHead(_) | T::IdeaName(_) | T::IdeaLane(_) | T::Shelf | T::Lane => Vec::new(),
@@ -1577,6 +1584,7 @@ impl View {
             T::IdeaHead(_) => "Drag into the song · right-click: more".into(),
             T::IdeaName(_) => "Double-click to rename".into(),
             T::IdeaPlay(_) => "Play".into(),
+            T::IdeaSend(_) | T::SendSong => "Write to Guitar Tab, at the edit cursor".into(),
             T::IdeaDup(_) => "Duplicate".into(),
             T::IdeaDel(_) => "Delete".into(),
             T::Step(i, s) => {

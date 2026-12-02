@@ -1952,6 +1952,20 @@ impl SelfTest {
                     field(&st, "note") == "67",
                     "Harmony : une note jouee entendue en mode Melody".into(),
                 );
+                act("send");
+                let st = out();
+                let n = field(&st, "notes");
+                self.say(
+                    n.parse::<u32>().unwrap_or(0) >= 3
+                        && field(&st, "written") == n
+                        && field(&st, "gt_ready") == "1"
+                        && field(&st, "gt_doc") == n
+                        && field(&st, "regions") == "1"
+                        && field(&st, "file") == "1",
+                    format!(
+                        "Harmony : le morceau ecrit dans Guitar Tab, relu depuis son MIDI ({st})"
+                    ),
+                );
                 act("play");
                 let st = out();
                 self.say(

@@ -17,6 +17,7 @@
 //! REAPER. Plan et etat : `ROADMAP_Harmony.md`.
 
 mod ear;
+mod send;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -223,6 +224,8 @@ pub(crate) struct HmPart {
     lit: Playing,
     /// L'ecoute de la guitare.
     ear: ear::Listen,
+    /// La derniere ecriture dans Guitar Tab.
+    sent: Option<send::Sent>,
 }
 
 fn default_state() -> State {
@@ -295,6 +298,7 @@ impl HmPart {
             last_frame: Instant::now(),
             lit: Playing::default(),
             ear,
+            sent: None,
         }
     }
 
@@ -1125,6 +1129,14 @@ impl App {
             }
             Act::Listen => {
                 self.hmy_listen_toggle();
+                false
+            }
+            Act::SendIdea(i) => {
+                self.hmy.sent = self.hmy_send(Some(i));
+                false
+            }
+            Act::SendSong => {
+                self.hmy.sent = self.hmy_send(None);
                 false
             }
             Act::HearToggle => {
@@ -2318,6 +2330,31 @@ impl App {
                 self.hmy.ear.ear = None;
                 format!("{line} note={note}")
             }
+            "send" => {
+                // Le morceau (une section, de l'etape « run ») ecrit dans
+                // Guitar Tab ; Guitar Tab le relit : transcrit, depuis le
+                // MIDI, autant de notes.
+                let before = r.regions().len();
+                let Some(s) = self.hmy_send(None) else {
+                    return r.ext_set(SECTION, "selftest_hmy", "send none", false);
+                };
+                let notes = s
+                    .midi
+                    .as_ref()
+                    .and_then(|m| r.midi_notes(m))
+                    .map_or(0, |n| n.len());
+                self.gtab_sync();
+                let (ready, doc) = self.gtab_item_tab(&s.item).unwrap_or((false, 0));
+                let line = format!(
+                    "send notes={notes} written={} gt_ready={} gt_doc={doc} regions={} file={}",
+                    s.notes,
+                    ready as u8,
+                    r.regions().len() - before,
+                    s.path.exists() as u8
+                );
+                self.hmy.sent = Some(s);
+                line
+            }
             "play" => {
                 self.hmy_sound_poll();
                 // Rejouer coupe ce qui sonnait : les voix sont celles de
@@ -2332,6 +2369,21 @@ impl App {
                 )
             }
             "clean" => {
+                // Ce que l'ecriture a pose s'en va (items, pistes, regions,
+                // fichier).
+                if let Some(s) = self.hmy.sent.take() {
+                    r.delete_item(&s.item);
+                    if let Some(m) = &s.midi {
+                        r.delete_item(m);
+                    }
+                    for i in &s.regions {
+                        r.delete_region(*i);
+                    }
+                    for t in &s.tracks {
+                        r.delete_track(t);
+                    }
+                    let _ = std::fs::remove_file(&s.path);
+                }
                 self.hmy_close(false);
                 r.proj_ext_set(PROJ, "board", "");
                 r.proj_ext_set(PROJ, "melody", "");

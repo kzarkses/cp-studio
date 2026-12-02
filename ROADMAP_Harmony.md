@@ -75,7 +75,19 @@ l'implémentation ») : https://claude.ai/artifact/GPLb4NrHwzzfnF2Kmg4gzz
    le journal a chaque ecoute), plus une image. A juger avec la Godin.
    Une recherche note par note (Klapuri) se trompait d'octave ; le reseau
    de Guitar Tab coute 383 ms par fenetre de 2 s : trop lent en direct.
-5. **Vers Guitar Tab** : une idée ou le morceau devient un item MIDI sur la
-   piste de tab d'une guitare (la corde = le canal, le doigté choisi), avec
-   les noms d'accords et les sections ; la grille d'accords par le moteur
-   Pages.
+5. **Vers Guitar Tab** — FAITE le 2026-12-02, `reaper-test` : le morceau
+   ecrit, Guitar Tab le relit (transcrit, depuis son MIDI, toutes ses
+   notes). Une icone guitare sur chaque idee et sur la rangee Song : au
+   curseur d'edition, sur la guitare choisie dans REAPER (sinon la premiere,
+   sinon une neuve), Harmony pose le couple que Guitar Tab connait : sur la
+   piste audio, la suite jouee par les cordes de l'outil (un guide, a
+   remplacer en s'enregistrant) ; sur la piste tab, l'item MIDI lie, chaque
+   accord au doigte choisi (chacun pres du precedent), une corde par canal.
+   Une prise sans analyse mais avec son MIDI se lit depuis le MIDI : rien a
+   transcrire, rien a changer dans Guitar Tab. Les sections du morceau
+   deviennent des regions de REAPER (« A · Verse »). Un seul pas
+   d'annulation.
+   Pas encore : la melodie d'une idee dans la tab (il lui faut un doigte),
+   les noms d'accords d'Harmony dans la partition (Guitar Tab nomme les
+   siens a partir des notes), les sections encadrees dans la tab, la grille
+   d'accords par le moteur Pages.

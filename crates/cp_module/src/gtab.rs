@@ -863,7 +863,7 @@ impl App {
 
     /// La piste tab d'une guitare (sa piste audio `a`) : la cree si elle
     /// manque. Rend son GUID.
-    fn gtab_tab_track(&mut self, a: &str) -> Option<String> {
+    pub(crate) fn gtab_tab_track(&mut self, a: &str) -> Option<String> {
         let r = self.r;
         if let Some(t) = r
             .track_ext(a, "CPGT_tab")
@@ -951,7 +951,7 @@ impl App {
     }
 
     /// Une guitare neuve a la fin du projet : dossier, audio armee, tab.
-    fn gtab_new_guitar(&mut self) -> Option<String> {
+    pub(crate) fn gtab_new_guitar(&mut self) -> Option<String> {
         let r = self.r;
         let all = r.snapshot_tracks(&TKEYS, &[], &|_| false);
         let n = all.len() as i32;
@@ -1172,6 +1172,18 @@ impl App {
 
     /// Relit les pistes de guitare, entretient les items MIDI (aucune dette),
     /// met en file ce qui n'est pas transcrit.
+    /// Ce que Guitar Tab sait d'un item audio : transcrit (sa tablature est
+    /// la), et combien de notes (pour l'auto-test d'Harmony).
+    pub(crate) fn gtab_item_tab(&self, item: &str) -> Option<(bool, usize)> {
+        self.gt
+            .arr
+            .tracks
+            .iter()
+            .flat_map(|t| t.items.iter())
+            .find(|i| i.guid == item)
+            .map(|i| (i.state == Some(State::Ready), i.doc.len()))
+    }
+
     pub(crate) fn gtab_sync(&mut self) {
         let r = self.r;
         let before = arr_sig(&self.gt.arr);

@@ -768,6 +768,22 @@ fn le_survol_ne_redessine_que_ce_qui_change_et_juste() {
 }
 
 #[test]
+fn ecrire_une_idee_ou_le_morceau_dans_guitar_tab() {
+    let w = world();
+    let d = w.data();
+    let mut b = Bench::new(1440, 900);
+    let th = b.th.clone();
+    let mut v = View::new();
+    b.draw(&mut v, &d);
+    let a = w.board.ideas[0].id;
+    let r = v.rect_of(T::IdeaSend(a)).expect("le bouton de l'idee");
+    assert_eq!(click(&mut v, &d, &th, mid(r)), vec![Act::SendIdea(a)]);
+    b.draw(&mut v, &d);
+    let r = v.rect_of(T::SendSong).expect("le bouton du morceau");
+    assert_eq!(click(&mut v, &d, &th, mid(r)), vec![Act::SendSong]);
+}
+
+#[test]
 fn une_vue_neuve_se_dessine_entiere() {
     let w = world();
     let d = w.data();

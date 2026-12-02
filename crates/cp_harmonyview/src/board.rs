@@ -286,7 +286,7 @@ fn ideas(
             hx += 16.0 * s;
         }
         let _ = hx;
-        let bx = card.right() - 8.0 * s - 3.0 * 24.0 * s;
+        let bx = card.right() - 8.0 * s - 4.0 * 24.0 * s;
         let bw = tw(text, fsmall, &bars_t);
         tx_in(
             cv,
@@ -315,6 +315,15 @@ fn ideas(
             icons,
             th,
             ib(1.0),
+            Icon::Guitar,
+            T::IdeaSend(idea.id),
+            false,
+        );
+        v.icon_btn(
+            cv,
+            icons,
+            th,
+            ib(2.0),
             Icon::SquarePlus,
             T::IdeaDup(idea.id),
             false,
@@ -323,7 +332,7 @@ fn ideas(
             cv,
             icons,
             th,
-            ib(2.0),
+            ib(3.0),
             Icon::Trash,
             T::IdeaDel(idea.id),
             false,
@@ -516,7 +525,7 @@ fn song(
         R::new(r.x, r.y + 6.0 * s, r.w, 30.0 * s),
         "Song",
     );
-    let right = 64.0 * s;
+    let right = 94.0 * s;
     let lane = R::new(
         r.x + 64.0 * s,
         r.y + 2.0 * s,
@@ -666,6 +675,20 @@ fn song(
         th,
         R::new(
             r.right() - right + 4.0 * s + b + 2.0 * s,
+            lane.y + 7.0 * s,
+            b,
+            b,
+        ),
+        Icon::Guitar,
+        T::SendSong,
+        false,
+    );
+    v.icon_btn(
+        cv,
+        icons,
+        th,
+        R::new(
+            r.right() - right + 4.0 * s + 2.0 * (b + 2.0 * s),
             lane.y + 7.0 * s,
             b,
             b,

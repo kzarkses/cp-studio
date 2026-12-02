@@ -494,4 +494,85 @@ impl Reaper {
         }
         Ok(())
     }
+
+    /// Une region du projet de `t0` a `t1` (s), nommee. Rend son numero.
+    pub fn add_region(&self, t0: f64, t1: f64, name: &str) -> Option<i32> {
+        type Add = unsafe extern "C" fn(P, bool, f64, f64, *const c_char, i32, i32) -> i32;
+        // SAFETY: int AddProjectMarker2(ReaProject*, bool isrgn, double pos,
+        // double rgnend, const char* name, int wantidx, int color).
+        let f = unsafe { self.api::<Add>(c"AddProjectMarker2") }?;
+        let c = CString::new(name).ok()?;
+        // SAFETY: projet courant (nul), nom termine par zero ; sans couleur.
+        let i = unsafe { f(null_mut(), true, t0, t1.max(t0), c.as_ptr(), -1, 0) };
+        (i >= 0).then_some(i)
+    }
+
+    /// Efface la region numero `num`.
+    pub fn delete_region(&self, num: i32) -> bool {
+        type Del = unsafe extern "C" fn(P, i32, bool) -> bool;
+        // SAFETY: bool DeleteProjectMarker(ReaProject*, int markrgnindexnumber,
+        // bool isrgn).
+        let Some(f) = (unsafe { self.api::<Del>(c"DeleteProjectMarker") }) else {
+            return false;
+        };
+        // SAFETY: projet courant (nul).
+        unsafe { f(null_mut(), num, true) }
+    }
+
+    /// Les regions du projet : (debut, fin, nom).
+    pub fn regions(&self) -> Vec<(f64, f64, String)> {
+        type Enum = unsafe extern "C" fn(
+            P,
+            i32,
+            *mut bool,
+            *mut f64,
+            *mut f64,
+            *mut *const c_char,
+            *mut i32,
+            *mut i32,
+        ) -> i32;
+        // SAFETY: int EnumProjectMarkers3(ReaProject*, int idx, bool* isrgn,
+        // double* pos, double* rgnend, const char** name, int* index,
+        // int* color).
+        let Some(f) = (unsafe { self.api::<Enum>(c"EnumProjectMarkers3") }) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut idx = 0;
+        loop {
+            let (mut rgn, mut a, mut b) = (false, 0.0f64, 0.0f64);
+            let mut name: *const c_char = std::ptr::null();
+            let (mut num, mut col) = (0i32, 0i32);
+            // SAFETY: des sorties a nous ; le nom appartient a REAPER, lu
+            // tout de suite.
+            let next = unsafe {
+                f(
+                    null_mut(),
+                    idx,
+                    &mut rgn,
+                    &mut a,
+                    &mut b,
+                    &mut name,
+                    &mut num,
+                    &mut col,
+                )
+            };
+            if next <= 0 {
+                break;
+            }
+            if rgn {
+                let s = if name.is_null() {
+                    String::new()
+                } else {
+                    // SAFETY: chaine terminee par zero de REAPER.
+                    unsafe { CStr::from_ptr(name) }
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                out.push((a, b, s));
+            }
+            idx = next;
+        }
+        out
+    }
 }
