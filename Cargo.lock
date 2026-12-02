@@ -84,6 +84,10 @@ name = "cp_gfx"
 version = "0.1.0"
 
 [[package]]
+name = "cp_harmony"
+version = "0.1.0"
+
+[[package]]
 name = "cp_hot"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,12 @@
+[package]
+name = "cp_harmony"
+description = "CP Harmony, le cerveau : accords, tonalites, propositions de suite, doigtes de guitare, humeurs d'une melodie, idees et morceau. Pur, sans REAPER"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

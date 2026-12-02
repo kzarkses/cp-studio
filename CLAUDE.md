@@ -39,6 +39,7 @@ est fait, tout ce qui reste, dans l'ordre, avec un critere de fin par etape).
 | `cp_editview` | la fenetre de l'editeur, sans Windows : piano roll (Fit / Notes, couleurs par canal, hauteur ou velocite, velocite) et clip audio (onde, rognage, fondus, gain, hauteur, vitesse) ; la table souris et la molette de Cedric ; chaque geste rend des `Act` (planches `%TEMP%\cp_editview_*.png`) |
 | `cp_sampler` | le kit du Sampler, pur : les pads, la place de chaque parametre de l'effet « CP Sampler » (`cp_module/src/cp_sampler.jsfx`), ce que la piste garde (`P_EXT:CPS_SAMPLER`), la boite aux lettres de l'effet |
 | `cp_samplerview` | la vue du Sampler, sans Windows : la grille 4 x 4, le pad choisi (forme d'onde et sa plage, boutons) ; chaque geste rend une `Act` (planches `%TEMP%\cp_sampler_*.png`) |
+| `cp_harmony` | CP Harmony, le cerveau, pur : accords et tonalites (couleurs), ce qu'un accord peut etre et ou il peut aller (propositions, chemins, cycles), doigtes de guitare, une melodie sous six humeurs, idees et morceau (`ROADMAP_Harmony.md`) ; il rend exactement ce que rendait la maquette approuvee |
 | `cp_theme` | Le theme de REAPER lu tel quel, sans Windows : zip, DEFLATE, PNG (identique a WIC sur 3473 icones), images a bord rose (`Nine`), vignettes d'etats (`Frames`), images par echelle (`150/`, `200/`) |
 | `cp_hot` | le rechargement a chaud : surveiller, copier, charger, passer l'etat |
 | `cp_loader` | `reaper_cp_studio.dll`, la petite DLL FIXE que REAPER charge au demarrage |
