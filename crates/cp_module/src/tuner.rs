@@ -34,6 +34,11 @@ pub(crate) struct Tuner {
 }
 
 impl Tuner {
+    /// L'accordeur lit l'entree (Harmony ne l'arrete pas sous lui).
+    pub(crate) fn capturing(&self) -> bool {
+        self.capturing
+    }
+
     pub fn new(r: &cp_sys::reaper::Reaper) -> Tuner {
         Tuner {
             mode: TunerMode::from_key(&r.ext_get(SECTION, "tuner_mode").unwrap_or_default()),

@@ -13,6 +13,9 @@
 //! - [`melody`] : une melodie harmonisee sous six humeurs (Viterbi).
 //! - [`board`] : ce qui a ete joue, les idees gardees, le morceau.
 //! - [`detect`] : le nom de ce qui sonne (notes tenues au clavier).
+//! - [`listen`] : l'oreille, ce que la guitare joue (attaques, notes d'un
+//!   accord gratte, hauteur d'une note) ; [`dsp`] : la transformee de
+//!   Fourier ; [`pluck`] : la voix de l'outil.
 //!
 //! La logique est celle de la maquette approuvee par Cedric le 2026-12-02
 //! (https://claude.ai/artifact/GPLb4NrHwzzfnF2Kmg4gzz), portee a
@@ -22,6 +25,8 @@
 pub mod board;
 pub mod brain;
 pub mod detect;
+pub mod dsp;
+pub mod listen;
 pub mod melody;
 pub mod pluck;
 pub mod theory;

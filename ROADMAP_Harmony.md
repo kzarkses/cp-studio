@@ -60,10 +60,21 @@ l'implémentation ») : https://claude.ai/artifact/GPLb4NrHwzzfnF2Kmg4gzz
    accords pour la carte, des notes pour la mélodie), le son, le tableau
    gardé dans le projet. Fini quand `reaper-test` ouvre l'outil, lui fait
    jouer un accord par le moteur et relit le tableau du projet.
-4. **La guitare en direct** : l'entrée de la carte son (`cp_audio::capture`) ;
-   les notes seules par l'accordeur (YIN, déjà juste au centième), les
-   accords par leurs classes de hauteur. Le délai se MESURE avant d'être
-   annoncé.
+4. **La guitare en direct** — FAITE le 2026-12-02, `reaper-test` : un accord
+   gratte entendu, avec son doigte, et une note en Melody. Harmony ecoute
+   l'entree de la piste armee (la choisie d'abord), comme l'accordeur ; un
+   bouton guitare dans la barre coupe ou reprend l'ecoute. L'oreille
+   (`cp_harmony::listen`) voit l'attaque, retire le spectre d'avant
+   (l'accord precedent qui sonne encore) et compare le reste aux 3 500
+   doigtes de l'outil : l'accord et ses cases. Une note seule : la note dont
+   les harmoniques pesent le plus dans ce qui est neuf ; une note liee :
+   YIN. Mesure sur des cordes pincees de synthese : 95 % des 336 accords
+   grattes nommes comme leurs notes, une suite ii-V-I qui sonne encore
+   entendue juste, **103 a 109 ms** de la premiere corde a la decision (une
+   note : 100 a 110 ms), plus la latence d'entree de la carte (ecrite dans
+   le journal a chaque ecoute), plus une image. A juger avec la Godin.
+   Une recherche note par note (Klapuri) se trompait d'octave ; le reseau
+   de Guitar Tab coute 383 ms par fenetre de 2 s : trop lent en direct.
 5. **Vers Guitar Tab** : une idée ou le morceau devient un item MIDI sur la
    piste de tab d'une guitare (la corde = le canal, le doigté choisi), avec
    les noms d'accords et les sections ; la grille d'accords par le moteur

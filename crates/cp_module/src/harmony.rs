@@ -16,6 +16,8 @@
 //! Le cerveau est `cp_harmony`, la vue `cp_harmonyview` ; ici, le lien a
 //! REAPER. Plan et etat : `ROADMAP_Harmony.md`.
 
+mod ear;
+
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -112,6 +114,11 @@ struct State {
     slot: usize,
     harmony: Option<Harmony>,
     rv: Vec<Option<Voicing>>,
+    /// La guitare : l'entree ecoutee (vide : aucune), l'ecoute voulue, du
+    /// son qui arrive.
+    guitar: String,
+    listen: bool,
+    sound_in: bool,
 }
 
 /// Ce que l'annulation ramene.
@@ -214,6 +221,8 @@ pub(crate) struct HmPart {
     last_frame: Instant,
     /// Ce qui etait allume a la derniere image.
     lit: Playing,
+    /// L'ecoute de la guitare.
+    ear: ear::Listen,
 }
 
 fn default_state() -> State {
@@ -255,6 +264,9 @@ fn default_state() -> State {
         slot: 0,
         harmony: None,
         rv: Vec::new(),
+        guitar: String::new(),
+        listen: true,
+        sound_in: false,
     }
 }
 
@@ -264,6 +276,8 @@ impl HmPart {
             .unwrap_or(Place::Arrange);
         let mut st = default_state();
         st.hear = r.ext_get(SECTION, "hmy_hear").as_deref() != Some("0");
+        let ear = ear::Listen::new(r);
+        st.listen = ear.on;
         HmPart {
             view: View::new(),
             win: None,
@@ -280,6 +294,7 @@ impl HmPart {
             ticks: 0,
             last_frame: Instant::now(),
             lit: Playing::default(),
+            ear,
         }
     }
 
@@ -1108,6 +1123,10 @@ impl App {
                 }
                 false
             }
+            Act::Listen => {
+                self.hmy_listen_toggle();
+                false
+            }
             Act::HearToggle => {
                 self.hmy.st.hear = !self.hmy.st.hear;
                 self.hmy_keep("hmy_hear", if self.hmy.st.hear { "1" } else { "0" });
@@ -1525,6 +1544,7 @@ impl App {
             self.host.frames(w.hwnd, false);
         }
         self.hmy_stop();
+        self.hmy_ear_stop();
         // Le fil des sons s'arrete avant le module (aucun fil ne lui
         // survit).
         if let Some(mut j) = self.hmy.snd.job.take() {
@@ -1539,6 +1559,7 @@ impl App {
     pub(crate) fn hmy_close(&mut self, user: bool) {
         let in_band = self.hmy_in_band();
         self.hmy_stop();
+        self.hmy_ear_stop();
         if let Some(w) = &mut self.hmy.win {
             w.closing = true;
             let h = w.hwnd;
@@ -1825,6 +1846,7 @@ impl App {
         self.hmy_sound_poll();
         self.hmy_pump();
         self.hmy_midi();
+        self.hmy_ear_poll();
         // Un autre projet : son tableau.
         if self.hmy.ticks % 15 == 0 {
             let id = self.r.project_id();
@@ -1881,10 +1903,15 @@ impl App {
                 self.hmy.last_frame = Instant::now();
                 let moving_view = self.hmy.view.advance(dt);
                 self.hmy_pump();
+                // Une ecoute de la guitare attend son son : on lit a l'image.
+                let waiting = self.hmy.ear.ear.as_ref().is_some_and(|e| e.waiting());
+                if waiting {
+                    self.hmy_ear_poll();
+                }
                 let sounding = self.hmy_sounding();
                 self.hmy_render(false);
                 let idle = self.hmy.win.as_ref().is_none_or(|w| w.frame.idle());
-                if !moving_view && !sounding && !self.hmy.view.holding() && idle {
+                if !moving_view && !sounding && !waiting && !self.hmy.view.holding() && idle {
                     self.hmy_want_frames(false);
                     // La derniere image : ce qui s'eteint, la tete de
                     // lecture qui part (rien si rien n'a change).
@@ -2217,6 +2244,80 @@ impl App {
                     fmax.0
                 )
             }
+            "ear" => {
+                // Un accord gratte (cordes pincees de synthese, 6 ms par
+                // corde) entre dans l'oreille par le meme chemin que
+                // l'entree : la carte doit passer a cet accord, avec ce
+                // doigte. Puis une note en mode Melody.
+                let sr = {
+                    let s = self.host.audio_srate();
+                    if s > 1000.0 { s } else { 48000.0 }
+                };
+                let c = Chord::new(10, Q::Maj7, false);
+                let v = voicings(&c, None).into_iter().next();
+                let Some(v) = v else {
+                    return r.ext_set(SECTION, "selftest_hmy", "ear no-voicing", false);
+                };
+                let mut ps = v.pitches.clone();
+                ps.sort_unstable();
+                let t0 = 0.05;
+                let mut x = vec![0.0f32; (sr * 0.6) as usize];
+                for (i, &m) in ps.iter().enumerate() {
+                    let s0 = ((t0 + i as f64 * 0.006) * sr) as usize;
+                    for (k, s) in pluck::pluck(m, sr).iter().enumerate() {
+                        if s0 + k >= x.len() {
+                            break;
+                        }
+                        x[s0 + k] += *s as f32 * 0.7;
+                    }
+                }
+                self.hmy.ear.ear = Some(cp_harmony::listen::Ear::new(sr));
+                let before = self.hmy.st.board.played.len();
+                let mut fed = 0usize;
+                let mut delay = -1.0;
+                for chunk in x.chunks(256) {
+                    self.hmy_hear(chunk);
+                    fed += chunk.len();
+                    if delay < 0.0 && self.hmy.st.cur.same(&c) {
+                        delay = (fed as f64 / sr - t0) * 1000.0;
+                    }
+                }
+                let line = format!(
+                    "ear cur={} frets={} want={} played={} delay_ms={delay:.0}",
+                    self.hmy.st.cur.name(),
+                    self.hmy.st.voicing().map_or("-".into(), |v| v.text()),
+                    v.text(),
+                    self.hmy.st.board.played.len() - before,
+                );
+                // Une note, en mode Melody.
+                self.hmy.st.mode = Mode::Melody;
+                self.hmy.ear.ear = Some(cp_harmony::listen::Ear::new(sr));
+                let n0 = self.hmy.st.mel.len();
+                let mut y = vec![0.0f32; (sr * 0.4) as usize];
+                let s0 = (0.05 * sr) as usize;
+                for (k, s) in pluck::pluck(67, sr).iter().enumerate() {
+                    if s0 + k >= y.len() {
+                        break;
+                    }
+                    y[s0 + k] = *s as f32 * 0.7;
+                }
+                for chunk in y.chunks(256) {
+                    self.hmy_hear(chunk);
+                }
+                let note = if self.hmy.st.mel.len() == n0 + 1 {
+                    self.hmy
+                        .st
+                        .mel
+                        .last()
+                        .and_then(|n| n.0)
+                        .map_or(0, i32::from)
+                } else {
+                    -1
+                };
+                self.hmy.st.mode = Mode::Chords;
+                self.hmy.ear.ear = None;
+                format!("{line} note={note}")
+            }
             "play" => {
                 self.hmy_sound_poll();
                 // Rejouer coupe ce qui sonnait : les voix sont celles de
@@ -2327,6 +2428,9 @@ fn data<'a>(
         playing,
         hear: st.hear,
         midi,
+        guitar: &st.guitar,
+        listen: st.listen,
+        sound_in: st.sound_in,
         can_undo,
         msg,
         mel: &st.mel,

@@ -113,6 +113,11 @@ pub struct Data<'a> {
     pub hear: bool,
     /// Le clavier MIDI : ses noms (vide : aucun).
     pub midi: &'a str,
+    /// La guitare : l'entree ecoutee (vide : aucune piste armee), si
+    /// l'ecoute est allumee, et si du son arrive.
+    pub guitar: &'a str,
+    pub listen: bool,
+    pub sound_in: bool,
     pub can_undo: bool,
     /// Un message bref (en haut a droite).
     pub msg: Option<&'a str>,
@@ -169,6 +174,8 @@ pub enum Act {
     Cycle(Option<Cycle>),
     ListenPath(usize),
     HearToggle,
+    /// Ecouter la guitare, ou plus.
+    Listen,
     Undo,
     // Le tableau
     Keep(Vec<u32>),
@@ -266,6 +273,7 @@ pub(crate) enum T {
     Undo,
     Help,
     Midi,
+    Guitar,
     /// Une proposition (carte, carte du panneau).
     Prop(usize),
     Tri(u8, bool),
@@ -587,6 +595,11 @@ impl View {
     /// Ce qui est sous la souris (pour les mesures).
     pub fn hover_name(&self) -> String {
         format!("{:?}", self.hover)
+    }
+
+    /// Le bouton de la guitare change (du son arrive, ou plus).
+    pub fn refresh_guitar(&mut self) {
+        self.touch(Some(T::Guitar));
     }
 
     /// Une zone a redessiner.
@@ -957,6 +970,7 @@ impl View {
                 Vec::new()
             }
             T::Midi => Vec::new(),
+            T::Guitar => vec![Act::Listen],
             T::Prop(i) => match d.props.get(i) {
                 Some(p) => {
                     if d.map == MapKind::Orbit {
@@ -1487,6 +1501,15 @@ impl View {
             ),
             T::Undo => "Undo (Ctrl+Z)".into(),
             T::Help => "How to read it".into(),
+            T::Guitar => {
+                if d.guitar.is_empty() {
+                    "No guitar: arm a track with an audio input".into()
+                } else if d.listen {
+                    format!("Guitar: {} (click: stop listening)", d.guitar)
+                } else {
+                    format!("Guitar: {} (off)", d.guitar)
+                }
+            }
             T::Midi => {
                 if d.midi.is_empty() {
                     "No MIDI keyboard".into()

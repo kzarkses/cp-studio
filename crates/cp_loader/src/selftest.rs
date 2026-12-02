@@ -1936,6 +1936,22 @@ impl SelfTest {
                     ms("orbit") < 33.0 && ms("tonnetz") < 33.0 && ms("hover_avg") < ms("orbit"),
                     format!("Harmony : les images dans REAPER ({st})"),
                 );
+                act("ear");
+                let st = out();
+                let delay = field(&st, "delay_ms").parse::<f64>().unwrap_or(-1.0);
+                self.say(
+                    field(&st, "cur") == "B♭maj7"
+                        && field(&st, "played") == "1"
+                        && field(&st, "frets") == field(&st, "want")
+                        && (0.0..200.0).contains(&delay),
+                    format!(
+                        "Harmony : un accord gratte entendu par l'oreille, avec son doigte ({st})"
+                    ),
+                );
+                self.say(
+                    field(&st, "note") == "67",
+                    "Harmony : une note jouee entendue en mode Melody".into(),
+                );
                 act("play");
                 let st = out();
                 self.say(

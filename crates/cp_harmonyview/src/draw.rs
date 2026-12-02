@@ -573,6 +573,25 @@ impl View {
             cv.fill_circle(rx + b - 6.0 * s, y + 6.0 * s, 2.5 * s, pos_color(4, 0.6));
         }
         rx -= b + 2.0 * s;
+        let on = d.listen && !d.guitar.is_empty();
+        self.icon_btn(
+            cv,
+            icons,
+            th,
+            R::new(rx, y, b, b),
+            Icon::Guitar,
+            T::Guitar,
+            on,
+        );
+        if on {
+            let c = if d.sound_in {
+                pos_color(4, 0.85)
+            } else {
+                pos_color(4, 0.6).fade(0.45)
+            };
+            cv.fill_circle(rx + b - 6.0 * s, y + 6.0 * s, 2.5 * s, c);
+        }
+        rx -= b + 2.0 * s;
         self.icon_btn(
             cv,
             icons,
