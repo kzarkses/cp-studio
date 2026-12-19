@@ -875,7 +875,9 @@ fn deux_heures_s_ecoutent_en_flux() {
     loop {
         h.poll();
         let n = h.peaks(c, Some(0), 0.0, frames as f64 / 8.0, &mut lo, &mut hi);
-        if n == 8 && hi[7] > 0.0 {
+        // Les pics arrivent dans le desordre quand la machine est chargee
+        // (toute la suite en parallele) : on attend la forme entiere.
+        if n == 8 && hi[7] > 0.0 && (1..8).all(|i| hi[i] > hi[i - 1]) {
             break;
         }
         assert!(t1.elapsed().as_secs() < 120, "pics : {n} pixels");
