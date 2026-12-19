@@ -1725,12 +1725,18 @@ impl App {
                 }
                 Some(0)
             }
-            msg::LBUTTONDOWN | msg::LBUTTONDBLCLK | msg::RBUTTONDOWN | msg::RBUTTONDBLCLK => {
+            msg::LBUTTONDOWN
+            | msg::LBUTTONDBLCLK
+            | msg::RBUTTONDOWN
+            | msg::RBUTTONDBLCLK
+            | msg::MBUTTONDOWN
+            | msg::MBUTTONDBLCLK => {
                 ui::set_focus(hwnd);
                 ui::capture(hwnd);
                 let b = match m.msg {
                     msg::LBUTTONDOWN | msg::LBUTTONDBLCLK => Button::Left,
-                    _ => Button::Right,
+                    msg::RBUTTONDOWN | msg::RBUTTONDBLCLK => Button::Right,
+                    _ => Button::Middle,
                 };
                 self.last_mods = md;
                 if let Some(w) = &mut self.fxb.win {
@@ -1742,19 +1748,22 @@ impl App {
                     x,
                     y,
                     b,
-                    dbl: matches!(m.msg, msg::LBUTTONDBLCLK | msg::RBUTTONDBLCLK),
+                    dbl: matches!(
+                        m.msg,
+                        msg::LBUTTONDBLCLK | msg::RBUTTONDBLCLK | msg::MBUTTONDBLCLK
+                    ),
                     mods: md,
                 });
                 Some(0)
             }
-            msg::LBUTTONUP | msg::RBUTTONUP => {
+            msg::LBUTTONUP | msg::RBUTTONUP | msg::MBUTTONUP => {
                 if ui::has_capture(hwnd) {
                     ui::release_capture();
                 }
-                let b = if m.msg == msg::LBUTTONUP {
-                    Button::Left
-                } else {
-                    Button::Right
+                let b = match m.msg {
+                    msg::LBUTTONUP => Button::Left,
+                    msg::RBUTTONUP => Button::Right,
+                    _ => Button::Middle,
                 };
                 self.fxb_feed(Ev::Up { x, y, b, mods: md });
                 // Lache ailleurs que sur une vue qui le prend : rien ne reste

@@ -413,6 +413,9 @@ pub struct View {
     /// La souris, pour le fantome d'un glisser.
     pub mouse: (f32, f32),
     drag: Option<Drag>,
+    /// La main (bouton du milieu, comme REAPER) : d'ou, et le defilement
+    /// d'alors (colonne, scene).
+    hand: Option<(f32, f32, usize, usize)>,
     /// La taille de la derniere image.
     pub size: (f32, f32),
     pub scale: f32,
@@ -472,6 +475,7 @@ impl View {
             hover: Hit::None,
             mouse: (0.0, 0.0),
             drag: None,
+            hand: None,
             size: (0.0, 0.0),
             scale: 1.0,
             ctrl: false,
@@ -1000,6 +1004,35 @@ impl View {
         }
         let (w, h) = self.size;
         let l = self.layout(th, w, h);
+        // Le bouton du milieu : la main fait defiler la grille.
+        match ev {
+            Ev::Down {
+                x,
+                y,
+                b: Button::Middle,
+                ..
+            } => {
+                self.hand = Some((*x, *y, self.scroll_col, self.scroll_row));
+                return None;
+            }
+            Ev::Up {
+                b: Button::Middle, ..
+            } => {
+                self.hand = None;
+                return None;
+            }
+            Ev::Move { x, y, .. } if self.hand.is_some() => {
+                let (x0, y0, c0, r0) = self.hand.unwrap_or_default();
+                let dc = ((x0 - x) / (l.col_w + l.gap).max(1.0)).round() as i32;
+                let dr = ((y0 - y) / l.cell_h.max(1.0)).round() as i32;
+                self.scroll_col = (c0 as i32 + dc).max(0) as usize;
+                self.scroll_row = (r0 as i32 + dr).max(0) as usize;
+                self.clamp_scroll(ses, &l);
+                self.dirty = true;
+                return None;
+            }
+            _ => {}
+        }
         match ev {
             Ev::Move { x, y, mods } => {
                 self.mouse = (*x, *y);

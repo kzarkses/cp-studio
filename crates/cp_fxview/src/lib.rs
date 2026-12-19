@@ -295,6 +295,8 @@ pub struct View {
     pub hover: Hit,
     pub mouse: (f32, f32),
     drag: Option<Drag>,
+    /// La main (bouton du milieu) : d'ou, le defilement d'alors.
+    hand: Option<(f32, f32)>,
     pub size: (f32, f32),
     pub scale: f32,
     pub ctrl: bool,
@@ -338,6 +340,7 @@ impl View {
             hover: Hit::None,
             mouse: (-1.0, -1.0),
             drag: None,
+            hand: None,
             size: (0.0, 0.0),
             scale: 1.0,
             ctrl: false,
@@ -817,6 +820,32 @@ impl View {
         self.nfx = chain.fx.len();
         let (w, h) = self.size;
         let l = self.layout(th, st, w, h);
+        // Le bouton du milieu : la main fait defiler la liste.
+        match *ev {
+            Ev::Down {
+                y,
+                b: Button::Middle,
+                ..
+            } => {
+                self.hand = Some((y, self.scroll));
+                return None;
+            }
+            Ev::Up {
+                b: Button::Middle, ..
+            } => {
+                self.hand = None;
+                return None;
+            }
+            Ev::Move { y, .. } if self.hand.is_some() => {
+                if let Some((y0, s0)) = self.hand {
+                    self.scroll = s0 - (y - y0);
+                    self.clamp_scrolls(&l);
+                    self.mark();
+                }
+                return None;
+            }
+            _ => {}
+        }
         match *ev {
             Ev::Move { x, y, mods } => {
                 self.mouse = (x, y);

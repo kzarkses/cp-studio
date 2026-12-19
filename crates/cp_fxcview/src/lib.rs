@@ -619,6 +619,8 @@ pub struct View {
     pub hover: Ctl,
     pub mouse: (f32, f32),
     drag: Option<Drag>,
+    /// La main (bouton du milieu) : la zone, d'ou, son defilement d'alors.
+    hand: Option<(usize, f32, f32)>,
     /// La derniere liste construite (le test de la souris la relit).
     items: Vec<Item>,
     size: (f32, f32),
@@ -693,6 +695,7 @@ impl View {
             hover: Ctl::None,
             mouse: (-1.0, -1.0),
             drag: None,
+            hand: None,
             items: Vec::new(),
             size: (0.0, 0.0),
             carry: None,
@@ -1149,6 +1152,35 @@ impl View {
             return self.pop_event(ev);
         }
         let (w, h) = self.size;
+        // Le bouton du milieu : la main fait defiler la zone sous elle.
+        match *ev {
+            Ev::Down {
+                x,
+                y,
+                b: Button::Middle,
+                ..
+            } => {
+                self.hand = self
+                    .scroll_zone_at(x, y)
+                    .map(|z| (z as usize, y, self.scroll[z as usize]));
+                return None;
+            }
+            Ev::Up {
+                b: Button::Middle, ..
+            } => {
+                self.hand = None;
+                return None;
+            }
+            Ev::Move { y, .. } if self.hand.is_some() => {
+                if let Some((z, y0, s0)) = self.hand {
+                    self.scroll[z] = s0 - (y - y0);
+                    self.clamp_scroll(z);
+                    self.mark();
+                }
+                return None;
+            }
+            _ => {}
+        }
         match *ev {
             Ev::Move { x, y, mods } => {
                 self.mouse = (x, y);

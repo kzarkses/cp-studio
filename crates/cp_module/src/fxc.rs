@@ -1047,12 +1047,18 @@ impl App {
                 }
                 Some(0)
             }
-            msg::LBUTTONDOWN | msg::LBUTTONDBLCLK | msg::RBUTTONDOWN | msg::RBUTTONDBLCLK => {
+            msg::LBUTTONDOWN
+            | msg::LBUTTONDBLCLK
+            | msg::RBUTTONDOWN
+            | msg::RBUTTONDBLCLK
+            | msg::MBUTTONDOWN
+            | msg::MBUTTONDBLCLK => {
                 ui::set_focus(hwnd);
                 ui::capture(hwnd);
                 let b = match m.msg {
                     msg::LBUTTONDOWN | msg::LBUTTONDBLCLK => Button::Left,
-                    _ => Button::Right,
+                    msg::RBUTTONDOWN | msg::RBUTTONDBLCLK => Button::Right,
+                    _ => Button::Middle,
                 };
                 if let Some(w) = &mut self.fxc.win {
                     if let Some(t) = &mut w.tip {
@@ -1063,16 +1069,19 @@ impl App {
                     x,
                     y,
                     b,
-                    dbl: matches!(m.msg, msg::LBUTTONDBLCLK | msg::RBUTTONDBLCLK),
+                    dbl: matches!(
+                        m.msg,
+                        msg::LBUTTONDBLCLK | msg::RBUTTONDBLCLK | msg::MBUTTONDBLCLK
+                    ),
                     mods: md,
                 });
                 Some(0)
             }
-            msg::LBUTTONUP | msg::RBUTTONUP => {
-                let b = if m.msg == msg::LBUTTONUP {
-                    Button::Left
-                } else {
-                    Button::Right
+            msg::LBUTTONUP | msg::RBUTTONUP | msg::MBUTTONUP => {
+                let b = match m.msg {
+                    msg::LBUTTONUP => Button::Left,
+                    msg::RBUTTONUP => Button::Right,
+                    _ => Button::Middle,
                 };
                 self.fxc_feed(Ev::Up { x, y, b, mods: md });
                 if !self.fxc.view.dragging() && ui::has_capture(hwnd) {
