@@ -400,6 +400,14 @@ impl View {
     }
 
     /// Le point est-il sur l'onglet de la vue ancree ? (le curseur)
+    /// Le curseur de la souris, quand la vue en veut un : la ligne de la
+    /// console se tire (en haut et en bas).
+    pub fn pointer(&self, ses: &Session, th: &Theme, x: f32, y: f32) -> Option<cp_ui::Pointer> {
+        let seam = matches!(self.drag, Some(Drag::Seam { .. }))
+            || (self.pop.is_none() && self.hit(ses, th, x, y) == Hit::Seam);
+        seam.then_some(cp_ui::Pointer::ResizeNS)
+    }
+
     pub fn on_tab(&self, x: f32, y: f32) -> bool {
         let (w, h) = self.size;
         self.dock.at(w, h, self.scale, x, y).is_some()
@@ -534,7 +542,11 @@ impl View {
         if y >= l.status_y {
             return Hit::None;
         }
-        if y >= l.seam_y && y < l.mixer_y {
+        // La ligne entre la grille et la console : une prise plus large
+        // que son trait (un peu sur la barre de defilement et sur le haut
+        // des tranches), sinon on la rate.
+        let grab = (4.0 * l.s).round();
+        if y >= l.seam_y - grab && y < l.mixer_y + grab {
             return Hit::Seam;
         }
         if y >= l.scroll_y && y < l.seam_y {

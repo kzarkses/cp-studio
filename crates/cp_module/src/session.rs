@@ -2606,8 +2606,12 @@ impl App {
             // deplacer ; ailleurs, celui de la fenetre.
             msg::SETCURSOR if (m.lp & 0xFFFF) == 1 => {
                 let (cx, cy) = Self::mouse_over(hwnd)?;
+                let th = self.ses_theme();
                 if self.ses.view.on_tab(cx, cy) {
                     ui::set_pointer(cp_ui::Pointer::ItemMove);
+                    Some(1)
+                } else if let Some(p) = self.ses.view.pointer(&self.ses.ses, &th, cx, cy) {
+                    ui::set_pointer(p);
                     Some(1)
                 } else {
                     None
