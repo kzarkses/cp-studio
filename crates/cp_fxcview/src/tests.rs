@@ -885,3 +885,34 @@ fn the_pad_leaves_a_trail_and_flashes_when_it_leaps() {
     v.layout(&d, &b.th, 1500.0, 820.0);
     assert!(!v.pad_fx_alive());
 }
+
+#[test]
+fn shift_in_the_middle_of_a_gesture_does_not_jump() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let th = Theme::dark(1.0);
+    let mut v = View::new();
+    v.layout(&d, &th, 1500.0, 820.0);
+    let k = Ctl::Knob(pkey("{A}", 1));
+    let r = rect(&v, &k);
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    let val = |a: Option<Act>| match a {
+        Some(Act::Value(_, x)) => x,
+        a => panic!("{a:?}"),
+    };
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    let a = val(v.event(&mv(r.cx(), r.cy() - 50.0, none())));
+    // Shift s'appuie : au meme point, la valeur ne bouge pas...
+    let b = val(v.event(&mv(r.cx(), r.cy() - 50.0, shift)));
+    assert!((a - b).abs() < 1e-9, "{a} {b}");
+    // ...puis elle avance dix fois moins vite.
+    let c = val(v.event(&mv(r.cx(), r.cy() - 100.0, shift)));
+    assert!((c - b - (a - 0.4) / 10.0).abs() < 1e-6, "{a} {b} {c}");
+    // Shift relache : toujours sans saut.
+    let e = val(v.event(&mv(r.cx(), r.cy() - 100.0, none())));
+    assert!((e - c).abs() < 1e-9);
+}

@@ -511,9 +511,14 @@ enum Drag {
         bipolar: bool,
     },
     /// Un curseur horizontal (le fondu, la largeur).
+    /// Relatif : un clic ne change rien, le glisser part de la valeur
+    /// (Shift : dix fois plus fin, sans saut).
     Fader {
         ctl: Ctl,
         r: R,
+        x0: f32,
+        v0: f64,
+        fine: bool,
     },
     /// Le bas ou le haut de l'etendue « Range » (0 bas, 1 haut, 2 les deux).
     Range {
@@ -1335,13 +1340,24 @@ impl View {
                 });
                 None
             }
-            (_, Some(Look::Fader { enabled: true, .. })) => {
+            (
+                _,
+                Some(Look::Fader {
+                    v, enabled: true, ..
+                }),
+            ) => {
                 let r = self.rect_of(&c)?;
                 if dbl {
                     return Some(Act::Reset(c));
                 }
-                self.drag = Some(Drag::Fader { ctl: c.clone(), r });
-                Some(Act::Value(c, fader_value(r, x)))
+                self.drag = Some(Drag::Fader {
+                    ctl: c.clone(),
+                    r,
+                    x0: x,
+                    v0: v,
+                    fine: mods.shift,
+                });
+                None
             }
             (Ctl::GRange, Some(Look::Range { lo, hi })) => {
                 let r = self.rect_of(&c)?;
@@ -1469,7 +1485,16 @@ impl View {
                 if !moved && dy.abs() < 2.0 {
                     return None;
                 }
-                let k = if mods.shift || fine { 0.0004 } else { 0.004 } / self.scale.max(0.5);
+                let k = (if fine { 0.0004 } else { 0.004 } / self.scale.max(0.5)) as f64;
+                let v = (v0 + dy as f64 * k).clamp(0.0, 1.0);
+                let dp = (depth0 + dy as f64 * k).clamp(-1.0, 1.0);
+                // Shift appuye ou relache en plein geste : on repart d'ici,
+                // la valeur ne saute pas.
+                let (y0, v0, depth0, fine) = if mods.shift != fine {
+                    (y, v, dp, mods.shift)
+                } else {
+                    (y0, v0, depth0, fine)
+                };
                 self.drag = Some(Drag::Knob {
                     ctl: ctl.clone(),
                     y0,
@@ -1482,16 +1507,34 @@ impl View {
                 });
                 self.mark();
                 if alt || self.map {
-                    let lo = -1.0;
-                    Some(Act::Depth(
-                        ctl,
-                        (depth0 + dy as f64 * k as f64).clamp(lo, 1.0),
-                    ))
+                    Some(Act::Depth(ctl, dp))
                 } else {
-                    Some(Act::Value(ctl, (v0 + dy as f64 * k as f64).clamp(0.0, 1.0)))
+                    Some(Act::Value(ctl, v))
                 }
             }
-            Drag::Fader { ctl, r } => Some(Act::Value(ctl, fader_value(r, x))),
+            Drag::Fader {
+                ctl,
+                r,
+                x0,
+                v0,
+                fine,
+            } => {
+                let k = if fine { 0.1 } else { 1.0 };
+                let v = (v0 + ((x - x0) / r.w.max(1.0)) as f64 * k).clamp(0.0, 1.0);
+                let (x0, v0, fine) = if mods.shift != fine {
+                    (x, v, mods.shift)
+                } else {
+                    (x0, v0, fine)
+                };
+                self.drag = Some(Drag::Fader {
+                    ctl: ctl.clone(),
+                    r,
+                    x0,
+                    v0,
+                    fine,
+                });
+                Some(Act::Value(ctl, v))
+            }
             Drag::Range {
                 r,
                 which,
@@ -1694,10 +1737,19 @@ impl View {
             ..
         }) = self.look_of(&c).cloned()
         {
-            let k: f64 = if mods.ctrl { 0.005 } else { 0.02 };
+            // Shift : fin, comme partout (Ctrl l'est aussi, l'ancien geste).
+            let k: f64 = if mods.shift || mods.ctrl { 0.005 } else { 0.02 };
             if mods.alt || self.map {
                 return Some(Act::Depth(c, (depth + dy as f64 * k).clamp(-1.0, 1.0)));
             }
+            return Some(Act::Value(c, (v + dy as f64 * k).clamp(0.0, 1.0)));
+        }
+        // Un curseur horizontal : un cran aussi.
+        if let Some(Look::Fader {
+            v, enabled: true, ..
+        }) = self.look_of(&c).cloned()
+        {
+            let k: f64 = if mods.shift || mods.ctrl { 0.005 } else { 0.02 };
             return Some(Act::Value(c, (v + dy as f64 * k).clamp(0.0, 1.0)));
         }
         let z = self.scroll_zone_at(x, y)? as usize;

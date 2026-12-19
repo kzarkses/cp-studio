@@ -1029,9 +1029,14 @@ enum Drag {
     },
     Slider(u8),
     SynthSlider(u8),
+    /// Relatif : le geste part de la place du fader (un clic ne change
+    /// rien) ; Shift : dix fois plus fin, sans saut.
     Fader {
         t: usize,
         tab: bool,
+        x0: f32,
+        p0: f32,
+        fine: bool,
     },
     VScroll {
         y0: f32,
@@ -2320,9 +2325,9 @@ impl Arr {
         }
     }
 
-    fn set_fader(&mut self, t: usize, tab: bool, x: f32) -> Option<Act> {
-        let (fx, fw) = draw::fader_span(self, t);
-        let db = Arr::fader_db((x - fx) / fw.max(1.0));
+    /// Le fader a la place `p` (0..1 de sa course).
+    fn set_fader(&mut self, t: usize, tab: bool, p: f32) -> Option<Act> {
+        let db = Arr::fader_db(p);
         let db = (db * 10.0).round() / 10.0;
         let h = &mut self.tracks.get_mut(t)?.head;
         if tab {
@@ -2605,7 +2610,27 @@ impl Arr {
                     }
                     Some(Drag::Slider(k)) => return self.set_slider(k, x),
                     Some(Drag::SynthSlider(k)) => return self.set_synth_slider(k, x),
-                    Some(Drag::Fader { t, tab }) => return self.set_fader(t, tab, x),
+                    Some(Drag::Fader {
+                        t,
+                        tab,
+                        x0,
+                        p0,
+                        fine,
+                    }) => {
+                        let (_, fw) = draw::fader_span(self, t);
+                        let k = if fine { 0.1 } else { 1.0 };
+                        let p = (p0 + (x - x0) / fw.max(1.0) * k).clamp(0.0, 1.0);
+                        if mods.shift != fine {
+                            self.drag = Some(Drag::Fader {
+                                t,
+                                tab,
+                                x0: x,
+                                p0: p,
+                                fine: mods.shift,
+                            });
+                        }
+                        return self.set_fader(t, tab, p);
+                    }
                     Some(Drag::VScroll { y0, v0 }) => {
                         let l = self.lay;
                         let view = (l.bottom - l.hs_h - l.top - l.ruler_h).max(1.0);
@@ -3243,8 +3268,16 @@ impl Arr {
                     }
                     return Some(Act::Volume { t, tab, db: 0.0 });
                 }
-                self.drag = Some(Drag::Fader { t, tab });
-                self.set_fader(t, tab, x)
+                let hd = &self.tracks.get(t)?.head;
+                let db = if tab { hd.tab_vol_db } else { hd.vol_db };
+                self.drag = Some(Drag::Fader {
+                    t,
+                    tab,
+                    x0: x,
+                    p0: Arr::fader_pos(db),
+                    fine: mods.shift,
+                });
+                None
             }
             Hit::SoundPick { t, s } => {
                 let sy = self.tracks.get_mut(t)?.head.synth.as_mut();

@@ -29,7 +29,7 @@
 use cp_gfx::text::{Align, Font, TextCache};
 use cp_gfx::{Canvas, Color, Surface, hex};
 use cp_theme::Frames;
-use cp_ui::{Button, Ev, Icon, IconCache, Mods, Theme};
+use cp_ui::{Button, Ev, Icon, IconCache, Theme};
 
 mod skin;
 #[cfg(test)]
@@ -307,6 +307,9 @@ struct Drag {
     y0: f32,
     v0: f64,
     moved: bool,
+    /// Shift tenu (fin) : quand il change en plein geste, le geste repart
+    /// de la valeur atteinte (elle ne saute pas).
+    fine: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -670,9 +673,14 @@ impl Transport {
                     let dy = d.y0 - y;
                     if dy.abs() >= 1.0 || d.moved {
                         d.moved = true;
+                        if mods.shift != d.fine {
+                            d.v0 = Self::drag_raw(*d, dy);
+                            d.y0 = y;
+                            d.fine = mods.shift;
+                        }
                         let d = *d;
                         self.dirty = true;
-                        return Some(self.drag_value(d, dy, mods, false));
+                        return Some(self.drag_value(d, d.y0 - y, false));
                     }
                     return None;
                 }
@@ -690,7 +698,7 @@ impl Transport {
                 }
                 None
             }
-            Ev::Down { x, y, b, dbl, .. } => {
+            Ev::Down { x, y, b, dbl, mods } => {
                 let h = self.hit(x, y);
                 self.dirty = true;
                 match b {
@@ -733,6 +741,7 @@ impl Transport {
                                     y0: y,
                                     v0: self.st.bpm,
                                     moved: false,
+                                    fine: mods.shift,
                                 });
                                 None
                             }
@@ -742,6 +751,7 @@ impl Transport {
                                     y0: y,
                                     v0: self.st.rate,
                                     moved: false,
+                                    fine: mods.shift,
                                 });
                                 None
                             }
@@ -750,14 +760,14 @@ impl Transport {
                     }
                 }
             }
-            Ev::Up { x, y, b, mods } => {
+            Ev::Up { x, y, b, .. } => {
                 let pressed = std::mem::replace(&mut self.pressed, Hit::None);
                 self.dirty = true;
                 if b != Button::Left {
                     return None;
                 }
                 if let Some(d) = self.drag.take() {
-                    return d.moved.then(|| self.drag_value(d, d.y0 - y, mods, true));
+                    return d.moved.then(|| self.drag_value(d, d.y0 - y, true));
                 }
                 let h = self.hit(x, y);
                 if h != pressed {
@@ -802,24 +812,31 @@ impl Transport {
         }
     }
 
-    fn drag_value(&self, d: Drag, dy: f32, mods: Mods, done: bool) -> Act {
+    /// La valeur atteinte (sans arrondi) a `dy` pixels du depart.
+    fn drag_raw(d: Drag, dy: f32) -> f64 {
         match d.what {
             Hit::Rate => {
-                let k = if mods.shift { 0.0005 } else { 0.005 };
-                let r = (d.v0 + dy as f64 * k).clamp(0.25, 4.0);
-                Act::SetRate {
-                    rate: (r * 1000.0).round() / 1000.0,
-                    done,
-                }
+                let k = if d.fine { 0.0005 } else { 0.005 };
+                (d.v0 + dy as f64 * k).clamp(0.25, 4.0)
             }
             _ => {
-                let k = if mods.shift { 0.01 } else { 0.25 };
-                let b = (d.v0 + dy as f64 * k).clamp(1.0, 960.0);
-                Act::SetBpm {
-                    bpm: (b * 100.0).round() / 100.0,
-                    done,
-                }
+                let k = if d.fine { 0.01 } else { 0.25 };
+                (d.v0 + dy as f64 * k).clamp(1.0, 960.0)
             }
+        }
+    }
+
+    fn drag_value(&self, d: Drag, dy: f32, done: bool) -> Act {
+        let v = Self::drag_raw(d, dy);
+        match d.what {
+            Hit::Rate => Act::SetRate {
+                rate: (v * 1000.0).round() / 1000.0,
+                done,
+            },
+            _ => Act::SetBpm {
+                bpm: (v * 100.0).round() / 100.0,
+                done,
+            },
         }
     }
 

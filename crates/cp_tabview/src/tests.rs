@@ -491,9 +491,29 @@ fn en_tete_et_ecoute() {
     b.draw(&mut v);
     let (x, y) = center(v.rect_of(Hit::Arm(0)).unwrap());
     assert_eq!(click(&mut v, x, y), Some(Act::Arm { t: 0 }));
-    // Le fader de la tab, tire vers la droite.
+    // Le fader de la tab : un clic ne change rien (relatif), un glisser
+    // vers la droite le monte.
     let r = v.rect_of(Hit::Fader { t: 0, tab: true }).unwrap();
-    let a = click(&mut v, r.0 + r.2 * 0.9, r.1 + r.3 * 0.5);
+    let (fx, fy) = (r.0 + r.2 * 0.5, r.1 + r.3 * 0.5);
+    assert_eq!(click(&mut v, fx, fy), None);
+    v.event(&Ev::Down {
+        x: fx,
+        y: fy,
+        b: Button::Left,
+        dbl: false,
+        mods: Mods::default(),
+    });
+    let a = v.event(&Ev::Move {
+        x: fx + r.2 * 0.4,
+        y: fy,
+        mods: Mods::default(),
+    });
+    v.event(&Ev::Up {
+        x: fx + r.2 * 0.4,
+        y: fy,
+        b: Button::Left,
+        mods: Mods::default(),
+    });
     match a {
         Some(Act::Volume {
             t: 0,
