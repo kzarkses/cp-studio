@@ -1,0 +1,281 @@
+# CP Studio — vers un écosystème complet
+
+Le bilan du 2026-12-19 et l'ordre des chantiers qui en sort.
+
+Demande de Cedric, ce jour-là : « faire le point sur tout » depuis la perte du
+20 novembre. Le moteur a été refait en Rust, mais toutes les fonctions
+d'avant ne sont pas revenues. Il veut :
+- une Session à la hauteur d'Ableton : l'enregistrer dans l'arrangeur, tout à
+  portée de main, ouvrir un clip audio dans l'éditeur ;
+- la logique des modificateurs (Alt, Ctrl, Shift + clic ou glisser) respectée
+  dans toutes les extensions : « c'est essentiel pour le workflow » ;
+- FX Constellation en hub : déplacer les onglets, composer l'interface (le
+  Sound Gen à côté des effets, le Seq à côté du Sound Gen), chaque module à
+  part entière, et même autonome.
+
+**Comment le bilan a été fait.** Sept agents ont relevé chacun une zone, en
+lisant l'ancienne suite et le code Rust au commit 1e3c7c4. L'ancienne suite,
+ce sont les feuilles de route survivantes, `Recherche/`, le CLAUDE.md de fin
+octobre et les mémoires. L'architecture du hub a eu une contre-expertise.
+Les autres relevés sont un seul passage : revoir chaque point dans le code
+avant d'y toucher. Les relevés complets, avec leurs preuves `fichier:ligne`,
+sont dans `reference/bilan_2026-12-19.md`.
+
+## 1. Où on en est
+
+| zone | état | ce qui manque surtout |
+|---|---|---|
+| Moteur audio | complet, identique au bit à l'ancien C++, 8 h sans perte | l'étirement et les prises jamais écoutés |
+| Places, ancrage, Transport | au-dessus de l'ancienne suite | glisser une icône, écran étroit ; Sampler et Harmony sans nos onglets de docker |
+| Navigateur de fichiers | au-dessus (vrai glisser Windows, Recordings) | écoute toujours sur 1/2 ; ouvrir un son dans l'éditeur ; Ctrl/Shift+clic |
+| FX Browser | remplace même la liste de REAPER | effets de prise, d'entrée et de monitoring ; presets |
+| Guitar Tab | l'application la plus aboutie | détection à régler sur ses prises de la Godin |
+| Harmony | neuve (2 décembre) | à juger avec la Godin |
+| Session | le cœur est là, et mieux qu'avant | la main (contrôle, sélection, scènes), Arrange Rec complet, case audio dans l'éditeur |
+| Éditeur | piano roll MIDI solide, fidèle à REAPER | trois défauts dans une case ; l'audio presque entier |
+| FX Constellation | presque entier | mise en page figée, fenêtres autonomes, ce qui passait par gmem |
+| Sampler | le maillon faible | jamais entendu, 16 pads, ni vélocité ni découpe |
+| Modificateurs | chaque vue a sa logique, codée à la main | une table commune |
+| Anciens modules | vidéo, PaintSynth, sélecteur de couleur, analyseurs perdus | 56 actions mortes dans REAPER |
+
+### La Session
+
+Le lancement est daté à l'échantillon et tourne fenêtre fermée. Scènes,
+capture, Motion, prises MIDI et audio, overdub, Free et Follow, cases audio
+(tempo, Stretch, région), tranches de mixage, arrangement tu, Back to
+Arrangement, Arrange Rec : tout existe.
+
+Ce qui manque :
+- **La main.** Aucune action REAPER à part « Session - open » : rien pour un
+  contrôleur ou une pédale. Pas de sélection multiple, pas de
+  copier/coller/dupliquer, pas de gestion des scènes (nom, insérer,
+  supprimer). Le clavier est codé en dur. Ctrl+Z ne rend que la dernière case
+  effacée.
+- **Arrange Rec** écrit seulement à l'arrêt du transport, par-dessus les items
+  déjà là. Il oublie les clips qui jouaient avant qu'on le lance, les overdubs
+  et les éditions faits pendant la prise, la probabilité. Il écrit l'audio
+  d'une colonne à instrument sur la piste de l'instrument, et une prise audio
+  30 à 90 ms trop tard. Lancé en Free, il coupe tout.
+- **Une case audio** ne s'ouvre pas dans l'éditeur : un clic montre son chemin.
+- **Perdus depuis l'ancienne Session** : la probabilité et l'accolade (le
+  moteur les joue, rien ne les règle), l'automation de clip, la recette audio
+  (ADSR, Tune, Pitch, ENV), les envois et les pastilles FXC/Sampler dans la
+  tranche, le clavier remappable, la reprise des cases au Play.
+
+### L'éditeur
+
+Il reprend la table souris de Cedric, ses raccourcis MIDI relus dans REAPER,
+sa molette, la palette (accords, arpèges, euclidien, humanize, quantize), les
+bends et la saisie pas à pas. Une case MIDI s'édite en direct, même quand elle
+joue.
+
+Dans une case de Session, trois défauts :
+- Ctrl+Z lance l'annulation de REAPER : il défait la dernière action du
+  projet, pas la note ;
+- un clic sur une note envoie le curseur de REAPER au temps de la case : si
+  REAPER joue, la lecture saute ;
+- chaque édition remet la probabilité des notes à 100 % ; le muet se perd.
+
+Côté audio, il n'a que les bords, les fondus, le gain, la hauteur, la vitesse,
+inverser et normaliser, et seulement sur un item. Manquent la case audio, la
+sélection dans l'onde, les transitoires, la découpe vers les pads, ADSR/ENV,
+la recette, AUTO, l'accolade, « lire d'ici », le warp.
+
+### FX Constellation
+
+Refait la nuit du 24 au 25 novembre : pad, Walk et Figures, ROLL, pools,
+liens natifs et adoption des projets, Mod Mix, liens sur liens, Map, banques,
+macros, presets exacts, snapshots, capture, Sound Gen, séquenceur.
+
+Manquent :
+- ce qui passait par gmem : routes rapides (LFO et Seq vers le Sound Gen à
+  32 échantillons), sample du Sound Gen ;
+- l'enregistrement du clavier de la fenêtre en item MIDI ;
+- les vues des effets maison ;
+- **les fenêtres autonomes** : avant la perte, le Sound Gen (`CP_SoundGen.lua`)
+  et les LFO (`CP_ModLFO`, lancé avec REAPER) avaient chacun leur fenêtre.
+
+La vue est un cadre fixe : trois colonnes, un seul panneau au centre
+(Params, Sound Gen ou Seq), un ordre figé. Tous les panneaux suivent la même
+piste et se parlent par l'état de la vue (survol, choix du slot, Map). Les
+panneaux se construisent déjà dans un rectangle : ce qui bloque le hub, c'est
+la géométrie, pas les panneaux.
+
+### Les modificateurs
+
+Ils ne sont une donnée nulle part : chaque vue teste Shift, Ctrl et Alt dans
+son propre code. L'éditeur et Guitar Tab suivent REAPER ; les autres non. Les
+écarts qui comptent :
+- la molette de la Session est à l'envers de REAPER (nue, elle fait défiler
+  les colonnes) ;
+- Ctrl+clic sur Solo veut dire « exclusif » dans la Session, « toutes les
+  pistes » dans Guitar Tab ;
+- Arm, dans la Session, désarme d'un clic nu toutes les pistes du projet ;
+- un effet de piste a quatre grammaires (Session, FX Browser, Guitar Tab, FXC) ;
+- le réglage fin est sur Shift partout sauf la molette des cadrans FXC
+  (Ctrl), et la valeur saute quand on appuie sur Shift en plein geste (FXC,
+  Transport) ;
+- des faders sautent sous la souris (Guitar Tab, FXC, navigateur) ;
+- des clics droits agissent au lieu d'ouvrir un menu ;
+- le bouton du milieu ne marche que dans 3 fenêtres sur 9 ; la traduction de
+  la souris est recopiée 9 fois.
+
+### Côté REAPER
+
+Les 56 actions enregistrées sous `CP_Scripts` pointent vers des scripts
+effacés. Quatre touches y mènent : Tab (`CP_ViewFX.lua`), Z
+(`CP_DeleteUnderMouse.lua`), C (`CP_ColorPicker.lua`), Ctrl+Alt+X
+(`CP_MediaExplorer.lua`). Le double-clic sur un item lance encore
+`CP_Editor.lua`. Les outils ImGui de 2025 (Media Properties Toolbar, Track
+Navigator, Granulator, Meta Mixer, TTM) survivent en Lua, mais aucune action
+ne les lance.
+
+## 2. Les pièges d'aujourd'hui
+
+À connaître tant qu'ils ne sont pas corrigés :
+- Session : un clic nu sur Arm désarme toutes les pistes du projet (Ctrl+clic
+  garde les autres) ; basculer Free/Follow fait un Panic ; changer d'onglet
+  de projet coupe tout ; une seule prise audio à la fois ; une colonne à
+  instrument rejoue ses cases audio sur une piste sœur, sans ses effets.
+- Un rechargement du module arrête ce que joue la Session : rien ne se
+  construit pendant qu'on joue.
+- Éditeur sur une case : voir plus haut (Ctrl+Z, curseur, probabilité) ;
+  Ctrl+V colle à 0 quand la case est arrêtée ; un bend posé ne s'écrit pas.
+- Le Sound Gen remplace le son de sa piste.
+
+## 3. La feuille de route
+
+Chaque phase se termine par quelque chose que Cedric peut utiliser seul. Les
+efforts sont des ordres de grandeur.
+
+### Phase 0 — Le 19 décembre au soir
+
+- ☐ **Une case audio de la Session s'ouvre dans l'éditeur** : son onde, sa
+  taille (début, longueur, calées sur les temps), sa boucle, son gain, la tête
+  de lecture. Demande du jour : « surtout pouvoir lire un clip audio venant de
+  Session, et décider de sa taille, loop ».
+- La jam : REAPER donne le tempo, rien d'autre ne se construit.
+
+### Phase 1 — La grammaire des modificateurs (~2 j)
+
+Le socle de tout le reste : chaque vue construite ensuite en hérite.
+- `cp_ui::gesture`, pur et testé : le masque Shift 1, Ctrl 2, Alt 4, Win 8
+  (celui de `reaper-mouse.ini`), les gestes, quatre familles de zones (objets,
+  temps, réglages, cadres), une table (zone, geste, touches) → action. Les
+  défauts sont la grammaire commune ; chaque vue déclare ses exceptions ;
+  les écarts de Cedric vont dans un fichier lisible.
+- Trois aides partagées : la sélection (clic, Ctrl, Shift, lasso), le réglage
+  relatif (Shift fin sans saut, molette = un cran, double-clic = défaut),
+  l'appui ou le glisser (le geste se décide au seuil de 4 px).
+- Un seul traducteur de la souris pour toutes les fenêtres (bouton du milieu
+  partout).
+- Puis vue par vue : la Session d'abord, puis FXC, le Sampler, le navigateur,
+  Guitar Tab, Harmony.
+
+La grammaire proposée est dans le relevé (section 5). À trancher avec
+Cedric : Arm exclusif ou bascule ; la molette nue sur un bouton (régler ou
+défiler).
+
+### Phase 2 — La Session, à la Ableton (~5 à 7 j)
+
+- **La main** : des actions REAPER (lancer la case choisie, scène N, scène
+  suivante, prise, overdub, Stop all, Panic, Arrange Rec) que REAPER sait
+  apprendre en MIDI ; la sélection multiple ; copier, coller, dupliquer des
+  cases ; les scènes (nom, insérer, supprimer, dupliquer, couleur) ; le
+  clavier en données ; l'annulation de la grille (refusée le 23 novembre, à
+  reposer).
+- **Arrange Rec complet** : les clips qui jouent déjà, les overdubs et les
+  éditions pendant la prise, la piste de son d'une colonne à instrument, la
+  prise audio calée, le mixer de la Session en automation ; sortir sans
+  arrêter le transport ; que faire des items déjà là (remplacer ou écrire dans
+  une nouvelle lane : à trancher).
+- **La case audio complète dans l'éditeur** (suite de la phase 0) : fondus,
+  hauteur, Stretch, et les réglages entendus pendant que la case joue.
+- Le décompte, la capture MIDI (garder ce qu'on vient de jouer),
+  l'arrangement vers la Session.
+- Plus tard : l'apprentissage MIDI dans la grille avec le retour des LED d'un
+  contrôleur.
+
+### Phase 3 — L'éditeur complet (~6 à 10 j)
+
+- **La case sûre** : sa propre annulation, un curseur à elle, la probabilité
+  et le muet gardés.
+- L'accolade et la lane de probabilité : le moteur les joue déjà.
+- « Lire d'ici » (touche le moteur des lanes : chargeur, REAPER fermé).
+- Les transitoires et la découpe vers les pads du Sampler.
+- ADSR/ENV et l'établi d'un son (la recette, ses envois).
+- AUTO, l'automation de clip, puis le warp.
+- Ouvrir un son du navigateur ou un pad du Sampler.
+
+### Phase 4 — FX Constellation devient un hub (~5 j, puis ~3 j)
+
+L'ordre recommandé et contre-expertisé :
+1. **Une maquette que Cedric juge** : onglets de panneaux qu'on tire, zones
+   de dépôt, coutures, bien distincts des onglets de docker.
+2. **Le moteur de disposition** (`cp_ui::layout`, sans Windows, testé par
+   planches) : un arbre de découpes et de groupes d'onglets, des tailles
+   minimales, le test de la souris, la sauvegarde en texte, un arbre par
+   place (Arrange, docker, flottant).
+3. **FXC se compose** : les feuilles Pad (avec ROLL et macros), Params,
+   Sound Gen, Seq, Sources, Clavier ; une découpe et un défilement par
+   panneau ; la disposition par défaut est celle d'aujourd'hui.
+4. **Le rack éclaté et le « + »** : Track, Global, Links en panneaux ; un
+   « + » ajoute un module, et porte une pastille quand un module joue sans
+   panneau. Fermer un panneau ne retire jamais un JSFX.
+5. **Plus tard : un panneau dans sa propre fenêtre**, ancrable. C'est aussi le
+   standalone : le Sound Gen, le Seq, les LFO ou « Modulateurs » ouverts seuls,
+   avec le même code. Une icône par module à droite de CP Transport.
+6. Chantier à part : accueillir une autre application (le Sampler, Harmony)
+   demande un compositeur de vues.
+7. Seulement s'il le demande : deux pistes à la fois.
+
+Avec le hub : remplacer ce que faisait gmem (routes rapides, sample du Sound
+Gen), enregistrer le clavier en item MIDI, le Sound Gen qui s'ajoute au son au
+lieu de le remplacer (à trancher).
+
+### Phase 5 — Le Sampler complet (~4 à 6 j)
+
+Entendu dans REAPER (la boîte aux lettres relue, un pad qui sonne) ; un kit
+neuf jouable d'un contrôleur ; plus de 16 pads (banques) ; la vélocité
+(couches, plages) ; la vue d'un pad (note, racine, enveloppe) ; la découpe et
+le lien avec l'éditeur ; les modificateurs des pads (Ctrl+glisser copie,
+Alt+clic vide) ; l'import d'un ancien kit.
+
+### Phase 6 — Le ménage et ce qui manque encore (au fil de l'eau)
+
+- Les actions mortes : le double-clic sur un item vers l'éditeur de CP
+  Studio, Tab vers FX Constellation, Z (effacer sous la souris) et C
+  (sélecteur de couleur) refaits en actions CP Studio, Ctrl+Alt+X vers le
+  navigateur.
+- Le Sampler et Harmony ancrables comme les autres (proprement : la branche
+  `_ =>` de `dock_tabs_tick` les enverrait dans le FX Browser).
+- L'écoute du navigateur et d'Harmony vers le master ou une piste.
+- Les effets maison `CP_FC_*.jsfx` remis dans le dépôt et installés par CP
+  Studio, puis leurs vues.
+- La fenêtre des liaisons (les raccourcis réglables, l'ancien CP_Keymap).
+- Plus tard, s'il les redemande : l'inspecteur des items, les analyseurs, la
+  vidéo (`ROADMAP_Video.md` de l'ancien dépôt), PaintSynth.
+
+### Phase 7 — La livraison
+
+Celle de `ROADMAP_CPStudio.md`, phase F.
+
+## 4. Les décisions ouvertes
+
+À poser à Cedric au moment du chantier, une à la fois :
+- Arrange Rec sur une piste qui a déjà des items : remplacer, ou une nouvelle
+  lane ?
+- Éteindre Arrange Rec : arrêter le transport (aujourd'hui) ou laisser jouer ?
+- Transport arrêté en Follow : tout oublier (aujourd'hui, comme Ableton) ou
+  reprendre les cases au Play (comme l'ancienne Session) ?
+- Arm dans la Session : exclusif (Ableton) ou bascule (REAPER) ?
+- Un clic sur une case vide crée un clip : garder, ou le double-clic ?
+- Les lanes de CC et de pitchbend dans l'éditeur : toujours non ?
+- Le hub : une seule piste pour tous les panneaux ? une disposition par
+  machine, par projet, ou nommée (« Jam », « Sound design ») ?
+
+## 5. Ce que l'écosystème ne fera pas
+
+Repris des feuilles de route : le modèle de patterns de FL, un tempo ou une
+signature par scène, les modes de lancement Gate et Repeat, la saisie de notes
+au clavier de l'ordinateur.

@@ -5,7 +5,11 @@ natif : une extension REAPER, sans Lua. Elle remplace CP_Scripts (Lua + C++),
 dont le depot a ete efface le 2026-11-20.
 
 **Par ou commencer : `ROADMAP_CPStudio.md`** (les exigences de Cedric, ce qui
-est fait, tout ce qui reste, dans l'ordre, avec un critere de fin par etape).
+est fait, tout ce qui reste, dans l'ordre, avec un critere de fin par etape),
+**puis `ROADMAP_Ecosysteme.md`** : le bilan du 2026-12-19 face a l'ancienne
+suite et a Ableton, et l'ordre des chantiers qui en sort (modificateurs,
+Session, editeur, hub FX Constellation, Sampler). Ses releves detailles, avec
+preuves : `reference/bilan_2026-12-19.md`.
 
 ## 1. D'ou on vient
 
