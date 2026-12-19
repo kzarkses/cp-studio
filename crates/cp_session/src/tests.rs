@@ -43,6 +43,16 @@ enum Call {
     VoiceKeep {
         v: u32,
     },
+    VoiceRegion {
+        v: u32,
+        start: i64,
+        end: i64,
+        looped: bool,
+    },
+    VoiceSeek {
+        v: u32,
+        pos: f64,
+    },
     MidiRecStart {
         id: u32,
         at: i64,
@@ -72,6 +82,8 @@ struct Fake {
     takes: HashMap<u32, Vec<(i64, [u8; 3])>>,
     rec_stop: HashMap<u32, i64>,
     baked: bool,
+    /// Ou en est chaque voix qui sonne (frames de la source).
+    pos: HashMap<u32, f64>,
 }
 
 impl Fake {
@@ -87,6 +99,7 @@ impl Fake {
             takes: HashMap::new(),
             rec_stop: HashMap::new(),
             baked: false,
+            pos: HashMap::new(),
         }
     }
     fn take(&mut self) -> Vec<Call> {
@@ -177,6 +190,20 @@ impl Engine for Fake {
         self.calls.push(Call::VoiceKeep { v: voice });
     }
     fn voice_rate(&mut self, _voice: u32, _rate: f64) {}
+    fn voice_region(&mut self, voice: u32, start: i64, end: i64, looped: bool, _gain: f64) {
+        self.calls.push(Call::VoiceRegion {
+            v: voice,
+            start,
+            end,
+            looped,
+        });
+    }
+    fn voice_pos(&mut self, voice: u32) -> Option<f64> {
+        self.pos.get(&voice).copied()
+    }
+    fn voice_seek(&mut self, voice: u32, pos: f64) {
+        self.calls.push(Call::VoiceSeek { v: voice, pos });
+    }
     fn midi_rec_start(&mut self, _dev: i32, at: i64) -> u32 {
         let id = self.next_rec;
         self.next_rec += 1;
@@ -536,6 +563,134 @@ fn une_prise_dans_une_session_silencieuse_part_tout_de_suite() {
     e.now = 500 + lat() + BAR + BAR / 3;
     s.stop_rec(&mut e, 0);
     assert_eq!(s.cols[0].run.rec.as_ref().unwrap().beats, 8.0);
+}
+
+/// Une boucle de 4 mesures a 120 BPM qui joue depuis 1,5 mesure.
+fn boucle_qui_joue() -> (Session, Fake, i64) {
+    let (mut s, mut e) = setup();
+    e.srcs.insert(
+        "C:/x/loop.wav".into(),
+        AudioSrc {
+            clip: 7,
+            frames: 4 * BAR,
+            srate: 48000.0,
+            file_bpm: Some(120.0),
+        },
+    );
+    let id = s.fresh_id();
+    s.put(1, 0, Clip::audio(id, "C:/x/loop.wav"));
+    s.click(&mut e, 1, 0);
+    let t0 = lat();
+    assert_eq!(s.clip(1, 0).unwrap().bars, 4.0);
+    e.take();
+    e.now = t0 + BAR + BAR / 2;
+    s.tick(&mut e);
+    e.take();
+    (s, e, t0)
+}
+
+fn region(s: &mut Session, offs: f64, len: f64, looped: bool) {
+    if let Some(Kind::Audio(a)) = s.clip_mut(1, 0).map(|c| &mut c.kind) {
+        a.offs = offs;
+        a.len = len;
+        a.looped = looped;
+    }
+}
+
+#[test]
+fn une_boucle_raccourcie_en_jouant_reste_calee_sur_la_mesure() {
+    let (mut s, mut e, _) = boucle_qui_joue();
+    // La voix en est a 1,5 mesure de sa boucle de 4.
+    e.pos.insert(1, (BAR + BAR / 2) as f64);
+    // La boucle passe a une mesure (2 s) : la voix doit etre a la moitie de
+    // CETTE mesure, la ou en est la grille.
+    region(&mut s, 0.0, 2.0, true);
+    s.audio_changed(&mut e, 1, 0);
+    let c = e.take();
+    assert!(
+        c.contains(&Call::VoiceRegion {
+            v: 1,
+            start: 0,
+            end: BAR,
+            looped: true
+        }),
+        "{c:?}"
+    );
+    let seek = c.iter().find_map(|x| match x {
+        Call::VoiceSeek { v: 1, pos } => Some(*pos),
+        _ => None,
+    });
+    assert_eq!(seek, Some((BAR / 2) as f64), "{c:?}");
+    assert_eq!(s.clip(1, 0).unwrap().bars, 1.0);
+    // La passe suit : la case fait maintenant une mesure.
+    let (_, pos) = s.progress(1, e.now).unwrap();
+    assert!((pos - 2.0).abs() < 1e-9, "{pos}");
+}
+
+#[test]
+fn une_voix_deja_a_sa_place_ne_saute_pas() {
+    let (mut s, mut e, _) = boucle_qui_joue();
+    e.pos.insert(1, (BAR + BAR / 2) as f64);
+    // La fin seule recule a 2 mesures : la voix (1,5 mesure) y est deja.
+    region(&mut s, 0.0, 4.0, true);
+    s.audio_changed(&mut e, 1, 0);
+    let c = e.take();
+    assert!(
+        c.iter()
+            .any(|x| matches!(x, Call::VoiceRegion { end, .. } if *end == 2 * BAR)),
+        "{c:?}"
+    );
+    assert!(
+        !c.iter().any(|x| matches!(x, Call::VoiceSeek { .. })),
+        "{c:?}"
+    );
+    assert_eq!(s.clip(1, 0).unwrap().bars, 2.0);
+}
+
+#[test]
+fn une_boucle_devenue_one_shot_rejoue_a_chaque_passe_puis_reboucle() {
+    let (mut s, mut e, t0) = boucle_qui_joue();
+    e.pos.insert(1, (BAR + BAR / 2) as f64);
+    // Une mesure, une fois par passe.
+    region(&mut s, 0.0, 2.0, false);
+    s.audio_changed(&mut e, 1, 0);
+    let c = e.take();
+    assert!(
+        c.iter()
+            .any(|x| matches!(x, Call::VoiceRegion { looped: false, .. })),
+        "{c:?}"
+    );
+    // La passe suivante (une mesure) relance le one-shot a sa frontiere.
+    e.pos.clear();
+    e.now = t0 + 2 * BAR - 1000;
+    s.tick(&mut e);
+    let plays: Vec<(i64, bool)> = e
+        .take()
+        .iter()
+        .filter_map(|c| match c {
+            Call::VoicePlay { at, looped, .. } => Some((*at, *looped)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(plays, vec![(t0 + 2 * BAR, false)]);
+    // Redevenue boucle alors que sa voix s'est tue : elle repart a la passe
+    // suivante, en boucle, une seule fois.
+    region(&mut s, 0.0, 2.0, true);
+    s.audio_changed(&mut e, 1, 0);
+    e.take();
+    for k in 0..3 {
+        e.now = t0 + (3 + k) * BAR - 1000;
+        s.tick(&mut e);
+    }
+    let plays: Vec<(i64, bool)> = e
+        .take()
+        .iter()
+        .filter_map(|c| match c {
+            Call::VoicePlay { at, looped, .. } => Some((*at, *looped)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(plays, vec![(t0 + 3 * BAR, true)]);
 }
 
 #[test]

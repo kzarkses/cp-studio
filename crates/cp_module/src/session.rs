@@ -205,6 +205,23 @@ impl Engine for Eng<'_> {
         // Param::Pos : un saut croise sur 5 ms dans le moteur.
         self.host.audio_set(voice, 7, pos.max(0.0));
     }
+    fn voice_region(&mut self, voice: u32, start: i64, end: i64, looped: bool, gain: f64) {
+        // Param::LoopStart, LoopEnd, Loop, Gain : la voix continue la ou
+        // elle en est.
+        self.host.audio_set(voice, 3, start as f64);
+        self.host.audio_set(voice, 4, end as f64);
+        self.host
+            .audio_set(voice, 8, if looped { 1.0 } else { 0.0 });
+        self.host.audio_set(voice, 1, gain);
+    }
+    fn voice_pos(&mut self, voice: u32) -> Option<f64> {
+        // Etats du moteur : 1 attend son depart, 2 sonne (3 : son fondu de
+        // sortie, 0 : libre).
+        self.host
+            .audio_voice(voice)
+            .filter(|&(_, st)| st == 1 || st == 2)
+            .map(|(p, _)| p)
+    }
     fn midi_rec_start(&mut self, dev: i32, at: i64) -> u32 {
         self.host.midi_rec_start(dev, Some(at))
     }
@@ -454,7 +471,7 @@ impl App {
 
     /// Le moteur et la Session, ensemble (une methode du modele qui commande
     /// le moteur).
-    fn ses_with<T>(&mut self, f: impl FnOnce(&mut Session, &mut dyn Engine) -> T) -> T {
+    pub(crate) fn ses_with<T>(&mut self, f: impl FnOnce(&mut Session, &mut dyn Engine) -> T) -> T {
         let mut e = Eng {
             host: self.host,
             r: self.r,
@@ -1234,10 +1251,39 @@ impl App {
                 let g = self.ses.ses.cols[col].track.guid.clone();
                 self.ed_open_cell(&g, scene, &clip);
             }
-            Kind::Audio(a) => {
-                self.ses_say(a.path.clone());
+            Kind::Audio(_) => {
+                let g = self.ses.ses.cols[col].track.guid.clone();
+                self.ed_open_audio_cell(&g, scene, &clip);
             }
         }
+    }
+
+    /// L'editeur a change une case audio : sa region (secondes du
+    /// fichier), son gain, sa boucle. Si elle joue, sa voix suit tout de
+    /// suite.
+    pub(crate) fn ses_cell_audio(
+        &mut self,
+        guid: &str,
+        scene: usize,
+        offs: f64,
+        len: f64,
+        gain: f64,
+        looped: bool,
+    ) {
+        let Some(col) = self.ses.ses.col_of(guid) else {
+            return;
+        };
+        match self.ses.ses.clip_mut(col, scene).map(|c| &mut c.kind) {
+            Some(Kind::Audio(a)) => {
+                a.offs = offs;
+                a.len = len;
+                a.gain = gain;
+                a.looped = looped;
+            }
+            _ => return,
+        }
+        self.ses_with(|s, e| s.audio_changed(e, col, scene));
+        self.ses.view.mark();
     }
 
     /// L'editeur a change les notes d'une case.
@@ -1745,7 +1791,7 @@ impl App {
         };
         let len_txt = format!("Length: {} bar(s)...", length_label(clip.bars));
         let items = [
-            Some(item(1, "Edit in the Editor", false, !audio)),
+            Some(item(1, "Edit in the Editor", false, true)),
             Some(item(2, "Rename clip...", false, true)),
             Some(item(3, "Color...", false, true)),
             Some(item(4, &len_txt, false, true)),

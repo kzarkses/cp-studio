@@ -170,6 +170,18 @@ pub struct Audio {
     /// La forme d'onde : (min, max) par colonne sur `pk.0 .. pk.1` noires.
     pub peaks: Vec<(f32, f32)>,
     pub pk: (f64, f64, usize),
+    /// Une case audio de la Session (pas un item) : son fichier entier
+    /// s'etale sur `0 .. src_qn`, la region qui joue est `qn0 .. qn1`.
+    pub cell: Option<Cell>,
+}
+
+/// Ce qu'une case audio ajoute a un clip audio.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cell {
+    /// Le fichier entier, en noires (a la vitesse de la case).
+    pub src_qn: f64,
+    /// Vrai : la region boucle ; faux : elle joue une fois par passe.
+    pub looped: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -231,6 +243,12 @@ pub enum Hit {
     RateChip,
     Reverse,
     Normalize,
+    /// Une case audio : boucle ou une fois par passe.
+    LoopToggle,
+    /// Une case audio : la longueur de la region, la moitie, le double.
+    LenChip,
+    LenHalf,
+    LenDouble,
     /// La timeline de l'item seul (bouton de la barre).
     Isolate,
     // La palette du clic droit
@@ -817,7 +835,7 @@ impl Ed {
                 Drag::Vel { .. } => return P::NoteVel,
                 Drag::Range { .. } => return P::TimeSelEdge,
                 Drag::HScroll { .. } | Drag::VScroll { .. } => return P::Arrow,
-                Drag::Audio { what, .. } => return Self::audio_pointer(*what),
+                Drag::Audio { what, .. } => return self.audio_pointer(*what),
                 Drag::Bend { peak, .. } => {
                     return if *peak { P::NoteMoveV } else { P::NoteMoveH };
                 }
@@ -853,15 +871,18 @@ impl Ed {
             Hit::DockHandle => P::ItemMove,
             Hit::BendFoot(_) => P::NoteMoveH,
             h @ (Hit::Wave | Hit::EdgeL | Hit::EdgeR | Hit::FadeIn | Hit::FadeOut | Hit::Gain) => {
-                Self::audio_pointer(h)
+                self.audio_pointer(h)
             }
             _ => P::Arrow,
         }
     }
 
-    fn audio_pointer(h: Hit) -> cp_ui::Pointer {
+    fn audio_pointer(&self, h: Hit) -> cp_ui::Pointer {
         use cp_ui::Pointer as P;
+        let cell = self.audio().is_some_and(|a| a.cell.is_some());
         match h {
+            // Une case : la region se tire.
+            Hit::Wave if cell => P::ItemMove,
             Hit::EdgeL => P::TrimLeft,
             Hit::EdgeR => P::TrimRight,
             Hit::FadeIn => P::FadeIn,
@@ -1033,7 +1054,10 @@ impl Ed {
     pub fn span(&self) -> Option<(f64, f64)> {
         match &self.clip {
             Clip::Midi(m) => Some((m.qn0, m.qn1)),
-            Clip::Audio(a) => Some((a.qn0, a.qn1)),
+            Clip::Audio(a) => Some(match &a.cell {
+                Some(c) => (0.0, c.src_qn.max(a.qn1)),
+                None => (a.qn0, a.qn1),
+            }),
             Clip::None => None,
         }
     }
@@ -1401,7 +1425,7 @@ impl Ed {
                 let hs = 7.0 * self.scale;
                 let fi = self.x_of(a.qn0 + a.fade_in);
                 let fo = self.x_of(a.qn1 - a.fade_out);
-                if y < l.gy + 16.0 * self.scale {
+                if a.cell.is_none() && y < l.gy + 16.0 * self.scale {
                     if (x - fi).abs() <= hs {
                         return Hit::FadeIn;
                     }
@@ -1457,8 +1481,13 @@ impl Ed {
     /// celles qu'elle a suffisent.
     pub fn peaks_wanted(&self) -> Option<(f64, f64, usize)> {
         let a = self.audio()?;
-        let q0 = a.qn0.max(self.scroll);
-        let q1 = a.qn1.min(self.scroll + self.view_qn());
+        // Une case : tout le fichier (la region est dedans).
+        let (s0, s1) = match &a.cell {
+            Some(c) => (0.0, c.src_qn),
+            None => (a.qn0, a.qn1),
+        };
+        let q0 = s0.max(self.scroll);
+        let q1 = s1.min(self.scroll + self.view_qn());
         if q1 <= q0 {
             return None;
         }
@@ -1761,7 +1790,45 @@ impl Ed {
             | Hit::BendFoot(_)
             | Hit::DockHandle => Vec::new(),
             // Le clip audio.
-            Hit::Wave => vec![Act::Seek(self.snap_q(self.qn_of(x), !m.shift))],
+            Hit::Wave => {
+                // Une case : on tire la region (sa longueur reste).
+                if let Some(q0) = self.audio().filter(|a| a.cell.is_some()).map(|a| a.qn0) {
+                    self.drag = Some(Drag::Audio {
+                        what: h,
+                        x0: x,
+                        y0: y,
+                        v0: q0,
+                    });
+                    return Vec::new();
+                }
+                vec![Act::Seek(self.snap_q(self.qn_of(x), !m.shift))]
+            }
+            Hit::LoopToggle => {
+                if let Some(c) = self.audio_mut().and_then(|a| a.cell.as_mut()) {
+                    c.looped = !c.looped;
+                }
+                vec![Act::AudioLive, Act::AudioCommit("CP Editor: loop")]
+            }
+            Hit::LenChip | Hit::LenHalf | Hit::LenDouble => {
+                let Some(a) = self.audio_mut() else {
+                    return Vec::new();
+                };
+                let Some(src) = a.cell.as_ref().map(|c| c.src_qn.max(a.qn1)) else {
+                    return Vec::new();
+                };
+                let len = a.qn1 - a.qn0;
+                match h {
+                    Hit::LenHalf => a.qn1 = a.qn0 + (len * 0.5).max(MIN_LEN),
+                    Hit::LenDouble => a.qn1 = (a.qn0 + len * 2.0).min(src),
+                    // Double-clic sur la longueur : le fichier entier.
+                    _ if dbl => {
+                        a.qn0 = 0.0;
+                        a.qn1 = src;
+                    }
+                    _ => return Vec::new(),
+                }
+                vec![Act::AudioLive, Act::AudioCommit("CP Editor: length")]
+            }
             Hit::EdgeL | Hit::EdgeR | Hit::FadeIn | Hit::FadeOut | Hit::Gain => {
                 let Some(a) = self.audio() else {
                     return Vec::new();
@@ -2534,9 +2601,23 @@ impl Ed {
         let Some(a) = self.audio_mut() else {
             return Vec::new();
         };
+        // Une case : la region reste dans son fichier.
+        let src = a.cell.as_ref().map(|c| c.src_qn.max(MIN_LEN));
         match what {
             Hit::EdgeL => a.qn0 = sq_l.clamp(0.0, a.qn1 - MIN_LEN),
-            Hit::EdgeR => a.qn1 = sq_l.max(a.qn0 + MIN_LEN),
+            Hit::EdgeR => {
+                a.qn1 = sq_l.max(a.qn0 + MIN_LEN);
+                if let Some(src) = src {
+                    a.qn1 = a.qn1.min(src.max(a.qn0 + MIN_LEN));
+                }
+            }
+            Hit::Wave => {
+                if let Some(src) = src {
+                    let len = a.qn1 - a.qn0;
+                    a.qn0 = sq_l.clamp(0.0, (src - len).max(0.0));
+                    a.qn1 = a.qn0 + len;
+                }
+            }
             Hit::FadeIn => a.fade_in = (v0 + dq).clamp(0.0, a.qn1 - a.qn0),
             Hit::FadeOut => a.fade_out = (v0 - dq).clamp(0.0, a.qn1 - a.qn0),
             Hit::Gain => a.gain_db = gain,
@@ -2759,6 +2840,7 @@ impl Ed {
             }
             Drag::Audio { what, .. } => vec![Act::AudioCommit(match what {
                 Hit::EdgeL | Hit::EdgeR => "CP Editor: trim",
+                Hit::Wave => "CP Editor: move loop",
                 Hit::FadeIn | Hit::FadeOut => "CP Editor: fade",
                 Hit::PitchChip => "CP Editor: pitch",
                 Hit::RateChip => "CP Editor: rate",
@@ -3731,6 +3813,13 @@ impl Ed {
             Hit::RateChip => "Rate \u{00b7} drag \u{00b7} double-click: 1.0".into(),
             Hit::Reverse => "Reverse".into(),
             Hit::Normalize => "Normalize".into(),
+            Hit::Wave if self.audio().is_some_and(|a| a.cell.is_some()) => {
+                "Drag: move the loop (Shift: no snap)".into()
+            }
+            Hit::LoopToggle => "Loop \u{00b7} off: once per pass".into(),
+            Hit::LenChip => "Loop length \u{00b7} double-click: the whole file".into(),
+            Hit::LenHalf => "Half the length".into(),
+            Hit::LenDouble => "Double the length".into(),
             _ => return None,
         })
     }

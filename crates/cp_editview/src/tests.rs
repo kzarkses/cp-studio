@@ -672,6 +672,7 @@ fn le_clip_audio() {
             reverse: false,
             peaks: Vec::new(),
             pk: (0.0, 0.0, 0),
+            cell: None,
         },
         true,
     );
@@ -701,6 +702,98 @@ fn le_clip_audio() {
     mv(&mut e, gx, gy + 40.0, m0());
     up(&mut e, gx, gy + 40.0, Button::Left, m0());
     assert!(e.audio().unwrap().gain_db < -3.0);
+}
+
+/// La premiere place ou la vue rend cette cible (en-tete compris).
+fn find_hit(e: &Ed, h: Hit, w: i32, hgt: i32) -> Option<(f32, f32)> {
+    for y in (0..hgt).step_by(2) {
+        for x in (0..w).step_by(2) {
+            if e.hit(x as f32, y as f32) == h {
+                return Some((x as f32, y as f32));
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn une_case_audio_de_la_session() {
+    let mut b = Bench::new(1280, 560);
+    let mut e = Ed::new();
+    // Un fichier de 8 mesures ; la case en joue 4, qui bouclent.
+    e.open_audio(
+        Audio {
+            name: "Drums 120".into(),
+            item: "cell:{B}:0".into(),
+            qn0: 0.0,
+            qn1: 16.0,
+            rate: 1.0,
+            cell: Some(Cell {
+                src_qn: 32.0,
+                looped: true,
+            }),
+            ..Audio::default()
+        },
+        true,
+    );
+    b.draw(&mut e);
+    // Le cadrage montre tout le fichier, et les cretes le couvrent.
+    let (q0, q1, cols) = e.peaks_wanted().expect("des cretes");
+    assert!(q0 <= 1e-9 && q1 >= 31.9, "{q0} {q1}");
+    let wave: Vec<(f32, f32)> = (0..cols)
+        .map(|k| {
+            let t = k as f32 / cols as f32;
+            let env = (1.0 - (t * 32.0).fract()).powf(3.0) * 0.8;
+            (-env, env)
+        })
+        .collect();
+    e.set_peaks(q0, q1, wave);
+    b.shot(&mut e, "4b_case_audio");
+    // Pas de fondus sur une case.
+    let y = e.lay.gy + 6.0;
+    assert_ne!(e.hit(e.x_of(0.0) + 1.0, y), Hit::FadeIn);
+    // On tire la region : elle avance d'une mesure (calee), sa longueur
+    // reste.
+    let x = e.x_of(6.0);
+    let y = e.lay.gy + e.lay.gh * 0.7;
+    assert_eq!(e.hit(x, y), Hit::Wave);
+    down(&mut e, x, y, Button::Left, m0());
+    let x2 = x + e.lay.ppq * 4.1;
+    assert_eq!(mv(&mut e, x2, y, m0()), vec![Act::AudioLive]);
+    let a = up(&mut e, x2, y, Button::Left, m0());
+    assert_eq!(a, vec![Act::AudioCommit("CP Editor: move loop")]);
+    let au = e.audio().unwrap();
+    assert!((au.qn0 - 4.0).abs() < 1e-9 && (au.qn1 - 20.0).abs() < 1e-9);
+    // Le bord droit ne passe pas la fin du fichier.
+    b.draw(&mut e);
+    let xr = e.x_of(20.0);
+    assert_eq!(e.hit(xr, y), Hit::EdgeR);
+    let far = xr + e.lay.ppq * 40.0;
+    down(&mut e, xr, y, Button::Left, m0());
+    mv(&mut e, far, y, m0());
+    up(&mut e, far, y, Button::Left, m0());
+    assert!((e.audio().unwrap().qn1 - 32.0).abs() < 1e-9);
+    // La moitie, puis le double ; la boucle s'eteint.
+    b.draw(&mut e);
+    let (hx, hy) = find_hit(&e, Hit::LenHalf, 1280, e.lay.gy as i32).expect("÷2");
+    let a = down(&mut e, hx, hy, Button::Left, m0());
+    assert_eq!(
+        a,
+        vec![Act::AudioLive, Act::AudioCommit("CP Editor: length")]
+    );
+    up(&mut e, hx, hy, Button::Left, m0());
+    assert!((e.audio().unwrap().qn1 - 18.0).abs() < 1e-9);
+    b.draw(&mut e);
+    let (dx, dy) = find_hit(&e, Hit::LenDouble, 1280, e.lay.gy as i32).expect("×2");
+    down(&mut e, dx, dy, Button::Left, m0());
+    up(&mut e, dx, dy, Button::Left, m0());
+    assert!((e.audio().unwrap().qn1 - 32.0).abs() < 1e-9);
+    b.draw(&mut e);
+    let (lx, ly) = find_hit(&e, Hit::LoopToggle, 1280, e.lay.gy as i32).expect("boucle");
+    down(&mut e, lx, ly, Button::Left, m0());
+    up(&mut e, lx, ly, Button::Left, m0());
+    assert!(!e.audio().unwrap().cell.as_ref().unwrap().looped);
+    b.shot(&mut e, "4c_case_audio_one_shot");
 }
 
 /// Le cout d'une image de l'editeur, ancre en bas comme chez Cedric

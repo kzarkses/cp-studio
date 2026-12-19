@@ -150,10 +150,19 @@ efforts sont des ordres de grandeur.
 
 ### Phase 0 — Le 19 décembre au soir
 
-- ☐ **Une case audio de la Session s'ouvre dans l'éditeur** : son onde, sa
-  taille (début, longueur, calées sur les temps), sa boucle, son gain, la tête
-  de lecture. Demande du jour : « surtout pouvoir lire un clip audio venant de
-  Session, et décider de sa taille, loop ».
+- ✅ **Une case audio de la Session s'ouvre dans l'éditeur.** Demande du
+  jour : « surtout pouvoir lire un clip audio venant de Session, et décider
+  de sa taille, loop ». Un clic sur le corps de la case (ou « Edit in the
+  Editor ») montre tout le fichier, en mesures à la vitesse de la case, avec
+  la région qui joue en clair. Les bords se tirent, calés sur la grille
+  (Shift : sans magnétisme) ; on tire la région entière pour la déplacer ;
+  « ÷2 » et « ×2 » ; double-clic sur la longueur = le fichier entier ; la
+  boucle (ou une fois par passe) ; le gain. Si la case joue, sa voix suit
+  tout de suite et la boucle repart à sa place dans la mesure (elle reste
+  calée sur les autres) ; la passe suit la région. La tête de lecture est
+  celle de la voix. Une case Stretch garde sa version cuite jusqu'à son
+  prochain lancement. Ctrl+Z dans une case ne défait plus une action du
+  projet (« pas encore » dans la barre d'état).
 - La jam : REAPER donne le tempo, rien d'autre ne se construit.
 
 ### Phase 1 — La grammaire des modificateurs (~2 j)

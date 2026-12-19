@@ -17,8 +17,8 @@ pub mod time;
 
 pub use clip::{Audio, COLORS, Clip, Kind, Note, TempoMode, TempoWhy};
 pub use session::{
-    AudioSrc, CellState, ColRun, Column, Engine, Hush, Input, LaneClip, Motion, Play, Played,
-    RecPoll, Session, Take, TrackInfo, unfold,
+    AudioSrc, AudioView, CellState, ColRun, Column, Engine, Hush, Input, LaneClip, Motion, Play,
+    Played, RecPoll, Session, Take, TrackInfo, unfold,
 };
 pub use time::{ClockMode, Quant, Timeline};
 

@@ -148,8 +148,15 @@ n'attend). Il a trouvé 10 défauts, tous corrigés, chacun avec un essai qui
   lui-même n'est plus tenue. Vérifié dans REAPER : une piste normale
   2/0 → 0/1, une piste déjà en lanes fixes 2/0,0 → 2/1,0. Pas mesuré : le
   son sous l'arrangement tu (la carte son était éteinte).
-- ☐ L'automation d'un clip (les courbes de l'ancien AUTO) ; ouvrir une case
-  audio dans l'éditeur (sa région).
+- ✅ Une case audio s'ouvre dans l'éditeur (2026-12-19) : le fichier entier,
+  la région en clair, ses bords et la région entière qui se tirent (calés),
+  ÷2 et ×2, la boucle ou une fois par passe, le gain, la tête de sa voix.
+  Si elle joue, sa voix suit tout de suite (`Session::audio_changed` :
+  `voice_region`, puis un saut croisé seulement s'il faut la remettre à sa
+  place dans la mesure) ; sa passe suit la région. Une case Stretch attend
+  son prochain lancement (sa version cuite vaut pour l'ancienne région).
+  Reste : les fondus, la hauteur, le Stretch en direct.
+- ☐ L'automation d'un clip (les courbes de l'ancien AUTO).
 - ☐ Le clavier virtuel de REAPER n'entre pas dans une prise : elle lit les
   entrées matérielles.
 - ☐ L'arrangement sous Arrange Rec : les items s'ajoutent par-dessus ceux

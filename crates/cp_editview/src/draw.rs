@@ -447,54 +447,98 @@ impl Ed {
                     false,
                     Hit::GainChip,
                 ) + s(2.0);
-                x += self.chip(
-                    cv,
-                    text,
-                    th,
-                    bx,
-                    x,
-                    by,
-                    bh,
-                    &format!("{:+.0} st", a.pitch),
-                    a.pitch.abs() > 1e-6,
-                    Hit::PitchChip,
-                ) + s(2.0);
-                x += self.chip(
-                    cv,
-                    text,
-                    th,
-                    bx,
-                    x,
-                    by,
-                    bh,
-                    &format!("{:.2}\u{00d7}", a.rate),
-                    (a.rate - 1.0).abs() > 1e-6,
-                    Hit::RateChip,
-                ) + s(10.0);
-                x += self.icon_btn(
-                    cv,
-                    icons,
-                    th,
-                    bx,
-                    x,
-                    by,
-                    bh,
-                    Icon::Reverse,
-                    a.reverse,
-                    Hit::Reverse,
-                ) + s(2.0);
-                let _ = self.icon_btn(
-                    cv,
-                    icons,
-                    th,
-                    bx,
-                    x,
-                    by,
-                    bh,
-                    Icon::Normalize,
-                    false,
-                    Hit::Normalize,
-                );
+                // Une case : sa boucle et sa longueur (le reste est celui
+                // d'un item).
+                if let Some(c) = &a.cell {
+                    x += s(8.0);
+                    x += self.icon_btn(
+                        cv,
+                        icons,
+                        th,
+                        bx,
+                        x,
+                        by,
+                        bh,
+                        Icon::Repeat,
+                        c.looped,
+                        Hit::LoopToggle,
+                    ) + s(4.0);
+                    let len = len_label(a.qn1 - a.qn0, self.bar_qn());
+                    x += self.chip(cv, text, th, bx, x, by, bh, &len, false, Hit::LenChip) + s(2.0);
+                    x += self.chip(
+                        cv,
+                        text,
+                        th,
+                        bx,
+                        x,
+                        by,
+                        bh,
+                        "\u{00f7}2",
+                        false,
+                        Hit::LenHalf,
+                    ) + s(2.0);
+                    let _ = self.chip(
+                        cv,
+                        text,
+                        th,
+                        bx,
+                        x,
+                        by,
+                        bh,
+                        "\u{00d7}2",
+                        false,
+                        Hit::LenDouble,
+                    );
+                } else {
+                    x += self.chip(
+                        cv,
+                        text,
+                        th,
+                        bx,
+                        x,
+                        by,
+                        bh,
+                        &format!("{:+.0} st", a.pitch),
+                        a.pitch.abs() > 1e-6,
+                        Hit::PitchChip,
+                    ) + s(2.0);
+                    x += self.chip(
+                        cv,
+                        text,
+                        th,
+                        bx,
+                        x,
+                        by,
+                        bh,
+                        &format!("{:.2}\u{00d7}", a.rate),
+                        (a.rate - 1.0).abs() > 1e-6,
+                        Hit::RateChip,
+                    ) + s(10.0);
+                    x += self.icon_btn(
+                        cv,
+                        icons,
+                        th,
+                        bx,
+                        x,
+                        by,
+                        bh,
+                        Icon::Reverse,
+                        a.reverse,
+                        Hit::Reverse,
+                    ) + s(2.0);
+                    let _ = self.icon_btn(
+                        cv,
+                        icons,
+                        th,
+                        bx,
+                        x,
+                        by,
+                        bh,
+                        Icon::Normalize,
+                        false,
+                        Hit::Normalize,
+                    );
+                }
             }
             Clip::None => {}
         }
@@ -1100,6 +1144,11 @@ impl Ed {
         }
         let (xa, xb) = (self.x_of(a.qn0), self.x_of(a.qn1));
         cv.fill_rect(l.sx, l.gy, l.sw, l.gh, th.bg.mix(Color::BLACK, 0.2));
+        // Une case : le fichier entier, la region en clair dedans.
+        if let Some(c) = &a.cell {
+            let (x0, x1) = (self.x_of(0.0), self.x_of(c.src_qn));
+            cv.fill_rect(x0, l.gy, x1 - x0, l.gh, th.bg.mix(Color::BLACK, 0.08));
+        }
         cv.fill_rect(xa, l.gy, xb - xa, l.gh, th.bg.mix(th.text, 0.04));
         // Les lignes de mesure.
         let bq = self.bar_qn();
@@ -1128,6 +1177,7 @@ impl Ed {
             10f32.powf(a.gain_db / 20.0)
         };
         let wave = th.text_dim.mix(th.accent, 0.35);
+        let wave_out = wave.fade(0.35);
         if a.pk.2 > 0 && !a.peaks.is_empty() {
             let x0 = self.x_of(a.pk.0);
             let x1 = self.x_of(a.pk.1);
@@ -1146,12 +1196,14 @@ impl Ed {
                 }
                 let top = mid - (hi * g * fg).clamp(-1.0, 1.0) * half;
                 let bot = mid - (lo * g * fg).clamp(-1.0, 1.0) * half;
+                // Hors de la region (une case) : l'onde en retrait.
+                let inside = q >= a.qn0 && q <= a.qn1;
                 cv.fill_rect(
                     x,
                     top.min(bot),
                     cw.max(1.0),
                     (bot - top).abs().max(1.0),
-                    wave,
+                    if inside { wave } else { wave_out },
                 );
             }
         }
@@ -1167,6 +1219,9 @@ impl Ed {
             cv.line(fo, l.gy, xb, l.gy + l.gh, s(1.5), fc);
         }
         for (x, hit) in [(fi, Hit::FadeIn), (fo, Hit::FadeOut)] {
+            if a.cell.is_some() {
+                break;
+            }
             let hot = self.hover == hit || self.audio_drag_hit() == Some(hit);
             let sz = s(if hot { 10.0 } else { 8.0 });
             cv.fill_rect(
@@ -1176,6 +1231,15 @@ impl Ed {
                 sz,
                 if hot { th.accent } else { th.text_dim },
             );
+        }
+        // Une case : la bande de la boucle (pleine si elle boucle).
+        if let Some(c) = &a.cell {
+            let band = if c.looped {
+                th.accent
+            } else {
+                th.text_dim.fade(0.5)
+            };
+            cv.fill_rect(xa, l.gy, xb - xa, s(3.0), band);
         }
         // La ligne du gain.
         let gy = self.gain_y(a.gain_db);
@@ -1250,4 +1314,31 @@ impl Ed {
         }
         let _ = Part::Body;
     }
+}
+
+/// La longueur d'une region, en mesures et en temps (« 2 bars », « 1 bar
+/// 2 beats », « 3 beats »).
+fn len_label(len: f64, bar: f64) -> String {
+    let bars = ((len + 1e-6) / bar.max(1e-9)).floor();
+    let rest = len - bars * bar;
+    let mut s = String::new();
+    if bars >= 1.0 {
+        s = format!("{} bar{}", bars as i64, if bars == 1.0 { "" } else { "s" });
+    }
+    if rest > 1e-3 {
+        let r = if (rest - rest.round()).abs() < 1e-3 {
+            format!("{}", rest.round() as i64)
+        } else {
+            format!("{rest:.2}")
+        };
+        if !s.is_empty() {
+            s.push(' ');
+        }
+        let one = (rest - 1.0).abs() < 1e-3;
+        s += &format!("{r} beat{}", if one { "" } else { "s" });
+    }
+    if s.is_empty() {
+        s.push('0');
+    }
+    s
 }
