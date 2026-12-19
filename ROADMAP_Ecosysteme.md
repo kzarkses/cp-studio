@@ -182,8 +182,28 @@ Le socle de tout le reste : chaque vue construite ensuite en hérite.
   Guitar Tab, Harmony.
 
 La grammaire proposée est dans le relevé (section 5). À trancher avec
-Cedric : Arm exclusif ou bascule ; la molette nue sur un bouton (régler ou
-défiler).
+Cedric : la molette nue sur un bouton (régler ou défiler).
+
+**Fait le 2026-12-19 au soir** (en autonomie, chacun avec ses essais) :
+- ✅ Session : la molette comme REAPER (nue = scènes, Alt = colonnes, Ctrl =
+  hauteur, Shift = largeur des colonnes), la molette sur un fader, un pan
+  ou un envoi le tourne d'un cran ; Arm comme REAPER (un clic = cette piste,
+  Ctrl+Alt = elle seule parmi les colonnes ; avant : tout le projet
+  désarmé). Décidé en autonomie, réversible : à confirmer avec Cedric.
+- ✅ Réglages sans saut : FX Constellation (boutons, curseurs devenus
+  relatifs, molette fine sur Shift), CP Transport (tempo, vitesse), Guitar
+  Tab (faders de volume relatifs). Shift en plein geste ne fait plus sauter
+  la valeur.
+- ✅ Le bouton du milieu (la main) : Session, FX Constellation, FX Browser ;
+  le Sampler et Harmony le reçoivent.
+- ✅ Menus et infobulles : un clic ailleurs ou la souris qui s'éloigne
+  ferment un menu ; les sous-menus attendent (200 ms) et tolèrent la
+  diagonale ; un clic cache l'infobulle (`popwatch.rs`).
+- ☐ Le socle commun `cp_ui::gesture` (la table en donnée) : les correctifs
+  ci-dessus sont faits vue par vue, la table reste à écrire.
+- ☐ Clic droit = menu partout (pan de la Session, axe de ROLL, onde du
+  navigateur, bouton FX de Guitar Tab, macro de FXC) ; double-clic = défaut
+  là où il manque ; Ctrl/Shift+clic dans les listes du navigateur.
 
 ### Phase 2 — La Session, à la Ableton (~5 à 7 j)
 
@@ -205,10 +225,26 @@ défiler).
 - Plus tard : l'apprentissage MIDI dans la grille avec le retour des LED d'un
   contrôleur.
 
+**Fait le 2026-12-19 au soir** :
+- ✅ Les actions REAPER `CPSTUDIO_SES_*` : lancer ou arrêter la case choisie,
+  la scène puis la suivante, scènes 1 à 8, arrêter la colonne, tout
+  arrêter, Panic, Capture, Arrange Rec, Overdub, déplacer la sélection.
+- ✅ La sélection multiple (Ctrl+clic, Shift+clic en rectangle, Échap),
+  Ctrl+C / Ctrl+V / Ctrl+D, Suppr (Ctrl+Z rend le groupe) ; les scènes :
+  insérer (Ctrl+I, menu), dupliquer, supprimer, ce qui joue suit.
+- ✅ Arrange Rec : ce qui joue déjà entre au journal ; l'audio d'une
+  colonne à instrument va sur sa piste de son ; une prise audio part à sa
+  place (plus 30 à 90 ms trop tard).
+- ✅ La tranche comme REAPER : effets et envois redimensionnables, les envois
+  (niveau, couper, retirer, ajouter).
+- ☐ Le nom et la couleur d'une scène ; le clavier en données ; le décompte ;
+  la capture MIDI ; sortir d'Arrange Rec sans arrêter ; les items déjà là.
+
 ### Phase 3 — L'éditeur complet (~6 à 10 j)
 
-- **La case sûre** : sa propre annulation, un curseur à elle, la probabilité
-  et le muet gardés.
+- ✅ **La case sûre** (2026-12-19) : sa propre annulation (Ctrl+Z / Ctrl+Y,
+  200 pas), un curseur à elle (le clic ne déplace plus celui de REAPER), la
+  probabilité gardée, le muet (`Note.mute`, écrit « ,m », jamais joué).
 - L'accolade et la lane de probabilité : le moteur les joue déjà.
 - « Lire d'ici » (touche le moteur des lanes : chargeur, REAPER fermé).
 - Les transitoires et la découpe vers les pads du Sampler.
