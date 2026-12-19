@@ -784,7 +784,17 @@ impl App {
                         self.dock_switch(h, i);
                     }
                 }
-                Act::Play => r.main_on_command(40044),
+                // Une case : Espace la lance ou l'arrete (a sa frontiere),
+                // comme son clic dans la Session ; un item : le transport.
+                Act::Play => match self.ed.ed.item().and_then(parse_cell) {
+                    Some((g, scene)) => {
+                        if let Some(col) = self.ses.ses.col_of(&g) {
+                            self.ses_with(|s, e| s.click(e, col, scene));
+                            self.ses.view.mark();
+                        }
+                    }
+                    None => r.main_on_command(40044),
+                },
                 Act::Undo | Act::Redo => {
                     // Une case vit dans la Session, pas dans l'annulation de
                     // REAPER : Ctrl+Z y defaisait une action du projet.
