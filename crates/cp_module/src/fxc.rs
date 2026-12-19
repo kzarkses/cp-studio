@@ -888,6 +888,12 @@ impl App {
         if self.fxc.ticks % 3 == 0 && !down {
             self.fxc_follow();
         }
+        // Les effets colles en fin de chaine y reviennent (jamais pendant un
+        // geste, ni bouton tenu : on ne restructure pas une chaine sous la
+        // souris).
+        if self.fxc.ticks % 10 == 3 && !down && !ui::mouse_held() {
+            self.fxc_keep_last();
+        }
         if self.fxc.ticks % 10 == 7 && !down && self.fxc.dirty_at.is_none() {
             self.fxc_reload_if_changed();
         }

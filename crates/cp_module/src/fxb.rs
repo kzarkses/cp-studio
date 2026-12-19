@@ -463,6 +463,9 @@ impl App {
         let mut failed = Vec::new();
         // Les effets poses (pour la post-insertion de FX Constellation).
         let tk = r.xc_track(&g);
+        // Un effet colle en fin de chaine (FX Constellation) : on se pose
+        // avant lui.
+        let pinned = self.fxc_last_index(&g);
         let mut added: Vec<String> = Vec::new();
         for (k, &i) in plugins.iter().enumerate() {
             let Some(p) = self.fxb.cat.plugins.get(i) else {
@@ -471,7 +474,7 @@ impl App {
             let pos = match at {
                 Some(a) => Some(a + k),
                 None if p.instrument && p.kind != Kind::Chain => Some(k),
-                None => None,
+                None => pinned.map(|i| i + k),
             };
             let name = p.name.clone();
             let chain = p.kind == Kind::Chain;
@@ -564,6 +567,8 @@ impl App {
                 let fx = r.fx_track(&g).map(|t| t.fx).unwrap_or_default();
                 let detached = self.fxc_detached_of(&g);
                 let tk = r.xc_track(&g);
+                // Un effet colle en fin de chaine reste aussi.
+                let pinned = tk.map(|t| self.fxc_last_of(t)).unwrap_or_default();
                 for (i, (name, _)) in fx.iter().enumerate().rev() {
                     let inst = self
                         .fxb
@@ -572,7 +577,7 @@ impl App {
                         .is_some_and(|k| self.fxb.cat.plugins[k].instrument);
                     let det = tk
                         .and_then(|t| r.xc_fx_guid(t, i))
-                        .is_some_and(|id| detached.contains(&id));
+                        .is_some_and(|id| detached.contains(&id) || pinned.contains(&id));
                     if !inst && !det && !is_core(name) {
                         r.fx_remove(&g, i);
                     }

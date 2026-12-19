@@ -120,9 +120,10 @@ fn parse(s: Option<String>) -> Option<f64> {
 }
 
 /// Les cles de piste qu'un preset emporte (l'etat `CPS_FXC` a part).
-const PRESET_KEYS: [&str; 5] = [
+const PRESET_KEYS: [&str; 6] = [
     keys::ROUTES,
     keys::DETACHED,
+    keys::LAST,
     "CP_FXC_SG_PARK",
     cp_fxc::slots::seq::PARK,
     cp_fxc::slots::notes::PARK,
@@ -1451,9 +1452,11 @@ impl App {
         let det = row.as_ref().is_some_and(|r| r.detached);
         let only = self.fxc.t.fx_tracked_only.get(g).copied().unwrap_or(false);
         let max = self.fxc.t.fx_random_max.get(g).copied().unwrap_or(3);
+        let last = self.fxc_last_of(t).iter().any(|x| x == g);
         let e = vec![
             MenuEntry::off(row.as_ref().map_or("FX".to_string(), |r| r.name.clone())),
             MenuEntry::check(1, "Keep out of ROLL (detached)", det),
+            MenuEntry::check(11, "Always last in the chain", last),
             MenuEntry::check(2, "Show tracked only", only),
             MenuEntry::Sep,
             MenuEntry::item(3, "Track all"),
@@ -1480,6 +1483,10 @@ impl App {
             .unwrap_or_default();
         match id {
             1 => self.fxc_set_detached(g, !det),
+            11 => {
+                self.fxc_set_last(t, g, !last);
+                return;
+            }
             2 => {
                 self.fxc.t.fx_tracked_only.insert(g.to_string(), !only);
             }
@@ -1547,6 +1554,81 @@ impl App {
             _ => return,
         }
         self.fxc_changed();
+    }
+
+    /// Les effets colles en fin de chaine d'une piste.
+    pub(crate) fn fxc_last_of(&self, t: Tk) -> Vec<String> {
+        self.r
+            .xc_track_ext(t, keys::LAST)
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// La place du premier effet colle en fin de chaine d'une piste (un
+    /// ajout se pose avant lui).
+    pub(crate) fn fxc_last_index(&self, track: &str) -> Option<usize> {
+        let r = self.r;
+        let t = r.xc_track(track)?;
+        self.fxc_last_of(t)
+            .iter()
+            .filter_map(|g| r.xc_fx_index(t, g))
+            .min()
+    }
+
+    /// Colle un effet en fin de chaine (ou le decolle), puis l'y range.
+    fn fxc_set_last(&mut self, t: Tk, g: &str, on: bool) {
+        let r = self.r;
+        // Seulement les effets encore la (un effet efface sort de la liste).
+        let mut v: Vec<String> = self
+            .fxc_last_of(t)
+            .into_iter()
+            .filter(|x| x != g && r.xc_fx_index(t, x).is_some())
+            .collect();
+        if on {
+            v.push(g.to_string());
+        }
+        r.xc_set_track_ext(t, keys::LAST, &v.join(" "));
+        self.fxc_keep_last();
+        self.fxc_say(if on {
+            "Always last in the chain"
+        } else {
+            "No longer pinned last"
+        });
+    }
+
+    /// Les effets colles reviennent en fin de chaine, dans leur ordre, si
+    /// quelque chose s'est pose apres eux (un ajout de REAPER, un glisser).
+    /// Les liens suivent leur effet (par GUID).
+    pub(crate) fn fxc_keep_last(&mut self) {
+        let Some(t) = self.fxc_t() else { return };
+        let last = self.fxc_last_of(t);
+        if last.is_empty() {
+            return;
+        }
+        let r = self.r;
+        let n = r.xc_fx_count(t);
+        let pinned: Vec<String> = (0..n)
+            .filter_map(|i| r.xc_fx_guid(t, i))
+            .filter(|g| last.contains(g))
+            .collect();
+        let at_end = pinned
+            .iter()
+            .enumerate()
+            .all(|(k, g)| r.xc_fx_index(t, g) == Some(n - pinned.len() + k));
+        if pinned.is_empty() || at_end {
+            return;
+        }
+        let snap = self.fxc_snapshot_for_move(t);
+        for g in &pinned {
+            if let Some(cur) = r.xc_fx_index(t, g) {
+                // La place d'arrivee se compte AVANT le retrait : n = au bout.
+                r.xc_fx_move(t, cur, n);
+            }
+        }
+        self.fxc_repair_after_move(t, &snap);
+        self.fxc_scan_chain();
     }
 
     /// Un effet sort de ROLL (DETACHED) ou y revient. Le sortir relache ce

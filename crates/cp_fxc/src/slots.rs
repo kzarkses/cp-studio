@@ -414,6 +414,9 @@ pub mod keys {
     pub const FAST_CH: &str = "FXC_FASTCH";
     /// Les effets hors de ROLL (GUID separes par des espaces, tries).
     pub const DETACHED: &str = "CP_FXC_detached";
+    /// Les effets colles en fin de chaine (GUID separes par des espaces) :
+    /// un ajout se pose avant eux, et ils y reviennent si on les pousse.
+    pub const LAST: &str = "CP_FXC_last";
     /// L'etat CP Studio de la piste (le nouveau format).
     pub const STATE: &str = "CPS_FXC";
     /// Section de projet (ExtState de projet) de l'ancienne version.
