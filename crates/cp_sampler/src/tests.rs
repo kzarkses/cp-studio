@@ -114,3 +114,22 @@ fn noms_valeurs_et_numeros() {
     }
     assert_ne!(kid_from(1), kid_from(2));
 }
+
+#[test]
+fn copier_un_pad_garde_la_note_de_l_arrivee() {
+    let mut k = Kit::new(1);
+    k.pads[0].path = Some("kick.wav".into());
+    k.pads[0].v[P::Volume.k()] = -6.0;
+    let w = k.copy(0, 5);
+    assert_eq!(k.pads[5].path.as_deref(), Some("kick.wav"));
+    assert_eq!(
+        k.pads[0].path.as_deref(),
+        Some("kick.wav"),
+        "la source reste"
+    );
+    assert_eq!(k.pads[5].get(P::Volume), -6.0);
+    assert_eq!(k.pads[5].get(P::Key), 41.0, "la note de l'arrivee reste");
+    assert!(w.contains(&(P::Volume.index(5), -6.0)));
+    assert!(!w.iter().any(|(i, _)| *i == P::Key.index(5)));
+    assert!(k.copy(2, 2).is_empty());
+}

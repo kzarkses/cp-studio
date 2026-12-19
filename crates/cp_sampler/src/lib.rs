@@ -325,6 +325,25 @@ impl Kit {
         s
     }
 
+    /// Copie un pad sur un autre : le son et ses reglages passent, la place
+    /// (les notes) de l'arrivee reste. Rend les parametres a ecrire.
+    pub fn copy(&mut self, from: usize, to: usize) -> Vec<(usize, f64)> {
+        if from == to || from >= PADS || to >= PADS {
+            return Vec::new();
+        }
+        let keep = [P::Key, P::KeyHigh, P::Root];
+        let mut n = self.pads[from].clone();
+        for p in keep {
+            n.v[p.k()] = self.pads[to].get(p);
+        }
+        self.pads[to] = n;
+        P::ALL
+            .iter()
+            .filter(|p| !keep.contains(p))
+            .map(|&p| (p.index(to), self.pads[to].get(p)))
+            .collect()
+    }
+
     /// Echange deux pads : le son et ses reglages passent, la place (les
     /// notes) reste. Rend les parametres a ecrire sur l'effet (index, valeur).
     pub fn swap(&mut self, a: usize, b: usize) -> Vec<(usize, f64)> {

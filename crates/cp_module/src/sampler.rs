@@ -303,6 +303,13 @@ impl App {
             None => {
                 let t = r.xc_insert_track_end()?;
                 r.xc_set_track_name(t, "Kit");
+                // Jouable tout de suite d'un clavier ou d'un controleur : toutes
+                // les entrees MIDI, l'ecoute, et l'armement qui suit la
+                // selection de la piste (comme un instrument neuf de REAPER).
+                r.xc_set_track_value(t, "I_RECINPUT", (4096 | (63 << 5)) as f64);
+                r.xc_set_track_value(t, "I_RECMON", 1.0);
+                r.xc_set_track_value(t, "B_AUTO_RECARM", 1.0);
+                r.xc_set_track_value(t, "I_RECARM", 1.0);
                 self.smp.track = r.xc_guid(t);
                 t
             }
@@ -568,6 +575,28 @@ impl App {
                 r.undo_point(&format!("CP Sampler: pad {} {}", pad + 1, flag_label(f)));
             }
             Act::Menu { pad, x, y } => self.smp_pad_menu(pad, x, y),
+            Act::CopyPad(a, b) => {
+                if self.smp.fx.is_none() {
+                    return;
+                }
+                r.undo_begin();
+                let w = self.smp.kit.copy(a, b);
+                if let (Some(t), Some(fx)) = (self.smp_tk(), self.smp.fx) {
+                    for (k, v) in w {
+                        r.xc_set_raw(t, fx, k, v);
+                    }
+                }
+                self.smp_publish();
+                r.undo_end("CP Sampler: copy a pad", -1);
+            }
+            Act::ClearPad(pad) => {
+                if self.smp.kit.pads[pad].path.is_some() {
+                    r.undo_begin();
+                    self.smp.kit.pads[pad].path = None;
+                    self.smp_publish();
+                    r.undo_end("CP Sampler: clear a pad", -1);
+                }
+            }
             Act::ChokeMenu { pad, x, y } => {
                 let cur = self.smp.kit.pads[pad].get(P::Choke).round() as u32;
                 let mut items = vec![Some(item(100, "Choke off", cur == 0, true))];
@@ -685,7 +714,8 @@ impl App {
     fn smp_help(&mut self, x: f32, y: f32) {
         let lines = [
             "Pad: play it (hold for held pads)",
-            "Drag a pad onto another: swap them",
+            "Drag a pad onto another: swap them (Ctrl: copy)",
+            "Alt+click a pad: clear it",
             "Right-click a pad: chromatic, clear",
             "Drop audio files on a pad: load them (the next pads too)",
             "Knob: drag up/down (Shift: fine), double-click: default",

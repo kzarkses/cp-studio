@@ -80,6 +80,9 @@ pub enum Act {
     Release(usize),
     /// Un pad glisse sur un autre.
     Swap(usize, usize),
+    /// Ctrl+glisser un pad sur un autre : le copier ; Alt+clic : le vider.
+    CopyPad(usize, usize),
+    ClearPad(usize),
     /// Un reglage ; `Begin`..`Move`..`End` = un geste (un pas d'annulation).
     Set {
         pad: usize,
@@ -428,6 +431,8 @@ enum Drag {
         x0: f32,
         y0: f32,
         moved: bool,
+        /// Ctrl a l'appui : copier au lieu d'echanger.
+        copy: bool,
     },
     /// Un bouton tourne : la loi est absolue depuis l'ancre (`y0`, `n0`),
     /// ancre reposee quand Maj change ou que la valeur bute.
@@ -705,12 +710,15 @@ impl View {
                 x: self.lay.help.x,
                 y: self.lay.help.bottom(),
             }],
+            // Alt+clic : la gomme, comme ailleurs.
+            Hit::Pad(i) if mods.alt => vec![Act::Select(i), Act::ClearPad(i)],
             Hit::Pad(i) => {
                 self.drag = Some(Drag::Pad {
                     from: i,
                     x0: x,
                     y0: y,
                     moved: false,
+                    copy: mods.ctrl,
                 });
                 vec![Act::Select(i), Act::Play(i)]
             }
@@ -839,11 +847,17 @@ impl View {
         };
         self.dirty = true;
         match dr {
-            Drag::Pad { from, moved, .. } => {
+            Drag::Pad {
+                from, moved, copy, ..
+            } => {
                 let mut out = vec![Act::Release(from)];
                 if moved {
                     if let Some(to) = self.lay.pad_at(x, y).filter(|&to| to != from) {
-                        out.push(Act::Swap(from, to));
+                        out.push(if copy {
+                            Act::CopyPad(from, to)
+                        } else {
+                            Act::Swap(from, to)
+                        });
                     }
                 }
                 out
