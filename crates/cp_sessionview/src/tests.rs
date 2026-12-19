@@ -191,7 +191,24 @@ fn session(e: &mut Null) -> (Session, Vec<Strip>) {
             pan: 0.0,
             input: "In 1/2".into(),
             meter: [0.5, 0.45],
-            fx: vec![("ReaComp".into(), true), ("ReaEQ".into(), false)],
+            fx: vec![
+                ("ReaComp".into(), true),
+                ("ReaEQ".into(), false),
+                ("ReaDelay".into(), true),
+                ("ReaVerb".into(), true),
+            ],
+            sends: vec![
+                SendRow {
+                    name: "Reverb bus".into(),
+                    vol: 0.5,
+                    mute: false,
+                },
+                SendRow {
+                    name: "Delay bus".into(),
+                    vol: 1.0,
+                    mute: true,
+                },
+            ],
             ..Default::default()
         },
         Strip {
@@ -266,6 +283,11 @@ fn la_grille_au_repos_et_en_jeu() {
     let mut v = View::new();
     let mut b = Bench::new(620, 640);
     b.shot(&mut v, &ses, &strips, 0, "01_au_repos");
+    // Une console haute : effets, envois et fader, chacun sa place.
+    let mh = v.mixer_h;
+    v.mixer_h = 300.0;
+    b.shot(&mut v, &ses, &strips, 0, "16_console_haute");
+    v.mixer_h = mh;
     // Deux cases lancees, une qui attend, une prise qui attend.
     ses.click(&mut e, 0, 0);
     ses.click(&mut e, 1, 1);

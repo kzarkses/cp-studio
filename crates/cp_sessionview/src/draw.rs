@@ -652,11 +652,19 @@ impl View {
             let st = strips.get(i).cloned().unwrap_or_default();
             cv.fill_rect(x, l.mixer_y, l.col_w, l.mixer_h, th.panel);
             let pad = (4.0 * s).round();
-            for (p, py, ph) in self.strip_rows(l, st.fx.len()) {
+            let rows = self.strip_rows(l, st.fx.len(), st.sends.len());
+            let nshown = rows.iter().filter(|r| matches!(r.0, Part::Fx(_))).count();
+            for (p, py, ph) in rows {
                 let y = l.mixer_y + py;
                 let hv = self.hover == Hit::Strip(i, p);
                 match p {
-                    Part::Input | Part::MidiOut | Part::Monitor | Part::Fx(_) | Part::FxAdd => {
+                    Part::Input
+                    | Part::MidiOut
+                    | Part::Monitor
+                    | Part::Fx(_)
+                    | Part::FxAdd
+                    | Part::FxMore
+                    | Part::SendAdd => {
                         let (label, on, dim) = match p {
                             Part::Input => (
                                 if st.input.is_empty() {
@@ -689,6 +697,11 @@ impl View {
                                 let (n, en) = st.fx.get(k).cloned().unwrap_or_default();
                                 (n, false, !en)
                             }
+                            Part::FxMore => (
+                                format!("+{} more", st.fx.len().saturating_sub(nshown)),
+                                false,
+                                false,
+                            ),
                             _ => ("+".into(), false, true),
                         };
                         let bg = if on {
@@ -711,6 +724,32 @@ impl View {
                             fg,
                             Align::Left,
                         );
+                    }
+                    Part::Send(k) => {
+                        let sd = st.sends.get(k).cloned().unwrap_or_default();
+                        let (bx, bw) = (x + pad, l.col_w - 2.0 * pad);
+                        cv.fill_rect(bx, y, bw, ph, if hv { th.hover } else { th.bg_alt });
+                        // Le niveau : une barre (0 dB aux trois quarts).
+                        let db = db_of(sd.vol);
+                        let k = if db >= 0.0 {
+                            0.75 + 0.25 * (db / 12.0).min(1.0)
+                        } else {
+                            0.75 * (1.0 + db / 60.0).max(0.0)
+                        };
+                        let c = if sd.mute { th.text_faint } else { th.accent };
+                        cv.fill_rect(
+                            bx,
+                            y + ph - 3.0 * s,
+                            bw * k as f32,
+                            (2.0 * s).max(1.0),
+                            c.fade(0.8),
+                        );
+                        let fg = if sd.mute { th.text_faint } else { th.text_dim };
+                        text.draw_in(cv, f, bx + 3.0, y, bw - 6.0, ph, &sd.name, fg, Align::Left);
+                    }
+                    Part::SplitFx | Part::SplitSends => {
+                        let c = if hv { th.accent } else { th.seam };
+                        cv.fill_rect(x + pad, (y + ph * 0.5).floor(), l.col_w - 2.0 * pad, 1.0, c);
                     }
                     Part::Fader => {
                         self.draw_fader(cv, text, th, &st, x, y, l.col_w, ph, l, i);

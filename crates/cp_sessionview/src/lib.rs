@@ -42,6 +42,14 @@ pub enum Part {
     Monitor,
     Fx(usize),
     FxAdd,
+    /// Plus d'effets que de lignes : ouvrir la chaine.
+    FxMore,
+    /// Un envoi, et l'ajout d'un envoi.
+    Send(usize),
+    SendAdd,
+    /// La ligne sous les effets, sous les envois (on la tire).
+    SplitFx,
+    SplitSends,
     Fader,
     Pan,
     Mute,
@@ -99,6 +107,18 @@ pub struct Strip {
     pub meter: [f32; 2],
     /// Les effets : (nom, allume).
     pub fx: Vec<(String, bool)>,
+    /// Les envois.
+    pub sends: Vec<SendRow>,
+}
+
+/// Un envoi d'une tranche.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SendRow {
+    /// La piste ou il va.
+    pub name: String,
+    /// Gain lineaire (1 = 0 dB).
+    pub vol: f64,
+    pub mute: bool,
 }
 
 /// Ce que le module doit faire.
@@ -237,6 +257,29 @@ pub enum Act {
         y: f32,
     },
     AddFx(usize),
+    /// Ouvrir la chaine d'effets de la colonne (plus d'effets que de lignes).
+    OpenChain(usize),
+    /// Un envoi : son volume (`done` au relachement), couper, retirer ; en
+    /// ajouter un (le module montre les pistes).
+    SendVol {
+        col: usize,
+        k: usize,
+        vol: f64,
+        done: bool,
+    },
+    SendMute {
+        col: usize,
+        k: usize,
+    },
+    SendRemove {
+        col: usize,
+        k: usize,
+    },
+    AddSend {
+        col: usize,
+        x: f32,
+        y: f32,
+    },
     /// L'onglet de la vue est tire : le module la deplace.
     DockGrab,
     /// Un autre onglet du docker est clique : montrer sa vue.
@@ -262,7 +305,13 @@ pub mod geo {
     pub const SEAM: f32 = 5.0;
     pub const STATUS: f32 = 20.0;
     /// La hauteur des tranches par defaut.
-    pub const MIXER: f32 = 190.0;
+    pub const MIXER: f32 = 240.0;
+    /// Les hauteurs par defaut des effets et des envois d'une tranche, la
+    /// ligne qui les separe, le fader le plus petit.
+    pub const FX_H: f32 = 51.0;
+    pub const SENDS_H: f32 = 34.0;
+    pub const SPLIT: f32 = 5.0;
+    pub const FADER_MIN: f32 = 40.0;
     pub const MIXER_MIN: f32 = 0.0;
 }
 
@@ -295,6 +344,19 @@ enum Drag {
         col: usize,
         x0: f32,
         v0: f64,
+    },
+    /// Le volume d'un envoi (en dB, relatif).
+    Send {
+        col: usize,
+        k: usize,
+        x0: f32,
+        db: f64,
+    },
+    /// Une ligne d'une tranche : 0 sous les effets, 1 sous les envois.
+    Split {
+        which: u8,
+        y0: f32,
+        h0: f32,
     },
     HScroll {
         x0: f32,
@@ -333,6 +395,10 @@ pub struct View {
     dirty: bool,
     /// Le nombre d'effets de chaque colonne (la geometrie des tranches).
     fx_counts: Vec<usize>,
+    send_counts: Vec<usize>,
+    /// Les hauteurs des effets et des envois des tranches (pixels a 100 %).
+    pub fx_h: f32,
+    pub sends_h: f32,
     /// Les onglets du docker de la vue ancree (le module les pose).
     pub dock: cp_ui::handle::DockTabs,
 }
@@ -383,6 +449,9 @@ impl View {
             ctrl: false,
             dirty: true,
             fx_counts: Vec::new(),
+            send_counts: Vec::new(),
+            fx_h: geo::FX_H,
+            sends_h: geo::SENDS_H,
             dock: cp_ui::handle::DockTabs::new("Session"),
         }
     }
@@ -403,9 +472,22 @@ impl View {
     /// Le curseur de la souris, quand la vue en veut un : la ligne de la
     /// console se tire (en haut et en bas).
     pub fn pointer(&self, ses: &Session, th: &Theme, x: f32, y: f32) -> Option<cp_ui::Pointer> {
-        let seam = matches!(self.drag, Some(Drag::Seam { .. }))
-            || (self.pop.is_none() && self.hit(ses, th, x, y) == Hit::Seam);
-        seam.then_some(cp_ui::Pointer::ResizeNS)
+        if self.pop.is_some() {
+            return None;
+        }
+        match self.drag {
+            Some(Drag::Seam { .. } | Drag::Split { .. }) => return Some(cp_ui::Pointer::ResizeNS),
+            Some(Drag::Send { .. }) => return Some(cp_ui::Pointer::ResizeWE),
+            Some(_) => return None,
+            None => {}
+        }
+        match self.hit(ses, th, x, y) {
+            Hit::Seam | Hit::Strip(_, Part::SplitFx | Part::SplitSends) => {
+                Some(cp_ui::Pointer::ResizeNS)
+            }
+            Hit::Strip(_, Part::Send(_)) => Some(cp_ui::Pointer::ResizeWE),
+            _ => None,
+        }
     }
 
     pub fn on_tab(&self, x: f32, y: f32) -> bool {
@@ -612,26 +694,64 @@ impl View {
 
     /// Les rangees d'une tranche : (partie, y, hauteur), relatives a la
     /// tranche.
-    pub fn strip_rows(&self, l: &Layout, nfx: usize) -> Vec<(Part, f32, f32)> {
+    /// Comme la console de REAPER : les effets et les envois ont chacun
+    /// leur hauteur (on tire la ligne sous eux), le fader prend le reste.
+    pub fn strip_rows(&self, l: &Layout, nfx: usize, nsends: usize) -> Vec<(Part, f32, f32)> {
         let s = l.s;
         let rh = (16.0 * s).round();
+        let row = rh + 1.0;
         let mut y = (4.0 * s).round();
         let mut v = vec![
             (Part::Input, y, rh),
-            (Part::MidiOut, y + rh + 1.0, rh),
-            (Part::Monitor, y + 2.0 * (rh + 1.0), rh),
+            (Part::MidiOut, y + row, rh),
+            (Part::Monitor, y + 2.0 * row, rh),
         ];
-        y += 3.0 * (rh + 1.0) + (3.0 * s).round();
-        let fader_min = (60.0 * s).round();
-        let room = (l.mixer_h - y - fader_min - (24.0 * s).round()).max(0.0);
-        let fx_rows = ((room / (rh + 1.0)).floor() as usize).min(nfx + 1);
-        for k in 0..fx_rows {
-            let p = if k < nfx { Part::Fx(k) } else { Part::FxAdd };
-            v.push((p, y, rh));
-            y += rh + 1.0;
+        y += 3.0 * row + (3.0 * s).round();
+        let tail = (22.0 * s).round();
+        let split = (geo::SPLIT * s).round();
+        let fader_min = (geo::FADER_MIN * s).round();
+        let free = (l.mixer_h - y - tail - fader_min - 2.0 * split).max(0.0);
+        let mut fx_px = (self.fx_h * s).round().max(0.0);
+        let mut snd_px = (self.sends_h * s).round().max(0.0);
+        // Pas la place : les envois cedent d'abord, puis les effets.
+        if fx_px + snd_px > free {
+            fx_px = fx_px.min(free);
+            snd_px = (free - fx_px).max(0.0);
         }
-        y += (3.0 * s).round();
-        let fh = (l.mixer_h - y - (22.0 * s).round()).max(0.0);
+        // Les effets ; trop nombreux, la derniere ligne ouvre la chaine.
+        let rows = (fx_px / row).floor() as usize;
+        let shown = if nfx < rows {
+            nfx
+        } else {
+            rows.saturating_sub(1)
+        };
+        for k in 0..shown {
+            v.push((Part::Fx(k), y + k as f32 * row, rh));
+        }
+        if rows > 0 {
+            let p = if nfx < rows {
+                Part::FxAdd
+            } else {
+                Part::FxMore
+            };
+            v.push((p, y + shown as f32 * row, rh));
+        }
+        y += fx_px;
+        v.push((Part::SplitFx, y, split));
+        y += split;
+        // Les envois, puis « + ».
+        let rows = (snd_px / row).floor() as usize;
+        let shown = nsends.min(rows.saturating_sub(1));
+        for k in 0..shown {
+            v.push((Part::Send(k), y + k as f32 * row, rh));
+        }
+        if rows > 0 {
+            v.push((Part::SendAdd, y + shown as f32 * row, rh));
+        }
+        y += snd_px;
+        v.push((Part::SplitSends, y, split));
+        y += split;
+        let fh = (l.mixer_h - y - tail).max(0.0);
         v.push((Part::Fader, y, fh));
         v.push((Part::Pan, y + fh + (3.0 * s).round(), (14.0 * s).round()));
         v
@@ -641,7 +761,8 @@ impl View {
         let _ = ses;
         let s = l.s;
         let nfx = self.fx_counts.get(col).copied().unwrap_or(0);
-        for (p, py, ph) in self.strip_rows(l, nfx) {
+        let nsends = self.send_counts.get(col).copied().unwrap_or(0);
+        for (p, py, ph) in self.strip_rows(l, nfx, nsends) {
             if y >= py && y < py + ph {
                 if p == Part::Fader {
                     // A droite du fader : M, S, et le mode d'automation.
@@ -750,6 +871,14 @@ impl View {
                 Part::Monitor => "Input monitoring: off, on, auto".into(),
                 Part::Fx(_) => "Click: open · Shift: bypass · Alt: remove".into(),
                 Part::FxAdd => "Add an effect".into(),
+                Part::FxMore => "More effects: open the FX chain".into(),
+                Part::Send(_) => {
+                    "Send: drag = level (Shift: fine) · double-click: 0 dB · Shift+click: mute · Alt+click: remove".into()
+                }
+                Part::SendAdd => "Add a send".into(),
+                Part::SplitFx | Part::SplitSends => {
+                    "Drag: resize · double-click: default".into()
+                }
                 Part::Fader => "Volume (double-click: 0 dB, Shift: fine)".into(),
                 Part::Pan => "Pan (double-click: center)".into(),
                 Part::Mute => "Mute".into(),
@@ -763,6 +892,7 @@ impl View {
     /// tranches), pose par le module avec les tranches.
     pub fn set_strips(&mut self, strips: &[Strip]) {
         self.fx_counts = strips.iter().map(|s| s.fx.len()).collect();
+        self.send_counts = strips.iter().map(|s| s.sends.len()).collect();
     }
 
     /// Fait voir la case choisie.
@@ -1037,6 +1167,50 @@ impl View {
                         Act::OpenFx { col, fx }
                     }),
                     Part::FxAdd => Some(Act::AddFx(col)),
+                    Part::FxMore => Some(Act::OpenChain(col)),
+                    Part::Send(k) => {
+                        if mods.alt {
+                            return Some(Act::SendRemove { col, k });
+                        }
+                        if mods.shift {
+                            return Some(Act::SendMute { col, k });
+                        }
+                        if dbl {
+                            return Some(Act::SendVol {
+                                col,
+                                k,
+                                vol: 1.0,
+                                done: true,
+                            });
+                        }
+                        let v0 = st.sends.get(k).map_or(1.0, |s| s.vol);
+                        self.drag = Some(Drag::Send {
+                            col,
+                            k,
+                            x0: x,
+                            db: db_of(v0),
+                        });
+                        None
+                    }
+                    Part::SendAdd => Some(Act::AddSend { col, x, y }),
+                    Part::SplitFx | Part::SplitSends => {
+                        let fx = p == Part::SplitFx;
+                        if dbl {
+                            if fx {
+                                self.fx_h = geo::FX_H;
+                            } else {
+                                self.sends_h = geo::SENDS_H;
+                            }
+                            self.dirty = true;
+                            return None;
+                        }
+                        self.drag = Some(Drag::Split {
+                            which: if fx { 0 } else { 1 },
+                            y0: y,
+                            h0: if fx { self.fx_h } else { self.sends_h },
+                        });
+                        None
+                    }
                     Part::Fader => {
                         if dbl {
                             return Some(Act::SetVol {
@@ -1122,6 +1296,28 @@ impl View {
                     vol,
                     done: false,
                 })
+            }
+            Drag::Send { col, k, x0, db } => {
+                let fine = if mods.shift { 0.1 } else { 1.0 };
+                let d = (*db + (x - *x0) as f64 / l.s as f64 * 0.25 * fine).clamp(-60.0, 12.0);
+                *x0 = x;
+                *db = d;
+                Some(Act::SendVol {
+                    col: *col,
+                    k: *k,
+                    vol: vol_of(d),
+                    done: false,
+                })
+            }
+            Drag::Split { which, y0, h0 } => {
+                let h = (*h0 + (y - *y0) / l.s).max(0.0);
+                if *which == 0 {
+                    self.fx_h = h;
+                } else {
+                    self.sends_h = h;
+                }
+                self.dirty = true;
+                None
             }
             Drag::Pan { col, x0, v0 } => {
                 let fine = if mods.shift { 0.1 } else { 1.0 };
@@ -1218,6 +1414,13 @@ impl View {
                 pan: v0,
                 done: true,
             }),
+            Drag::Send { col, k, db, .. } => Some(Act::SendVol {
+                col,
+                k,
+                vol: vol_of(db),
+                done: true,
+            }),
+            Drag::Split { .. } => None,
             Drag::Seam { .. } | Drag::HScroll { .. } | Drag::Handle { .. } => None,
         }
     }

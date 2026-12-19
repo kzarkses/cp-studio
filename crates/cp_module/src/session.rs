@@ -25,7 +25,7 @@ use cp_session::{
     AudioSrc, COLORS, CellState, Clip, ClockMode, Engine, Hush, Input, Kind, LaneClip, Motion,
     Quant, RecPoll, Session, TempoMode, TrackInfo,
 };
-use cp_sessionview::{Act, Hit, Strip, View};
+use cp_sessionview::{Act, Hit, SendRow, Strip, View};
 use cp_sys::module::{AudioLoad, HostRef, key_event};
 use cp_sys::reaper::Reaper;
 use cp_sys::sess::{SessTrack, input_label, midi_out_label};
@@ -436,6 +436,13 @@ impl SPart {
         {
             view.mixer_h = h.max(0.0);
         }
+        let num = |k: &str| r.ext_get(SECTION, k).and_then(|v| v.parse::<f32>().ok());
+        if let Some(h) = num("ses_fxh") {
+            view.fx_h = h.max(0.0);
+        }
+        if let Some(h) = num("ses_sendh") {
+            view.sends_h = h.max(0.0);
+        }
         SPart {
             ses: Session::new(),
             view,
@@ -651,7 +658,23 @@ impl App {
                     old_map.get(i).cloned().unwrap_or_default(),
                 )
             };
+            // Les envois : ou ils vont (le nom de la piste), leur niveau.
+            let r = self.r;
+            let sends = r
+                .xc_track(&c.track.guid)
+                .map(|tk| {
+                    r.xc_sends(tk)
+                        .into_iter()
+                        .map(|s| SendRow {
+                            name: r.xc_track_name(s.dest).0,
+                            vol: s.vol,
+                            mute: s.mute,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             strips.push(Strip {
+                sends,
                 vol: t.vol,
                 pan: t.pan,
                 mute: t.mute,
@@ -811,6 +834,15 @@ impl App {
             let mh = format!("{}", self.ses.view.mixer_h.round());
             if self.r.ext_get(SECTION, "ses_mixer").as_deref() != Some(mh.as_str()) {
                 self.ses_keep("ses_mixer", &mh);
+            }
+            for (k, v) in [
+                ("ses_fxh", self.ses.view.fx_h),
+                ("ses_sendh", self.ses.view.sends_h),
+            ] {
+                let t = format!("{}", v.round());
+                if self.r.ext_get(SECTION, k).as_deref() != Some(t.as_str()) {
+                    self.ses_keep(k, &t);
+                }
             }
         }
         self.ses_tip();
@@ -1117,6 +1149,37 @@ impl App {
                 }
             }
             Act::FxMenu { col, fx, x, y } => self.ses_fx_menu(col, fx, x, y),
+            Act::OpenChain(col) => {
+                if let Some(g) = self.ses_guid(col) {
+                    r.select_only_track(&g);
+                    r.track_fx_chain(&g);
+                }
+            }
+            Act::SendVol { col, k, vol, done } => {
+                if let Some(tk) = self.ses_guid(col).and_then(|g| r.xc_track(&g)) {
+                    r.xc_send_set(tk, k, c"D_VOL", vol);
+                    if done {
+                        r.undo_point("CP Session: send volume");
+                    }
+                    self.ses_strips(false);
+                }
+            }
+            Act::SendMute { col, k } => {
+                if let Some(tk) = self.ses_guid(col).and_then(|g| r.xc_track(&g)) {
+                    let m = r.xc_sends(tk).get(k).is_some_and(|s| s.mute);
+                    r.xc_send_set(tk, k, c"B_MUTE", if m { 0.0 } else { 1.0 });
+                    r.undo_point("CP Session: send mute");
+                    self.ses_strips(false);
+                }
+            }
+            Act::SendRemove { col, k } => {
+                if let Some(tk) = self.ses_guid(col).and_then(|g| r.xc_track(&g)) {
+                    r.xc_send_remove(tk, k);
+                    r.undo_point("CP Session: remove send");
+                    self.ses_strips(false);
+                }
+            }
+            Act::AddSend { col, x, y } => self.ses_add_send(col, x, y),
             Act::AddFx(col) => {
                 if let Some(g) = self.ses_guid(col) {
                     if self.fxb.st.set.steal {
@@ -1156,6 +1219,52 @@ impl App {
             _ => return None,
         };
         self.ses_guid(col)
+    }
+
+    /// Un envoi neuf de la colonne vers une piste choisie dans la liste
+    /// (toutes les pistes du projet, sauf elle et la piste cachee de FX
+    /// Constellation).
+    fn ses_add_send(&mut self, col: usize, x: f32, y: f32) {
+        let r = self.r;
+        let Some(src) = self.ses_guid(col).and_then(|g| r.xc_track(&g)) else {
+            return;
+        };
+        let dests: Vec<(cp_sys::fxc::Tk, String)> = (0..r.xc_track_count())
+            .filter_map(|i| r.xc_track_index(i))
+            .filter(|&t| t != src)
+            .map(|t| (t, r.xc_track_name(t).0))
+            .filter(|(_, n)| n != "CP MOD")
+            .collect();
+        if dests.is_empty() {
+            self.ses_say("No other track");
+            return;
+        }
+        let names: Vec<String> = dests
+            .iter()
+            .enumerate()
+            .map(|(i, (_, n))| {
+                if n.is_empty() {
+                    format!("Track {}", i + 1)
+                } else {
+                    n.clone()
+                }
+            })
+            .collect();
+        let items: Vec<Option<MenuItem<'_>>> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| Some(item(i as u32 + 1, n, false, true)))
+            .collect();
+        let id = self.ses_menu(x, y, &items) as usize;
+        if id == 0 {
+            return;
+        }
+        if let Some((dst, _)) = dests.get(id - 1) {
+            if r.xc_send_add(src, *dst).is_some() {
+                r.undo_point("CP Session: add send");
+                self.ses_strips(false);
+            }
+        }
     }
 
     fn ses_guid(&self, col: usize) -> Option<String> {

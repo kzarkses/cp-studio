@@ -19,6 +19,15 @@ type P = *mut c_void;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Tk(usize);
 
+/// Un envoi d'une piste.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SendInfo {
+    pub dest: Tk,
+    /// Gain lineaire (1 = 0 dB).
+    pub vol: f64,
+    pub mute: bool,
+}
+
 /// Ce que `GetLastTouchedFX` rend : la piste (1 = la premiere, 0 = la
 /// maitre), l'effet et le parametre.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -795,6 +804,65 @@ impl Reaper {
                 Tk(d as usize)
             })
             .collect()
+    }
+
+    /// Les envois de `src` : ou ils vont, leur volume, coupes ou non.
+    pub fn xc_sends(&self, src: Tk) -> Vec<SendInfo> {
+        type Num = unsafe extern "C" fn(P, i32) -> i32;
+        type Info = unsafe extern "C" fn(P, i32, i32, *const c_char) -> f64;
+        let (Some(p), Some(num), Some(info)) = (
+            self.xp(src),
+            self.xf::<Num>(c"GetTrackNumSends"),
+            self.xf::<Info>(c"GetTrackSendInfo_Value"),
+        ) else {
+            return Vec::new();
+        };
+        // SAFETY: piste vivante ; 0 = envois.
+        let n = unsafe { num(p, 0) };
+        (0..n)
+            .map(|i| {
+                // SAFETY: indice dans les bornes ; P_DESTTRACK rend le
+                // pointeur d'une piste (en double).
+                unsafe {
+                    SendInfo {
+                        dest: Tk(info(p, 0, i, c"P_DESTTRACK".as_ptr()) as usize),
+                        vol: info(p, 0, i, c"D_VOL".as_ptr()),
+                        mute: info(p, 0, i, c"B_MUTE".as_ptr()) != 0.0,
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// Une valeur d'un envoi (`D_VOL`, `B_MUTE`...).
+    pub fn xc_send_set(&self, src: Tk, i: usize, key: &CStr, v: f64) -> bool {
+        type Set = unsafe extern "C" fn(P, i32, i32, *const c_char, f64) -> bool;
+        match (self.xp(src), self.xf::<Set>(c"SetTrackSendInfo_Value")) {
+            // SAFETY: piste vivante ; REAPER verifie l'indice.
+            (Some(p), Some(f)) => unsafe { f(p, 0, i as i32, key.as_ptr(), v) },
+            _ => false,
+        }
+    }
+
+    /// Un envoi neuf (audio et MIDI, les reglages par defaut de REAPER) de
+    /// `src` vers `dst`. Rend son indice.
+    pub fn xc_send_add(&self, src: Tk, dst: Tk) -> Option<usize> {
+        type Send = unsafe extern "C" fn(P, P) -> i32;
+        let (a, b) = (self.xp(src)?, self.xp(dst)?);
+        let f: Send = self.xf(c"CreateTrackSend")?;
+        // SAFETY: pistes vivantes.
+        let i = unsafe { f(a, b) };
+        (i >= 0).then_some(i as usize)
+    }
+
+    /// Retire l'envoi `i` de `src`.
+    pub fn xc_send_remove(&self, src: Tk, i: usize) -> bool {
+        type Rm = unsafe extern "C" fn(P, i32, i32) -> bool;
+        match (self.xp(src), self.xf::<Rm>(c"RemoveTrackSend")) {
+            // SAFETY: piste vivante ; 0 = envois ; REAPER verifie l'indice.
+            (Some(p), Some(f)) => unsafe { f(p, 0, i as i32) },
+            _ => false,
+        }
     }
 
     /// Un envoi MIDI seul (sans audio) de `src` vers `dst`. Rend vrai s'il
