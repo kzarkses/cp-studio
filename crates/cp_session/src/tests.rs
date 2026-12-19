@@ -1610,3 +1610,61 @@ fn inserer_dupliquer_supprimer_une_scene_meme_en_jouant() {
     assert_eq!(s.clip(1, 2).unwrap().name, "11");
     assert_eq!(s.clip(0, 1).unwrap().name, "00");
 }
+
+#[test]
+fn une_prise_par_dessus_remplace_et_ctrl_z_rend_l_ancien() {
+    let (mut s, mut e) = setup();
+    s.rec_bars = 1;
+    let old = s.fresh_id();
+    s.put(0, 0, Clip::midi(old, 1.0, notes(&[(0.0, 1.0, 48)])));
+    s.cols[0].track.input = Input::Midi(-1);
+    // Rien ne joue : la prise part tout de suite, sur la case pleine.
+    assert!(s.record(&mut e, 0, 0));
+    let c = e.take();
+    let Call::MidiRecStop { id, at: end } = c[1] else {
+        panic!("{c:?}")
+    };
+    e.takes
+        .insert(id, vec![(0, [0x90, 62, 100]), (1000, [0x80, 62, 0])]);
+    e.now = end + 10;
+    s.tick(&mut e);
+    let n = s.clip(0, 0).unwrap().notes().to_vec();
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0].pitch, 62);
+    // L'ancien clip revient.
+    assert!(s.undo_erase());
+    assert_eq!(s.clip(0, 0).unwrap().id, old);
+}
+
+#[test]
+fn l_overdub_d_une_case_arretee_la_lance_et_part_avec_elle() {
+    let (mut s, mut e) = setup();
+    let id = s.fresh_id();
+    s.put(0, 0, Clip::midi(id, 1.0, notes(&[(0.0, 0.5, 60)])));
+    s.cols[0].track.input = Input::Midi(-1);
+    // Une autre case joue : celle-ci attend la mesure.
+    let b = s.fresh_id();
+    s.put(0, 1, Clip::midi(b, 1.0, notes(&[(0.0, 0.5, 64)])));
+    s.click(&mut e, 0, 1);
+    let t0 = lat();
+    e.now = t0 + BAR / 2;
+    s.tick(&mut e);
+    e.take();
+    assert!(s.overdub_cell(&mut e, 0, 0));
+    assert_eq!(s.state(0, 0), CellState::Queued);
+    assert!(s.cols[0].run.dub.is_none());
+    // Elle part a la mesure : l'overdub aussi.
+    e.now = t0 + BAR + 10;
+    s.tick(&mut e);
+    assert_eq!(s.state(0, 0), CellState::Overdub);
+    assert!(
+        e.take()
+            .iter()
+            .any(|c| matches!(c, Call::MidiRecStart { .. }))
+    );
+    // Un clip audio n'en a pas.
+    let mut c = Clip::audio(s.fresh_id(), "C:/x.wav");
+    c.bars = 1.0;
+    s.put(0, 2, c);
+    assert!(!s.overdub_cell(&mut e, 0, 2));
+}

@@ -295,6 +295,9 @@ pub struct ColRun {
     /// Une prise qui attend le transport : (scene).
     pub rec_wait: Option<usize>,
     pub dub: Option<Overdub>,
+    /// Un overdub demande sur une case qui ne joue pas encore : il part
+    /// quand elle part (sa scene).
+    pub dub_wait: Option<usize>,
     /// Les passes jouees depuis le lancement.
     pub passes: u32,
 }
@@ -407,6 +410,10 @@ pub struct Session {
     /// Les dernieres cases effacees ensemble (une selection) : Ctrl+Z les
     /// rend toutes.
     pub erased_group: Vec<(String, usize, Clip)>,
+    /// Une prise posee par-dessus un clip : (piste, scene, le clip d'avant,
+    /// le numero de la prise). Ctrl+Z rend le clip d'avant tant que la
+    /// prise est la.
+    pub replaced: Option<(String, usize, Clip, u64)>,
     /// La selection multiple (Ctrl+clic, Shift+clic) ; vide : la case
     /// choisie seule (`sel`, qui reste l'ancre).
     pub selection: Vec<(usize, usize)>,
@@ -461,6 +468,7 @@ impl Session {
             next_id: 1_000_001,
             erased: None,
             erased_group: Vec::new(),
+            replaced: None,
             selection: Vec::new(),
             clipboard: Vec::new(),
             slots: Vec::new(),
@@ -1592,6 +1600,7 @@ impl Session {
     fn tick_rest(&mut self, e: &mut dyn Engine, now: i64, lat: i64) {
         self.tick_bakes(e);
         self.tick_takes(e);
+        self.tick_dub_wait(e);
         self.tick_dub(e);
         self.tick_motion(e);
         // --- ce qui attendait son fichier
@@ -1651,6 +1660,86 @@ impl Session {
         }
     }
 
+    /// Une prise posee dans sa case : le clip qu'elle remplace (une prise
+    /// par-dessus) revient par Ctrl+Z.
+    fn landed(&mut self, guid: String, scene: usize, old: Option<Clip>, name: &str) {
+        match old {
+            Some(o) => {
+                let id = self.clip_at(&guid, scene).map_or(0, |c| c.id);
+                self.replaced = Some((guid, scene, o, id));
+                self.say(format!("Replaced by {name} (Ctrl+Z: the old clip)"));
+            }
+            None => self.say(format!("Captured into {name}")),
+        }
+    }
+
+    fn clip_at(&self, guid: &str, scene: usize) -> Option<&Clip> {
+        self.cells.get(&(guid.to_string(), scene))
+    }
+
+    /// L'overdub d'une case : elle joue deja, il part ; sinon elle se lance
+    /// et l'overdub part avec elle.
+    pub fn overdub_cell(&mut self, e: &mut dyn Engine, col: usize, scene: usize) -> bool {
+        let Some(c) = self.cols.get(col) else {
+            return false;
+        };
+        // Recliquee pendant son overdub : il s'arrete.
+        if c.run.dub.as_ref().is_some_and(|d| d.clip.scene == scene) {
+            return self.overdub(e, col);
+        }
+        if !self.clip(col, scene).is_some_and(|k| k.is_midi()) {
+            self.say("Overdub works on MIDI clips");
+            return false;
+        }
+        if !matches!(c.track.input, Input::Midi(_)) {
+            self.say("Overdub needs a MIDI input on this track");
+            return false;
+        }
+        let now = e.now();
+        let playing = c
+            .run
+            .play
+            .as_ref()
+            .is_some_and(|p| p.scene == scene && now >= p.start_f);
+        if playing {
+            return self.overdub(e, col);
+        }
+        let queued = c.run.next.as_ref().is_some_and(|p| p.scene == scene)
+            || c.run.play.as_ref().is_some_and(|p| p.scene == scene);
+        if !queued {
+            self.click(e, col, scene);
+        }
+        if let Some(c) = self.cols.get_mut(col) {
+            c.run.dub_wait = Some(scene);
+        }
+        true
+    }
+
+    /// Les overdubs qui attendent leur case : ils partent avec elle (et
+    /// s'oublient si une autre case la remplace).
+    fn tick_dub_wait(&mut self, e: &mut dyn Engine) {
+        let now = e.now();
+        for i in 0..self.cols.len() {
+            let Some(scene) = self.cols[i].run.dub_wait else {
+                continue;
+            };
+            let run = &self.cols[i].run;
+            let started = run
+                .play
+                .as_ref()
+                .is_some_and(|p| p.scene == scene && now >= p.start_f);
+            let coming = run.next.as_ref().is_some_and(|p| p.scene == scene)
+                || run.play.as_ref().is_some_and(|p| p.scene == scene)
+                || run.wait == Some(scene);
+            if started {
+                self.cols[i].run.dub_wait = None;
+                self.overdub(e, i);
+            } else if !coming {
+                self.cols[i].run.dub_wait = None;
+            }
+        }
+    }
+
     fn tick_takes(&mut self, e: &mut dyn Engine) {
         let now = e.now();
         let lat = self.lat(e);
@@ -1675,9 +1764,9 @@ impl Session {
                 let id = self.fresh_id();
                 let mut clip = Clip::midi(id, t.beats / self.tl.qpb, notes);
                 clip.name = format!("Take {}", t.scene + 1);
-                self.cells.insert((guid, t.scene), clip.clone());
+                let old = self.cells.insert((guid.clone(), t.scene), clip.clone());
                 self.touch();
-                self.say(format!("Captured into {}", clip.name));
+                self.landed(guid, t.scene, old, &clip.name);
                 // Le clip tourne, en phase avec la fin de la prise.
                 if !t.cut {
                     let tb = self.tl.beat(t.end_f);
@@ -1710,9 +1799,9 @@ impl Session {
                             a.src_bpm = Some(self.bpm);
                             a.looped = true;
                         }
-                        self.cells.insert((guid, t.scene), clip.clone());
+                        let old = self.cells.insert((guid.clone(), t.scene), clip.clone());
                         self.touch();
-                        self.say(format!("Captured into {}", clip.name));
+                        self.landed(guid, t.scene, old, &clip.name);
                         let at = now + lat;
                         // Entre la ou en serait la boucle lancee a la fin de
                         // la prise : son debut (frame ET noire, pour Arrange
@@ -2091,6 +2180,7 @@ impl Session {
         }
         if let Some(clip) = self.cells.remove(&(g.clone(), scene)) {
             self.erased = Some((g, scene, clip));
+            self.replaced = None;
             self.touch();
         }
     }
@@ -2098,6 +2188,15 @@ impl Session {
     /// Rend la derniere case effacee (si sa place est libre) ; un groupe
     /// efface ensemble revient ensemble.
     pub fn undo_erase(&mut self) -> bool {
+        // Une prise par-dessus : le clip d'avant revient (si la prise est
+        // encore la).
+        if let Some((g, s, old, id)) = self.replaced.take() {
+            if self.clip_at(&g, s).is_some_and(|c| c.id == id) {
+                self.cells.insert((g, s), old);
+                self.touch();
+                return true;
+            }
+        }
         if !self.erased_group.is_empty() {
             let mut any = false;
             for (g, s, c) in std::mem::take(&mut self.erased_group) {
@@ -2247,6 +2346,7 @@ impl Session {
         if n > 0 {
             self.erased = None;
             self.erased_group = group;
+            self.replaced = None;
             self.touch();
         }
         n

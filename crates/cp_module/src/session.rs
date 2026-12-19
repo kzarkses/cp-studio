@@ -486,6 +486,11 @@ pub(crate) struct SPart {
     outs_midi: Vec<(i32, String)>,
     /// La case ouverte dans l'editeur.
     pub editing: Option<(String, usize)>,
+    /// L'entree de chaque colonne (`I_RECINPUT`), le dernier message MIDI
+    /// lu de l'historique de REAPER, l'heure de la derniere retombee.
+    in_raw: Vec<i32>,
+    midi_seq: i32,
+    midi_t: Instant,
     /// Les departs deja vus (piste, frame, clip) : un depart neuf reprend la
     /// piste a l'arrangement, une seule fois.
     hush_seen: HashSet<(String, i64, u64)>,
@@ -526,6 +531,9 @@ impl SPart {
             flash: None,
             t0: Instant::now(),
             ticks: 0,
+            in_raw: Vec::new(),
+            midi_seq: 0,
+            midi_t: Instant::now(),
             ins_audio: Vec::new(),
             ins_midi: Vec::new(),
             outs_midi: Vec::new(),
@@ -710,12 +718,15 @@ impl App {
         let old_map = std::mem::take(&mut self.ses.strip_fx);
         let mut strips = Vec::with_capacity(self.ses.ses.cols.len());
         let mut map = Vec::with_capacity(self.ses.ses.cols.len());
+        let mut ins = Vec::with_capacity(self.ses.ses.cols.len());
         for (i, c) in self.ses.ses.cols.iter().enumerate() {
             let Some(t) = tr.get(&c.track.guid) else {
                 strips.push(Strip::default());
                 map.push(Vec::new());
+                ins.push(-1);
                 continue;
             };
+            ins.push(t.input);
             let (shown, real) = if fx {
                 crate::fxb::shown_fx(&t.fx)
             } else {
@@ -750,12 +761,52 @@ impl App {
                 midi_out: midi_out_label(t.midi_out, &self.ses.outs_midi),
                 monitor: t.monitor,
                 meter: t.peak,
+                midi_in: t.input >= 0 && t.input & 4096 != 0,
+                midi: old.get(i).map_or(0.0, |s| s.midi),
                 fx: shown,
             });
             map.push(real);
         }
         self.ses.strips = strips;
         self.ses.strip_fx = map;
+        self.ses.in_raw = ins;
+    }
+
+    /// Ce qui arrive sur les entrees MIDI (claviers, clavier virtuel), lu
+    /// de l'historique de REAPER : le temoin de chaque colonne dont
+    /// l'entree le prend s'allume (la velocite), puis retombe.
+    fn ses_midi_act(&mut self) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.ses.midi_t).as_secs_f32().min(0.5);
+        self.ses.midi_t = now;
+        let (seq, evs) = self.r.recent_midi_input(self.ses.midi_seq);
+        self.ses.midi_seq = seq;
+        let fall = (-dt / 0.2).exp();
+        let ses = &mut self.ses;
+        let mut changed = false;
+        for (i, st) in ses.strips.iter_mut().enumerate() {
+            let mut v = if st.midi > 0.005 { st.midi * fall } else { 0.0 };
+            if st.midi_in {
+                let inp = ses.in_raw.get(i).copied().unwrap_or(-1);
+                for (dev, m) in &evs {
+                    if !midi_input_takes(inp, *dev, m[0]) {
+                        continue;
+                    }
+                    v = v.max(match m[0] & 0xF0 {
+                        0x90 if m[2] > 0 => m[2] as f32 / 127.0,
+                        0xB0 | 0xD0 | 0xE0 => 0.25,
+                        _ => 0.0,
+                    });
+                }
+            }
+            if (v - st.midi).abs() > 1e-4 {
+                st.midi = v;
+                changed = true;
+            }
+        }
+        if changed {
+            ses.view.mark();
+        }
     }
 
     fn ses_save_now(&mut self) {
@@ -884,6 +935,7 @@ impl App {
         // souvent.
         let fx = self.ses.ticks % 15 == 0 || self.ses.strips.len() != self.ses.ses.cols.len();
         self.ses_strips(fx);
+        self.ses_midi_act();
         if self.ses.ticks % 10 == 0 {
             let key: Vec<_> = LOOK.iter().map(|k| self.r.theme_color(k)).collect();
             if let Some(w) = &self.ses.win {
@@ -926,19 +978,21 @@ impl App {
         }
     }
 
-    /// Des vumetres bougent : le transport joue, ou une crete retombe.
+    /// Des vumetres bougent : le transport joue, une crete ou un temoin
+    /// MIDI retombe.
     fn ses_meters_live(&self) -> bool {
         self.r.play_state() & (play::PLAYING | play::RECORDING) != 0
             || self
                 .ses
                 .strips
                 .iter()
-                .any(|s| s.meter[0] > 1e-4 || s.meter[1] > 1e-4)
+                .any(|s| s.meter[0] > 1e-4 || s.meter[1] > 1e-4 || s.midi > 0.0)
     }
 
     /// Une image : les cretes seules, relues (le reste des tranches au
     /// battement).
     fn ses_frame_meters(&mut self) {
+        self.ses_midi_act();
         let peaks: HashMap<String, [f32; 2]> = self.r.session_peaks().into_iter().collect();
         let mut changed = false;
         for (i, c) in self.ses.ses.cols.iter().enumerate() {
@@ -1302,6 +1356,20 @@ impl App {
                 }
             }
             Act::AddSend { col, x, y } => self.ses_add_send(col, x, y),
+            Act::OverdubCell { col, scene } => {
+                self.ses_with(|s, e| s.overdub_cell(e, col, scene));
+            }
+            Act::SendTo { col, dest } => {
+                let tk = |c: usize| self.ses_guid(c).and_then(|g| r.xc_track(&g));
+                if let (Some(a), Some(b)) = (tk(col), tk(dest)) {
+                    if r.xc_send_add(a, b).is_some() {
+                        r.undo_point("CP Session: add send");
+                        self.ses_strips(false);
+                    } else {
+                        self.ses_say("No send");
+                    }
+                }
+            }
             Act::AddFx(col) => {
                 if let Some(g) = self.ses_guid(col) {
                     if self.fxb.st.set.steal {
@@ -2104,6 +2172,9 @@ impl App {
             return;
         };
         let audio = !clip.is_midi();
+        let track = self.ses.ses.cols.get(col).map(|c| &c.track);
+        let armed = track.is_some_and(|t| t.armed);
+        let midi_in = track.is_some_and(|t| matches!(t.input, cp_session::Input::Midi(_)));
         let (tempo, looped) = match &clip.kind {
             Kind::Audio(a) => (a.tempo, a.looped),
             Kind::Midi(_) => (TempoMode::Repitch, true),
@@ -2155,6 +2226,19 @@ impl App {
                 "Launch in phase (phase lock)",
                 clip.phase_lock,
                 true,
+            )),
+            None,
+            Some(item(
+                40,
+                "Record over it (Alt+click its strip)",
+                false,
+                armed,
+            )),
+            Some(item(
+                41,
+                "Overdub (Ctrl+click its strip)",
+                false,
+                !audio && midi_in,
             )),
             None,
             Some(item(30, "Stop this track", false, true)),
@@ -2285,6 +2369,16 @@ impl App {
             }
             31 => {
                 self.ses_with(|s, e| s.erase(e, col, scene));
+                changed = false;
+            }
+            40 => {
+                self.ses_with(|s, e| {
+                    s.record(e, col, scene);
+                });
+                changed = false;
+            }
+            41 => {
+                self.ses_with(|s, e| s.overdub_cell(e, col, scene));
                 changed = false;
             }
             _ => changed = false,
@@ -3362,4 +3456,15 @@ fn still_hushed(r: &Reaper, g: &str) -> bool {
         return false;
     };
     mode as i32 == 2 && (0..lane_count(r, g)).all(|k| lane_plays(r, g, k) == 0)
+}
+
+/// L'entree d'une piste (`I_RECINPUT`) prend-elle ce message de l'entree
+/// MIDI `dev` ? (63 : toutes les entrees ; canal 0 : tous les canaux.)
+fn midi_input_takes(inp: i32, dev: i32, status: u8) -> bool {
+    if inp < 0 || inp & 4096 == 0 {
+        return false;
+    }
+    let ch = inp & 31;
+    let d = (inp >> 5) & 63;
+    (d == 63 || d == dev) && (ch == 0 || ch == (status & 0x0F) as i32 + 1)
 }

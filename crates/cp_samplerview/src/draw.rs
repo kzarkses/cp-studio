@@ -518,7 +518,37 @@ impl View {
         };
         let note_w = text.measure(fs, &note).ceil();
         let gap = th.s(8.0);
-        let shown = text.fit(fb, label, (r.w - note_w - gap).max(0.0));
+        // Les fleches du dossier, a droite (un son pose seulement).
+        let arrows = if name.is_some() {
+            let rs = l.browse_rects();
+            for (rr, dir) in rs.iter().zip([-1.0f32, 1.0]) {
+                let hot = self.hover == Hit::Browse(dir as i32);
+                cv.fill_round_rect(
+                    rr.x,
+                    rr.y,
+                    rr.w,
+                    rr.h,
+                    th.s(3.0),
+                    if hot {
+                        th.hover
+                    } else {
+                        th.panel.mix(th.text, 0.06)
+                    },
+                );
+                // Un chevron, trace.
+                let (cx, cy) = (rr.x + rr.w * 0.5, rr.y + rr.h * 0.5);
+                let (a, b) = (th.s(2.5), th.s(4.5));
+                let mut p = Path::new();
+                p.move_to(cx - dir * a, cy - b);
+                p.line_to(cx + dir * a, cy);
+                p.line_to(cx - dir * a, cy + b);
+                cv.stroke_path(&p, th.s(1.6), if hot { th.text } else { th.text_dim });
+            }
+            r.right() - rs[0].x + gap
+        } else {
+            0.0
+        };
+        let shown = text.fit(fb, label, (r.w - note_w - gap - arrows).max(0.0));
         // Les deux textes sur la meme ligne de base.
         let m = text.metrics(fb);
         let base = (r.y + (r.h - (m.ascent + m.descent)) * 0.5 + m.ascent).round();

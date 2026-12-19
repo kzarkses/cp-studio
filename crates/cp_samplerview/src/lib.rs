@@ -114,6 +114,12 @@ pub enum Act {
         x: f32,
         y: f32,
     },
+    /// Les fleches au-dessus de l'onde : le son d'avant (-1) ou d'apres (+1)
+    /// du dossier du son du pad, pose sur le meme pad.
+    Browse {
+        pad: usize,
+        dir: i32,
+    },
     /// Ce qu'un popover ouvert a rendu : (son contexte, le resultat).
     Pop(u32, Out),
 }
@@ -265,6 +271,8 @@ pub enum Hit {
     Handle(P),
     Knob(P),
     Chip(Chip),
+    /// Une fleche du titre : -1 le son d'avant du dossier, +1 celui d'apres.
+    Browse(i32),
 }
 
 /// La geometrie d'une image (en pixels de la vue).
@@ -394,6 +402,16 @@ impl Layout {
             chips,
             stacked,
         }
+    }
+
+    /// Les deux fleches du titre (le son d'avant, d'apres), a droite.
+    pub fn browse_rects(&self) -> [R; 2] {
+        let t = self.title;
+        let bw = (22.0 * self.s).round();
+        let gap = (2.0 * self.s).round();
+        let x1 = t.right() - bw;
+        let x0 = x1 - gap - bw;
+        [R::new(x0, t.y, bw, t.h), R::new(x1, t.y, bw, t.h)]
     }
 
     /// Le rectangle du pad `i` : le pad 1 (0) en bas a gauche, 13..16 en
@@ -557,6 +575,13 @@ impl View {
         if !l.panel.has(x, y) {
             return Hit::None;
         }
+        if Self::has_sound(d) {
+            for (r, dir) in l.browse_rects().iter().zip([-1, 1]) {
+                if r.has(x, y) {
+                    return Hit::Browse(dir);
+                }
+            }
+        }
         let tol = (5.0 * l.s).round();
         let w = l.wave;
         if Self::has_sound(d) && y >= w.y && y < w.bottom() && x >= w.x - tol && x < w.right() + tol
@@ -710,6 +735,7 @@ impl View {
                 x: self.lay.help.x,
                 y: self.lay.help.bottom(),
             }],
+            Hit::Browse(dir) => vec![Act::Browse { pad, dir }],
             // Alt+clic : la gomme, comme ailleurs.
             Hit::Pad(i) if mods.alt => vec![Act::Select(i), Act::ClearPad(i)],
             Hit::Pad(i) => {
@@ -950,6 +976,12 @@ impl View {
                 p.format(self.value(d, p))
             ),
             Hit::Chip(c) => chip_tip(c, d.pad),
+            Hit::Browse(dir) => if dir < 0 {
+                "Previous sound in this folder"
+            } else {
+                "Next sound in this folder"
+            }
+            .into(),
         })
     }
 

@@ -111,6 +111,7 @@ impl EPart {
         } else {
             Rows::Fit
         };
+        ed.rows_pref = ed.rows_mode;
         if let Ok(g) = get("ed_grid").parse::<f64>() {
             if g > 0.0 {
                 ed.grid = g;
@@ -152,7 +153,7 @@ fn prefs(ed: &Ed) -> String {
     format!(
         "{}|{}|{}|{}|{}|{}|{}",
         ed.colors.key(),
-        if ed.rows_mode == Rows::Notes {
+        if ed.rows_pref == Rows::Notes {
             "notes"
         } else {
             "fit"
@@ -255,6 +256,7 @@ impl App {
         } else {
             clip.name.clone()
         };
+        self.ed_row_names(guid);
         self.ed.ed.open_midi(
             Midi {
                 roll,
@@ -479,6 +481,32 @@ impl App {
 
     /// Ou en est la case ouverte (la tete de l'editeur) : une case audio, la
     /// place de sa voix dans son fichier ; une case MIDI, sa lane.
+    /// Les noms des rangs : les sons du kit de la piste (CP Sampler). Un kit
+    /// ouvre en mode Notes (ses sons, nommes) ; une autre piste reprend le
+    /// mode choisi.
+    fn ed_row_names(&mut self, track: &str) {
+        let names = self.kit_names(track);
+        let mode = if names.is_empty() {
+            self.ed.ed.rows_pref
+        } else {
+            Rows::Notes
+        };
+        if names != self.ed.ed.row_names || mode != self.ed.ed.rows_mode {
+            self.ed.ed.row_names = names;
+            self.ed.ed.rows_mode = mode;
+            self.ed.ed.mark();
+        }
+    }
+
+    /// La piste de ce qui est ouvert (une case : sa colonne).
+    fn ed_track(&self) -> Option<String> {
+        let it = self.ed.ed.item()?;
+        if let Some((g, _)) = parse_cell(it) {
+            return Some(g);
+        }
+        self.ed.info.as_ref().map(|i| i.track.clone())
+    }
+
     fn ed_cell_head(&self, g: &str, scene: usize) -> Option<f64> {
         if self.ed.ed.audio().is_some() {
             let cs = self.ed.cell_src?;
@@ -541,6 +569,7 @@ impl App {
                 })
                 .collect();
             let expr = Expr::new(&roll.notes, &evs);
+            self.ed_row_names(&info.track);
             self.ed.ed.open_midi(
                 Midi {
                     roll,
@@ -1036,6 +1065,16 @@ impl App {
         }
         if self.ed.since_sync >= 10 && !self.ed.ed.busy() {
             self.ed.since_sync = 0;
+            // Un son change de pad : les noms suivent.
+            if self.ed.ed.midi().is_some() {
+                if let Some(t) = self.ed_track() {
+                    let names = self.kit_names(&t);
+                    if names != self.ed.ed.row_names {
+                        self.ed.ed.row_names = names;
+                        self.ed.ed.mark();
+                    }
+                }
+            }
             // L'item ouvert, modifie ailleurs (ou efface) : le filet.
             if let Some(g) = self.ed.ed.item().filter(|_| !cell).map(str::to_string) {
                 match r.item_info(&g) {

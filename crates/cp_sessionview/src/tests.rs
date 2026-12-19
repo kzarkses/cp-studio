@@ -785,3 +785,69 @@ fn back_to_arrangement_s_allume_quand_la_session_tient_des_pistes() {
             .is_some_and(|t| t.contains("1 track(s)"))
     );
 }
+
+#[test]
+fn la_tranche_comme_la_console_de_reaper() {
+    let mut e = Null { now: 0 };
+    let (mut ses, mut strips) = session(&mut e);
+    ses.cols[1].track.armed = true;
+    strips[1].midi_in = true;
+    strips[1].midi = 0.8;
+    strips[2].midi_in = true;
+    let mut v = View::new();
+    v.mixer_h = 300.0;
+    let mut b = Bench::new(620, 640);
+    b.shot(&mut v, &ses, &strips, 0, "17_tranche_reaper");
+    let th = b.th.clone();
+    let m = Mods::default();
+    // A droite du fader : l'armement et l'ecoute, au-dessus de M et S.
+    let (x, y) = center(&v, &ses, &th, Hit::Strip(1, Part::Arm));
+    assert_eq!(
+        v.event(&ses, &strips, &th, &down(x, y, Button::Left, m)),
+        Some(Act::Arm { col: 1, add: true })
+    );
+    let (x, y) = center(&v, &ses, &th, Hit::Strip(1, Part::Monitor));
+    assert_eq!(
+        v.event(&ses, &strips, &th, &down(x, y, Button::Left, m)),
+        Some(Act::Monitor(1))
+    );
+    // Des lignes d'effets vides : un clic ajoute un effet.
+    let (x, y) = center(&v, &ses, &th, Hit::Strip(1, Part::FxEmpty(1)));
+    assert_eq!(
+        v.event(&ses, &strips, &th, &down(x, y, Button::Left, m)),
+        Some(Act::AddFx(1))
+    );
+    // Une ligne d'envoi vide : cliquee, le choix d'une piste ; glissee sur
+    // une autre colonne, un envoi vers elle.
+    let (x, y) = center(&v, &ses, &th, Hit::Strip(0, Part::SendEmpty(1)));
+    v.event(&ses, &strips, &th, &down(x, y, Button::Left, m));
+    assert!(matches!(
+        v.event(&ses, &strips, &th, &up(x, y)),
+        Some(Act::AddSend { col: 0, .. })
+    ));
+    let (x2, y2) = center(&v, &ses, &th, Hit::Header(2));
+    v.event(&ses, &strips, &th, &down(x, y, Button::Left, m));
+    v.event(
+        &ses,
+        &strips,
+        &th,
+        &Ev::Move {
+            x: x2,
+            y: y2,
+            mods: m,
+        },
+    );
+    b.shot(&mut v, &ses, &strips, 0, "18_envoi_porte");
+    assert_eq!(
+        v.event(&ses, &strips, &th, &up(x2, y2)),
+        Some(Act::SendTo { col: 0, dest: 2 })
+    );
+    for p in [
+        Part::Arm,
+        Part::Monitor,
+        Part::FxEmpty(3),
+        Part::SendEmpty(1),
+    ] {
+        assert!(v.label(&ses, Hit::Strip(0, p)).is_some(), "{p:?}");
+    }
+}

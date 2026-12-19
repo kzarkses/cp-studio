@@ -1457,3 +1457,27 @@ fn une_case_midi_regle_sa_longueur() {
         vec![Act::CellLen(8.0)]
     );
 }
+
+#[test]
+fn un_kit_montre_ses_sons() {
+    let mut b = Bench::new(1280, 760);
+    let mut v = riff();
+    // Les sons d'un kit (le Sampler) : en mode Notes, leurs rangs se
+    // montrent meme vides, nommes ; les rangs joues restent.
+    v.row_names = vec![
+        (36, "Kick 808".into()),
+        (38, "Snare Tight".into()),
+        (42, "Hat Closed".into()),
+        (100, "Crash Long Tail Wide".into()),
+    ];
+    v.rows_mode = Rows::Notes;
+    v.mark();
+    b.shot(&mut v, "3_kit");
+    for p in [36, 38, 42, 100] {
+        assert!(v.rows.contains(&p), "{p}");
+    }
+    assert_eq!(v.rows.len(), 20);
+    assert!(v.label(Hit::Key(36)).unwrap().contains("Kick 808"));
+    // Le mode choisi ne bouge pas.
+    assert_eq!(v.rows_pref, Rows::Fit);
+}

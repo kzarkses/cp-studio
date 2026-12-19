@@ -506,6 +506,12 @@ pub struct Ed {
     pub scroll: f64,
     pub vscroll: f32,
     pub rows_mode: Rows,
+    /// Le mode choisi par l'utilisateur (ce qui se garde) : un kit ouvre en
+    /// mode Notes sans le changer.
+    pub rows_pref: Rows,
+    /// Les noms des notes que l'instrument porte (les sons d'un kit du
+    /// Sampler) : en mode Notes, ces rangs se montrent meme vides, nommes.
+    pub row_names: Vec<(i32, String)>,
     pub colors: Colors,
     pub snap: bool,
     pub grid: f64,
@@ -596,6 +602,8 @@ impl Ed {
             scroll: 0.0,
             vscroll: 0.0,
             rows_mode: Rows::Fit,
+            rows_pref: Rows::Fit,
+            row_names: Vec::new(),
             colors: Colors::Channel,
             snap: true,
             grid: 0.25,
@@ -1109,14 +1117,32 @@ impl Ed {
         let Some(m) = self.midi() else {
             return Vec::new();
         };
-        if self.rows_mode == Rows::Notes && !m.roll.notes.is_empty() {
-            let mut used: Vec<i32> = m.roll.notes.iter().map(|n| n.pitch).collect();
-            used.sort_unstable();
-            used.dedup();
-            used.reverse();
-            return used;
+        if self.rows_mode == Rows::Notes {
+            // Les rangs joues, et ceux qui portent un son (nommes).
+            let mut used: Vec<i32> = m
+                .roll
+                .notes
+                .iter()
+                .map(|n| n.pitch)
+                .chain(self.row_names.iter().map(|r| r.0))
+                .filter(|p| (0..=127).contains(p))
+                .collect();
+            if !used.is_empty() {
+                used.sort_unstable();
+                used.dedup();
+                used.reverse();
+                return used;
+            }
         }
         (0..=127).rev().collect()
+    }
+
+    /// Le nom d'un rang (le son d'un kit), s'il en a un.
+    pub fn row_name(&self, p: i32) -> Option<&str> {
+        self.row_names
+            .iter()
+            .find(|r| r.0 == p)
+            .map(|r| r.1.as_str())
     }
 
     /// Les hauteurs extremes des notes (ou de la selection), ou rien.
@@ -1759,6 +1785,7 @@ impl Ed {
                     Rows::Fit => Rows::Notes,
                     Rows::Notes => Rows::Fit,
                 };
+                self.rows_pref = self.rows_mode;
                 // Un changement de vue demande : on recadre.
                 self.want_fit = true;
                 Vec::new()
@@ -3767,7 +3794,8 @@ impl Ed {
                 let n = self.midi()?.roll.get(id)?;
                 format!(
                     "{} \u{00b7} channel {} \u{00b7} velocity {}",
-                    note_name(n.pitch),
+                    self.row_name(n.pitch)
+                        .map_or_else(|| note_name(n.pitch), str::to_string),
                     n.chan + 1,
                     n.vel
                 )
@@ -3776,9 +3804,13 @@ impl Ed {
                 let out = self
                     .scale_of()
                     .is_some_and(|s| !s.contains(p));
+                let name = match self.row_name(p) {
+                    Some(n) => format!("{n} \u{00b7} {}", note_name(p)),
+                    None => note_name(p),
+                };
                 format!(
                     "{}{}\nClick: select the row \u{00b7} right click: hear it",
-                    note_name(p),
+                    name,
                     if out { " \u{00b7} out of scale" } else { "" }
                 )
             }

@@ -105,6 +105,9 @@ pub(crate) struct SmPart {
     ticks: u32,
     /// Le geste en cours sur un reglage (un pas d'annulation a sa fin).
     gesture: Option<P>,
+    /// Un son pris par les fleches : le pad, depuis quand, son chargement
+    /// vu ; il se joue une fois charge.
+    browse_play: Option<(usize, Instant, bool)>,
 }
 
 impl SmPart {
@@ -131,6 +134,7 @@ impl SmPart {
             flash: None,
             ticks: 0,
             gesture: None,
+            browse_play: None,
         }
     }
 }
@@ -168,6 +172,50 @@ fn item(id: u32, text: &str, checked: bool, enabled: bool) -> MenuItem<'_> {
 }
 
 /// Un son que REAPER sait lire (par son extension).
+/// Le nom d'un fichier, sans son dossier.
+fn file_name(p: &str) -> String {
+    p.rsplit(['/', '\\']).next().unwrap_or(p).to_string()
+}
+
+/// L'ordre des noms comme l'explorateur : sans casse, les nombres comptes
+/// comme des nombres (« Kick 2 » avant « Kick 10 »).
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let mut na = String::new();
+                while let Some(c) = x.peek().copied().filter(char::is_ascii_digit) {
+                    na.push(c);
+                    x.next();
+                }
+                let mut nb = String::new();
+                while let Some(d) = y.peek().copied().filter(char::is_ascii_digit) {
+                    nb.push(d);
+                    y.next();
+                }
+                let (ta, tb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
+                let o = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            (Some(c), Some(d)) => {
+                if c != d {
+                    return c.cmp(&d);
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
 fn is_audio(f: &str) -> bool {
     let e = std::path::Path::new(f)
         .extension()
@@ -210,6 +258,34 @@ impl App {
                         .ends_with("cp_sampler.jsfx")
                 })
         })
+    }
+
+    /// Les sons du kit d'une piste, par note (leurs noms : le fichier sans
+    /// son dossier) : les rangs nommes de l'editeur. Vide : pas de kit.
+    pub(crate) fn kit_names(&self, guid: &str) -> Vec<(i32, String)> {
+        let r = self.r;
+        let Some(t) = r.xc_track(guid) else {
+            return Vec::new();
+        };
+        let Some(fx) = self.smp_find_fx(t) else {
+            return Vec::new();
+        };
+        let Some(kit) = r.track_ext(guid, EXT_KEY).and_then(|s| Kit::from_ext(&s)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (i, pad) in kit.pads.iter().enumerate() {
+            let Some(name) = pad.name() else { continue };
+            let lo = r.xc_get_raw(t, fx, P::Key.index(i)).0.round() as i32;
+            let hi = r.xc_get_raw(t, fx, P::KeyHigh.index(i)).0.round() as i32;
+            for k in lo.max(0)..=hi.max(lo).min(127) {
+                if !out.iter().any(|(n, _)| *n == k) {
+                    out.push((k, name.clone()));
+                }
+            }
+        }
+        out.sort_by_key(|(k, _)| *k);
+        out
     }
 
     /// La piste choisie a change : son kit se relit.
@@ -627,7 +703,52 @@ impl App {
                 }
             }
             Act::Help { x, y } => self.smp_help(x, y),
+            Act::Browse { pad, dir } => self.smp_browse(pad, dir),
         }
+    }
+
+    /// Le son d'avant ou d'apres du dossier du son du pad (dans l'ordre des
+    /// noms, les nombres comptes comme des nombres ; le dossier boucle),
+    /// pose sur le meme pad, puis joue des qu'il est charge.
+    fn smp_browse(&mut self, pad: usize, dir: i32) {
+        let Some(cur) = self.smp.kit.pads.get(pad).and_then(|p| p.path.clone()) else {
+            return;
+        };
+        let path = std::path::Path::new(&cur);
+        let Some(folder) = path.parent() else { return };
+        let mut files: Vec<String> = std::fs::read_dir(folder)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                    .map(|e| e.path().to_string_lossy().into_owned())
+                    .filter(|f| is_audio(f))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if files.is_empty() {
+            self.smp_say("No sound in this folder");
+            return;
+        }
+        files.sort_by(|a, b| natural_cmp(&file_name(a), &file_name(b)));
+        let me = file_name(&cur).to_lowercase();
+        let n = files.len() as i32;
+        let next = match files.iter().position(|f| file_name(f).to_lowercase() == me) {
+            Some(i) => (i as i32 + dir).rem_euclid(n) as usize,
+            // Le son n'y est plus : le premier (ou le dernier).
+            None => {
+                if dir > 0 {
+                    0
+                } else {
+                    n as usize - 1
+                }
+            }
+        };
+        let f = files[next].clone();
+        if f.eq_ignore_ascii_case(&cur) {
+            return;
+        }
+        self.smp_load(pad, vec![f]);
+        self.smp.browse_play = Some((pad, Instant::now(), false));
     }
 
     /// Un pad joue : sa note passe par la piste (ses effets, l'instrument),
@@ -1135,6 +1256,22 @@ impl App {
         if self.smp.aud_off.is_some_and(|t| Instant::now() >= t) {
             self.smp_audition_off();
         }
+        // Le son pris par les fleches : joue une fois charge (ou au bout
+        // d'une seconde et demie).
+        if let Some((pad, t0, seen)) = self.smp.browse_play {
+            self.smp_read(false);
+            let loading = self.smp.outs.loading.is_some_and(|l| l.0 == pad);
+            let seen = seen || loading;
+            let late = t0.elapsed().as_secs_f64() > 1.5;
+            if (seen && !loading) || late {
+                self.smp.browse_play = None;
+                self.smp_audition_off();
+                self.smp_play(pad);
+                self.smp.aud_off = Some(Instant::now() + std::time::Duration::from_millis(1500));
+            } else {
+                self.smp.browse_play = Some((pad, t0, seen));
+            }
+        }
         if self
             .smp
             .flash
@@ -1608,5 +1745,17 @@ impl App {
             mb as u8,
             name.replace(' ', "_")
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::natural_cmp;
+
+    #[test]
+    fn l_ordre_des_noms_compte_les_nombres() {
+        let mut v = vec!["Kick 10.wav", "kick 2.wav", "Kick 1.wav", "Clap.wav"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, ["Clap.wav", "Kick 1.wav", "kick 2.wav", "Kick 10.wav"]);
     }
 }

@@ -12,6 +12,7 @@ use crate::{Clip, Colors, Ed, HBox, Hit, Lay, Part, Rows, grid_name};
 const BAR_H: f32 = 36.0;
 const RULER_H: f32 = 24.0;
 const KEYS_W: f32 = 60.0;
+const KEYS_W_NAMED: f32 = 128.0;
 const VEL_H: f32 = 84.0;
 const HS_H: f32 = 12.0;
 const VS_W: f32 = 10.0;
@@ -54,7 +55,10 @@ impl Ed {
         let bar_h = px(BAR_H);
         let top = bar_h + 2.0;
         let ruler_h = px(RULER_H);
-        let sx = px(KEYS_W) + 1.0;
+        // Des rangs nommes (les sons d'un kit) : un clavier plus large, pour
+        // leurs noms.
+        let named = self.rows_mode == Rows::Notes && !self.row_names.is_empty();
+        let sx = px(if named { KEYS_W_NAMED } else { KEYS_W }) + 1.0;
         let sw = (w - sx - px(VS_W)).max(10.0);
         let hs_h = px(HS_H);
         let hs_y = h - hs_h;
@@ -887,7 +891,9 @@ impl Ed {
                         y,
                         w - s(6.0),
                         h,
-                        &note_name(n.pitch),
+                        &self
+                            .row_name(n.pitch)
+                            .map_or_else(|| note_name(n.pitch), str::to_string),
                         th.rp.m_note_text,
                         Align::Left,
                     );
@@ -1025,8 +1031,34 @@ impl Ed {
             if sel_pitches.contains(&p) {
                 cv.fill_rect(kw - s(3.0), y, s(3.0), l.rh, th.accent);
             }
-            let named = notes_mode || pc == 0 || (l.rh >= s(16.0)) || sel_pitches.contains(&p);
-            if named && l.rh >= s(8.0) {
+            let shown = notes_mode || pc == 0 || (l.rh >= s(16.0)) || sel_pitches.contains(&p);
+            if let Some(name) = self.row_name(p).filter(|_| l.rh >= s(8.0)) {
+                // Un son : son nom a gauche, la note a droite (en petit).
+                let nn = note_name(p);
+                let nw = text.measure(f, &nn) + s(10.0);
+                text.draw_in(
+                    cv,
+                    f,
+                    s(5.0),
+                    y,
+                    (kw - nw - s(8.0)).max(0.0),
+                    l.rh,
+                    name,
+                    ink,
+                    Align::Left,
+                );
+                text.draw_in(
+                    cv,
+                    f,
+                    0.0,
+                    y,
+                    kw - s(7.0),
+                    l.rh,
+                    &nn,
+                    ink.fade(0.55),
+                    Align::Right,
+                );
+            } else if shown && l.rh >= s(8.0) {
                 text.draw_in(
                     cv,
                     f,

@@ -39,14 +39,19 @@ pub enum Tool {
 pub enum Part {
     Input,
     MidiOut,
+    /// A droite du fader, comme la console de REAPER : l'armement et
+    /// l'ecoute de l'entree.
+    Arm,
     Monitor,
     Fx(usize),
-    FxAdd,
+    /// Une ligne d'effet vide (son rang) : un clic ajoute un effet.
+    FxEmpty(usize),
     /// Plus d'effets que de lignes : ouvrir la chaine.
     FxMore,
-    /// Un envoi, et l'ajout d'un envoi.
+    /// Un envoi, et une ligne d'envoi vide (un clic en ajoute un ; on la
+    /// glisse sur une piste : un envoi vers elle).
     Send(usize),
-    SendAdd,
+    SendEmpty(usize),
     /// La ligne sous les effets, sous les envois (on la tire).
     SplitFx,
     SplitSends,
@@ -105,6 +110,10 @@ pub struct Strip {
     pub monitor: i32,
     /// Les cretes (gauche, droite), 0..1.
     pub meter: [f32; 2],
+    /// L'entree est-elle MIDI, et ce qui y arrive (0..1, la velocite de la
+    /// derniere note, qui retombe).
+    pub midi_in: bool,
+    pub midi: f32,
     /// Les effets : (nom, allume).
     pub fx: Vec<(String, bool)>,
     /// Les envois.
@@ -200,6 +209,11 @@ pub enum Act {
         y: f32,
     },
     Overdub(usize),
+    /// L'overdub d'une case MIDI (elle se lance s'il le faut).
+    OverdubCell {
+        col: usize,
+        scene: usize,
+    },
     ArrangeRec,
     BackToArrange,
     Help {
@@ -300,6 +314,12 @@ pub enum Act {
         col: usize,
         k: usize,
     },
+    /// Une ligne d'envoi vide glissee sur une autre colonne : un envoi de
+    /// `col` vers `dest`.
+    SendTo {
+        col: usize,
+        dest: usize,
+    },
     AddSend {
         col: usize,
         x: f32,
@@ -315,6 +335,9 @@ pub enum Act {
         y: f32,
     },
 }
+
+/// Les boutons a droite du fader, de haut en bas.
+pub const FADER_BUTTONS: [Part; 5] = [Part::Arm, Part::Monitor, Part::Mute, Part::Solo, Part::Auto];
 
 /// Les mesures de la maquette (a 96 DPI).
 pub mod geo {
@@ -376,6 +399,14 @@ enum Drag {
         k: usize,
         x0: f32,
         db: f64,
+    },
+    /// Une ligne d'envoi vide, pressee : au-dela de 4 px, on la porte vers
+    /// une piste.
+    SendSlot {
+        col: usize,
+        x0: f32,
+        y0: f32,
+        moved: bool,
     },
     /// Une ligne d'une tranche : 0 sous les effets, 1 sous les envois.
     Split {
@@ -733,12 +764,8 @@ impl View {
         let rh = (16.0 * s).round();
         let row = rh + 1.0;
         let mut y = (4.0 * s).round();
-        let mut v = vec![
-            (Part::Input, y, rh),
-            (Part::MidiOut, y + row, rh),
-            (Part::Monitor, y + 2.0 * row, rh),
-        ];
-        y += 3.0 * row + (3.0 * s).round();
+        let mut v = vec![(Part::Input, y, rh), (Part::MidiOut, y + row, rh)];
+        y += 2.0 * row + (3.0 * s).round();
         let tail = (22.0 * s).round();
         let split = (geo::SPLIT * s).round();
         let fader_min = (geo::FADER_MIN * s).round();
@@ -750,35 +777,33 @@ impl View {
             fx_px = fx_px.min(free);
             snd_px = (free - fx_px).max(0.0);
         }
-        // Les effets ; trop nombreux, la derniere ligne ouvre la chaine.
+        // Les effets, puis des lignes vides jusqu'en bas (comme la console
+        // de REAPER) ; trop nombreux, la derniere ligne ouvre la chaine.
         let rows = (fx_px / row).floor() as usize;
-        let shown = if nfx < rows {
-            nfx
-        } else {
-            rows.saturating_sub(1)
-        };
-        for k in 0..shown {
-            v.push((Part::Fx(k), y + k as f32 * row, rh));
-        }
-        if rows > 0 {
-            let p = if nfx < rows {
-                Part::FxAdd
+        for k in 0..rows {
+            let p = if k < nfx && (nfx < rows || k + 1 < rows) {
+                Part::Fx(k)
+            } else if k >= nfx {
+                Part::FxEmpty(k)
             } else {
                 Part::FxMore
             };
-            v.push((p, y + shown as f32 * row, rh));
+            v.push((p, y + k as f32 * row, rh));
         }
         y += fx_px;
         v.push((Part::SplitFx, y, split));
         y += split;
-        // Les envois, puis « + ».
+        // Les envois, puis des lignes vides (la derniere reste vide : on en
+        // ajoute toujours un).
         let rows = (snd_px / row).floor() as usize;
         let shown = nsends.min(rows.saturating_sub(1));
-        for k in 0..shown {
-            v.push((Part::Send(k), y + k as f32 * row, rh));
-        }
-        if rows > 0 {
-            v.push((Part::SendAdd, y + shown as f32 * row, rh));
+        for k in 0..rows {
+            let p = if k < shown {
+                Part::Send(k)
+            } else {
+                Part::SendEmpty(k)
+            };
+            v.push((p, y + k as f32 * row, rh));
         }
         y += snd_px;
         v.push((Part::SplitSends, y, split));
@@ -797,15 +822,16 @@ impl View {
         for (p, py, ph) in self.strip_rows(l, nfx, nsends) {
             if y >= py && y < py + ph {
                 if p == Part::Fader {
-                    // A droite du fader : M, S, et le mode d'automation.
+                    // A droite du fader, comme REAPER : l'armement, l'ecoute,
+                    // M, S, et le mode d'automation.
                     let bx = l.col_w - (22.0 * s).round();
                     if x >= bx {
                         let bh = (16.0 * s).round();
                         let k = ((y - py) / (bh + 2.0)).floor() as usize;
-                        return match k {
-                            0 => Hit::Strip(col, Part::Mute),
-                            1 => Hit::Strip(col, Part::Solo),
-                            2 => Hit::Strip(col, Part::Auto),
+                        return match FADER_BUTTONS.get(k) {
+                            Some(&b) if (k as f32 + 1.0) * (bh + 2.0) <= ph + 2.0 => {
+                                Hit::Strip(col, b)
+                            }
                             _ => Hit::Strip(col, Part::Fader),
                         };
                     }
@@ -875,9 +901,18 @@ impl View {
                             }
                         }
                         CellState::Recording | CellState::RecQueued => "Finish the take".into(),
-                        CellState::Playing | CellState::Overdub => "Stop at the boundary".into(),
-                        CellState::Queued | CellState::Waiting => "Cancel the launch".into(),
-                        _ => "Launch".into(),
+                        _ => {
+                            let first = match st {
+                                CellState::Playing | CellState::Overdub => "Stop at the boundary",
+                                CellState::Queued | CellState::Waiting => "Cancel the launch",
+                                _ => "Launch",
+                            };
+                            let midi = clip.is_some_and(|c| c.is_midi());
+                            format!(
+                                "{first}\nAlt+click: record over it{}",
+                                if midi { " · Ctrl+click: overdub" } else { "" }
+                            )
+                        }
                     }
                 } else {
                     match clip {
@@ -903,14 +938,15 @@ impl View {
             Hit::Strip(_, p) => match p {
                 Part::Input => "Input".into(),
                 Part::MidiOut => "MIDI hardware output".into(),
+                Part::Arm => "Record arm (Ctrl+Alt: only this one)".into(),
                 Part::Monitor => "Input monitoring: off, on, auto".into(),
                 Part::Fx(_) => "Click: open · Shift: bypass · Alt: remove".into(),
-                Part::FxAdd => "Add an effect".into(),
+                Part::FxEmpty(_) => "Add an effect".into(),
                 Part::FxMore => "More effects: open the FX chain".into(),
                 Part::Send(_) => {
                     "Send: drag = level (Shift: fine) · double-click: 0 dB · Shift+click: mute · Alt+click: remove".into()
                 }
-                Part::SendAdd => "Add a send".into(),
+                Part::SendEmpty(_) => "Click: add a send · drag onto a track: send to it".into(),
                 Part::SplitFx | Part::SplitSends => {
                     "Drag: resize · double-click: default".into()
                 }
@@ -1185,6 +1221,23 @@ impl View {
                         return None;
                     }
                     let st = ses.state(col, scene);
+                    let armed = ses.cols.get(col).is_some_and(|c| c.track.armed);
+                    let busy = matches!(st, CellState::Recording | CellState::RecQueued);
+                    if let (Some(c), false) = (ses.clip(col, scene), busy) {
+                        // Une case pleine : Alt+clic enregistre par-dessus
+                        // (le clip d'avant revient par Ctrl+Z), Ctrl+clic
+                        // ajoute des notes au clip MIDI (overdub).
+                        if mods.alt {
+                            return Some(if armed {
+                                Act::Record { col, scene }
+                            } else {
+                                Act::Hint("Arm this track to record over this clip".into())
+                            });
+                        }
+                        if mods.ctrl && c.is_midi() {
+                            return Some(Act::OverdubCell { col, scene });
+                        }
+                    }
                     return Some(match st {
                         CellState::Recording | CellState::RecQueued => Act::StopRec(col),
                         CellState::Empty => {
@@ -1276,13 +1329,17 @@ impl View {
                 match p {
                     Part::Input => Some(Act::InputMenu { col, x, y }),
                     Part::MidiOut => Some(Act::MidiOutMenu { col, x, y }),
+                    Part::Arm => Some(Act::Arm {
+                        col,
+                        add: !(mods.ctrl && mods.alt),
+                    }),
                     Part::Monitor => Some(Act::Monitor(col)),
                     Part::Fx(fx) => Some(if mods.alt || mods.shift {
                         Act::FxMenu { col, fx, x, y }
                     } else {
                         Act::OpenFx { col, fx }
                     }),
-                    Part::FxAdd => Some(Act::AddFx(col)),
+                    Part::FxEmpty(_) => Some(Act::AddFx(col)),
                     Part::FxMore => Some(Act::OpenChain(col)),
                     Part::Send(k) => {
                         if mods.alt {
@@ -1308,7 +1365,15 @@ impl View {
                         });
                         None
                     }
-                    Part::SendAdd => Some(Act::AddSend { col, x, y }),
+                    Part::SendEmpty(_) => {
+                        self.drag = Some(Drag::SendSlot {
+                            col,
+                            x0: x,
+                            y0: y,
+                            moved: false,
+                        });
+                        None
+                    }
                     Part::SplitFx | Part::SplitSends => {
                         let fx = p == Part::SplitFx;
                         if dbl {
@@ -1389,6 +1454,13 @@ impl View {
             }
             Drag::Header { x0, moved, .. } => {
                 if (x - *x0).abs() > thr {
+                    *moved = true;
+                }
+                self.dirty = true;
+                None
+            }
+            Drag::SendSlot { x0, y0, moved, .. } => {
+                if !*moved && ((x - *x0).abs() > thr || (y - *y0).abs() > thr) {
                     *moved = true;
                 }
                 self.dirty = true;
@@ -1525,6 +1597,18 @@ impl View {
                 };
                 (to != col).then_some(Act::MoveTrack { from: col, to })
             }
+            Drag::SendSlot {
+                col, x0, y0, moved, ..
+            } => {
+                if !moved {
+                    return Some(Act::AddSend { col, x: x0, y: y0 });
+                }
+                let dest = self.col_under(ses, th, x, y)?;
+                if dest == col {
+                    return None;
+                }
+                Some(Act::SendTo { col, dest })
+            }
             Drag::Fader { col, v0, .. } => Some(Act::SetVol {
                 col,
                 vol: v0,
@@ -1543,6 +1627,27 @@ impl View {
             }),
             Drag::Split { .. } => None,
             Drag::Seam { .. } | Drag::HScroll { .. } | Drag::Handle { .. } => None,
+        }
+    }
+
+    /// La colonne (une vraie piste) sous un point, ou qu'il soit dans la
+    /// colonne : son en-tete, ses cases, sa tranche.
+    pub fn col_under(&self, ses: &Session, th: &Theme, x: f32, y: f32) -> Option<usize> {
+        let c = match self.hit(ses, th, x, y) {
+            Hit::Header(c) | Hit::Arm(c) | Hit::StopCol(c) | Hit::Strip(c, _) => c,
+            Hit::Cell { col, .. } => col,
+            _ => return None,
+        };
+        ses.cols.get(c).filter(|k| !k.held).map(|_| c)
+    }
+
+    /// Une ligne d'envoi vide portee : (sa colonne, la souris).
+    pub fn send_drag(&self) -> Option<usize> {
+        match self.drag {
+            Some(Drag::SendSlot {
+                col, moved: true, ..
+            }) => Some(col),
+            _ => None,
         }
     }
 

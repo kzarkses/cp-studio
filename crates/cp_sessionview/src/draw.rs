@@ -658,13 +658,7 @@ impl View {
                 let y = l.mixer_y + py;
                 let hv = self.hover == Hit::Strip(i, p);
                 match p {
-                    Part::Input
-                    | Part::MidiOut
-                    | Part::Monitor
-                    | Part::Fx(_)
-                    | Part::FxAdd
-                    | Part::FxMore
-                    | Part::SendAdd => {
+                    Part::Input | Part::MidiOut | Part::Fx(_) | Part::FxMore => {
                         let (label, on, dim) = match p {
                             Part::Input => (
                                 if st.input.is_empty() {
@@ -684,15 +678,6 @@ impl View {
                                 false,
                                 st.midi_out.is_empty(),
                             ),
-                            Part::Monitor => (
-                                match st.monitor {
-                                    1 => "Monitor".into(),
-                                    2 => "Monitor auto".into(),
-                                    _ => "Monitor off".into(),
-                                },
-                                st.monitor != 0,
-                                st.monitor == 0,
-                            ),
                             Part::Fx(k) => {
                                 let (n, en) = st.fx.get(k).cloned().unwrap_or_default();
                                 (n, false, !en)
@@ -702,7 +687,7 @@ impl View {
                                 false,
                                 false,
                             ),
-                            _ => ("+".into(), false, true),
+                            _ => (String::new(), false, true),
                         };
                         let bg = if on {
                             th.sel_dim
@@ -713,17 +698,43 @@ impl View {
                         };
                         cv.fill_rect(x + pad, y, l.col_w - 2.0 * pad, ph, bg);
                         let fg = if dim { th.text_faint } else { th.text_dim };
-                        text.draw_in(
-                            cv,
-                            f,
-                            x + pad + 3.0,
-                            y,
-                            l.col_w - 2.0 * pad - 6.0,
-                            ph,
-                            &label,
-                            fg,
-                            Align::Left,
-                        );
+                        // L'entree MIDI : un temoin a droite, qui s'allume
+                        // a chaque note qui arrive.
+                        let led = (p == Part::Input && st.midi_in).then_some((6.0 * s).round());
+                        let room = l.col_w - 2.0 * pad - 6.0 - led.map_or(0.0, |d| d + 4.0);
+                        text.draw_in(cv, f, x + pad + 3.0, y, room, ph, &label, fg, Align::Left);
+                        if let Some(d) = led {
+                            let lx = x + l.col_w - pad - d - 3.0;
+                            let ly = y + ((ph - d) * 0.5).round();
+                            cv.fill_round_rect(lx, ly, d, d, (1.5 * s).round(), th.seam);
+                            if st.midi > 0.01 {
+                                let c = hex(Ink::PLAY).fade(0.25 + 0.75 * st.midi.min(1.0));
+                                cv.fill_round_rect(lx, ly, d, d, (1.5 * s).round(), c);
+                            }
+                        }
+                    }
+                    Part::FxEmpty(_) | Part::SendEmpty(_) => {
+                        // Une ligne vide, comme la console de REAPER : plus
+                        // sombre ; au survol, « + ».
+                        let bg = if hv {
+                            th.hover
+                        } else {
+                            th.bg_alt.mix(th.bg, 0.5)
+                        };
+                        cv.fill_rect(x + pad, y, l.col_w - 2.0 * pad, ph, bg);
+                        if hv {
+                            text.draw_in(
+                                cv,
+                                f,
+                                x + pad + 3.0,
+                                y,
+                                l.col_w - 2.0 * pad - 6.0,
+                                ph,
+                                "+",
+                                th.text_dim,
+                                Align::Left,
+                            );
+                        }
                     }
                     Part::Send(k) => {
                         let sd = st.sends.get(k).cloned().unwrap_or_default();
@@ -752,7 +763,20 @@ impl View {
                         cv.fill_rect(x + pad, (y + ph * 0.5).floor(), l.col_w - 2.0 * pad, 1.0, c);
                     }
                     Part::Fader => {
-                        self.draw_fader(cv, text, th, &st, x, y, l.col_w, ph, l, i);
+                        self.draw_fader(
+                            cv,
+                            text,
+                            icons,
+                            th,
+                            &st,
+                            c.track.armed,
+                            x,
+                            y,
+                            l.col_w,
+                            ph,
+                            l,
+                            i,
+                        );
                     }
                     Part::Pan => {
                         let pw = l.col_w - 2.0 * pad;
@@ -772,7 +796,19 @@ impl View {
                     _ => {}
                 }
             }
-            let _ = icons;
+            // Une ligne d'envoi vide portee : la colonne visee s'eclaire.
+            if self.send_drag().is_some_and(|from| from != i)
+                && self.col_under(ses, th, self.mouse.0, self.mouse.1) == Some(i)
+            {
+                cv.stroke_rect(
+                    x + 0.5,
+                    l.mixer_y + 0.5,
+                    l.col_w - 1.0,
+                    l.mixer_h - 1.0,
+                    (2.0 * s).round(),
+                    th.accent,
+                );
+            }
         }
         cv.pop_clip();
     }
@@ -781,8 +817,10 @@ impl View {
         &self,
         cv: &mut Canvas<'_>,
         text: &mut TextCache,
+        icons: &mut IconCache,
         th: &Theme,
         st: &Strip,
+        armed: bool,
         x: f32,
         y: f32,
         w: f32,
@@ -829,6 +867,17 @@ impl View {
                 cv.fill_rect(mx, my, mw, bot - my, c);
             }
         }
+        // L'entree MIDI d'une piste armee : une barre de plus, a gauche de
+        // la glissiere (la velocite de la derniere note, qui retombe).
+        if armed && st.midi_in {
+            let mx = gx - (5.0 * s).round();
+            cv.fill_rect(mx, top, mw, span, th.seam);
+            if st.midi > 0.01 {
+                let k = st.midi.min(1.0);
+                let my = bot - span * k;
+                cv.fill_rect(mx, my, mw, bot - my, hex(Ink::PLAY).mix(th.accent, 0.5));
+            }
+        }
         cv.fill_rect(gx, top, (3.0 * s).round(), span, th.seam);
         let db = db_of(st.vol);
         let ky = pos(db);
@@ -859,9 +908,59 @@ impl View {
             th.text_faint,
             Align::Center,
         );
-        // M, S, le mode d'automation.
+        // Comme REAPER : l'armement, l'ecoute, M, S, le mode d'automation
+        // (ceux qui tiennent).
         let bx = x + w - bw - pad + (2.0 * s).round();
         let bh = (16.0 * s).round();
+        let bwi = bw - 2.0 * (2.0 * s).round();
+        let fits = |k: usize| (k as f32 + 1.0) * (bh + 2.0) <= h + 2.0;
+        let r = (bh * 0.32).round();
+        for (k, part) in [Part::Arm, Part::Monitor].into_iter().enumerate() {
+            if !fits(k) {
+                break;
+            }
+            let by = y + k as f32 * (bh + 2.0);
+            let hv = self.hover == Hit::Strip(col, part);
+            let on = if part == Part::Arm {
+                armed
+            } else {
+                st.monitor != 0
+            };
+            let bg = if part == Part::Monitor && on {
+                th.accent.mix(th.panel, 0.65)
+            } else if hv {
+                th.hover
+            } else {
+                th.bg_alt
+            };
+            cv.fill_round_rect(bx, by, bwi, bh, (2.0 * s).round(), bg);
+            let (cx, cy) = (bx + bwi * 0.5, by + bh * 0.5);
+            if part == Part::Arm {
+                if armed {
+                    cv.fill_circle(cx, cy, r, hex(Ink::REC));
+                } else {
+                    let c = if hv { th.text } else { th.text_faint };
+                    cv.stroke_circle(cx, cy, r - 0.5, 1.0, c);
+                }
+            } else {
+                let isz = (bh - 4.0 * s).round().max(6.0) as u16;
+                let c = if on { th.text } else { th.text_faint };
+                icons.draw(
+                    cv,
+                    Icon::Volume,
+                    (cx - isz as f32 * 0.5).round(),
+                    (cy - isz as f32 * 0.5).round(),
+                    isz,
+                    c,
+                    false,
+                );
+                // Auto : un point.
+                if st.monitor == 2 {
+                    let d = (3.0 * s).round();
+                    cv.fill_round_rect(bx + bwi - d - 1.0, by + 1.0, d, d, d * 0.5, th.text);
+                }
+            }
+        }
         let auto = ["T", "R", "Tc", "W", "L", "LP"];
         for (k, (lab, on, c, part)) in [
             ("M", st.mute, hex(Ink::REC), Part::Mute),
@@ -878,6 +977,10 @@ impl View {
         .into_iter()
         .enumerate()
         {
+            let k = k + 2;
+            if !fits(k) {
+                break;
+            }
             let by = y + k as f32 * (bh + 2.0);
             let hv = self.hover == Hit::Strip(col, part);
             let bg = if on {
@@ -887,20 +990,13 @@ impl View {
             } else {
                 th.bg_alt
             };
-            cv.fill_round_rect(
-                bx,
-                by,
-                bw - 2.0 * (2.0 * s).round(),
-                bh,
-                (2.0 * s).round(),
-                bg,
-            );
+            cv.fill_round_rect(bx, by, bwi, bh, (2.0 * s).round(), bg);
             text.draw_in(
                 cv,
                 th.font_small(),
                 bx,
                 by,
-                bw - 2.0 * (2.0 * s).round(),
+                bwi,
                 bh,
                 lab,
                 if on { th.text } else { th.text_dim },
@@ -987,6 +1083,34 @@ impl View {
                     Align::Center,
                 );
             }
+        }
+        if self.send_drag().is_some() {
+            let (mx, my) = self.mouse;
+            let label = "Send";
+            let w = text.measure(th.font_small(), label) + (14.0 * s).round();
+            let h = (18.0 * s).round();
+            let (x, y) = (mx + (8.0 * s).round(), my - h * 0.5);
+            cv.fill_round_rect(x, y, w, h, (3.0 * s).round(), th.panel.mix(th.text, 0.1));
+            cv.stroke_round_rect(
+                x + 0.5,
+                y + 0.5,
+                w - 1.0,
+                h - 1.0,
+                (3.0 * s).round(),
+                1.0,
+                th.accent,
+            );
+            text.draw_in(
+                cv,
+                th.font_small(),
+                x,
+                y,
+                w,
+                h,
+                label,
+                th.text,
+                Align::Center,
+            );
         }
         if let Some((col, scene, copy)) = self.cell_drag() {
             let Some(clip) = ses.clip(col, scene) else {

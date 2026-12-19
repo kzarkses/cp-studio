@@ -167,6 +167,61 @@ impl Reaper {
             .collect()
     }
 
+    /// Les messages MIDI arrives sur les entrees (claviers, clavier virtuel)
+    /// depuis le numero `after`, par l'historique de REAPER
+    /// (`MIDI_GetRecentInputEvent`) : (le numero le plus recent, puis
+    /// (entree, octets) du plus ancien au plus recent). `after` = 0 : rien
+    /// que le numero (le passe ne se rejoue pas).
+    pub fn recent_midi_input(&self, after: i32) -> (i32, Vec<(i32, [u8; 3])>) {
+        type F = unsafe extern "C" fn(
+            i32,
+            *mut c_char,
+            *mut i32,
+            *mut i32,
+            *mut i32,
+            *mut f64,
+            *mut i32,
+        ) -> i32;
+        let Some(f) = self.sf::<F>(c"MIDI_GetRecentInputEvent") else {
+            return (after, Vec::new());
+        };
+        let mut out = Vec::new();
+        let mut newest = after;
+        for idx in 0..256 {
+            let mut buf = [0 as c_char; 64];
+            let mut sz = buf.len() as i32;
+            let (mut ts, mut dev, mut pos, mut lc) = (0i32, 0i32, 0f64, 0i32);
+            // SAFETY: tampon de 64 octets dont la taille est passee ; les
+            // sorties sont des variables locales.
+            let seq = unsafe {
+                f(
+                    idx,
+                    buf.as_mut_ptr(),
+                    &mut sz,
+                    &mut ts,
+                    &mut dev,
+                    &mut pos,
+                    &mut lc,
+                )
+            };
+            if seq == 0 {
+                break;
+            }
+            if idx == 0 {
+                newest = seq;
+            }
+            if after == 0 || seq == after {
+                break;
+            }
+            if sz >= 1 {
+                let b = |i: usize| if (i as i32) < sz { buf[i] as u8 } else { 0 };
+                out.push((dev & 0xFFFF, [b(0), b(1), b(2)]));
+            }
+        }
+        out.reverse();
+        (newest, out)
+    }
+
     /// Les cretes seules (GUID, gauche, droite), piste par piste : ce que les
     /// vumetres lisent a chaque image.
     pub fn session_peaks(&self) -> Vec<(String, [f32; 2])> {

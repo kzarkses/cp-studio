@@ -834,3 +834,28 @@ fn le_cout_d_une_image() {
         println!("sampler {w}x{h} : {ms:.2} ms par image");
     }
 }
+
+#[test]
+fn les_fleches_parcourent_le_dossier_du_son() {
+    let k = kit();
+    let infos = infos(&k);
+    let d = data(&k, &infos, 0);
+    let mut v = View::new();
+    let mut b = Bench::new(960, 440);
+    b.draw(&mut v, &d);
+    let th = Theme::dark(1.0);
+    let [prev, next] = v.layout().browse_rects();
+    let (x, y) = center(next);
+    v.event(&d, &th, &mv(x, y, Mods::default()));
+    b.shot(&mut v, &d, "09_fleches");
+    assert!(first_line(v.tip(&d)).contains("Next"));
+    assert_eq!(
+        v.event(&d, &th, &down(x, y, Button::Left, false)),
+        vec![Act::Browse { pad: 0, dir: 1 }]
+    );
+    let (x, y) = center(prev);
+    assert_eq!(
+        v.event(&d, &th, &down(x, y, Button::Left, false)),
+        vec![Act::Browse { pad: 0, dir: -1 }]
+    );
+}
