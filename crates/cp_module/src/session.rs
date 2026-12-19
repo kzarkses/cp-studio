@@ -1502,6 +1502,21 @@ impl App {
         self.ses.view.mark();
     }
 
+    /// L'editeur a change la longueur d'une case MIDI (noires) : sa passe,
+    /// entendue tout de suite si elle joue.
+    pub(crate) fn ses_cell_len(&mut self, guid: &str, scene: usize, beats: f64) {
+        let Some(col) = self.ses.ses.col_of(guid) else {
+            return;
+        };
+        let qpb = self.ses.ses.tl.qpb;
+        match self.ses.ses.clip_mut(col, scene) {
+            Some(c) => c.bars = (beats / c.qpb(qpb)).max(1.0 / 16.0),
+            None => return,
+        }
+        self.ses_with(|s, e| s.clip_changed(e, col, scene));
+        self.ses.view.mark();
+    }
+
     /// Remet le contenu d'une case (l'annulation de l'editeur) ; ce qui joue
     /// l'entend tout de suite.
     pub(crate) fn ses_set_cell_kind(&mut self, guid: &str, scene: usize, kind: Kind) {

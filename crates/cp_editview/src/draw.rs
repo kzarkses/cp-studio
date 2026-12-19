@@ -417,7 +417,7 @@ impl Ed {
                     false,
                     Hit::Transform,
                 ) + s(2.0);
-                let _ = self.icon_btn(
+                x += self.icon_btn(
                     cv,
                     icons,
                     th,
@@ -428,7 +428,36 @@ impl Ed {
                     Icon::Bars,
                     self.vel_lane,
                     Hit::VelToggle,
-                );
+                ) + s(10.0);
+                // Une case de la Session : sa longueur.
+                if m.cell {
+                    let len = len_label(m.qn1 - m.qn0, self.bar_qn());
+                    x += self.chip(cv, text, th, bx, x, by, bh, &len, false, Hit::LenChip) + s(2.0);
+                    x += self.chip(
+                        cv,
+                        text,
+                        th,
+                        bx,
+                        x,
+                        by,
+                        bh,
+                        "\u{00f7}2",
+                        false,
+                        Hit::LenHalf,
+                    ) + s(2.0);
+                    let _ = self.chip(
+                        cv,
+                        text,
+                        th,
+                        bx,
+                        x,
+                        by,
+                        bh,
+                        "\u{00d7}2",
+                        false,
+                        Hit::LenDouble,
+                    );
+                }
             }
             Clip::Audio(a) => {
                 x += self.chip(

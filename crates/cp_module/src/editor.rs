@@ -263,6 +263,7 @@ impl App {
                 qn0: 0.0,
                 qn1: len,
                 expr,
+                cell: true,
             },
             true,
         );
@@ -548,6 +549,7 @@ impl App {
                     qn0,
                     qn1,
                     expr,
+                    cell: false,
                 },
                 fresh,
             );
@@ -838,6 +840,11 @@ impl App {
                     }
                 }
                 Act::AudioLive => self.ed_audio_apply(),
+                Act::CellLen(beats) => {
+                    if let Some((g, scene)) = self.ed.ed.item().and_then(parse_cell) {
+                        self.ses_cell_len(&g, scene, beats);
+                    }
+                }
                 Act::AudioCommit(label) => {
                     self.ed_audio_apply();
                     // Un item : un pas d'annulation, puis relu. Une case :

@@ -1426,3 +1426,34 @@ fn la_timeline_de_l_item_seul() {
     v.fit();
     b.shot(&mut v, "24_timeline_de_l_item");
 }
+
+#[test]
+fn une_case_midi_regle_sa_longueur() {
+    let mut b = Bench::new(1280, 560);
+    let mut e = Ed::new();
+    e.open_midi(
+        Midi {
+            roll: Roll::from_notes([(0.0, 1.0, 60, 0, 100, false, false)]),
+            name: "Clip 1".into(),
+            item: "cell:{B}:0".into(),
+            qn0: 0.0,
+            qn1: 8.0,
+            cell: true,
+            ..Midi::default()
+        },
+        true,
+    );
+    b.draw(&mut e);
+    b.shot(&mut e, "4d_case_midi");
+    let (x, y) = find_hit(&e, Hit::LenDouble, 1280, e.lay.gy as i32).expect("×2");
+    let a = down(&mut e, x, y, Button::Left, m0());
+    assert_eq!(a, vec![Act::CellLen(16.0)]);
+    up(&mut e, x, y, Button::Left, m0());
+    assert!((e.midi().unwrap().qn1 - 16.0).abs() < 1e-9);
+    b.draw(&mut e);
+    let (x, y) = find_hit(&e, Hit::LenHalf, 1280, e.lay.gy as i32).expect("÷2");
+    assert_eq!(
+        down(&mut e, x, y, Button::Left, m0()),
+        vec![Act::CellLen(8.0)]
+    );
+}

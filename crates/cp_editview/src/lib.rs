@@ -151,6 +151,9 @@ pub struct Midi {
     /// Les pitch bends et les pedales legato, rattaches aux notes lues : ils
     /// les suivent (et se dessinent sur elles).
     pub expr: cp_roll::expr::Expr,
+    /// Une case de la Session (pas un item) : sa longueur se regle ici
+    /// (÷2, ×2).
+    pub cell: bool,
 }
 
 /// Un clip audio ouvert. Les durees sont en noires du projet.
@@ -305,6 +308,8 @@ pub enum Act {
     /// puis un pas d'annulation a la fin.
     AudioLive,
     AudioCommit(&'static str),
+    /// Une case MIDI : sa nouvelle longueur (noires).
+    CellLen(f64),
     AudioReverse,
     AudioNormalize,
     /// La saisie pas a pas : ecouter (ou plus) les claviers MIDI.
@@ -1809,6 +1814,23 @@ impl Ed {
                 }
                 vec![Act::AudioLive, Act::AudioCommit("CP Editor: loop")]
             }
+            // Une case MIDI : sa longueur (×2 double, ÷2 coupe en deux ;
+            // ses notes restent, celles au-dela de la fin se taisent).
+            Hit::LenHalf | Hit::LenDouble if self.midi().is_some_and(|m| m.cell) => {
+                let Some(m) = self.midi_mut() else {
+                    return Vec::new();
+                };
+                let len = m.qn1 - m.qn0;
+                let new = if h == Hit::LenHalf {
+                    (len * 0.5).max(0.25)
+                } else {
+                    (len * 2.0).min(32.0 * 16.0)
+                };
+                m.qn1 = m.qn0 + new;
+                self.dirty = true;
+                vec![Act::CellLen(new)]
+            }
+            Hit::LenChip if self.midi().is_some() => Vec::new(),
             Hit::LenChip | Hit::LenHalf | Hit::LenDouble => {
                 let Some(a) = self.audio_mut() else {
                     return Vec::new();
