@@ -50,6 +50,9 @@ pub struct PostInsert {
     pub invert: bool,
     /// L'effet arrive contourne.
     pub bypass: bool,
+    /// La part des parametres suivis qui recoit un LFO de la banque, tire
+    /// au hasard (0..1 ; 0 : aucun).
+    pub mods: f64,
 }
 
 impl Default for PostInsert {
@@ -61,6 +64,7 @@ impl Default for PostInsert {
             base: false,
             invert: true,
             bypass: false,
+            mods: 0.0,
         }
     }
 }
@@ -258,6 +262,7 @@ impl Store {
         set("post_base", b(p.base).into());
         set("post_invert", b(p.invert).into());
         set("post_bypass", b(p.bypass).into());
+        set("post_mods", format!("{:.2}", p.mods));
         for n in &self.fav_add {
             o.push_str(&format!("fav+ {n}\n"));
         }
@@ -321,6 +326,9 @@ impl Store {
                         "post_base" => s.post.base = on,
                         "post_invert" => s.post.invert = on,
                         "post_bypass" => s.post.bypass = on,
+                        "post_mods" => {
+                            s.post.mods = val.parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0)
+                        }
                         _ => {}
                     }
                 }

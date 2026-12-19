@@ -371,6 +371,7 @@ fn le_fichier_se_relit() {
         base: true,
         invert: false,
         bypass: true,
+        mods: 0.35,
     };
     let back = Store::decode(&st.encode()).unwrap();
     assert_eq!(back, st);

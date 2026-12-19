@@ -47,6 +47,7 @@ const P_PARAMS: u32 = 40;
 const P_N: u32 = 41;
 const P_CHIPS: u32 = 42;
 const P_BYPASS: u32 = 43;
+const P_MODS: u32 = 44;
 const W_PLACE: u32 = 50;
 const W_LOCK: u32 = 51;
 const W_MASTER: u32 = 52;
@@ -216,6 +217,7 @@ impl App {
                 ("Invert".into(), post.invert),
             ],
         });
+        insert.push(slider(P_MODS, "Modulated", post.mods, pct(post.mods)));
         insert.push(toggle(P_BYPASS, "Insert bypassed", post.bypass));
         let slew = self.fxc.t.pad.link_slew;
         let words = self
@@ -440,6 +442,10 @@ impl App {
             }
             Out::Toggle(P_BYPASS) => {
                 post.bypass = !post.bypass;
+                self.fxb_save_soon();
+            }
+            Out::Slide { id: P_MODS, v, .. } => {
+                post.mods = (v * 100.0).round() / 100.0;
                 self.fxb_save_soon();
             }
             Out::Seg(W_PLACE, k) => {

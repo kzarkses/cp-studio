@@ -2727,6 +2727,24 @@ impl App {
         };
         pool.sort();
         let settings = self.fxc.roll.clone();
+        // De la modulation : une part des parametres suivis recevra un LFO
+        // de la banque, tire au hasard (comme l'axe MO de ROLL). Seulement
+        // sur la piste suivie ; la banque s'y pose d'abord (avant de prendre
+        // le modele), et ses LFO sont tires a leur arrivee (sinon tous se
+        // ressembleraient).
+        let mut bank_ok = false;
+        if post.mods > 0.0 && here && !pool.is_empty() {
+            let fresh = self.fxc.chain.find(FxKind::Bank).is_none();
+            if self.fxc_ensure_bank().is_some() {
+                if fresh {
+                    for i in 1..=settings.lfo_slots.clamp(1, 8) {
+                        let rr = roll::roll_slot(&settings, &mut rng);
+                        self.fxc_slot_apply_roll(i as i32, &rr);
+                    }
+                }
+                bank_ok = true;
+            }
+        }
         let index_of = |g: &str| places.iter().find(|p| p.1 == g).map(|p| p.0);
         let mut model = if here {
             std::mem::take(&mut self.fxc.t)
@@ -2763,12 +2781,26 @@ impl App {
                 }
             }
         }
+        let mut modulated = 0;
+        if bank_ok {
+            let mut s = settings.clone();
+            s.mod_prob = post.mods;
+            roll::mods(&mut model, &pool, &s, &mut rng);
+            modulated = pool
+                .iter()
+                .filter(|k| model.params.get(*k).is_some_and(|p| !p.srcs.is_empty()))
+                .count();
+        }
         let n = pool.len();
         if here {
             self.fxc.t = model;
             self.fxc_count("post_insert");
             self.fxc_changed();
-            self.fxc_say(format!("{n} parameter(s) tracked on the new FX"));
+            self.fxc_say(if modulated > 0 {
+                format!("{n} parameter(s) tracked on the new FX, {modulated} modulated")
+            } else {
+                format!("{n} parameter(s) tracked on the new FX")
+            });
         } else {
             self.fxc_write_state(t, track, &cp_fxc::store::encode(&model));
             self.host.info(&format!(
