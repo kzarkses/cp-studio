@@ -27,6 +27,8 @@ pub struct Note {
     pub chan: u8,
     /// Probabilite en % (100 : toujours).
     pub prob: u8,
+    /// Muette : gardee dans le clip, jamais jouee (l'editeur la grise).
+    pub mute: bool,
 }
 
 /// Comment une case audio suit le tempo.
@@ -283,11 +285,14 @@ impl Clip {
                         s.push(';');
                     }
                     let _ = write!(s, "{},{},{},{}", num(n.start), num(n.len), n.pitch, n.vel);
-                    if n.chan != 0 || n.prob != 100 {
+                    if n.chan != 0 || n.prob != 100 || n.mute {
                         let _ = write!(s, ",{}", n.chan);
                     }
-                    if n.prob != 100 {
+                    if n.prob != 100 || n.mute {
                         let _ = write!(s, ",{}", n.prob);
+                    }
+                    if n.mute {
+                        s.push_str(",m");
                     }
                 }
                 kv("notes", &s);
@@ -379,6 +384,7 @@ impl Clip {
                         vel: (vl as i32).clamp(1, 127) as u8,
                         chan: chan & 0x0F,
                         prob: prob.min(100),
+                        mute: v.get(6) == Some(&"m"),
                     });
                 }
                 Kind::Midi(notes)

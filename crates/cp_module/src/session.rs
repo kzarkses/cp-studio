@@ -1367,6 +1367,25 @@ impl App {
         }
     }
 
+    /// Remet le contenu d'une case (l'annulation de l'editeur) ; ce qui joue
+    /// l'entend tout de suite.
+    pub(crate) fn ses_set_cell_kind(&mut self, guid: &str, scene: usize, kind: Kind) {
+        let Some(col) = self.ses.ses.col_of(guid) else {
+            return;
+        };
+        let audio = matches!(kind, Kind::Audio(_));
+        match self.ses.ses.clip_mut(col, scene) {
+            Some(c) => c.kind = kind,
+            None => return,
+        }
+        if audio {
+            self.ses_with(|s, e| s.audio_changed(e, col, scene));
+        } else {
+            self.ses_with(|s, e| s.clip_changed(e, col, scene));
+        }
+        self.ses.view.mark();
+    }
+
     /// L'editeur a change une case audio : sa region (secondes du
     /// fichier), son gain, sa boucle. Si elle joue, sa voix suit tout de
     /// suite.
@@ -2954,6 +2973,7 @@ impl App {
                     vel: 110,
                     chan: 0,
                     prob: 100,
+                    mute: false,
                 })
                 .collect();
             let id = self.ses.ses.fresh_id();

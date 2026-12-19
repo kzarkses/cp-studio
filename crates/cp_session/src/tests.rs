@@ -290,6 +290,7 @@ fn notes(v: &[(f64, f64, u8)]) -> Vec<Note> {
             vel: 100,
             chan: 0,
             prob: 100,
+            mute: false,
         })
         .collect()
 }
@@ -1500,4 +1501,20 @@ fn les_pistes_prises_s_enregistrent_dans_le_projet() {
         None,
         "une piste sans mode n'est pas une piste prise"
     );
+}
+
+#[test]
+fn une_note_muette_reste_dans_le_clip_et_ne_joue_jamais() {
+    let mut ns = notes(&[(0.0, 1.0, 60), (1.0, 1.0, 62), (2.0, 1.0, 64)]);
+    ns[1].mute = true;
+    ns[2].prob = 40;
+    let c = Clip::midi(7, 1.0, ns.clone());
+    // Ecrite puis relue : la muette, sa probabilite et les autres reviennent.
+    let back = Clip::from_cpc1(&c.to_cpc1(), &mut || 8).unwrap();
+    assert_eq!(back.notes(), &ns[..]);
+    // La lane ne la recoit pas.
+    let l = crate::session::lane_clip(&back, 4.0);
+    assert_eq!(l.notes.len(), 2);
+    assert!(l.notes.iter().all(|n| n.3 != 62));
+    assert!(l.notes.iter().any(|n| n.3 == 64 && n.5 == 40));
 }

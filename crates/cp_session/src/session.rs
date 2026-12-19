@@ -2424,7 +2424,7 @@ pub fn unfold(c: &Clip, from: f64, span: (f64, f64), dur: f64) -> Vec<Note> {
             continue;
         }
         for n in c.notes() {
-            if n.start < p - 1e-9 || n.start >= b - 1e-9 {
+            if n.mute || n.start < p - 1e-9 || n.start >= b - 1e-9 {
                 continue;
             }
             let s = u + (n.start - p);
@@ -2457,7 +2457,7 @@ pub fn lane_clip(c: &Clip, qpb: f64) -> LaneClip {
         notes: c
             .notes()
             .iter()
-            .filter(|n| n.start < len)
+            .filter(|n| n.start < len && !n.mute)
             .map(|n| (n.start, n.len, n.chan, n.pitch, n.vel, n.prob))
             .collect(),
         len,
@@ -2576,5 +2576,6 @@ fn note(s: f64, e: f64, pitch: u8, vel: u8, chan: u8) -> Note {
         vel: vel.max(1),
         chan,
         prob: 100,
+        mute: false,
     }
 }
