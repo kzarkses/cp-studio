@@ -84,14 +84,16 @@ pub(crate) fn decode_roll(t: &str) -> Option<Settings> {
 
 pub(crate) fn encode_view(v: &View) -> String {
     format!(
-        "tab={} rack={} fold={} vals={} kb={} lw={} rw={}",
+        "tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={}",
         v.tab,
         v.rack_tab,
         v.rack_fold as u8,
         v.show_values as u8,
         v.kb_open as u8,
         v.left_w,
-        v.right_w
+        v.right_w,
+        v.pad_trail as u8,
+        v.pad_jumps as u8
     )
 }
 
@@ -104,6 +106,8 @@ pub(crate) fn decode_view(t: &str, v: &mut View) {
             "fold" => v.rack_fold = n > 0.5,
             "vals" => v.show_values = n > 0.5,
             "kb" => v.kb_open = n > 0.5,
+            "trail" => v.pad_trail = n > 0.5,
+            "jumps" => v.pad_jumps = n > 0.5,
             "lw" if n > 100.0 => v.left_w = n,
             "rw" if n > 100.0 => v.right_w = n,
             _ => {}
@@ -497,6 +501,14 @@ impl App {
             Ctl::Capture => {
                 let (x, y) = self.fxc.view.mouse;
                 self.fxc_capture_menu(x, y);
+            }
+            Ctl::PadTrail => {
+                self.fxc.view.pad_trail = !self.fxc.view.pad_trail;
+                self.fxc.prefs_dirty = true;
+            }
+            Ctl::PadJumps => {
+                self.fxc.view.pad_jumps = !self.fxc.view.pad_jumps;
+                self.fxc.prefs_dirty = true;
             }
             Ctl::Granular(on) => {
                 self.fxc.t.pad.granular = on;

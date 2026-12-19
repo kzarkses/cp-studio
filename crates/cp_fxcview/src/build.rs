@@ -233,10 +233,13 @@ pub struct PadLook {
     pub drive_x: Option<Color>,
     pub drive_y: Option<Color>,
     pub figure: Option<Vec<(f64, f64)>>,
-    /// Le pad bouge seul (marche, figure) : son sillage se dessine.
+    /// Le pad bouge seul (marche, figure).
     pub runs: bool,
-    /// Les dernieres positions (de la plus ancienne a la plus recente).
-    pub trail: Vec<(f64, f64)>,
+    /// Le sillage, du plus ancien au plus recent : (x, y, vie qui reste
+    /// 0..1, debut d'un trait).
+    pub trail: Vec<(f64, f64, f32, bool)>,
+    /// Les sauts : (de x, de y, a x, a y, avancement 0..1).
+    pub jumps: Vec<(f64, f64, f64, f64, f32)>,
 }
 
 /// Un element de l'image.
@@ -811,7 +814,23 @@ fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, bh: f32, two: bool) {
             "Granular: the pad blends random grain points",
         ],
     );
-    let _ = v;
+    // Ce que le pad montre de ses mouvements.
+    rx -= b.s(8.0) + ch;
+    b.icon_chip(
+        R::new(rx, y, ch, ch),
+        Ctl::PadJumps,
+        Icon::Zap,
+        v.pad_jumps,
+        "Pad leaps: a flash when it jumps (random position, preset)",
+    );
+    rx -= b.s(4.0) + ch;
+    b.icon_chip(
+        R::new(rx, y, ch, ch),
+        Ctl::PadTrail,
+        Icon::Activity,
+        v.pad_trail,
+        "Pad trail: the path it leaves, whatever moves it",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -919,7 +938,35 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             drive_y: d.plan.pad_link_y.then(|| src_color(th, p.src_y)),
             figure,
             runs: d.engine_runs,
-            trail: v.trail.iter().copied().collect(),
+            trail: {
+                let now = std::time::Instant::now();
+                let life = crate::TRAIL_LIFE.as_secs_f32();
+                v.trail
+                    .iter()
+                    .map(|&(x, y, t, start)| {
+                        let left = 1.0 - now.duration_since(t).as_secs_f32() / life;
+                        // Quantifie : deux images presque pareilles restent pareilles.
+                        (x, y, (left.clamp(0.0, 1.0) * 64.0).round() / 64.0, start)
+                    })
+                    .collect()
+            },
+            jumps: {
+                let now = std::time::Instant::now();
+                let life = crate::JUMP_LIFE.as_secs_f32();
+                v.jumps
+                    .iter()
+                    .map(|&(a, z, t)| {
+                        let u = now.duration_since(t).as_secs_f32() / life;
+                        (
+                            a.0,
+                            a.1,
+                            z.0,
+                            z.1,
+                            (u.clamp(0.0, 1.0) * 96.0).round() / 96.0,
+                        )
+                    })
+                    .collect()
+            },
         }),
         "Drag: move the pad · right-drag: draw a zone · right-click: clear it",
     );

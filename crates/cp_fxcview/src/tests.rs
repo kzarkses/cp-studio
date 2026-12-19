@@ -851,3 +851,37 @@ fn le_cout_d_une_image_de_sources() {
         }
     }
 }
+
+#[test]
+fn the_pad_leaves_a_trail_and_flashes_when_it_leaps() {
+    let mut w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let mut b = Bench::new(1500, 820);
+    let mut v = View::new();
+    // Un chemin a la main du pad (en douceur), puis un saut.
+    for k in 0..24 {
+        let a = k as f64 / 24.0 * std::f64::consts::PI;
+        w.t.pad.x = 0.5 + 0.3 * a.cos();
+        w.t.pad.y = 0.5 + 0.25 * a.sin();
+        let d = data(&w, &p);
+        v.layout(&d, &b.th, 1500.0, 820.0);
+    }
+    assert!(
+        v.trail.len() > 10,
+        "le sillage suit le pad, quoi qui le bouge"
+    );
+    assert!(v.jumps.is_empty());
+    w.t.pad.x = 0.85;
+    w.t.pad.y = 0.8;
+    let d = data(&w, &p);
+    v.layout(&d, &b.th, 1500.0, 820.0);
+    assert_eq!(v.jumps.len(), 1, "un saut");
+    std::thread::sleep(std::time::Duration::from_millis(260));
+    b.shot(&mut v, &d, "pad_leap");
+    assert!(v.pad_fx_alive());
+    // Eteints : plus rien.
+    v.pad_trail = false;
+    v.pad_jumps = false;
+    v.layout(&d, &b.th, 1500.0, 820.0);
+    assert!(!v.pad_fx_alive());
+}

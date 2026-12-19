@@ -51,6 +51,7 @@ pub(crate) fn drop_place(items: &[Item], x: f32, y: f32) -> (bool, Option<String
 mod tests;
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use cp_fxc::links::Plan;
 use cp_fxc::model::Track;
@@ -297,6 +298,16 @@ pub fn self_source(c: &Ctl, slot: i32, sel_slot: i32) -> bool {
 }
 
 /// Les controles. Le module les interprete (les menus aussi).
+/// Le temps qu'un point du sillage du pad reste visible.
+pub const TRAIL_LIFE: Duration = Duration::from_millis(1400);
+/// Le temps de l'effet d'un saut du pad.
+pub const JUMP_LIFE: Duration = Duration::from_millis(800);
+/// Au-dela de ce pas entre deux images (pad 0..1), le pad a saute.
+const JUMP_MIN: f64 = 0.12;
+
+/// Un saut du pad : d'ou, ou, quand.
+pub(crate) type Jump = ((f64, f64), (f64, f64), Instant);
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ctl {
     None,
@@ -411,6 +422,10 @@ pub enum Ctl {
     ScrollBar(u8),
     /// Une forme de slot choisie d'un clic (0..7, `bank::SHAPES`).
     ShapePick(u8),
+    /// Montrer le sillage du pad.
+    PadTrail,
+    /// Montrer les sauts du pad (position au hasard, preset).
+    PadJumps,
 }
 
 /// Les reglages du pad qu'un bouton tourne.
@@ -629,8 +644,16 @@ pub struct View {
     drawn_overlay: bool,
     pub(crate) prev_dock_hot: Option<usize>,
     drawn_dock_hot: Option<usize>,
-    /// Les dernieres positions du pad qui bouge seul (son sillage).
-    pub(crate) trail: std::collections::VecDeque<(f64, f64)>,
+    /// Le sillage du pad : ses dernieres positions, quoi qui le bouge
+    /// (x, y, quand, debut d'un trait).
+    pub(crate) trail: std::collections::VecDeque<(f64, f64, Instant, bool)>,
+    /// Les sauts du pad (d'ou, ou, quand).
+    pub(crate) jumps: Vec<Jump>,
+    /// Le pad a l'image d'avant.
+    last_pad: Option<(f64, f64)>,
+    /// Montrer le sillage, et les sauts (reglages de la fenetre).
+    pub pad_trail: bool,
+    pub pad_jumps: bool,
     /// La prochaine image est repeinte en entier (taille, theme).
     full: bool,
     pub(crate) full_now: bool,
@@ -685,6 +708,10 @@ impl View {
             full: true,
             full_now: true,
             trail: Default::default(),
+            jumps: Vec::new(),
+            last_pad: None,
+            pad_trail: true,
+            pad_jumps: true,
         }
     }
 
@@ -824,6 +851,49 @@ impl View {
         self.carry.is_some()
     }
 
+    /// Le sillage et les sauts du pad, quoi qui le bouge (la souris, la
+    /// marche, une figure, une source, une position au hasard) : ils
+    /// s'effacent seuls ([`TRAIL_LIFE`], [`JUMP_LIFE`]).
+    fn pad_fx(&mut self, d: &Data) {
+        let now = Instant::now();
+        let p = (d.t.pad.x, d.t.pad.y);
+        let by_hand = matches!(self.drag, Some(Drag::Pad { .. }));
+        if let Some(q) = self.last_pad {
+            let dist = ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2)).sqrt();
+            if dist > JUMP_MIN && !by_hand {
+                // Un saut : son effet ; le sillage repart d'ici.
+                if self.pad_jumps {
+                    self.jumps.push((q, p, now));
+                }
+                if self.pad_trail {
+                    self.trail.push_back((p.0, p.1, now, true));
+                }
+            } else if dist > 0.003 && self.pad_trail {
+                if self.trail.is_empty() {
+                    self.trail.push_back((q.0, q.1, now, true));
+                }
+                self.trail.push_back((p.0, p.1, now, false));
+            }
+        }
+        self.last_pad = Some(p);
+        self.trail.retain(|t| now.duration_since(t.2) < TRAIL_LIFE);
+        while self.trail.len() > 160 {
+            self.trail.pop_front();
+        }
+        self.jumps.retain(|j| now.duration_since(j.2) < JUMP_LIFE);
+        if !self.pad_trail {
+            self.trail.clear();
+        }
+        if !self.pad_jumps {
+            self.jumps.clear();
+        }
+    }
+
+    /// Un sillage ou un saut s'efface encore : les images doivent tourner.
+    pub fn pad_fx_alive(&self) -> bool {
+        !self.trail.is_empty() || !self.jumps.is_empty()
+    }
+
     /// Le geste en cours touche-t-il ce controle ?
     pub fn gesture_on(&self, c: &Ctl) -> bool {
         match &self.drag {
@@ -840,22 +910,7 @@ impl View {
         }
         self.scale = th.scale;
         self.size = (w, h);
-        // Le sillage du pad en marche : ses dernieres positions.
-        if d.engine_runs {
-            let p = (d.t.pad.x, d.t.pad.y);
-            let far = self
-                .trail
-                .back()
-                .is_none_or(|q| (q.0 - p.0).abs() + (q.1 - p.1).abs() > 0.004);
-            if far {
-                self.trail.push_back(p);
-                while self.trail.len() > 28 {
-                    self.trail.pop_front();
-                }
-            }
-        } else {
-            self.trail.clear();
-        }
+        self.pad_fx(d);
         let (items, content) = build::build(self, d, th, w, h);
         self.prev = std::mem::replace(&mut self.items, items);
         self.content_h = content;

@@ -940,7 +940,7 @@ impl App {
                 }
                 self.fxc_render(false);
                 let idle = self.fxc.win.as_ref().is_none_or(|w| w.frame.idle());
-                let moving = shown && self.fxc_moving();
+                let moving = shown && (self.fxc_moving() || self.fxc.view.pad_fx_alive());
                 if !self.fxc.view.dragging() && idle && !anim && !moving {
                     self.fxc_want_frames(false);
                 }

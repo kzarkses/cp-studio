@@ -1470,17 +1470,22 @@ impl View {
             cv.stroke_path(&path, 1.25 * s, th.accent.fade(0.35));
         }
         rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, p.sunk_line);
-        // Le sillage : de plus en plus net jusqu'au point.
-        let n = pl.trail.len();
-        for (i, w) in pl.trail.windows(2).enumerate() {
-            let a = (i + 1) as f32 / n.max(1) as f32;
+        // Le sillage : il s'efface avec l'age, plus net vers le point.
+        for w in pl.trail.windows(2) {
+            if w[1].3 {
+                continue;
+            }
+            let a = w[1].2;
+            if a <= 0.0 {
+                continue;
+            }
             cv.line(
                 px(w[0].0),
                 py(w[0].1),
                 px(w[1].0),
                 py(w[1].1),
-                (1.0 + 1.5 * a) * s,
-                th.accent.fade(0.08 + 0.5 * a),
+                (1.0 + 2.0 * a) * s,
+                th.accent.fade(0.06 + 0.55 * a * a),
             );
         }
         let (dx, dy) = (px(pl.x), py(pl.y));
@@ -1515,6 +1520,73 @@ impl View {
         let dot = (r.w * 0.024).clamp(th.s(5.0), th.s(8.0));
         if (ax - dx).abs() + (ay - dy).abs() > r.w * 0.01 {
             cv.stroke_circle(ax, ay, dot * 0.8, 1.5 * s, th.text.fade(0.35));
+        }
+        // Les sauts : une trainee qui file du depart a l'arrivee, des
+        // etincelles qui s'ecartent, une onde a l'arrivee, un fantome au
+        // depart. Tout reste dans le carre du pad (image partielle).
+        let jumps = !pl.jumps.is_empty();
+        if jumps && cv.push_clip(r.x, r.y, r.w, r.h) {
+            for &(fx, fy, tx, ty, u) in &pl.jumps {
+                let left = 1.0 - u;
+                let e = 1.0 - left * left * left;
+                let (ax, ay, zx, zy) = (px(fx), py(fy), px(tx), py(ty));
+                let at = |k: f32| (ax + (zx - ax) * k, ay + (zy - ay) * k);
+                let head = (e * 1.35).min(1.0);
+                let tail = (e * 1.35 - 0.5).clamp(0.0, 1.0);
+                let (h0, h1) = (at(tail), at(head));
+                cv.line(
+                    h0.0,
+                    h0.1,
+                    h1.0,
+                    h1.1,
+                    (3.5 * left + 0.8) * s,
+                    th.accent.fade(0.75 * left),
+                );
+                // Les etincelles, de part et d'autre du chemin.
+                let (nx, ny) = {
+                    let (vx, vy) = (zx - ax, zy - ay);
+                    let l = (vx * vx + vy * vy).sqrt().max(1.0);
+                    (-vy / l, vx / l)
+                };
+                for k in 0..7 {
+                    let f = (k as f32 + 0.5) / 7.0;
+                    if f > head {
+                        break;
+                    }
+                    let spread = ((k as f32 * 2.399).sin()) * 14.0 * s * e;
+                    let (sx, sy) = at(f);
+                    cv.fill_circle(
+                        sx + nx * spread,
+                        sy + ny * spread,
+                        (2.4 * left + 0.4) * s,
+                        th.text.fade(0.7 * left),
+                    );
+                }
+                // L'onde a l'arrivee (deux, la seconde en retard).
+                cv.stroke_circle(
+                    zx,
+                    zy,
+                    dot * (1.2 + 5.0 * e),
+                    (2.2 * left + 0.4) * s,
+                    th.accent.fade(0.7 * left),
+                );
+                if u > 0.18 {
+                    let e2 = (u - 0.18) / 0.82;
+                    cv.stroke_circle(
+                        zx,
+                        zy,
+                        dot * (1.0 + 3.5 * e2),
+                        1.2 * s,
+                        th.accent.fade(0.45 * (1.0 - e2)),
+                    );
+                }
+                // Le fantome au depart.
+                cv.fill_circle(ax, ay, dot * (1.0 - 0.5 * u), th.text.fade(0.3 * left));
+            }
+        }
+        // `push_clip` empile toujours : on depile des qu'on a empile.
+        if jumps {
+            cv.pop_clip();
         }
         // Le point.
         let c = th.accent;
