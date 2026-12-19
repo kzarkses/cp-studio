@@ -1297,13 +1297,14 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         );
         let kx = sx + sw + b.s(4.0);
         let kk = b.s(44.0);
-        let mut list: Vec<(usize, &str, String, bool, bool)> = vec![
+        let mut list: Vec<(usize, &str, String, bool, bool, &str)> = vec![
             (
                 base + 18,
                 "MUT",
                 format!("{:.0} %", j.r(base + 18)),
                 true,
                 false,
+                "Mutation: at each loop, every step has this chance to be re-rolled (0 %: the loop never changes)",
             ),
             (
                 base + 19,
@@ -1311,6 +1312,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 format!("{:.0} %", j.r(base + 19)),
                 true,
                 false,
+                "How far ROLL moves the steps toward a new draw (100 %: all new). Only when ROLL is clicked; for every loop, use MUT",
             ),
         ];
         if lane.bools {
@@ -1320,6 +1322,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 format!("{:.0} %", j.r(base + 21) * 100.0),
                 true,
                 false,
+                "Density: the share of steps a draw turns on",
             ));
         } else {
             list.push((
@@ -1331,6 +1334,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                     .to_string(),
                 true,
                 false,
+                "The lowest value a draw can give",
             ));
             list.push((
                 base + 21,
@@ -1341,9 +1345,10 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                     .to_string(),
                 true,
                 false,
+                "The highest value a draw can give",
             ));
         }
-        for (i, (p, label, val, en, bip)) in list.into_iter().enumerate() {
+        for (i, (p, label, val, en, bip, tip)) in list.into_iter().enumerate() {
             b.knob(
                 R::new(kx + kk * i as f32, ly, kk, rh),
                 Ctl::Js(SEQ, p),
@@ -1352,7 +1357,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 &val,
                 en,
                 bip,
-                "",
+                tip,
             );
         }
         b.button(
@@ -1366,7 +1371,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             "ROLL",
             None,
             false,
-            "Roll this lane by its DICE amount",
+            "Roll this lane now, by its DICE amount (MUT re-rolls at every loop)",
         );
         y += rh + b.s(3.0);
     }
