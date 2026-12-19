@@ -63,6 +63,7 @@ pub(crate) fn install_jsfx(r: &Reaper, host: &HostRef) {
     let Some(dir) = r.resource_path().map(|p| p.join("Effects")) else {
         return;
     };
+    crate::house::install(&dir, host);
     for (name, src) in FILES {
         let p = dir.join(name);
         let cur = std::fs::read(&p)

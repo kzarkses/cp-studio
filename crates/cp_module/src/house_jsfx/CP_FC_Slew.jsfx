@@ -1,0 +1,59 @@
+desc: CP - Slew Limiter (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: distortion slew filter
+about:
+  Limits how fast the signal may rise and fall. Gentle settings soften like a
+  low-pass; extreme ones turn waves into triangles and ramps, and separate
+  rise and fall times make it asymmetric.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:rise=1<0.01,100,0.001:log>Rise (ms)
+slider2:fall=1<0.01,100,0.001:log>Fall (ms)
+slider3:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// La pente maximale, d'un bord de la pleine echelle a l'autre
+// ============================================================================
+// Un temps de montee de 1 ms veut dire : aller de -1 a +1 prend au moins 1 ms.
+// Le pas par echantillon se recalcule au bloc et suit une rampe.
+
+@init
+ext_noinit = 1;
+snap = 1;
+yl = yr = 0;
+
+@slider
+t_lrise = log(rise);
+t_lfall = log(fall);
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_lrise = t_lrise; s_lfall = t_lfall; s_mix = t_mix; );
+s_lrise += (t_lrise - s_lrise) * sk;
+s_lfall += (t_lfall - s_lfall) * sk;
+s_mix += (t_mix - s_mix) * sk;
+nu = 2 / (exp(s_lrise) * 0.001 * srate);
+nd = 2 / (exp(s_lfall) * 0.001 * srate);
+snap ? (
+  up = nu; dn = nd; mx = s_mix; upi = dni = mxi = 0;
+) : (
+  isb = 1 / samplesblock;
+  upi = (nu - up) * isb; dni = (nd - dn) * isb; mxi = (s_mix - mx) * isb;
+);
+snap = 0;
+abs(yl) < 0.00000000000000000001 ? yl = 0; abs(yr) < 0.00000000000000000001 ? yr = 0;
+
+@sample
+up += upi; dn += dni; mx += mxi;
+dry0 = spl0; dry1 = spl1;
+yl += max(-dn, min(up, spl0 - yl));
+yr += max(-dn, min(up, spl1 - yr));
+spl0 = dry0 + mx * (yl - dry0);
+spl1 = dry1 + mx * (yr - dry1);

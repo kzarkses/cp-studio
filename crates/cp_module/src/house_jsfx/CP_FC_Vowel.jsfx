@@ -1,0 +1,125 @@
+desc: CP - Vowel (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: filter formant vowel
+about:
+  Formant filter: three resonances that glide continuously through the vowels
+  A, E, I, O and U. Shift moves all formants together; Resonance narrows them.
+  The vowel control is the one to put on an XY pad.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:vowel=0<0,4,0.001>Vowel A-E-I-O-U
+slider2:shift=0<-12,12,0.01>Shift (st)
+slider3:reso=50<0,100,0.1>Resonance (%)
+slider4:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Trois formants qui glissent d'une voyelle a la suivante
+// ============================================================================
+// Les formants (Peterson et Barney, voix d'homme) :
+//   A 730 1090 2440   E 530 1840 2480   I 270 2290 3010
+//   O 570  840 2410   U 300  870 2240
+// avec des gains de 0, -6 et -12 dB. Entre deux voyelles, les frequences
+// glissent en LOG et les gains en dB : le curseur Vowel est continu, un LFO
+// le promene sans jamais sauter d'une voyelle a l'autre.
+// Trois passe-bandes NORMALISES (le pic vaut 1) en parallele, puis un
+// limiteur doux : sur un bruit, un passe-bande est tres en dessous de son
+// entree, d'ou un gain de rattrapage qui suit la resonance.
+
+@init
+ext_noinit = 1;
+snap = 1;
+VT = 0;                    // la table : 5 voyelles x 3 frequences
+VT[0] = 730; VT[1] = 1090; VT[2] = 2440;
+VT[3] = 530; VT[4] = 1840; VT[5] = 2480;
+VT[6] = 270; VT[7] = 2290; VT[8] = 3010;
+VT[9] = 570; VT[10] = 840; VT[11] = 2410;
+VT[12] = 300; VT[13] = 870; VT[14] = 2240;
+GD = 16;                   // les gains des trois formants, en dB
+GD[0] = 0; GD[1] = -6; GD[2] = -12;
+COEF = 32;                   // par formant : a1 a2 a3 k g (5), courants
+CINC = 48;                   // et leurs rampes
+SV = 64;                   // les etats : 2 voies x 3 formants x 2
+memset(COEF, 0, 48);
+
+function soft(y) local(a) (
+  a = abs(y);
+  a <= 1.5 ? y : (y > 0 ? 1 : -1) * (1.5 + (a - 1.5) / (1 + (a - 1.5) * 0.6666667));
+);
+function svf(x, st, a1, a2, a3) local(v1, v2, v3) (
+  v3 = x - st[1];
+  v1 = a1 * st[0] + a2 * v3;
+  v2 = st[1] + a2 * st[0] + a3 * v3;
+  st[0] = 2 * v1 - st[0];
+  st[1] = 2 * v2 - st[1];
+  v1;
+);
+function voice(x, st) local(j, y, c) (
+  y = 0; j = 0;
+  loop(3,
+    c = COEF + j * 5;
+    y += c[4] * c[3] * svf(x, st + j * 2, c[0], c[1], c[2]);
+    j += 1;
+  );
+  y;
+);
+
+@slider
+t_vowel = max(0, min(4, vowel));
+t_shift = shift;
+t_reso = reso / 100;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_vowel = t_vowel; s_shift = t_shift; s_reso = t_reso; s_mix = t_mix; );
+// ⚠ LES FORMANTS ET LEUR FINESSE GLISSENT SUR 60 ms, pas 25 : un passe-bande
+// etroit garde beaucoup d'energie dans son etat, et l'elargir d'un coup la
+// rend en une fois (x 3,7 mesure sur un saut de 99 a 22 % pendant que les
+// formants bougeaient d'une octave). Plus lentement, elle se rend en douceur.
+sglide = 1 - exp(-samplesblock / (0.060 * srate));
+s_vowel += (t_vowel - s_vowel) * sglide;
+s_shift += (t_shift - s_shift) * sglide;
+s_reso += (t_reso - s_reso) * sglide;
+s_mix += (t_mix - s_mix) * sk;
+i0 = min(3, floor(s_vowel));
+fr = s_vowel - i0;
+sf = exp(s_shift * 0.05776226504666211);
+q = 2 + 18 * s_reso;
+nk = 1 / q;
+mk = 2 * sqrt(q);                         // le rattrapage suit la finesse
+isb = 1 / samplesblock;
+j = 0;
+loop(3,
+  fa = VT[i0 * 3 + j]; fb = VT[(i0 + 1) * 3 + j];
+  f = min(0.45 * srate, exp(log(fa) + fr * (log(fb) - log(fa))) * sf);
+  g = tan($pi * f / srate);
+  na1 = 1 / (1 + g * (g + nk)); na2 = g * na1; na3 = g * na2;
+  ng = exp(GD[j] * 0.1151292546497023) * mk;
+  c = COEF + j * 5; ci = CINC + j * 5;
+  snap ? (
+    c[0] = na1; c[1] = na2; c[2] = na3; c[3] = nk; c[4] = ng;
+    ci[0] = ci[1] = ci[2] = ci[3] = ci[4] = 0;
+  ) : (
+    ci[0] = (na1 - c[0]) * isb; ci[1] = (na2 - c[1]) * isb; ci[2] = (na3 - c[2]) * isb;
+    ci[3] = (nk - c[3]) * isb; ci[4] = (ng - c[4]) * isb;
+  );
+  j += 1;
+);
+snap ? ( mx = s_mix; mxi = 0; ) : mxi = (s_mix - mx) * isb;
+snap = 0;
+j = 0; loop(12, abs(SV[j]) < 0.00000000000000000001 ? SV[j] = 0; j += 1;);
+
+@sample
+j = 0; loop(15, COEF[j] += CINC[j]; j += 1;);
+mx += mxi;
+dry0 = spl0; dry1 = spl1;
+y0 = soft(voice(dry0, SV));
+y1 = soft(voice(dry1, SV + 6));
+spl0 = dry0 + mx * (y0 - dry0);
+spl1 = dry1 + mx * (y1 - dry1);

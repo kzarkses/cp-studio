@@ -1,0 +1,98 @@
+desc: CP - Ensemble (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: modulation chorus ensemble detune
+about:
+  Four slightly detuned voices, each on its own modulated delay, spread
+  across the stereo field -- a string-machine ensemble rather than a chorus.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:rate=0.5<0.05,5,0.001:log>Rate (Hz)
+slider2:depth=50<0,100,0.1>Detune (%)
+slider3:delay_ms=15<5,30,0.01:log>Delay (ms)
+slider4:spread=100<0,100,0.1>Stereo (%)
+slider5:mix=50<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Quatre voix sur une seule ligne
+// ============================================================================
+// L'entree mono entre dans UNE ligne ; quatre tetes la lisent, chacune avec son
+// retard de base (x1, x1,13, x0,89, x1,27) et sa modulation : deux LFO (le
+// second a 0,37 fois la vitesse du premier) melanges, aux phases decalees
+// d'un quart. Les voix 1 et 3 vont a gauche, 2 et 4 a droite, selon Stereo.
+// ⚠ LES LFO SONT DES PARABOLES, pas des sinus : voir le chorus.
+
+@init
+ext_noinit = 1;
+snap = 1;
+N = ceil(0.050 * srate) + 8;
+memset(0, 0, N);
+wp = 0; ph = 0; ph2 = 0;
+VB = N + 16;
+VB[0] = 1; VB[1] = 1.13; VB[2] = 0.89; VB[3] = 1.27;
+
+function psin(p) local(x) (
+  p -= floor(p);
+  x = p * 2 - 1;
+  4 * x * (1 - abs(x));
+);
+function rd(d) local(p, i, f, i0, i1, i2, a, b, c, e) (
+  p = wp - d; p < 0 ? p += N;
+  i = floor(p); f = p - i;
+  i0 = i - 1; i0 < 0 ? i0 += N;
+  i1 = i + 1; i1 >= N ? i1 -= N;
+  i2 = i1 + 1; i2 >= N ? i2 -= N;
+  a = i0[0]; b = i[0]; c = i1[0]; e = i2[0];
+  b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)));
+);
+
+@slider
+t_rate = rate;
+t_depth = depth / 100;
+t_delay = delay_ms * 0.001;
+t_spread = spread / 100;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+sd = 1 - exp(-samplesblock / (0.150 * srate));
+snap ? ( s_rate = t_rate; s_depth = t_depth; s_delay = t_delay; s_spread = t_spread; s_mix = t_mix; );
+s_rate += (t_rate - s_rate) * sk;
+s_depth += (t_depth - s_depth) * sk;
+s_delay += (t_delay - s_delay) * sd;
+s_spread += (t_spread - s_spread) * sk;
+s_mix += (t_mix - s_mix) * sk;
+nbase = s_delay * srate;
+namp = min(0.004 * srate * s_depth, nbase * 0.8);
+snap ? (
+  base = nbase; amp = namp; spr = s_spread; mx = s_mix; basei = ampi = spri = mxi = 0;
+) : (
+  isb = 1 / samplesblock;
+  basei = (nbase - base) * isb; ampi = (namp - amp) * isb;
+  spri = (s_spread - spr) * isb; mxi = (s_mix - mx) * isb;
+);
+phi = s_rate / srate;
+snap = 0;
+
+@sample
+base += basei; amp += ampi; spr += spri; mx += mxi;
+ph += phi; ph >= 1 ? ph -= 1;
+ph2 += phi * 0.37; ph2 >= 1 ? ph2 -= 1;
+dry0 = spl0; dry1 = spl1;
+wp[0] = (dry0 + dry1) * 0.5;
+abs(wp[0]) < 0.0000000000000000000000001 ? wp[0] = 0;
+v0 = rd(max(3, base * VB[0] + amp * (0.7 * psin(ph) + 0.3 * psin(ph2))));
+v1 = rd(max(3, base * VB[1] + amp * (0.7 * psin(ph + 0.25) + 0.3 * psin(ph2 + 0.5))));
+v2 = rd(max(3, base * VB[2] + amp * (0.7 * psin(ph + 0.5) + 0.3 * psin(ph2 + 0.25))));
+v3 = rd(max(3, base * VB[3] + amp * (0.7 * psin(ph + 0.75) + 0.3 * psin(ph2 + 0.75))));
+wp += 1; wp >= N ? wp = 0;
+pa = 0.5 + 0.5 * spr; pb = 0.5 - 0.5 * spr;
+yl = (v0 + v2) * pa + (v1 + v3) * pb;
+yr = (v0 + v2) * pb + (v1 + v3) * pa;
+spl0 = dry0 + mx * (yl - dry0);
+spl1 = dry1 + mx * (yr - dry1);

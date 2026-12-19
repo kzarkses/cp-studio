@@ -1,0 +1,198 @@
+desc: CP - 3-Band EQ (FX Constellation)
+author: CP Studio
+version: 1.1
+tags: eq equalizer filter bands
+about:
+  Three-band equalizer on Linkwitz-Riley crossovers: the bands add back up to
+  a flat response, so at 0 dB everywhere it changes nothing you can hear.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:low_db=0<-24,12,0.1>Low (dB)
+slider2:mid_db=0<-24,12,0.1>Mid (dB)
+slider3:high_db=0<-24,12,0.1>High (dB)
+slider4:low_f=250<40,1000,0.1:log>Low Freq (Hz)
+slider5:high_f=2500<1000,12000,1:log>High Freq (Hz)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+import CP_FC_View.jsfx-inc
+
+// cp-test: flat           aux defauts, meme niveau : la phase tourne (un passe-tout)
+// cp-test: nomix          un egaliseur a 0 dB EST son propre « dry »
+// cp-test: peak 6         +12 dB sur une bande, c'est ce qu'on demande
+// cp-view: graph eq3      la reponse en frequence, trois poignees
+
+// ============================================================================
+// Deux separateurs de Linkwitz-Riley (ordre 4), et une phase rattrapee
+// ============================================================================
+// LR4 = un Butterworth d'ordre 2 applique DEUX fois. Passe-bas + passe-haut
+// d'un LR4 font un passe-tout : la somme est plate en amplitude. Le grave
+// passe en plus par le passe-tout du SECOND separateur, pour tourner comme le
+// medium et l'aigu qui l'ont traverse -- sans lui, la somme creuserait autour
+// de la frequence haute.
+// Chaque filtre est le SVF de Simper (TPT), k = racine de 2 ; ses coefficients
+// se calculent au bloc et suivent une rampe.
+
+@init
+ext_noinit = 1;
+snap = 1;
+SBUF = 0;
+memset(SBUF, 0, 40);
+
+function svf(x, st, a1, a2, a3, k) local(v1, v2, v3) (
+  v3 = x - st[1];
+  v1 = a1 * st[0] + a2 * v3;
+  v2 = st[1] + a2 * st[0] + a3 * v3;
+  st[0] = 2 * v1 - st[0];
+  st[1] = 2 * v2 - st[1];
+  sv_bp = v1; sv_hp = x - k * v1 - v2;
+  v2;
+);
+// La voie d'une entree, ses neuf filtres a partir de `st`.
+function band3(x, st) local(lo, rest, md, hi, t) (
+  t = svf(x, st, p1, p2, p3, KB);       lo = svf(t, st + 2, p1, p2, p3, KB);
+  svf(x, st + 4, p1, p2, p3, KB);       t = sv_hp;
+  svf(t, st + 6, p1, p2, p3, KB);       rest = sv_hp;
+  t = svf(rest, st + 8, q1, q2, q3, KB); md = svf(t, st + 10, q1, q2, q3, KB);
+  svf(rest, st + 12, q1, q2, q3, KB);   t = sv_hp;
+  svf(t, st + 14, q1, q2, q3, KB);      hi = sv_hp;
+  svf(lo, st + 16, q1, q2, q3, KB);     lo = lo - 2 * KB * sv_bp;    // le passe-tout
+  lo * gl + md * gm + hi * gh;
+);
+
+// Les cibles, depuis les curseurs. Appelee par @slider ET en tete de @block :
+// une poignee tiree dans la fenetre (@gfx) change un curseur sans que rien ne
+// garantisse le passage de @slider. Deux logarithmes par bloc.
+function eq_targets() (
+  t_low = low_db;
+  t_mid = mid_db;
+  t_high = high_db;
+  t_lf1 = log(low_f);
+  t_lf2 = log(high_f);
+);
+
+// ---- ce que la fenetre dessine (voir CP_FC_View.jsfx-inc) ------------------
+// LA REPONSE QUE L'EGALISEUR APPLIQUE VRAIMENT, en dB, a `f` Hz. Le SVF de
+// Simper est la transformee bilineaire EXACTE du prototype analogique : a la
+// frequence f, il vaut le prototype en W = tan(pi f / sr) / tan(pi fc / sr).
+// Et les trois bandes d'un double Linkwitz-Riley PARTAGENT leur phase (le
+// passe-tout du grave est fait pour ca) : la somme se reduit a des reels,
+//   |H| = |gl (1 + v) + gm u + gh u v| / ((1 + u) (1 + v)),  u = W1^4, v = W2^4
+// -- 1 exactement quand les trois gains valent 1. La meme loi est ecrite en
+// Lua (CP_Engine/FXView.lua, `eq3`) ; Tools/fxview_test.py confronte les deux
+// a la reponse MESUREE du DSP ci-dessus. Lit les curseurs (donc la valeur
+// modulee) ; n'ecrit que ses locales.
+function cpv_eq3_db(f) local(f1, f2, t, w1, w2, u, v, h) (
+  f1 = min(low_f, 0.45 * srate);
+  f2 = max(f1 * 1.5, min(high_f, 0.45 * srate));
+  t = tan($pi * min(f, 0.499 * srate) / srate);
+  w1 = t / tan($pi * f1 / srate);
+  w2 = t / tan($pi * f2 / srate);
+  u = sqr(sqr(w1));
+  v = sqr(sqr(w2));
+  h = (exp(low_db * 0.1151292546497023) * (1 + v)
+       + exp(mid_db * 0.1151292546497023) * u
+       + exp(high_db * 0.1151292546497023) * u * v) / ((1 + u) * (1 + v));
+  20 * log10(max(abs(h), 0.000001));
+);
+gfx_ext_retina == 0 ? gfx_ext_retina = 1;
+gfx_clear = -1;
+cpv_mem = 8000000;
+
+@slider
+eq_targets();
+
+@block
+eq_targets();
+KB = sqrt(2);
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_low = t_low; s_mid = t_mid; s_high = t_high; s_lf1 = t_lf1; s_lf2 = t_lf2; );
+s_low += (t_low - s_low) * sk;
+s_mid += (t_mid - s_mid) * sk;
+s_high += (t_high - s_high) * sk;
+s_lf1 += (t_lf1 - s_lf1) * sk;
+s_lf2 += (t_lf2 - s_lf2) * sk;
+f1 = min(exp(s_lf1), 0.45 * srate);
+f2 = max(f1 * 1.5, min(exp(s_lf2), 0.45 * srate));
+g = tan($pi * f1 / srate);
+n1 = 1 / (1 + g * (g + KB)); n2 = g * n1; n3 = g * n2;
+g = tan($pi * f2 / srate);
+m1 = 1 / (1 + g * (g + KB)); m2 = g * m1; m3 = g * m2;
+ngl = exp(s_low * 0.1151292546497023);
+ngm = exp(s_mid * 0.1151292546497023);
+ngh = exp(s_high * 0.1151292546497023);
+snap ? (
+  p1 = n1; p2 = n2; p3 = n3; q1 = m1; q2 = m2; q3 = m3; gl = ngl; gm = ngm; gh = ngh;
+  p1i = p2i = p3i = q1i = q2i = q3i = gli = gmi = ghi = 0;
+) : (
+  isb = 1 / samplesblock;
+  p1i = (n1 - p1) * isb; p2i = (n2 - p2) * isb; p3i = (n3 - p3) * isb;
+  q1i = (m1 - q1) * isb; q2i = (m2 - q2) * isb; q3i = (m3 - q3) * isb;
+  gli = (ngl - gl) * isb; gmi = (ngm - gm) * isb; ghi = (ngh - gh) * isb;
+);
+snap = 0;
+j = 0; loop(36, abs(SBUF[j]) < 0.00000000000000000001 ? SBUF[j] = 0; j += 1;);
+
+@sample
+p1 += p1i; p2 += p2i; p3 += p3i; q1 += q1i; q2 += q2i; q3 += q3i;
+gl += gli; gm += gmi; gh += ghi;
+spl0 = band3(spl0, SBUF);
+spl1 = band3(spl1, SBUF + 18);
+
+@gfx 520 230
+// La reponse, et trois poignees : Low (frequence et gain), Mid (le gain, au
+// centre geometrique de la bande), High (frequence et gain). Tout nom ecrit ici
+// commence par cpv_, sauf les curseurs qu'une poignee deplace.
+cpv_begin();
+cpv_std_area();
+cpv_logx(20, 20000);
+cpv_liny(-27, 15);
+cpv_grid_freq();
+cpv_grid_db(6);
+cpv_i = 0;
+loop(cpv_w,
+  cpv_mem[cpv_i] = cpv_clampy(cpv_vy(cpv_eq3_db(cpv_xf(cpv_x + cpv_i + 0.5))));
+  cpv_i += 1;
+);
+cpv_plot(cpv_w, cpv_vy(0));
+
+cpv_f1 = min(low_f, 0.45 * srate);
+cpv_f2 = max(cpv_f1 * 1.5, min(high_f, 0.45 * srate));
+cpv_ax = cpv_fx(low_f);                cpv_ay = cpv_clampy(cpv_vy(low_db));
+cpv_bx = cpv_fx(sqrt(cpv_f1 * cpv_f2)); cpv_by = cpv_clampy(cpv_vy(mid_db));
+cpv_cx = cpv_fx(high_f);               cpv_cy = cpv_clampy(cpv_vy(high_db));
+cpv_grab(1, cpv_ax, cpv_ay) ? (
+  low_f = min(1000, max(40, cpv_xf(mouse_x)));
+  low_db = min(12, max(-24, cpv_yv(mouse_y)));
+  slider_automate(low_f); slider_automate(low_db);
+);
+cpv_grab(2, cpv_bx, cpv_by) ? (
+  mid_db = min(12, max(-24, cpv_yv(mouse_y)));
+  slider_automate(mid_db);
+);
+cpv_grab(3, cpv_cx, cpv_cy) ? (
+  high_f = min(12000, max(1000, cpv_xf(mouse_x)));
+  high_db = min(12, max(-24, cpv_yv(mouse_y)));
+  slider_automate(high_f); slider_automate(high_db);
+);
+cpv_handle(cpv_ax, cpv_ay, cpv_hot(1, cpv_ax, cpv_ay));
+cpv_handle(cpv_bx, cpv_by, cpv_hot(2, cpv_bx, cpv_by));
+cpv_handle(cpv_cx, cpv_cy, cpv_hot(3, cpv_cx, cpv_cy));
+
+// Ce que dit la poignee survolee ou tenue, en haut a gauche du creux.
+!cpv_compact ? (
+  cpv_col(5);
+  cpv_hot(1, cpv_ax, cpv_ay) ? (
+    sprintf(#cpv_rd, "Low  %s  %+.1f dB", cpv_fmt_hz(low_f), low_db);
+    cpv_text(cpv_x + 6 * cpv_s, cpv_y + 4 * cpv_s, #cpv_rd);
+  ) : cpv_hot(2, cpv_bx, cpv_by) ? (
+    sprintf(#cpv_rd, "Mid  %+.1f dB", mid_db);
+    cpv_text(cpv_x + 6 * cpv_s, cpv_y + 4 * cpv_s, #cpv_rd);
+  ) : cpv_hot(3, cpv_cx, cpv_cy) ? (
+    sprintf(#cpv_rd, "High  %s  %+.1f dB", cpv_fmt_hz(high_f), high_db);
+    cpv_text(cpv_x + 6 * cpv_s, cpv_y + 4 * cpv_s, #cpv_rd);
+  );
+);

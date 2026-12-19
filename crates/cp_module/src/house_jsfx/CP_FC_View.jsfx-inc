@@ -1,0 +1,251 @@
+// ============================================================================
+// CP_FC_View.jsfx-inc -- ce que les effets maison dessinent dans LEUR fenetre
+// ============================================================================
+// Importee par le prologue d'un effet (`import CP_FC_View.jsfx-inc`) : ses
+// fonctions sont alors visibles dans tout l'effet, et son @gfx les appelle. Un
+// `.jsfx-inc` n'apparait pas dans la liste des effets de REAPER ; il est copie
+// avec eux dans `Effects/CP FX Constellation/` (FXDatabase.installBundledJSFX).
+//
+// LE MEME DESSIN EXISTE EN LUA (CP_Engine/FXView.lua), pour nos fenetres. Ici,
+// la fenetre de REAPER : le graphe, ses graduations, ses poignees, et les
+// curseurs de REAPER a cote -- on ne redessine pas des boutons qu'il a deja.
+// La LOI de chaque courbe (la reponse d'un egaliseur, la courbe d'un
+// compresseur) est dans l'effet, pas ici : `Tools/fxview_test.py` la confronte
+// a la loi Lua ET au son du DSP mesure.
+//
+// ⚠⚠ @gfx TOURNE SUR LE FIL DE L'INTERFACE, ET TOUTE VARIABLE D'UN JSFX EST
+// GLOBALE. Un compteur de boucle nomme `g` dans @gfx est LE `g` du
+// compresseur -- son gain, lu a chaque echantillon -- et la fenetre ouverte
+// abimerait le son. Trois regles, que `fxview_test` fait echouer :
+//   - toute variable globale ecrite par @gfx ou par une fonction d'ici commence
+//     par `cpv_` (ou `gfx_`), sauf un CURSEUR qu'une poignee deplace ;
+//   - aucune section audio (@slider, @block, @sample) ne nomme `cpv_` ;
+//   - @gfx n'appelle aucune fonction du DSP : leurs `local()` sont des cases
+//     PARTAGEES, et deux fils dans la meme fonction se marchent dessus.
+//
+// LA MEMOIRE : le trace d'une courbe garde un point par colonne. Il vit a
+// `cpv_mem` (pose par l'effet dans @init, loin de ce que le DSP utilise), et
+// l'historique d'un compresseur a `cpv_mem + 4096`.
+//
+// LES DRAPEAUX DE REAPER (verifies sur ses propres JSFX) : `gfx_ext_flags & 1`
+// = la vue est INCRUSTEE dans la piste ou la table de mixage -- on y montre le
+// graphe seul ; `gfx_ext_retina` = l'echelle d'un ecran dense, a multiplier
+// partout.
+//
+// Commentaires sans accents, comme tout le depot ; texte d'interface en anglais.
+
+@init
+
+// ---- la palette : celle du theme de la suite, figee ici --------------------
+// Un JSFX ne lit pas CP_Config/theme.lua. Ce sont les couleurs du theme de
+// Cedric au 2026-10-25 ; si elles changent la-bas, elles changent ici a la main.
+function cpv_col(i) (
+  i == 0 ? gfx_set(0.122, 0.133, 0.137, 1) :      // fond de fenetre
+  i == 1 ? gfx_set(0.086, 0.098, 0.102, 1) :      // le creux du graphe
+  i == 2 ? gfx_set(1, 1, 1, 0.055) :              // grille fine
+  i == 3 ? gfx_set(1, 1, 1, 0.11) :               // grille des decades
+  i == 4 ? gfx_set(1, 1, 1, 0.24) :               // le zero
+  i == 5 ? gfx_set(0.725, 0.749, 0.753, 1) :      // texte
+  i == 6 ? gfx_set(0.357, 0.388, 0.392, 1) :      // texte attenue
+  i == 7 ? gfx_set(0.075, 0.741, 0.6, 1) :        // accent : la courbe
+  i == 8 ? gfx_set(0.075, 0.741, 0.6, 0.15) :     // accent : le remplissage
+  i == 9 ? gfx_set(0.184, 0.851, 0.702, 1) :      // accent : une poignee tenue
+  i == 10 ? gfx_set(0.851, 0.6, 0.29, 1) :        // reduction de gain
+  i == 11 ? gfx_set(0.851, 0.6, 0.29, 0.30) :     // reduction de gain, l'aire
+  i == 12 ? gfx_set(0.725, 0.749, 0.753, 0.16) :  // niveau d'entree, l'aire
+  gfx_set(0, 0, 0, 0.55);                         // le tour d'une poignee
+);
+
+// ---- la frame ---------------------------------------------------------------
+// A appeler en tete de @gfx. Pose l'echelle, le mode compact, le fond, la
+// police, et les fronts du bouton gauche (`cpv_press` : l'appui de CETTE frame).
+function cpv_begin() (
+  cpv_s = max(1, gfx_ext_retina);
+  cpv_compact = (gfx_ext_flags & 1) || gfx_w < 240 * cpv_s || gfx_h < 110 * cpv_s;
+  cpv_col(0); gfx_rect(0, 0, gfx_w, gfx_h);
+  gfx_setfont(1, "Segoe UI", 12 * cpv_s);
+  cpv_down = mouse_cap & 1;
+  cpv_press = cpv_down && !cpv_was;
+  cpv_was = cpv_down;
+  !cpv_down ? cpv_drag = 0;
+);
+
+// Le rectangle du graphe, et son creux.
+function cpv_area(x, y, w, h) (
+  cpv_x = floor(x); cpv_y = floor(y); cpv_w = max(8, floor(w)); cpv_h = max(8, floor(h));
+  cpv_col(1); gfx_rect(cpv_x, cpv_y, cpv_w, cpv_h);
+);
+
+// Le rectangle par defaut : toute la fenetre, moins la place des graduations
+// (a gauche les dB, en bas les frequences). En compact, presque tout.
+function cpv_std_area() (
+  cpv_compact ? cpv_area(2, 2, gfx_w - 4, gfx_h - 4)
+              : cpv_area(34 * cpv_s, 8 * cpv_s, gfx_w - 42 * cpv_s, gfx_h - 28 * cpv_s);
+);
+
+// ---- les axes -----------------------------------------------------------------
+function cpv_logx(f0, f1) ( cpv_lf0 = log(f0); cpv_lfr = log(f1) - cpv_lf0; );
+function cpv_fx(f) ( cpv_x + (log(max(f, 1)) - cpv_lf0) / cpv_lfr * cpv_w; );
+function cpv_xf(x) ( exp(cpv_lf0 + (x - cpv_x) / cpv_w * cpv_lfr); );
+function cpv_linx(lo, hi) ( cpv_xlo = lo; cpv_xhi = hi; );
+function cpv_vx(v) ( cpv_x + (v - cpv_xlo) / (cpv_xhi - cpv_xlo) * cpv_w; );
+function cpv_xv(x) ( cpv_xlo + (x - cpv_x) / cpv_w * (cpv_xhi - cpv_xlo); );
+function cpv_liny(lo, hi) ( cpv_ylo = lo; cpv_yhi = hi; );
+function cpv_vy(v) ( cpv_y + (cpv_yhi - v) / (cpv_yhi - cpv_ylo) * cpv_h; );
+function cpv_yv(y) ( cpv_yhi - (y - cpv_y) / cpv_h * (cpv_yhi - cpv_ylo); );
+// Une ordonnee bornee au creux.
+function cpv_clampy(y) ( min(cpv_y + cpv_h - 1, max(cpv_y, y)); );
+
+// ---- le texte ---------------------------------------------------------------
+function cpv_text(x, y, str) ( gfx_x = floor(x); gfx_y = floor(y); gfx_drawstr(str); );
+function cpv_textr(x, y, str) (
+  gfx_measurestr(str, cpv_tw, cpv_th);
+  gfx_x = floor(x - cpv_tw); gfx_y = floor(y); gfx_drawstr(str);
+);
+function cpv_textc(x, y, str) (
+  gfx_measurestr(str, cpv_tw, cpv_th);
+  gfx_x = floor(x - cpv_tw * 0.5); gfx_y = floor(y); gfx_drawstr(str);
+);
+// « 250 Hz », « 2.50 kHz » -- dans #cpv_hz.
+function cpv_fmt_hz(f) (
+  f >= 1000 ? sprintf(#cpv_hz, "%.2f kHz", f / 1000) : sprintf(#cpv_hz, "%.0f Hz", f);
+  #cpv_hz;
+);
+
+// ---- les graduations ----------------------------------------------------------
+// Les frequences : 1, 2 et 5 par decade, les decades plus marquees.
+function cpv_fline(f, strong) local(x) (
+  f > 20 && f < 20000 ? (
+    x = floor(cpv_fx(f));
+    strong ? cpv_col(3) : cpv_col(2);
+    gfx_line(x, cpv_y, x, cpv_y + cpv_h - 1, 0);
+  );
+);
+function cpv_grid_freq() local(d) (
+  d = 10;
+  loop(4,
+    cpv_fline(d, 1); cpv_fline(d * 2, 0); cpv_fline(d * 5, 0);
+    d *= 10;
+  );
+  !cpv_compact ? (
+    cpv_col(6);
+    cpv_textc(cpv_fx(100), cpv_y + cpv_h + 3 * cpv_s, "100");
+    cpv_textc(cpv_fx(1000), cpv_y + cpv_h + 3 * cpv_s, "1k");
+    cpv_textc(cpv_fx(10000), cpv_y + cpv_h + 3 * cpv_s, "10k");
+  );
+);
+// Les decibels, tous les `step`, le zero plus marque. Etiquettes a gauche.
+function cpv_grid_db(step) local(v, y, n) (
+  v = ceil(cpv_ylo / step) * step;
+  n = floor((cpv_yhi - v) / step) + 1;
+  loop(n,
+    y = floor(cpv_vy(v));
+    abs(v) < 0.001 ? cpv_col(4) : cpv_col(2);
+    gfx_line(cpv_x, y, cpv_x + cpv_w - 1, y, 0);
+    !cpv_compact ? (
+      cpv_col(6);
+      sprintf(#cpv_lbl, v > 0 ? "+%d" : "%d", v);
+      cpv_textr(cpv_x - 4 * cpv_s, y - 6 * cpv_s, #cpv_lbl);
+    );
+    v += step;
+  );
+);
+// Les decibels en abscisse (une courbe de transfert), etiquettes en bas.
+function cpv_grid_dbx(step) local(v, x, n) (
+  v = ceil(cpv_xlo / step) * step;
+  n = floor((cpv_xhi - v) / step) + 1;
+  loop(n,
+    x = floor(cpv_vx(v));
+    abs(v) < 0.001 ? cpv_col(4) : cpv_col(2);
+    gfx_line(x, cpv_y, x, cpv_y + cpv_h - 1, 0);
+    !cpv_compact ? (
+      cpv_col(6);
+      sprintf(#cpv_lbl, "%d", v);
+      cpv_textc(x, cpv_y + cpv_h + 3 * cpv_s, #cpv_lbl);
+    );
+    v += step;
+  );
+);
+
+// ---- la courbe ----------------------------------------------------------------
+// L'effet pose une ordonnee par colonne dans cpv_mem[0 .. n-1] (pixels), puis
+// appelle cpv_plot(n, base) : l'aire jusqu'a `base` (le zero), puis le trait.
+// Deux passes, pour que le remplissage ne repasse jamais sur le trait.
+function cpv_plot(n, base) local(i, x) (
+  cpv_col(8);
+  i = 0;
+  loop(n,
+    x = cpv_x + i;
+    gfx_line(x, base, x, cpv_mem[i], 0);
+    i += 1;
+  );
+  cpv_col(7);
+  i = 0;
+  loop(n,
+    x = cpv_x + i;
+    i == 0 ? ( gfx_x = x; gfx_y = cpv_mem[0]; ) : gfx_lineto(x, cpv_mem[i], 1);
+    i += 1;
+  );
+  // le trait fait deux pixels, comme dans nos fenetres
+  i = 0;
+  loop(n,
+    x = cpv_x + i;
+    i == 0 ? ( gfx_x = x; gfx_y = cpv_mem[0] + 1; ) : gfx_lineto(x, cpv_mem[i] + 1, 1);
+    i += 1;
+  );
+);
+
+// La meme, entre DEUX courbes : l'aire va de cpv_mem[i] a cpv_mem[2048 + i]
+// (une reduction de gain : entre la diagonale et la courbe), le trait suit
+// cpv_mem[i]. `col` est la couleur de l'aire.
+function cpv_plot_between(n, col) local(i, x) (
+  cpv_col(col);
+  i = 0;
+  loop(n,
+    x = cpv_x + i;
+    gfx_line(x, cpv_mem[2048 + i], x, cpv_mem[i], 0);
+    i += 1;
+  );
+  cpv_col(7);
+  i = 0;
+  loop(n,
+    x = cpv_x + i;
+    i == 0 ? ( gfx_x = x; gfx_y = cpv_mem[0]; ) : gfx_lineto(x, cpv_mem[i], 1);
+    i += 1;
+  );
+  i = 0;
+  loop(n,
+    x = cpv_x + i;
+    i == 0 ? ( gfx_x = x; gfx_y = cpv_mem[0] + 1; ) : gfx_lineto(x, cpv_mem[i] + 1, 1);
+    i += 1;
+  );
+);
+
+// ---- les poignees -------------------------------------------------------------
+function cpv_near(x, y) ( sqr(mouse_x - x) + sqr(mouse_y - y) <= sqr(9 * cpv_s); );
+// La poignee `id` est-elle saisie ? Un appui pres d'elle la prend, le
+// relachement la lache (cpv_begin).
+function cpv_grab(id, x, y) (
+  cpv_press && cpv_drag == 0 && cpv_near(x, y) ? cpv_drag = id;
+  cpv_drag == id;
+);
+function cpv_hot(id, x, y) ( cpv_drag == id || (cpv_drag == 0 && cpv_near(x, y)); );
+function cpv_handle(x, y, hot) (
+  cpv_col(13); gfx_circle(x, y, 6.5 * cpv_s, 1, 1);
+  hot ? cpv_col(9) : cpv_col(7);
+  gfx_circle(x, y, (hot ? 5.5 : 4.5) * cpv_s, 1, 1);
+);
+
+// ---- les mesures --------------------------------------------------------------
+// Une barre verticale : `v` dans [lo, hi], remplie depuis le BAS.
+function cpv_bar_up(x, y, w, h, lo, hi, v, col) local(t) (
+  cpv_col(1); gfx_rect(x, y, w, h);
+  t = (min(max(v, lo), hi) - lo) / (hi - lo);
+  cpv_col(col); gfx_rect(x, y + h * (1 - t), w, h * t);
+);
+// Une barre verticale remplie depuis le HAUT (une reduction de gain : 0 en haut).
+function cpv_bar_down(x, y, w, h, range, v, col) local(t) (
+  cpv_col(1); gfx_rect(x, y, w, h);
+  t = min(max(-v, 0), range) / range;
+  cpv_col(col); gfx_rect(x, y, w, h * t);
+);

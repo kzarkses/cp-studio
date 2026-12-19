@@ -1,0 +1,88 @@
+desc: CP - Transient Shaper (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: dynamics transient attack sustain
+about:
+  Boosts or softens the attack and the sustain of a sound independently, with
+  no threshold to set: it compares a fast and a slow envelope. Speed scales
+  how long an attack lasts and how long a tail is heard as sustain.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:attack=0<-100,100,0.1>Attack (%)
+slider2:sustain=0<-100,100,0.1>Sustain (%)
+slider3:speed=50<0,100,0.1>Speed (%)
+slider4:out_db=0<-12,6,0.1>Output (dB)
+slider5:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// cp-test: unity          attaque et maintien a zero, sortie a 0 dB : rien ne bouge
+
+// ============================================================================
+// Trois enveloppes, deux rapports, aucun seuil
+// ============================================================================
+// L'attaque est la ou l'enveloppe RAPIDE depasse la LENTE (eS / eF < 1) ; le
+// maintien la ou l'enveloppe rapide retombe sous une enveloppe LONGUE
+// (eF / eL < 1). Les deux sont des rapports, donc independants du niveau.
+// Le gain vaut 1 + 3.a.t a l'augmentation et 1 + a.t a la reduction (jamais
+// negatif), plafonne a 4 sortie comprise : +12 dB au plus.
+// ⚠ LES TROIS ENVELOPPES SUIVENT LA PUISSANCE : pas de racine, pas de log, deux
+// divisions par echantillon.
+
+@init
+ext_noinit = 1;
+snap = 1;
+ef = es = el = 0;
+
+@slider
+t_att = attack / 100;
+t_sus = sustain / 100;
+t_speed = speed / 100;
+t_out = out_db;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_att = t_att; s_sus = t_sus; s_speed = t_speed; s_out = t_out; s_mix = t_mix; );
+s_att += (t_att - s_att) * sk;
+s_sus += (t_sus - s_sus) * sk;
+s_speed += (t_speed - s_speed) * sk;
+s_out += (t_out - s_out) * sk;
+s_mix += (t_mix - s_mix) * sk;
+q = 0.001 * srate;
+afa = 1 - exp(-1 / (0.5 * q));                            // l'attaque rapide
+fre = 1 - exp(-1 / (20 * q));                             // le relachement commun
+asl = 1 - exp(-1 / ((10 + 40 * (1 - s_speed)) * q));      // l'attaque lente
+lre = 1 - exp(-1 / ((100 + 400 * (1 - s_speed)) * q));    // le relachement long
+nog = exp(s_out * 0.1151292546497023);
+// ⚠ EEL NE DISTINGUE PAS LES MAJUSCULES : `S` et `s` etaient la MEME
+// variable, et le detecteur ecrasait le reglage a chaque echantillon. D'ou
+// `amt_a` et `amt_s`.
+snap ? (
+  amt_a = s_att; amt_s = s_sus; og = nog; mx = s_mix; amt_ai = amt_si = ogi = mxi = 0;
+) : (
+  isb = 1 / samplesblock;
+  amt_ai = (s_att - amt_a) * isb; amt_si = (s_sus - amt_s) * isb;
+  ogi = (nog - og) * isb; mxi = (s_mix - mx) * isb;
+);
+snap = 0;
+ef < 0.000000000000000000000000000001 ? ef = 0; es < 0.000000000000000000000000000001 ? es = 0; el < 0.000000000000000000000000000001 ? el = 0;
+
+@sample
+amt_a += amt_ai; amt_s += amt_si; og += ogi; mx += mxi;
+p = max(spl0 * spl0, spl1 * spl1);
+ef += (p - ef) * (p > ef ? afa : fre);
+es += (p - es) * (p > es ? asl : fre);
+el += (p - el) * (p > el ? afa : lre);
+tr = ef > 0.000000000001 ? max(0, 1 - es / ef) : 0;
+su = el > 0.000000000001 ? max(0, 1 - ef / el) : 0;
+ga = amt_a >= 0 ? 1 + 3 * amt_a * tr : 1 + amt_a * tr;
+gs = amt_s >= 0 ? 1 + 3 * amt_s * su : 1 + amt_s * su;
+// le plafond porte sur le gain TOTAL, sortie comprise : +12 dB au plus
+g = min(4, ga * gs * og);
+dry0 = spl0; dry1 = spl1;
+spl0 = dry0 + mx * (dry0 * g - dry0);
+spl1 = dry1 + mx * (dry1 * g - dry1);

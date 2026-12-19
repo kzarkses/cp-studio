@@ -1,0 +1,80 @@
+desc: CP - Limiter (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: dynamics limiter loudness
+about:
+  Look-ahead peak limiter: drive the input, set the ceiling, nothing gets
+  above it. 1.5 ms of look-ahead, reported to REAPER for delay compensation.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:in_db=0<0,24,0.1>Input (dB)
+slider2:ceil_db=-0.3<-24,0,0.1>Ceiling (dB)
+slider3:release=100<10,1000,0.1:log>Release (ms)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// cp-test: latency        1,5 ms d'anticipation, declares a REAPER (pdc)
+// cp-test: nomix          un limiteur en parallele ne limite plus rien
+
+// ============================================================================
+// Voir venir la crete, et y etre quand elle passe
+// ============================================================================
+// Le signal est retarde de L echantillons. Le gain se calcule sur l'echantillon
+// qui ENTRE : sa cible (plafond / crete) est TENUE L echantillons -- le temps
+// qu'il traverse la ligne -- et le gain y descend avec une attaque qui en fait
+// 95 % en L. Les 5 % restants, un ecretage au plafond les prend : la sortie ne
+// depasse JAMAIS le plafond, c'est la seule promesse d'un limiteur.
+// ⚠ L'ANTICIPATION EST DECLAREE (`pdc_delay`) : REAPER recale la piste, et le
+// limiteur ne decale rien de ce qui joue a cote.
+
+@init
+ext_noinit = 1;
+snap = 1;
+L = max(1, floor(0.0015 * srate + 0.5));
+pdc_delay = L;
+pdc_bot_ch = 0;
+pdc_top_ch = 2;
+N = L + 4;
+bl = 0; br = N;
+memset(0, 0, 2 * N);
+wp = 0;
+g = 1; h = 1; hc = 0;
+aa = 1 - exp(-3 / L);
+
+@slider
+t_in = in_db;
+t_ceil = ceil_db;
+t_lrel = log(release);
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_in = t_in; s_ceil = t_ceil; s_lrel = t_lrel; );
+s_in += (t_in - s_in) * sk;
+s_ceil += (t_ceil - s_ceil) * sk;
+s_lrel += (t_lrel - s_lrel) * sk;
+ngin = exp(s_in * 0.1151292546497023);
+nc = exp(s_ceil * 0.1151292546497023);
+ar = 1 - exp(-1 / (exp(s_lrel) * 0.001 * srate));
+snap ? ( gin = ngin; c = nc; gini = ci = 0; ) : (
+  isb = 1 / samplesblock;
+  gini = (ngin - gin) * isb; ci = (nc - c) * isb;
+);
+snap = 0;
+
+@sample
+gin += gini; c += ci;
+x0 = spl0 * gin; x1 = spl1 * gin;
+pk = max(abs(x0), abs(x1));
+gt = pk > c ? c / pk : 1;
+// la cible la plus basse des L derniers echantillons, tenue
+gt <= h ? ( h = gt; hc = L; ) : ( hc > 0 ? hc -= 1 : h = gt; );
+g += (h - g) * (h < g ? aa : ar);
+rp = wp - L; rp < 0 ? rp += N;
+y0 = bl[rp] * g; y1 = br[rp] * g;
+bl[wp] = x0; br[wp] = x1;
+wp += 1; wp >= N ? wp = 0;
+spl0 = max(-c, min(c, y0));
+spl1 = max(-c, min(c, y1));

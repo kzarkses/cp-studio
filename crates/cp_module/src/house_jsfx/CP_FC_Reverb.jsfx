@@ -1,0 +1,168 @@
+desc: CP - Reverb (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: reverb space fdn
+about:
+  Algorithmic reverb: eight delay lines mixed by a Hadamard matrix, a
+  diffused input, and a decay time that holds at every size. Damping darkens
+  the tail, Pre-delay separates it from the dry sound, Width opens it.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:size=50<0,100,0.1>Size (%)
+slider2:decay=2<0.2,20,0.01:log>Decay (s)
+slider3:damp=6000<1000,20000,1:log>Damping (Hz)
+slider4:predelay=10<0,200,0.1>Pre-delay (ms)
+slider5:width=100<0,100,0.1>Width (%)
+slider6:mix=25<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Huit lignes, une matrice qui ne perd ni ne gagne d'energie
+// ============================================================================
+// La matrice de Hadamard (normalisee) est ORTHOGONALE : elle redistribue sans
+// rien ajouter. Chaque ligne perd g = 10^(-3 D / (T60 fs)) a chaque passage,
+// donc la queue descend de 60 dB en T60 quelle que soit la taille -- Size change
+// l'espace, pas la duree. Un passe-bas par ligne assombrit la queue.
+// Quatre passe-tout de Schroeder diffusent l'entree avant le reseau.
+// ⚠ SIZE GLISSE SUR 300 ms : changer la longueur d'une ligne de reverb deplace
+// toute la queue, et un saut s'entend comme un craquement. Lentement, c'est
+// une inflexion de hauteur dans la queue -- acceptable sous un tirage.
+// ⚠ DEUX LIGNES SONT LEGEREMENT MODULEES (0,3 ms, 0,7 et 0,9 Hz) : contre le
+// timbre metallique d'un reseau parfaitement immobile.
+// ⚠ AUCUNE SATURATION DANS LA BOUCLE : elle est stable par construction (g < 1,
+// matrice orthogonale), et une saturation colorerait toute la queue. Une borne
+// dure a 4, jamais atteinte, garde la machine si une valeur devenait folle.
+
+@init
+ext_noinit = 1;
+snap = 1;
+NL = ceil(0.085 * srate) + 8;
+NP = ceil(0.21 * srate) + 8;
+NA = ceil(0.014 * srate) + 4;
+PD = 8 * NL;
+ADB = PD + NP;
+ST = ADB + 4 * NA;          // par ligne : longueur de base, retard, rampe, gain, rampe, etat
+memset(0, 0, ST + 64);
+ST[0] = 31.7; ST[8] = 37.1; ST[16] = 41.9; ST[24] = 47.3;
+ST[32] = 53.1; ST[40] = 59.3; ST[48] = 67.7; ST[56] = 73.1;
+AL = ST + 70;              // les quatre diffuseurs : longueurs en echantillons
+AL[0] = floor(0.00477 * srate); AL[1] = floor(0.00359 * srate);
+AL[2] = floor(0.01273 * srate); AL[3] = floor(0.00931 * srate);
+wp = 0; pw = 0; aw = 0;
+LB0 = 0; LB1 = NL; LB2 = 2 * NL; LB3 = 3 * NL;
+LB4 = 4 * NL; LB5 = 5 * NL; LB6 = 6 * NL; LB7 = 7 * NL;
+mp1 = mp2 = 0;
+
+function psin(p) local(x) (
+  p -= floor(p);
+  x = p * 2 - 1;
+  4 * x * (1 - abs(x));
+);
+// lecture lineaire a `d` derriere `w`, dans un tampon de taille `n`
+function rdl(buf, w, n, d) local(p, i, f, i1) (
+  p = w - d; p < 0 ? p += n;
+  i = floor(p); f = p - i;
+  i1 = i + 1; i1 >= n ? i1 = 0;
+  buf[i] + f * (buf[i1] - buf[i]);
+);
+
+@slider
+t_size = size / 100;
+t_ldecay = log(decay);
+t_ldamp = log(damp);
+t_pre = predelay * 0.001;
+t_width = width / 100;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+sz = 1 - exp(-samplesblock / (0.300 * srate));
+snap ? ( s_size = t_size; s_ldecay = t_ldecay; s_ldamp = t_ldamp; s_pre = t_pre;
+         s_width = t_width; s_mix = t_mix; );
+s_size += (t_size - s_size) * sz;
+s_ldecay += (t_ldecay - s_ldecay) * sk;
+s_ldamp += (t_ldamp - s_ldamp) * sk;
+s_pre += (t_pre - s_pre) * sz;
+s_width += (t_width - s_width) * sk;
+s_mix += (t_mix - s_mix) * sk;
+t60 = exp(s_ldecay);
+ad = 1 - exp(-2 * $pi * min(exp(s_ldamp), 0.45 * srate) / srate);
+isb = 1 / samplesblock;
+scl = 0.25 + 0.75 * s_size;
+i = 0;
+loop(8,
+  o = ST + i * 8;
+  nd = min(NL - 16, o[0] * 0.001 * srate * scl);
+  ng = min(0.9999, exp(-6.907755278982137 * nd / (t60 * srate)));
+  snap ? ( o[1] = nd; o[2] = 0; o[3] = ng; o[4] = 0; ) : (
+    o[2] = (nd - o[1]) * isb; o[4] = (ng - o[3]) * isb;
+  );
+  abs(o[5]) < 0.00000000000000000001 ? o[5] = 0;
+  i += 1;
+);
+npd = max(1, min(NP - 4, s_pre * srate));
+snap ? ( pdd = npd; wd = s_width; mx = s_mix; pddi = wdi = mxi = 0; ) : (
+  pddi = (npd - pdd) * isb; wdi = (s_width - wd) * isb; mxi = (s_mix - mx) * isb;
+);
+mi1 = 0.7 / srate; mi2 = 0.9 / srate;
+mamp = 0.0003 * srate * min(1, s_size * 2);
+snap = 0;
+
+@sample
+pdd += pddi; wd += wdi; mx += mxi;
+dry0 = spl0; dry1 = spl1;
+// le pre-retard
+PD[pw] = (dry0 + dry1) * 0.5;
+x = rdl(PD, pw, NP, pdd);
+pw += 1; pw >= NP ? pw = 0;
+// la diffusion : quatre passe-tout
+j = 0;
+loop(4,
+  b = ADB + j * NA;
+  r = aw - AL[j]; r < 0 ? r += NA;
+  z = b[r];
+  vv = x - 0.6 * z;
+  x = z + 0.6 * vv;
+  b[aw] = abs(vv) < 0.0000000000000000000000001 ? 0 : vv;
+  j += 1;
+);
+aw += 1; aw >= NA ? aw = 0;
+// les huit lignes
+mp1 += mi1; mp1 >= 1 ? mp1 -= 1;
+mp2 += mi2; mp2 >= 1 ? mp2 -= 1;
+o = ST;      o[1] += o[2]; o[3] += o[4]; r0 = rdl(LB0, wp, NL, o[1] + mamp * psin(mp1)); o[5] += ad * (r0 - o[5]); v0 = o[5] * o[3];
+o = ST + 8;  o[1] += o[2]; o[3] += o[4]; r1 = rdl(LB1, wp, NL, o[1]); o[5] += ad * (r1 - o[5]); v1 = o[5] * o[3];
+o = ST + 16; o[1] += o[2]; o[3] += o[4]; r2 = rdl(LB2, wp, NL, o[1]); o[5] += ad * (r2 - o[5]); v2 = o[5] * o[3];
+o = ST + 24; o[1] += o[2]; o[3] += o[4]; r3 = rdl(LB3, wp, NL, o[1]); o[5] += ad * (r3 - o[5]); v3 = o[5] * o[3];
+o = ST + 32; o[1] += o[2]; o[3] += o[4]; r4 = rdl(LB4, wp, NL, o[1]); o[5] += ad * (r4 - o[5]); v4 = o[5] * o[3];
+o = ST + 40; o[1] += o[2]; o[3] += o[4]; r5 = rdl(LB5, wp, NL, o[1] + mamp * psin(mp2)); o[5] += ad * (r5 - o[5]); v5 = o[5] * o[3];
+o = ST + 48; o[1] += o[2]; o[3] += o[4]; r6 = rdl(LB6, wp, NL, o[1]); o[5] += ad * (r6 - o[5]); v6 = o[5] * o[3];
+o = ST + 56; o[1] += o[2]; o[3] += o[4]; r7 = rdl(LB7, wp, NL, o[1]); o[5] += ad * (r7 - o[5]); v7 = o[5] * o[3];
+// Hadamard 8, trois etages de papillons
+a0 = v0 + v1; a1 = v0 - v1; a2 = v2 + v3; a3 = v2 - v3;
+a4 = v4 + v5; a5 = v4 - v5; a6 = v6 + v7; a7 = v6 - v7;
+c0 = a0 + a2; c1 = a1 + a3; c2 = a0 - a2; c3 = a1 - a3;
+c4 = a4 + a6; c5 = a5 + a7; c6 = a4 - a6; c7 = a5 - a7;
+h = 0.3535533905932738;
+xi = x * 0.5;
+w0 = (c0 + c4) * h + xi; w1 = (c1 + c5) * h - xi; w2 = (c2 + c6) * h + xi; w3 = (c3 + c7) * h - xi;
+w4 = (c0 - c4) * h + xi; w5 = (c1 - c5) * h - xi; w6 = (c2 - c6) * h + xi; w7 = (c3 - c7) * h - xi;
+LB0[wp] = max(-4, min(4, abs(w0) < 0.0000000000000000000000001 ? 0 : w0));
+LB1[wp] = max(-4, min(4, abs(w1) < 0.0000000000000000000000001 ? 0 : w1));
+LB2[wp] = max(-4, min(4, abs(w2) < 0.0000000000000000000000001 ? 0 : w2));
+LB3[wp] = max(-4, min(4, abs(w3) < 0.0000000000000000000000001 ? 0 : w3));
+LB4[wp] = max(-4, min(4, abs(w4) < 0.0000000000000000000000001 ? 0 : w4));
+LB5[wp] = max(-4, min(4, abs(w5) < 0.0000000000000000000000001 ? 0 : w5));
+LB6[wp] = max(-4, min(4, abs(w6) < 0.0000000000000000000000001 ? 0 : w6));
+LB7[wp] = max(-4, min(4, abs(w7) < 0.0000000000000000000000001 ? 0 : w7));
+wp += 1; wp >= NL ? wp = 0;
+// la sortie : quatre lignes a gauche, quatre a droite
+yl = (r0 - r2 + r4 - r6) * 0.5;
+yr = (r1 - r3 + r5 - r7) * 0.5;
+m = (yl + yr) * 0.5; sd = (yl - yr) * 0.5 * wd;
+spl0 = dry0 + mx * (m + sd - dry0);
+spl1 = dry1 + mx * (m - sd - dry1);

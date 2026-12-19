@@ -1,0 +1,140 @@
+desc: CP - Granular (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: granular freeze texture pitch
+about:
+  A cloud of short grains read from the last seconds of audio. Freeze slows
+  the read head down to a full stop -- at 100 % the buffer stops recording
+  and the sound hangs in the air. Size, Density, Pitch and Spray shape the
+  cloud; Stereo scatters the grains across the field.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:freeze=0<0,100,0.1>Freeze (%)
+slider2:size=80<10,500,0.1:log>Grain (ms)
+slider3:density=4<1,8,0.01>Density
+slider4:pitch=0<-24,24,0.01>Pitch (st)
+slider5:spray=20<0,100,0.1>Spray (%)
+slider6:spread=50<0,100,0.1>Stereo (%)
+slider7:mix=50<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// cp-test: click 4        des grains d'une demi-seconde : 0,2 s apres un saut, le
+//                         regime « etabli » voit encore les grains neufs s'ouvrir,
+//                         et le pas mesure est celui du son transpose, pas un saut
+
+// ============================================================================
+// Une tete de lecture qui ralentit, huit grains qui y puisent
+// ============================================================================
+// La tete suit l'ecriture a vitesse (1 - Freeze) : son retard grandit d'autant.
+// Au-dela de 3 s elle revient pres de l'ecriture -- chaque grain est fenetre,
+// le saut ne s'entend pas. A 100 %, l'ecriture S'ARRETE : ce qui est dans le
+// tampon y reste, et la tete immobile le rejoue indefiniment.
+// Toutes les Size / Density, un grain part : position = la tete, moins un
+// ecart aleatoire (Spray), vitesse = Pitch, place stereo aleatoire (Stereo).
+// Huit voix au plus ; une fenetre de Hann lue dans une table.
+// ⚠ UN GRAIN NE LIT JAMAIS PLUS LOIN QUE L'ECRITURE : son depart est retenu
+// assez loin derriere pour qu'a sa vitesse, il finisse avant de la rattraper.
+
+@init
+ext_noinit = 1;
+snap = 1;
+N = ceil(4 * srate) + 8;
+bl = 0; br = N;
+VB = 2 * N + 16;          // 8 voix x 8 champs : actif, pos, inc, k, len, gl, gr
+WT = VB + 80;             // la fenetre : 1025 points
+memset(0, 0, 2 * N);
+memset(VB, 0, 64);
+j = 0; loop(1025, WT[j] = 0.5 - 0.5 * cos(2 * $pi * j / 1024); j += 1;);
+wp = 0; wabs = 0; hp = 0; tc = 0;
+
+function soft(y) local(a) (
+  a = abs(y);
+  a <= 1.5 ? y : (y > 0 ? 1 : -1) * (1.5 + (a - 1.5) / (1 + (a - 1.5) * 0.6666667));
+);
+// lecture lineaire a une position ABSOLUE (un compteur qui ne boucle pas)
+function rdl(buf, p) local(q, i, f, i1) (
+  q = p - floor(p / N) * N;
+  i = floor(q); f = q - i;
+  i1 = i + 1; i1 >= N ? i1 = 0;
+  buf[i] + f * (buf[i1] - buf[i]);
+);
+function spawn() local(v, o, p, pan, back) (
+  v = 0; o = -1;
+  loop(8, o < 0 && VB[v * 8] == 0 ? o = VB + v * 8; v += 1;);
+  o >= 0 ? (
+    back = gsz * max(1, rate) + 64;          // assez loin pour finir avant l'ecriture
+    p = min(hp, wabs - back) - s_spray * gsz * rand(1);
+    pan = (rand(1) * 2 - 1) * s_spread;
+    o[0] = 1; o[1] = p; o[2] = rate; o[3] = 0; o[4] = gsz;
+    o[5] = sqrt((1 - pan) * 0.5); o[6] = sqrt((1 + pan) * 0.5);
+  );
+);
+
+@slider
+t_freeze = freeze / 100;
+t_lsize = log(size);
+t_density = density;
+t_pitch = pitch;
+t_spray = spray / 100;
+t_spread = spread / 100;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_freeze = t_freeze; s_lsize = t_lsize; s_density = t_density; s_pitch = t_pitch;
+         s_spray = t_spray; s_spread = t_spread; s_mix = t_mix; );
+s_freeze += (t_freeze - s_freeze) * sk;
+s_lsize += (t_lsize - s_lsize) * sk;
+s_density += (t_density - s_density) * sk;
+s_pitch += (t_pitch - s_pitch) * sk;
+s_spray += (t_spray - s_spray) * sk;
+s_spread += (t_spread - s_spread) * sk;
+s_mix += (t_mix - s_mix) * sk;
+gsz = max(64, floor(exp(s_lsize) * 0.001 * srate));
+rate = exp(s_pitch * 0.05776226504666211);
+tint = gsz / max(1, s_density);
+hspeed = 1 - s_freeze;
+rec = s_freeze < 0.999;
+oscale = 1.41 / sqrt(max(1, s_density));
+snap ? ( hp = wabs - gsz * max(1, rate) - 64; mx = s_mix; mxi = 0; ) : (
+  mxi = (s_mix - mx) / samplesblock;
+);
+snap = 0;
+
+@sample
+mx += mxi;
+dry0 = spl0; dry1 = spl1;
+rec ? (
+  bl[wp] = abs(dry0) < 0.0000000000000000000000001 ? 0 : dry0;
+  br[wp] = abs(dry1) < 0.0000000000000000000000001 ? 0 : dry1;
+  wp += 1; wp >= N ? wp = 0;
+  wabs += 1;
+);
+// la tete : elle suit a (1 - freeze), et revient si elle s'est trop eloignee
+hp += hspeed;
+wabs - hp > 3 * srate ? hp = wabs - gsz * max(1, rate) - 64;
+tc -= 1;
+tc <= 0 ? ( spawn(); tc += tint; );
+yl = yr = 0;
+v = 0;
+loop(8,
+  o = VB + v * 8;
+  o[0] ? (
+    u = o[3] / o[4] * 1024;
+    iu = floor(u);
+    w = WT[iu] + (u - iu) * (WT[iu + 1] - WT[iu]);
+    yl += w * o[5] * rdl(bl, o[1]);
+    yr += w * o[6] * rdl(br, o[1]);
+    o[1] += o[2];
+    o[3] += 1;
+    o[3] >= o[4] ? o[0] = 0;
+  );
+  v += 1;
+);
+yl = soft(yl * oscale); yr = soft(yr * oscale);
+spl0 = dry0 + mx * (yl - dry0);
+spl1 = dry1 + mx * (yr - dry1);

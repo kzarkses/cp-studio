@@ -1,0 +1,136 @@
+desc: CP - Stutter (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: glitch repeat stutter tempo
+about:
+  Beat repeat locked to the tempo. On each interval, a chance to capture a
+  grain and repeat it, each repeat quieter (Decay) and higher or lower
+  (Pitch). The draw belongs to the beat: a loop replays the same stutters.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:chance=50<0,100,0.1>Chance (%)
+slider2:interval=0<0,3,1{1/4,1/2,1 bar,2 bars}>Interval
+slider3:grain=1<0,4,1{1/32,1/16,1/8,1/4,1/2}>Grain
+slider4:hold=4<1,16,1>Repeats
+slider5:decay=0<0,100,0.1>Decay (%)
+slider6:pitch=0<-12,12,0.01>Pitch (st)
+slider7:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Un grain capture au temps, rejoue
+// ============================================================================
+// A chaque debut d'intervalle, un tirage ATTACHE AU NUMERO DE L'INTERVALLE
+// (un hache, pas `rand`) decide : une boucle de quatre mesures rejoue les
+// memes repetitions, et un tirage de Chance n'en ajoute ou n'en retire qu'a la
+// marge. Si ca part, le premier grain joue en direct pendant qu'il s'ecrit ;
+// les suivants le rejouent, chacun plus bas de Decay et decale de Pitch (le
+// grain se relit plus vite ou plus lentement, en boucle sur lui-meme).
+// ⚠ CHAQUE GRAIN REJOUE A SES BORDS ARRONDIS (2 ms) : sans eux, relire depuis
+// le debut d'un grain est un saut a chaque repetition.
+// ⚠ LE RETOUR AU DIRECT SE CROISE (2 ms), dans les deux sens.
+
+@init
+ext_noinit = 1;
+snap = 1;
+N = ceil(4.5 * srate) + 8;
+bl = 0; br = N;
+memset(0, 0, 2 * N);
+wp = 0; pos = 0; lastk = -1;
+stut = 0; gi = 0; gk = 0; rpos = 0; wr = 0;
+
+function hash(k) local(x) (
+  x = sin(k * 12.9898 + 4.1414) * 43758.5453;
+  x - floor(x);
+);
+// Le grain suivant : plus bas de Decay, decale de Pitch (une fois par grain).
+function regrain() (
+  gain = exp(gi * log(max(0.000001, 1 - s_decay)));
+  rate = exp(gi * s_pitch * 0.05776226504666211);
+);
+function rd(buf, p) local(i, f, i0, i1, i2, a, b, c, e) (
+  p < 0 ? p += N; p >= N ? p -= N;
+  i = floor(p); f = p - i;
+  i0 = i - 1; i0 < 0 ? i0 += N;
+  i1 = i + 1; i1 >= N ? i1 -= N;
+  i2 = i1 + 1; i2 >= N ? i2 -= N;
+  a = buf[i0]; b = buf[i]; c = buf[i1]; e = buf[i2];
+  b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)));
+);
+
+@slider
+interval == 0 ? ib = 1 : interval == 1 ? ib = 2 : interval == 2 ? ib = -1 : ib = -2;
+grain == 0 ? gb = 0.125 : grain == 1 ? gb = 0.25 : grain == 2 ? gb = 0.5 : grain == 3 ? gb = 1 : gb = 2;
+nhold = max(1, min(16, floor(hold + 0.5)));
+t_chance = chance / 100;
+t_decay = decay / 100;
+t_pitch = pitch;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_chance = t_chance; s_decay = t_decay; s_pitch = t_pitch; s_mix = t_mix; );
+s_chance += (t_chance - s_chance) * sk;
+s_decay += (t_decay - s_decay) * sk;
+s_pitch += (t_pitch - s_pitch) * sk;
+s_mix += (t_mix - s_mix) * sk;
+bpm = tempo > 1 ? tempo : 120;
+bar = ts_num * 4 / max(1, ts_denom);
+IVB = ib > 0 ? ib : -ib * bar;
+G = max(64, min(N / 2, floor(gb * 60 / bpm * srate)));
+pinc = bpm / 60 / srate;
+(play_state & 1) ? pos = beat_position;
+FADE = max(1, floor(0.002 * srate));
+xs = 1 / FADE;
+snap ? ( mx = s_mix; mxi = 0; ) : mxi = (s_mix - mx) / samplesblock;
+snap = 0;
+
+@sample
+mx += mxi;
+dry0 = spl0; dry1 = spl1;
+bl[wp] = abs(dry0) < 0.0000000000000000000000001 ? 0 : dry0;
+br[wp] = abs(dry1) < 0.0000000000000000000000001 ? 0 : dry1;
+
+k = floor(pos / IVB);
+k != lastk ? (
+  lastk = k;
+  !stut && nhold > 1 && hash(k) < s_chance ? (
+    stut = 1; gi = 0; gk = 0; anchor = wp; rate = 1; gain = 1; GL = G;
+  );
+);
+// ⚠ CE QUI EST REJOUE, ET RIEN D'AUTRE : hors repetition, le silence. La
+// partie rejouee valait l'ENTREE quand le begaiement s'arretait, et le
+// croisement de retour croisait le direct avec le direct -- le grain fini se
+// coupait net sur le son vivant (x 4 mesure).
+yl = yr = 0;
+stut ? (
+  gi >= 1 ? (
+    // ⚠ LES BORDS DU GRAIN ET CEUX DE SA RELECTURE : decale vers le haut, une
+    // repetition relit le grain plus vite qu'il ne dure et reboucle au milieu
+    // -- un saut de lecture, qui claquait (x 4 mesure). La fenetre s'ouvre et
+    // se ferme aussi autour de chaque rebouclage.
+    e = min(1, min(min(gk, GL - gk), min(rpos, GL - rpos) / rate) * xs);
+    yl = rd(bl, anchor + rpos) * gain * e;
+    yr = rd(br, anchor + rpos) * gain * e;
+    rpos += rate; rpos >= GL ? rpos -= GL;
+  );
+  gk += 1;
+  gk >= GL ? (
+    gk = 0; gi += 1; rpos = 0;
+    regrain();
+    gi >= nhold ? stut = 0;
+  );
+);
+// le croisement : la part du grain rejoue dans la sortie
+wt = stut && gi >= 1 ? 1 : 0;
+wr += wt > wr ? min(xs, wt - wr) : -min(xs, wr - wt);
+ol = dry0 + wr * (yl - dry0);
+orr = dry1 + wr * (yr - dry1);
+pos += pinc;
+wp += 1; wp >= N ? wp = 0;
+spl0 = dry0 + mx * (ol - dry0);
+spl1 = dry1 + mx * (orr - dry1);

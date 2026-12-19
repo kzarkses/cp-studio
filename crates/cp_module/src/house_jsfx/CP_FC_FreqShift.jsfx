@@ -1,0 +1,99 @@
+desc: CP - Frequency Shifter (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: modulation frequency shifter bode
+about:
+  Shifts every frequency by the same number of hertz -- not a pitch shift:
+  harmonics stop being harmonic. Small shifts beat and phase, large ones turn
+  metallic. Feedback makes it spiral; Stereo shifts the right channel the
+  other way.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:shift=100<-2000,2000,0.01>Shift (Hz)
+slider2:feedback=0<0,90,0.1>Feedback (%)
+slider3:spread=0<0,100,0.1>Stereo (%)
+slider4:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Un signal analytique, et un oscillateur en quadrature
+// ============================================================================
+// Le filtre de Hilbert est la paire de chaines de passe-tout d'Olli Niemitalo
+// (quatre etages du second ordre en z^-2 chacune, la premiere retardee d'un
+// echantillon) : 90 degres a 0,7 pres de 20 Hz a 20 kHz a 44,1 kHz, verifie
+// avant d'etre ecrit. Le signal analytique est multiplie par la rotation
+// e^(j.2.pi.f.t) d'un oscillateur exact (renormalise au bloc) ; on garde la
+// partie reelle. Un decalage negatif tourne a l'envers, sans cas particulier.
+// ⚠ LA BOUCLE PASSE PAR UNE SATURATION : un decalage reinjecte monte en spirale.
+
+@init
+ext_noinit = 1;
+snap = 1;
+H = 0;               // les etats : 2 voies x 8 etages x 4 valeurs
+memset(H, 0, 64);
+dl = dr = 0;         // le retard d'un echantillon de la premiere chaine
+cl = 1; sl = 0; cr = 1; sr2 = 0;
+yl = yr = 0;
+A1 = 0.6923878 ^ 2; A2 = 0.9360654322959 ^ 2; A3 = 0.9882295226860 ^ 2; A4 = 0.9987488452737 ^ 2;
+B1 = 0.4021921162426 ^ 2; B2 = 0.8561710882420 ^ 2; B3 = 0.9722909545651 ^ 2; B4 = 0.9952884791278 ^ 2;
+
+function sat(x) (
+  x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
+);
+function ap2(x, st, c2) local(y) (
+  y = c2 * (x + st[3]) - st[1];
+  st[1] = st[0]; st[0] = x;
+  st[3] = st[2]; st[2] = y;
+  y;
+);
+// La partie reelle et la partie imaginaire d'une voie (dans hre, him).
+function hilbert(x, st, d) local(a, b) (
+  a = ap2(ap2(ap2(ap2(x, st, A1), st + 4, A2), st + 8, A3), st + 12, A4);
+  b = ap2(ap2(ap2(ap2(x, st + 16, B1), st + 20, B2), st + 24, B3), st + 28, B4);
+  hre = b;
+  him = d;           // la premiere chaine, retardee d'un echantillon
+  a;
+);
+
+@slider
+t_shift = shift;
+t_fb = feedback / 100;
+t_spread = spread / 100;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_shift = t_shift; s_fb = t_fb; s_spread = t_spread; s_mix = t_mix; );
+s_shift += (t_shift - s_shift) * sk;
+s_fb += (t_fb - s_fb) * sk;
+s_spread += (t_spread - s_spread) * sk;
+s_mix += (t_mix - s_mix) * sk;
+fL = s_shift;
+fR = s_shift * (1 - 2 * s_spread);
+w = 2 * $pi * fL / srate; cwl = cos(w); swl = sin(w);
+w = 2 * $pi * fR / srate; cwr = cos(w); swr = sin(w);
+n = 1 / sqrt(cl * cl + sl * sl); cl *= n; sl *= n;
+n = 1 / sqrt(cr * cr + sr2 * sr2); cr *= n; sr2 *= n;
+snap ? ( fb = s_fb; mx = s_mix; fbi = mxi = 0; ) : (
+  isb = 1 / samplesblock; fbi = (s_fb - fb) * isb; mxi = (s_mix - mx) * isb;
+);
+snap = 0;
+j = 0; loop(64, abs(H[j]) < 0.00000000000000000001 ? H[j] = 0; j += 1;);
+abs(yl) < 0.00000000000000000001 ? yl = 0; abs(yr) < 0.00000000000000000001 ? yr = 0;
+abs(dl) < 0.00000000000000000001 ? dl = 0; abs(dr) < 0.00000000000000000001 ? dr = 0;
+
+@sample
+fb += fbi; mx += mxi;
+t = cl * cwl - sl * swl; sl = sl * cwl + cl * swl; cl = t;
+t = cr * cwr - sr2 * swr; sr2 = sr2 * cwr + cr * swr; cr = t;
+dry0 = spl0; dry1 = spl1;
+dl = hilbert(dry0 + sat(fb * yl), H, dl);
+yl = hre * cl - him * sl;
+dr = hilbert(dry1 + sat(fb * yr), H + 32, dr);
+yr = hre * cr - him * sr2;
+spl0 = dry0 + mx * (yl - dry0);
+spl1 = dry1 + mx * (yr - dry1);

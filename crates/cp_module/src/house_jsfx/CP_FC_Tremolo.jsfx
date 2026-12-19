@@ -1,0 +1,101 @@
+desc: CP - Tremolo (FX Constellation)
+author: CP Studio
+version: 2.0
+tags: modulation tremolo volume tempo
+about:
+  Volume modulation, free or locked to the tempo, from a smooth sine to a
+  square with rounded edges -- the shape morphs continuously and never clicks.
+  Stereo offsets the right channel's phase, up to a full auto-pan.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:rate=4<0.1,20,0.001:log>Rate (Hz)
+slider2:sync=0<0,8,1{Free,1/32,1/16,1/8 triplet,1/8,1/4 triplet,1/4,1/2,1 bar}>Sync
+slider3:depth=50<0,100,0.1>Depth (%)
+slider4:shape=0<0,100,0.1>Shape (%)
+slider5:spread=0<0,100,0.1>Stereo (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// cp-test: nomix          la profondeur EST le melange : 1 - mix.profondeur.(1 - lfo)
+//                         ne laissait au Mix aucun son que la profondeur ne fasse deja
+
+// ============================================================================
+// Une forme continue, des bords toujours arrondis
+// ============================================================================
+// ⚠ LE CARRE CLAQUAIT A CHAQUE BORD (un saut de 0,5 mesure sur un DC a 0,5), et
+// le commentaire parlait d'un lissage qui n'existait pas. La forme est ici une
+// SATURATION du sinus, normalisee : de 1 (le sinus) a 6 (un carre dont chaque
+// bord prend encore quelques millisecondes a 4 Hz). Aucune forme ne saute.
+// ⚠ LE S&H A DISPARU : un echantillon-bloque est un saut par definition. Une
+// source aleatoire lissee, c'est le role des LFO de FX Constellation.
+// ⚠ EN SYNCHRO, LA PHASE SE CALE SUR LE TRANSPORT : un bloc qui joue lit sa
+// phase dans `beat_position` ; a l'arret, elle avance au tempo.
+
+@init
+ext_noinit = 1;
+snap = 1;
+ph = 0;
+
+function sat(x) (
+  x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
+);
+function psin(p) local(x) (
+  x = p * 2 - 1;
+  4 * x * (1 - abs(x));
+);
+
+@slider
+sync == 1 ? beats = 0.125 :
+sync == 2 ? beats = 0.25 :
+sync == 3 ? beats = 1 / 3 :
+sync == 4 ? beats = 0.5 :
+sync == 5 ? beats = 2 / 3 :
+sync == 6 ? beats = 1 :
+sync == 7 ? beats = 2 :
+sync == 8 ? beats = -1 :
+beats = 0;
+t_lrate = log(rate);
+t_depth = depth / 100;
+t_shape = shape / 100;
+t_spread = spread / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_lrate = t_lrate; s_depth = t_depth; s_shape = t_shape; s_spread = t_spread; );
+s_lrate += (t_lrate - s_lrate) * sk;
+s_depth += (t_depth - s_depth) * sk;
+s_shape += (t_shape - s_shape) * sk;
+s_spread += (t_spread - s_spread) * sk;
+bpm = tempo > 1 ? tempo : 120;
+bt = beats < 0 ? ts_num * 4 / max(1, ts_denom) : beats;
+beats ? (
+  phi = bpm / 60 / bt / srate;
+  (play_state & 1) ? ( c = beat_position / bt; ph = c - floor(c); );
+) : (
+  phi = exp(s_lrate) / srate;
+);
+nk = 1 + 5 * s_shape;
+nn = 1 / sat(nk);
+snap ? (
+  k = nk; kn = nn; dp = s_depth; off = s_spread * 0.5; sh = s_shape;
+  ki = kni = dpi = offi = shi = 0;
+) : (
+  isb = 1 / samplesblock;
+  ki = (nk - k) * isb; kni = (nn - kn) * isb;
+  dpi = (s_depth - dp) * isb; offi = (s_spread * 0.5 - off) * isb;
+  shi = (s_shape - sh) * isb;
+);
+snap = 0;
+
+@sample
+k += ki; kn += kni; dp += dpi; off += offi; sh += shi;
+ph += phi; ph >= 1 ? ph -= 1;
+pr = ph + off; pr >= 1 ? pr -= 1;
+xl = psin(ph); xr = psin(pr);
+yl = xl + sh * (sat(k * xl) * kn - xl);
+yr = xr + sh * (sat(k * xr) * kn - xr);
+spl0 *= 1 - dp * (1 - yl) * 0.5;
+spl1 *= 1 - dp * (1 - yr) * 0.5;

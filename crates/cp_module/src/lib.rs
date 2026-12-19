@@ -52,6 +52,7 @@ mod fxc_test;
 mod grip;
 mod gtab;
 mod harmony;
+mod house;
 mod items;
 mod native;
 mod popwatch;

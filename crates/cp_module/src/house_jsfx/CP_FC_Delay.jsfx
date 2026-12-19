@@ -1,0 +1,168 @@
+desc: CP - Delay (FX Constellation)
+author: CP Studio
+version: 2.0
+tags: delay echo pingpong tempo
+about:
+  Stereo delay with tempo sync, ping-pong, and a tone and low-cut filter in
+  the feedback loop. Big time changes crossfade between two read heads; small
+  ones glide like tape. Feedback saturates instead of exploding.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:time_ms=375<1,2000,0.1:log>Time (ms)
+slider2:sync=0<0,10,1{Free,1/16,1/16 dotted,1/8 triplet,1/8,1/8 dotted,1/4 triplet,1/4,1/4 dotted,1/2,1 bar}>Sync
+slider3:feedback=40<0,100,0.1>Feedback (%)
+slider4:tone=8000<500,20000,1:log>Tone (Hz)
+slider5:lowcut=80<20,2000,1:log>Low Cut (Hz)
+slider6:pingpong=0<0,100,0.1>Ping-Pong (%)
+slider7:mix=35<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Deux tetes de lecture, et une boucle qui ne peut pas s'emballer
+// ============================================================================
+// ⚠ UN TEMPS QUI SAUTE NE SE LISSE PAS, IL SE CROISE. L'ancien delai lissait
+// le temps sur 5 ms : de 250 a 2000 ms, la tete courait a 350 fois la vitesse
+// du son -- un grattage de bande, le pire bruit de la serie sous un tirage.
+// Ici un ecart de plus de 3 % ouvre une SECONDE tete au nouveau temps et l'on
+// croise les deux sur 60 ms : aucune hauteur ne bouge. Un petit ecart (un LFO
+// qui promene le temps) glisse au long du bloc, comme une bande.
+// ⚠ LA BOUCLE PASSE PAR UN PASSE-HAUT, UN PASSE-BAS ET UNE SATURATION. Sans
+// eux, un sinus a 50 Hz sous 95 % de feedback montait a +25,6 dB mesures. La
+// saturation borne ce que la boucle rend a 1 : a 100 %, le delai tient
+// indefiniment sans grandir.
+// ⚠ LE PING-PONG ENVOIE L'ENTREE D'UN SEUL COTE. Croiser seulement le
+// feedback ne fait rien sur un son centre (|L - R| = 0 mesure) : il faut que
+// le premier echo parte a gauche pour que le second puisse revenir a droite.
+// Il est continu (0 a 100 %), comme tout le reste.
+
+@init
+ext_noinit = 1;
+snap = 1;
+N = ceil(2.1 * srate) + 8;
+bl = 0;
+br = N;
+memset(0, 0, 2 * N);
+wp = 0;
+da = db = 0; xf = 0; xfi = 0; crossing = 0; dai = 0;
+lpl = lpr = hpl = hpr = 0;
+wetl = wetr = 0;
+
+function sat(x) (
+  x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
+);
+// Lecture a `d` echantillons derriere la tete d'ecriture, interpolee
+// (Catmull-Rom). `d` >= 2 : la quatrieme valeur ne doit pas etre celle qu'on
+// va ecrire.
+function rd(buf, d) local(p, i, f, i0, i1, i2, a, b, c, e) (
+  p = wp - d; p < 0 ? p += N;
+  i = floor(p); f = p - i;
+  i0 = i - 1; i0 < 0 ? i0 += N;
+  i1 = i + 1; i1 >= N ? i1 -= N;
+  i2 = i1 + 1; i2 >= N ? i2 -= N;
+  a = buf[i0]; b = buf[i]; c = buf[i1]; e = buf[i2];
+  b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)));
+);
+
+@slider
+// les temps de synchro, en noires
+sync == 1 ? beats = 0.25 :
+sync == 2 ? beats = 0.375 :
+sync == 3 ? beats = 1 / 3 :
+sync == 4 ? beats = 0.5 :
+sync == 5 ? beats = 0.75 :
+sync == 6 ? beats = 2 / 3 :
+sync == 7 ? beats = 1 :
+sync == 8 ? beats = 1.5 :
+sync == 9 ? beats = 2 :
+sync == 10 ? beats = -1 :
+beats = 0;
+t_fb = feedback / 100;
+t_ltone = log(tone);
+t_llow = log(lowcut);
+t_pp = pingpong / 100;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+// Le temps vise, en echantillons : libre, ou au tempo de l'hote.
+bpm = tempo > 1 ? tempo : 120;
+bt = beats < 0 ? ts_num * 4 / max(1, ts_denom) : beats;
+ms = beats ? bt * 60000 / bpm : time_ms;
+td = max(2, min(N - 8, min(ms, 2000) * 0.001 * srate));
+
+snap ? ( s_fb = t_fb; s_ltone = t_ltone; s_llow = t_llow; s_pp = t_pp; s_mix = t_mix; );
+s_fb += (t_fb - s_fb) * sk;
+s_ltone += (t_ltone - s_ltone) * sk;
+s_llow += (t_llow - s_llow) * sk;
+s_pp += (t_pp - s_pp) * sk;
+s_mix += (t_mix - s_mix) * sk;
+
+snap ? (
+  da = td; db = td; xf = 0; crossing = 0; dai = 0;
+) : (
+  crossing ? (
+    dai = 0;                                   // on finit le croisement d'abord
+  ) : abs(td - da) > max(4, 0.03 * da) ? (
+    db = td; xf = 0; xfi = 1 / (0.06 * srate); crossing = 1; dai = 0;
+  ) : (
+    dai = (td - da) / samplesblock;            // petit ecart : la bande glisse
+  );
+);
+
+nla = 1 - exp(-2 * $pi * min(exp(s_ltone), 0.45 * srate) / srate);
+nha = 1 - exp(-2 * $pi * min(exp(s_llow), 0.45 * srate) / srate);
+snap ? (
+  fb = s_fb; la = nla; ha = nha; pp = s_pp; mx = s_mix;
+  fbi = lai = hai = ppi = mxi = 0;
+) : (
+  isb = 1 / samplesblock;
+  fbi = (s_fb - fb) * isb; lai = (nla - la) * isb; hai = (nha - ha) * isb;
+  ppi = (s_pp - pp) * isb; mxi = (s_mix - mx) * isb;
+);
+snap = 0;
+abs(lpl) < 0.00000000000000000001 ? lpl = 0; abs(lpr) < 0.00000000000000000001 ? lpr = 0;
+abs(hpl) < 0.00000000000000000001 ? hpl = 0; abs(hpr) < 0.00000000000000000001 ? hpr = 0;
+abs(wetl) < 0.00000000000000000001 ? wetl = 0; abs(wetr) < 0.00000000000000000001 ? wetr = 0;
+
+@sample
+fb += fbi; la += lai; ha += hai; pp += ppi; mx += mxi;
+da += dai;
+dry0 = spl0; dry1 = spl1;
+
+// les deux tetes
+wl = rd(bl, da);
+wr = rd(br, da);
+crossing ? (
+  xf += xfi;
+  xf >= 1 ? (
+    da = db; crossing = 0; xf = 0;
+    wl = rd(bl, da); wr = rd(br, da);
+  ) : (
+    wl += xf * (rd(bl, db) - wl);
+    wr += xf * (rd(br, db) - wr);
+  );
+);
+wetl = wl; wetr = wr;
+
+// la boucle : passe-bas, passe-haut, saturation
+lpl += la * (wl - lpl); hpl += ha * (lpl - hpl);
+lpr += la * (wr - lpr); hpr += ha * (lpr - hpr);
+fl = sat(fb * (lpl - hpl));
+fr = sat(fb * (lpr - hpr));
+
+// le ping-pong : l'entree part a gauche, le feedback se croise
+mono = (dry0 + dry1) * 0.5;
+q = 1 - pp;
+il = dry0 * q + mono * pp + q * fl + pp * fr;
+ir = dry1 * q + q * fr + pp * fl;
+abs(il) < 0.0000000000000000000000001 ? il = 0; abs(ir) < 0.0000000000000000000000001 ? ir = 0;
+bl[wp] = il;
+br[wp] = ir;
+wp += 1; wp >= N ? wp = 0;
+
+spl0 = dry0 + mx * (wetl - dry0);
+spl1 = dry1 + mx * (wetr - dry1);

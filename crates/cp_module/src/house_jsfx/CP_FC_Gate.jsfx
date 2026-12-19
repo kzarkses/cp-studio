@@ -1,0 +1,81 @@
+desc: CP - Gate (FX Constellation)
+author: CP Studio
+version: 2.0
+tags: dynamics gate
+about:
+  Noise gate with hysteresis, hold and a range floor. The detector's timing
+  does not depend on the project sample rate, and a closed gate sits exactly
+  at its range.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:thresh=-40<-80,0,0.1>Threshold (dB)
+slider2:hyst=4<0,12,0.1>Hysteresis (dB)
+slider3:attack=1<1,50,0.01:log>Attack (ms)
+slider4:hold=50<0,500,0.1>Hold (ms)
+slider5:release=150<5,2000,0.1:log>Release (ms)
+slider6:range=-80<-80,0,0.1>Range (dB)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// cp-test: nomix          la plage EST le melange d'un gate : -80 dB ferme, 0 dB ouvert
+
+// ============================================================================
+// Deux seuils, et un gain qui ne tombe jamais sous la plage
+// ============================================================================
+// ⚠ LES COEFFICIENTS DU DETECTEUR ETAIENT FIXES PAR ECHANTILLON (0,1 et
+// 0,001) : a 96 kHz il reagissait deux fois plus vite. Il moyenne ici la
+// puissance sur une milliseconde, quelle que soit la frequence du projet.
+// ⚠ FERME, L'ANCIEN GATE NE RESPECTAIT PAS LA PLAGE : il sortait 0 meme a
+// -6 dB de plage. Le gain vise ferme EST la plage.
+// ⚠ UNE HYSTERESIS : il s'ouvre au seuil et se ferme quelques dB plus bas, sans
+// quoi un signal qui hesite autour du seuil fait battre le gate.
+// ⚠ L'ATTAQUE NE DESCEND PAS SOUS 1 ms : plus vite, l'ouverture est un saut,
+// et c'est un claquement qu'un tirage pose sans le vouloir.
+
+@init
+ext_noinit = 1;
+snap = 1;
+e2 = 0; open = 0; hc = 0;
+
+@slider
+t_thresh = thresh;
+t_hyst = hyst;
+t_attack = attack;
+t_hold = hold;
+t_release = release;
+t_range = range;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_thresh = t_thresh; s_hyst = t_hyst; s_attack = t_attack;
+         s_hold = t_hold; s_release = t_release; s_range = t_range; );
+s_thresh += (t_thresh - s_thresh) * sk;
+s_hyst += (t_hyst - s_hyst) * sk;
+s_attack += (t_attack - s_attack) * sk;
+s_hold += (t_hold - s_hold) * sk;
+s_release += (t_release - s_release) * sk;
+s_range += (t_range - s_range) * sk;
+ae = 1 - exp(-1 / (0.001 * srate));
+po = exp(s_thresh * 0.2302585092994046);             // 10^(dB/10)
+pc = exp((s_thresh - s_hyst) * 0.2302585092994046);
+aa = 1 - exp(-1 / (s_attack * 0.001 * srate));
+ar = 1 - exp(-1 / (s_release * 0.001 * srate));
+hs = s_hold * 0.001 * srate;
+fl = s_range <= -79.9 ? 0 : exp(s_range * 0.1151292546497023);
+snap ? ( g = open ? 1 : fl; );
+snap = 0;
+e2 < 0.000000000000000000000000000001 ? e2 = 0;
+
+@sample
+p = max(spl0 * spl0, spl1 * spl1);
+e2 += (p - e2) * ae;
+e2 > po ? ( open = 1; hc = hs; ) : (
+  open ? ( hc > 0 ? hc -= 1 : (e2 < pc ? open = 0); );
+);
+tg = open ? 1 : fl;
+g += (tg - g) * (tg > g ? aa : ar);
+spl0 *= g;
+spl1 *= g;

@@ -1,0 +1,105 @@
+desc: CP - Tape Stop (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: tape stop pitch speed
+about:
+  A tape transport you can brake: Stop slows the tape down (and the pitch
+  with it) until it halts; releasing it crossfades back to the live signal.
+  Brake sets the inertia, Curve how the speed follows Stop.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:stop=0<0,100,0.1>Stop (%)
+slider2:curve=50<0,100,0.1>Curve (%)
+slider3:brake=200<10,2000,0.1:log>Brake (ms)
+slider4:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// cp-test: unity          Stop a 0, la bande defile a vitesse 1 : sortie = entree
+
+// ============================================================================
+// Une bande qui ralentit, et un retour au direct qui se croise
+// ============================================================================
+// ⚠ UN CURSEUR CONTINU, PAS UN BOUTON. kHs a un Stop/Start ; un tirage ou un
+// LFO sur un bouton ne peut que claquer. Ici Stop est une VITESSE visee
+// (1 - stop, courbee par Curve), et la bande la rejoint avec l'inertie Brake.
+// ⚠ LA BANDE QUI RALENTIT PREND DU RETARD : on le compte (`lag`). Quand Stop
+// revient a zero, ou quand le retard depasse 4 s, la sortie se CROISE vers le
+// direct en 40 ms et le retard repart de zero -- pas de rattrapage en accelere,
+// qui jouerait des secondes de son ancien a 3x.
+// ⚠ PRES DE L'ARRET, LE VOLUME TOMBE AVEC LA VITESSE : une bande immobile lit
+// toujours la meme case, c'est-a-dire du continu.
+
+@init
+ext_noinit = 1;
+snap = 1;
+N = ceil(4.2 * srate) + 8;
+bl = 0; br = N;
+memset(0, 0, 2 * N);
+wp = 0; lag = 0; v = 1; ret = 0; xf = 0;
+LMAX = 4 * srate;
+
+function rd(buf, d) local(p, i, f, i0, i1, i2, a, b, c, e) (
+  p = wp - d; p < 0 ? p += N;
+  i = floor(p); f = p - i;
+  i0 = i - 1; i0 < 0 ? i0 += N;
+  i1 = i + 1; i1 >= N ? i1 -= N;
+  i2 = i1 + 1; i2 >= N ? i2 -= N;
+  a = buf[i0]; b = buf[i]; c = buf[i1]; e = buf[i2];
+  b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)));
+);
+// La bande a `d` echantillons derriere le direct `x`.
+function tape(buf, x, d) (
+  d < 0.5 ? x : d < 2 ? x + (d - 0.5) / 1.5 * (rd(buf, 2) - x) : rd(buf, d);
+);
+
+@slider
+t_stop = stop / 100;
+t_curve = curve / 100;
+t_lbrake = log(brake);
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_stop = t_stop; s_curve = t_curve; s_lbrake = t_lbrake; s_mix = t_mix; );
+s_stop += (t_stop - s_stop) * sk;
+s_curve += (t_curve - s_curve) * sk;
+s_lbrake += (t_lbrake - s_lbrake) * sk;
+s_mix += (t_mix - s_mix) * sk;
+vt = s_stop <= 0.0001 ? 1 : exp((1 + 3 * s_curve) * log(max(0.000000001, 1 - s_stop)));
+av = 1 - exp(-1 / (exp(s_lbrake) * 0.001 * srate));
+xfi = 1 / (0.040 * srate);
+// ⚠ RELACHE DES QUE LE CURSEUR VISE ZERO, pas quand son lissage y arrive : le
+// lissage met 230 ms a passer sous 0,01 %, et la bande traine d'autant.
+released = t_stop <= 0 || s_stop < 0.01;
+snap ? ( v = vt; mx = s_mix; mxi = 0; ) : mxi = (s_mix - mx) / samplesblock;
+snap = 0;
+
+@sample
+mx += mxi;
+dry0 = spl0; dry1 = spl1;
+bl[wp] = abs(dry0) < 0.0000000000000000000000001 ? 0 : dry0;
+br[wp] = abs(dry1) < 0.0000000000000000000000001 ? 0 : dry1;
+// Relachee et rattrapee, la bande est le direct : vitesse 1, retard nul.
+released ? (
+  lag <= 0.5 && !ret ? ( v = 1; lag = 0; ) : v += (1 - v) * av;
+) : v += (vt - v) * av;
+lag += 1 - v;
+lag < 0 ? lag = 0;
+!ret && lag > 0.5 && (released || lag > LMAX) ? ( ret = 1; xf = 0; );
+ga = min(1, v * 4);
+yl = tape(bl, dry0, lag) * ga;
+yr = tape(br, dry1, lag) * ga;
+ret ? (
+  xf += xfi;
+  xf >= 1 ? ( ret = 0; xf = 0; lag = 0; yl = dry0; yr = dry1; ) : (
+    yl += xf * (dry0 - yl);
+    yr += xf * (dry1 - yr);
+  );
+);
+wp += 1; wp >= N ? wp = 0;
+spl0 = dry0 + mx * (yl - dry0);
+spl1 = dry1 + mx * (yr - dry1);

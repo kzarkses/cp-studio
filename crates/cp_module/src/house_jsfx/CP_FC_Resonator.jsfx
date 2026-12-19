@@ -1,0 +1,135 @@
+desc: CP - Resonator (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: resonator comb chord pitch
+about:
+  Four tuned combs that make any input ring as a chord. Chord morphs
+  continuously between octaves, fifths, major, minor, sus4, dominant and
+  minor sevenths -- the notes glide from one shape to the next. Decay sets how
+  long it rings, in the same time at every pitch.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:note=57<24,96,0.01>Note
+slider2:chord=2<0,6,0.001>Chord
+slider3:decay=60<0,100,0.1>Decay (%)
+slider4:damp=30<0,100,0.1>Damping (%)
+slider5:spread=50<0,100,0.1>Stereo (%)
+slider6:mix=50<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Quatre peignes, un accord qui se deforme, une duree qui ne depend pas de la note
+// ============================================================================
+// Les accords (demi-tons au-dessus de Note) :
+//   0 octaves + quinte (0 12 19 24)   1 quinte (0 7 12 19)
+//   2 majeur (0 4 7 12)   3 mineur (0 3 7 12)   4 sus4 (0 5 7 12)
+//   5 septieme (0 4 7 10)   6 mineur septieme (0 3 7 10)
+// Entre deux accords, chaque note GLISSE vers sa voisine : Chord est continu.
+// ⚠ LA DUREE EST UN T60, PAS UN FEEDBACK : g = 10^(-3 D / (T60 fs)) depend du
+// retard D de chaque peigne, donc une note grave et une note aigue s'eteignent
+// dans le meme temps. Decay va de 50 ms a 10 s.
+// ⚠ L'ENTREE EST ATTENUEE DE (1 - g) : la resonance d'un peigne vaut 1 / (1 - g),
+// et a 10 s elle depasserait 2000. La boucle sature, la sortie passe par un
+// limiteur doux.
+
+@init
+ext_noinit = 1;
+snap = 1;
+CH = 0;
+CH[0] = 0; CH[1] = 12; CH[2] = 19; CH[3] = 24;
+CH[4] = 0; CH[5] = 7; CH[6] = 12; CH[7] = 19;
+CH[8] = 0; CH[9] = 4; CH[10] = 7; CH[11] = 12;
+CH[12] = 0; CH[13] = 3; CH[14] = 7; CH[15] = 12;
+CH[16] = 0; CH[17] = 5; CH[18] = 7; CH[19] = 12;
+CH[20] = 0; CH[21] = 4; CH[22] = 7; CH[23] = 10;
+CH[24] = 0; CH[25] = 3; CH[26] = 7; CH[27] = 10;
+VD = 32;   // par voix : retard, retard vise, rampe, gain de boucle, rampe, gin, rampe, etat
+NB = ceil(srate / 30) + 8;
+VBUF = 128;
+memset(VBUF, 0, 4 * NB);
+memset(VD, 0, 40);
+wp = 0;
+
+function sat(x) (
+  x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
+);
+function soft(y) local(a) (
+  a = abs(y);
+  a <= 1.5 ? y : (y > 0 ? 1 : -1) * (1.5 + (a - 1.5) / (1 + (a - 1.5) * 0.6666667));
+);
+function rd(buf, d) local(p, i, f, i0, i1, i2, a, b, c, e) (
+  p = wp - d; p < 0 ? p += NB;
+  i = floor(p); f = p - i;
+  i0 = i - 1; i0 < 0 ? i0 += NB;
+  i1 = i + 1; i1 >= NB ? i1 -= NB;
+  i2 = i1 + 1; i2 >= NB ? i2 -= NB;
+  a = buf[i0]; b = buf[i]; c = buf[i1]; e = buf[i2];
+  b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)));
+);
+
+@slider
+t_note = note;
+t_chord = max(0, min(6, chord));
+t_decay = decay / 100;
+t_damp = damp / 100;
+t_spread = spread / 100;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_note = t_note; s_chord = t_chord; s_decay = t_decay; s_damp = t_damp;
+         s_spread = t_spread; s_mix = t_mix; );
+s_note += (t_note - s_note) * sk;
+s_chord += (t_chord - s_chord) * sk;
+s_decay += (t_decay - s_decay) * sk;
+s_damp += (t_damp - s_damp) * sk;
+s_spread += (t_spread - s_spread) * sk;
+s_mix += (t_mix - s_mix) * sk;
+c0 = min(5, floor(s_chord));
+fr = s_chord - c0;
+t60 = 0.05 * exp(s_decay * 5.298317366548036);         // 50 ms .. 10 s
+isb = 1 / samplesblock;
+v = 0;
+loop(4,
+  semi = CH[c0 * 4 + v] + fr * (CH[(c0 + 1) * 4 + v] - CH[c0 * 4 + v]);
+  f = 440 * exp((s_note + semi - 69) * 0.05776226504666211);
+  d = max(3, min(NB - 8, srate / f));
+  gfb = exp(-6.907755278982137 * d / (t60 * srate));
+  gi = 1 - gfb;
+  o = VD + v * 8;
+  snap ? ( o[0] = d; o[1] = 0; o[2] = gfb; o[3] = 0; o[4] = gi; o[5] = 0; ) : (
+    o[1] = (d - o[0]) * isb; o[3] = (gfb - o[2]) * isb; o[5] = (gi - o[4]) * isb;
+  );
+  abs(o[6]) < 0.00000000000000000001 ? o[6] = 0;
+  v += 1;
+);
+lpk = 1 - 0.9 * s_damp;
+// la stereo : voix 1 et 3 a gauche, 2 et 4 a droite, plus ou moins
+p1 = 0.5 + 0.5 * s_spread; p2 = 0.5 - 0.5 * s_spread;
+snap ? ( mx = s_mix; mxi = 0; ) : mxi = (s_mix - mx) * isb;
+snap = 0;
+
+@sample
+mx += mxi;
+dry0 = spl0; dry1 = spl1;
+x = (dry0 + dry1) * 0.5;
+yl = yr = 0;
+v = 0;
+loop(4,
+  o = VD + v * 8;
+  o[0] += o[1]; o[2] += o[3]; o[4] += o[5];
+  b = VBUF + v * NB;
+  o[6] += lpk * (rd(b, o[0]) - o[6]);
+  y = x * o[4] + sat(o[2] * o[6]);
+  b[wp] = abs(y) < 0.0000000000000000000000001 ? 0 : y;
+  (v & 1) ? ( yl += y * p2; yr += y * p1; ) : ( yl += y * p1; yr += y * p2; );
+  v += 1;
+);
+wp += 1; wp >= NB ? wp = 0;
+yl = soft(yl * 2); yr = soft(yr * 2);
+spl0 = dry0 + mx * (yl - dry0);
+spl1 = dry1 + mx * (yr - dry1);

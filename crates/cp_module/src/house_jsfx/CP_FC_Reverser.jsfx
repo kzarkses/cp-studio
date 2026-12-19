@@ -1,0 +1,83 @@
+desc: CP - Reverser (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: reverse delay tempo
+about:
+  Plays the last moments backwards, in segments of a chosen length, free or
+  locked to the tempo. Two read heads overlap with triangular windows that
+  always add up to one: a held note stays steady, only its direction flips.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:time_ms=250<20,2000,0.1:log>Time (ms)
+slider2:sync=0<0,5,1{Free,1/16,1/8,1/4,1/2,1 bar}>Sync
+slider3:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Deux tetes a reculons, decalees d'une demi-longueur
+// ============================================================================
+// Une tete s'ancre a la tete d'ecriture, puis recule d'un echantillon par
+// echantillon pendant T : elle joue a l'envers les T derniers echantillons, et
+// son retard monte de 0 a 2T. Sa fenetre est un triangle ; la seconde tete
+// fait la meme chose decalee de T/2, et deux triangles decales d'une
+// demi-periode font exactement 1 -- un son tenu passe a niveau constant.
+// ⚠ UNE LONGUEUR NEUVE NE COUPE PAS UNE TETE EN COURS : chacune garde la
+// longueur de son ancrage et prend la nouvelle au suivant. Pendant une
+// demi-periode les deux fenetres n'ont pas la meme longueur et leur somme
+// ondule un peu ; elle ne saute jamais.
+// ⚠ AUCUNE INTERPOLATION : une tete recule d'un echantillon entier.
+
+@init
+ext_noinit = 1;
+snap = 1;
+N = ceil(4.2 * srate) + 8;
+bl = 0; br = N;
+memset(0, 0, 2 * N);
+wp = 0;
+a0 = a1 = 0; k0 = k1 = 0; T0 = T1 = 0;
+
+@slider
+sync == 1 ? beats = 0.25 : sync == 2 ? beats = 0.5 : sync == 3 ? beats = 1 :
+sync == 4 ? beats = 2 : sync == 5 ? beats = -1 : beats = 0;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? s_mix = t_mix;
+s_mix += (t_mix - s_mix) * sk;
+bpm = tempo > 1 ? tempo : 120;
+bt = beats < 0 ? ts_num * 4 / max(1, ts_denom) : beats;
+ms = beats ? bt * 60000 / bpm : time_ms;
+T = max(64, min(floor(N / 2) - 16, floor(min(ms, 2000) * 0.001 * srate)));
+snap ? (
+  // la seconde tete part a mi-chemin, et toutes deux avec la meme longueur
+  T0 = T1 = T; k0 = 0; k1 = floor(T / 2); a0 = wp; a1 = wp + k1;
+  mx = s_mix; mxi = 0;
+) : (
+  mxi = (s_mix - mx) / samplesblock;
+);
+snap = 0;
+
+@sample
+mx += mxi;
+dry0 = spl0; dry1 = spl1;
+bl[wp] = abs(dry0) < 0.0000000000000000000000001 ? 0 : dry0;
+br[wp] = abs(dry1) < 0.0000000000000000000000001 ? 0 : dry1;
+
+k0 >= T0 ? ( k0 = 0; a0 = wp; T0 = T; );
+k1 >= T1 ? ( k1 = 0; a1 = wp; T1 = T; );
+p0 = a0 - k0; p0 < 0 ? p0 += N; p0 >= N ? p0 -= N;
+p1 = a1 - k1; p1 < 0 ? p1 += N; p1 >= N ? p1 -= N;
+w0 = 1 - abs(2 * k0 / T0 - 1);
+w1 = 1 - abs(2 * k1 / T1 - 1);
+yl = w0 * bl[p0] + w1 * bl[p1];
+yr = w0 * br[p0] + w1 * br[p1];
+k0 += 1; k1 += 1;
+
+wp += 1; wp >= N ? wp = 0;
+spl0 = dry0 + mx * (yl - dry0);
+spl1 = dry1 + mx * (yr - dry1);

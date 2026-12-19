@@ -1,0 +1,89 @@
+desc: CP - Gain (FX Constellation)
+author: CP Studio
+version: 2.0
+tags: utility gain pan width
+about:
+  Gain, balance, stereo width and polarity. Unity at its defaults.
+  Built to be randomized and modulated by FX Constellation: every control
+  glides, none clicks.
+
+slider1:gain_db=0<-48,12,0.1>Gain (dB)
+slider2:pan=0<-100,100,0.1>Balance (%)
+slider3:width=100<0,200,0.1>Width (%)
+slider4:invert=0<0,3,1{Normal,Invert L,Invert R,Invert both}>Polarity
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// cp-test: unity          aux defauts il ne fait rien, a l'echantillon pres
+// cp-test: nomix          un utilitaire n'a pas de Mix : son « dry » serait lui-meme
+// cp-test: peak 8         son metier est le gain : +12 dB sur 0 dBFS donne 4, et la
+//                         largeur a 200 % ajoute ses +3 dB au cote
+
+// ============================================================================
+// LES REGLES DES EFFETS DE FX CONSTELLATION (voir JSFX/README.md)
+// ============================================================================
+// * Rien ne glisse au chargement : les lissages partent de leurs CIBLES
+//   (`snap`), jamais des defauts -- sinon un Gain regle a -48 dB sortait a
+//   -3,5 dBFS pendant 5 ms a chaque lancement.
+// * L'etat survit au transport (`ext_noinit`), comme un VST.
+// * Tout ce qui coute (exp, pow, tan) se calcule AU BLOC ; l'echantillon ne
+//   suit qu'une rampe lineaire de la valeur d'un bloc a l'autre.
+// * Un choix discret (la polarite) ne saute pas : il se croise sur 10 ms.
+
+@init
+ext_noinit = 1;
+snap = 1;
+// gains par voie, et leurs rampes
+gl = gr = 1; gli = gri = 0;
+// largeur : coefficients M/S
+wm = 1; wmi = 0;
+// polarite : signe vise et signe montre, croise
+pl = pr = 1; pli = pri = 0;
+
+@slider
+t_gain = gain_db;
+t_pan = pan / 100;
+t_width = width / 100;
+t_inv = invert;
+
+@block
+// Lissage au bloc, ~25 ms quelle que soit la taille du bloc.
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_gain = t_gain; s_pan = t_pan; s_width = t_width; );
+s_gain += (t_gain - s_gain) * sk;
+s_pan += (t_pan - s_pan) * sk;
+s_width += (t_width - s_width) * sk;
+
+g = exp(s_gain * 0.1151292546497023);          // 10^(dB/20)
+// Balance : la voie opposee descend, celle du cote ne monte jamais.
+ngl = g * min(1, 1 - s_pan);
+ngr = g * min(1, 1 + s_pan);
+nwm = s_width;
+// La polarite visee, croisee en 10 ms (un bloc ne suffit pas a 64 samples).
+tpl = (t_inv == 1 || t_inv == 3) ? -1 : 1;
+tpr = (t_inv == 2 || t_inv == 3) ? -1 : 1;
+xs = 2 / (0.010 * srate);                        // pas de -1 a +1 en 10 ms
+snap ? (
+  gl = ngl; gr = ngr; wm = nwm; pl = tpl; pr = tpr;
+  gli = gri = wmi = pli = pri = 0;
+) : (
+  gli = (ngl - gl) / samplesblock;
+  gri = (ngr - gr) / samplesblock;
+  wmi = (nwm - wm) / samplesblock;
+  pli = tpl > pl ? xs : (tpl < pl ? -xs : 0);
+  pri = tpr > pr ? xs : (tpr < pr ? -xs : 0);
+);
+snap = 0;
+
+@sample
+gl += gli; gr += gri; wm += wmi;
+// la polarite avance vers sa cible et s'y arrete
+pli ? ( pl += pli; pl > 1 ? (pl = 1; pli = 0); pl < -1 ? (pl = -1; pli = 0); );
+pri ? ( pr += pri; pr > 1 ? (pr = 1; pri = 0); pr < -1 ? (pr = -1; pri = 0); );
+m = (spl0 + spl1) * 0.5;
+sd = (spl0 - spl1) * 0.5 * wm;
+spl0 = (m + sd) * gl * pl;
+spl1 = (m - sd) * gr * pr;

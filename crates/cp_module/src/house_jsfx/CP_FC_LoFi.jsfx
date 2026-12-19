@@ -1,0 +1,143 @@
+desc: CP - Lo-Fi (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: lofi tape vinyl wow flutter noise
+about:
+  Ageing in one control: wow and flutter from a worn transport, hiss,
+  vinyl crackle, a narrowing bandwidth and soft saturation. Age scales them
+  all together; each one can be set on its own.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:age=30<0,100,0.1>Age (%)
+slider2:wow=40<0,100,0.1>Wow (%)
+slider3:flutter=30<0,100,0.1>Flutter (%)
+slider4:hiss=20<0,100,0.1>Hiss (%)
+slider5:crackle=20<0,100,0.1>Crackle (%)
+slider6:bandwidth=9000<1000,20000,1:log>Bandwidth (Hz)
+slider7:drive=20<0,100,0.1>Drive (%)
+slider8:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// cp-test: noise          il FABRIQUE du souffle et des craquements, c'est son metier
+
+// ============================================================================
+// Un seul curseur qui vieillit tout
+// ============================================================================
+// Age multiplie wow, flutter, souffle, craquements et saturation, et referme
+// la bande passante de 20 kHz vers Bandwidth (en log). A 0 % il ne reste qu'un
+// retard de 4 ms -- celui qui porte le pleurage.
+// Le pleurage est un hasard LISSE (une cible nouvelle toutes les 0,4 s, passee
+// par deux passe-bas a 1 Hz) ; le scintillement une parabole a 7 Hz plus un
+// peu de hasard. Le craquement : de rares impulsions, chacune un clic bref.
+
+@init
+ext_noinit = 1;
+snap = 1;
+N = ceil(0.012 * srate) + 8;
+bl = 0; br = N;
+memset(0, 0, 2 * N);
+wp = 0; wt = 0; w1 = w2 = 0; wtc = 0; fph = 0;
+hl = hr = 0; cl = cr = 0; ic1l = ic2l = ic1r = ic2r = 0; dcl = dcr = 0;
+
+function sat(x) (
+  x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
+);
+function psin(p) local(x) (
+  p -= floor(p);
+  x = p * 2 - 1;
+  4 * x * (1 - abs(x));
+);
+function rd(buf, d) local(p, i, f, i0, i1, i2, a, b, c, e) (
+  p = wp - d; p < 0 ? p += N;
+  i = floor(p); f = p - i;
+  i0 = i - 1; i0 < 0 ? i0 += N;
+  i1 = i + 1; i1 >= N ? i1 -= N;
+  i2 = i1 + 1; i2 >= N ? i2 -= N;
+  a = buf[i0]; b = buf[i]; c = buf[i1]; e = buf[i2];
+  b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)));
+);
+
+@slider
+t_age = age / 100;
+t_wow = wow / 100;
+t_flutter = flutter / 100;
+t_hiss = hiss / 100;
+t_crackle = crackle / 100;
+t_lbw = log(bandwidth);
+t_drive = drive / 100;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_age = t_age; s_wow = t_wow; s_flutter = t_flutter; s_hiss = t_hiss;
+         s_crackle = t_crackle; s_lbw = t_lbw; s_drive = t_drive; s_mix = t_mix; );
+s_age += (t_age - s_age) * sk;
+s_wow += (t_wow - s_wow) * sk;
+s_flutter += (t_flutter - s_flutter) * sk;
+s_hiss += (t_hiss - s_hiss) * sk;
+s_crackle += (t_crackle - s_crackle) * sk;
+s_lbw += (t_lbw - s_lbw) * sk;
+s_drive += (t_drive - s_drive) * sk;
+s_mix += (t_mix - s_mix) * sk;
+agek = s_age;
+wowd = s_wow * agek * 0.003 * srate;              // jusqu'a 3 ms de pleurage
+flud = s_flutter * agek * 0.00025 * srate;        // jusqu'a 0,25 ms de scintillement
+hamp = s_hiss * agek * 0.03;
+cprob = s_crackle * agek * 0.0006;
+camp = s_crackle * agek * 0.4;
+dr = s_drive * agek;
+// la bande : de 20 kHz (age 0) a Bandwidth (age 100), en log
+bw = min(0.45 * srate, exp(9.903487552536127 + agek * (s_lbw - 9.903487552536127)));
+g = tan($pi * bw / srate);
+ka = 1.414213562;
+na1 = 1 / (1 + g * (g + ka)); na2 = g * na1; na3 = g * na2;
+wa = 1 - exp(-2 * $pi * 1.0 / srate);
+ha = 1 - exp(-2 * $pi * 5000 / srate);
+fpi = 7 / srate;
+base = 0.004 * srate;
+snap ? ( a1 = na1; a2 = na2; a3 = na3; mx = s_mix; a1i = a2i = a3i = mxi = 0; ) : (
+  isb = 1 / samplesblock;
+  a1i = (na1 - a1) * isb; a2i = (na2 - a2) * isb; a3i = (na3 - a3) * isb;
+  mxi = (s_mix - mx) * isb;
+);
+snap = 0;
+abs(ic1l) < 0.00000000000000000001 ? ic1l = 0; abs(ic2l) < 0.00000000000000000001 ? ic2l = 0;
+abs(ic1r) < 0.00000000000000000001 ? ic1r = 0; abs(ic2r) < 0.00000000000000000001 ? ic2r = 0;
+abs(cl) < 0.00000000000000000001 ? cl = 0; abs(cr) < 0.00000000000000000001 ? cr = 0;
+
+@sample
+a1 += a1i; a2 += a2i; a3 += a3i; mx += mxi;
+dry0 = spl0; dry1 = spl1;
+bl[wp] = abs(dry0) < 0.0000000000000000000000001 ? 0 : dry0;
+br[wp] = abs(dry1) < 0.0000000000000000000000001 ? 0 : dry1;
+// le pleurage : un hasard lisse
+wtc -= 1;
+wtc <= 0 ? ( wt = rand(1) * 2 - 1; wtc = 0.4 * srate; );
+w1 += wa * (wt - w1); w2 += wa * (w1 - w2);
+fph += fpi; fph >= 1 ? fph -= 1;
+d = base + wowd * w2 + flud * (0.8 * psin(fph) + 0.2 * w1);
+xl = rd(bl, d); xr = rd(br, d);
+wp += 1; wp >= N ? wp = 0;
+// la saturation
+xl += dr * (sat(xl * (1 + 4 * dr)) - xl);
+xr += dr * (sat(xr * (1 + 4 * dr)) - xr);
+// la bande passante (Butterworth, SVF)
+v3 = xl - ic2l; v1 = a1 * ic1l + a2 * v3; v2 = ic2l + a2 * ic1l + a3 * v3;
+ic1l = 2 * v1 - ic1l; ic2l = 2 * v2 - ic2l; xl = v2;
+v3 = xr - ic2r; v1 = a1 * ic1r + a2 * v3; v2 = ic2r + a2 * ic1r + a3 * v3;
+ic1r = 2 * v1 - ic1r; ic2r = 2 * v2 - ic2r; xr = v2;
+// le souffle, filtre
+hamp > 0 ? (
+  hl += ha * ((rand(1) * 2 - 1) - hl); hr += ha * ((rand(1) * 2 - 1) - hr);
+  xl += hl * hamp; xr += hr * hamp;
+);
+// les craquements : un clic bref, rarement
+cprob > 0 && rand(1) < cprob ? ( k = (rand(1) * 2 - 1) * camp; cl += k; cr += k * (0.6 + 0.4 * rand(1)); );
+xl += cl; xr += cr;
+cl *= 0.55; cr *= 0.55;
+spl0 = dry0 + mx * (xl - dry0);
+spl1 = dry1 + mx * (xr - dry1);

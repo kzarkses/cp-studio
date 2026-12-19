@@ -1,0 +1,122 @@
+desc: CP - Distortion (FX Constellation)
+author: CP Studio
+version: 2.0
+tags: distortion saturation waveshaper fold
+about:
+  A waveshaper whose curve morphs continuously from soft saturation to hard
+  clipping, an asymmetric tube curve and a wave folder. Bias adds even
+  harmonics. Every curve is bounded, whatever the drive.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:drive=12<0,36,0.1>Drive (dB)
+slider2:shape=0<0,3,0.001>Shape Soft-Hard-Tube-Fold
+slider3:bias=0<-100,100,0.1>Bias (%)
+slider4:tone=20000<500,20000,1:log>Tone (Hz)
+slider5:out_db=0<-24,6,0.1>Output (dB)
+slider6:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Quatre courbes BORNEES, melangees en continu
+// ============================================================================
+// ⚠ LE FOLDBACK D'AVANT NE REPLIAIT QUE DEUX FOIS : juste sous |x| < 7, et a
+// 36 dB de drive il sortait a +31 dBFS. Le repli est ici une forme FERMEE (une
+// onde triangle de x, periode 4) : bornee a 1 quel que soit le drive. Le `%`
+// d'EEL ne travaille qu'en entiers, d'ou `floor`.
+// ⚠ LA FORME EST UN MORPHING, PAS UNE LISTE : un tirage ou un LFO sur une liste
+// saute d'une courbe a l'autre, et un saut de courbe claque (0,195 mesure sur un
+// sinus a 0,5). Les quatre courbes se calculent a chaque echantillon ; leurs
+// poids suivent le curseur.
+// ⚠ LE BIAS DECALE L'ENTREE ET SE RETRANCHE A LA SORTIE : un silence reste un
+// silence, et le filtre de DC ne garde que ce que la dynamique fabrique.
+
+@init
+ext_noinit = 1;
+snap = 1;
+dcxl = dcyl = dcxr = dcyr = 0;
+tl = tr = 0;
+
+function sat(x) (
+  x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
+);
+// le melange des quatre courbes, poids w0..w3 (instance par appelant)
+function curve(x) local(u, y) (
+  y = w0 * sat(x) + w1 * max(-1, min(1, x));
+  y += w2 * (x >= 0 ? sat(x) : 1.3 * sat(x * 0.7692307692));
+  w3 ? (
+    u = (x + 1) * 0.25; u -= floor(u);
+    y += w3 * (1 - 4 * abs(u - 0.5));
+  );
+  y;
+);
+
+@slider
+t_drive = drive;
+t_shape = max(0, min(3, shape));
+t_bias = bias / 100;
+t_ltone = log(tone);
+t_out = out_db;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_drive = t_drive; s_shape = t_shape; s_bias = t_bias;
+         s_ltone = t_ltone; s_out = t_out; s_mix = t_mix; );
+s_drive += (t_drive - s_drive) * sk;
+s_shape += (t_shape - s_shape) * sk;
+s_bias += (t_bias - s_bias) * sk;
+s_ltone += (t_ltone - s_ltone) * sk;
+s_out += (t_out - s_out) * sk;
+s_mix += (t_mix - s_mix) * sk;
+
+m = s_shape;
+n0 = max(0, 1 - m);
+n1 = m <= 1 ? m : max(0, 2 - m);
+n2 = m <= 1 ? 0 : (m <= 2 ? m - 1 : 3 - m);
+n3 = max(0, m - 2);
+ndg = exp(s_drive * 0.1151292546497023);
+nb = s_bias * 0.5;
+nog = exp(s_out * 0.1151292546497023);
+fc = min(exp(s_ltone), 0.45 * srate);
+nta = 1 - exp(-2 * $pi * fc / srate);
+dcr = 1 - 2 * $pi * 20 / srate;
+
+snap ? (
+  w0 = n0; w1 = n1; w2 = n2; w3 = n3; dg = ndg; b = nb; og = nog; ta = nta; mx = s_mix;
+  w0i = w1i = w2i = w3i = dgi = bi = ogi = tai = mxi = 0;
+) : (
+  isb = 1 / samplesblock;
+  w0i = (n0 - w0) * isb; w1i = (n1 - w1) * isb;
+  w2i = (n2 - w2) * isb; w3i = (n3 - w3) * isb;
+  dgi = (ndg - dg) * isb; bi = (nb - b) * isb;
+  ogi = (nog - og) * isb; tai = (nta - ta) * isb;
+  mxi = (s_mix - mx) * isb;
+);
+snap = 0;
+abs(dcyl) < 0.00000000000000000001 ? dcyl = 0; abs(dcyr) < 0.00000000000000000001 ? dcyr = 0;
+abs(tl) < 0.00000000000000000001 ? tl = 0; abs(tr) < 0.00000000000000000001 ? tr = 0;
+abs(dcxl) < 0.00000000000000000001 ? dcxl = 0; abs(dcxr) < 0.00000000000000000001 ? dcxr = 0;
+
+@sample
+w0 += w0i; w1 += w1i; w2 += w2i; w3 += w3i;
+dg += dgi; b += bi; og += ogi; ta += tai; mx += mxi;
+// la courbe au repos du bias, retranchee : zero entre, zero sort
+cb = curve(b);
+
+dry0 = spl0; dry1 = spl1;
+y = curve(spl0 * dg + b) - cb;
+dcyl = y - dcxl + dcr * dcyl; dcxl = y;
+tl += ta * (dcyl - tl);
+y0 = tl * og;
+
+y = curve(spl1 * dg + b) - cb;
+dcyr = y - dcxr + dcr * dcyr; dcxr = y;
+tr += ta * (dcyr - tr);
+y1 = tr * og;
+
+spl0 = dry0 + mx * (y0 - dry0);
+spl1 = dry1 + mx * (y1 - dry1);

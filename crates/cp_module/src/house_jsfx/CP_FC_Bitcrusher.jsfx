@@ -1,0 +1,107 @@
+desc: CP - Bitcrusher (FX Constellation)
+author: CP Studio
+version: 2.1
+tags: lofi bitcrusher decimator
+about:
+  Bit depth and sample rate reduction. The rate is a target in hertz, so a
+  setting sounds the same at any project sample rate. Smooth filters before
+  the decimation and after the hold, like a sampler's converters: at 0 % it is
+  raw digital grit, at 100 % a warm vintage sampler. Jitter wobbles the
+  sampling clock -- it never adds noise to silence.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:bits=8<1,16,0.01>Bits
+slider2:rate=11025<100,48000,1:log>Rate (Hz)
+slider3:jitter=0<0,100,0.1>Jitter (%)
+slider4:mix=100<0,100,0.1>Mix (%)
+slider5:smooth=50<0,100,0.1>Smooth (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Une horloge qui hesite, un pas de quantification continu, deux convertisseurs
+// ============================================================================
+// ⚠ LE FACTEUR DE REDUCTION DEPENDAIT DE LA FREQUENCE DU PROJET : « 4 » a
+// 44,1 kHz n'est pas « 4 » a 96 kHz. La course est ici une frequence CIBLE.
+// ⚠ LE JITTER AJOUTAIT DU BRUIT, MEME AU SILENCE (crete 0,5 mesuree sur un
+// silence a 1 bit) : un tirage pouvait poser un souffle permanent sans aucune
+// entree. Il fait ici hesiter l'HORLOGE d'echantillonnage : zero entre, zero
+// sort.
+// ⚠ ET 16 BITS VEUT DIRE 16 BITS : le pas est 2^-(bits-1), donc 65536 niveaux.
+// L'ancien quantificateur en comptait 2^(bits+1)+1.
+// ⚠ SMOOTH (2026-10-06). Cedric : « je sais que ca doit donner un effet crunch
+// mais la ca ne va pas du tout ». Decimer et tenir SANS filtre, c'est du
+// repliement brut : un Rate bas sonne casse plutot que vieux. Le Bitcrush de
+// kHs filtre avant (ADC) et apres (DAC) ; Smooth fait les deux, avec un
+// passe-bas d'ordre 2 a 0,45 fois le Rate, melange de 0 (brut) a 100 %. Il est
+// AJOUTE EN DERNIER (slider5) : un Bitcrusher deja pose garde ses reglages.
+
+@init
+ext_noinit = 1;
+snap = 1;
+ph = 1; hl = hr = 0;
+SF = 0;            // les etats des quatre filtres : entree L/R, sortie L/R
+memset(SF, 0, 8);
+
+function svf(x, st) local(v1, v2, v3) (
+  v3 = x - st[1];
+  v1 = fa1 * st[0] + fa2 * v3;
+  v2 = st[1] + fa2 * st[0] + fa3 * v3;
+  st[0] = 2 * v1 - st[0];
+  st[1] = 2 * v2 - st[1];
+  v2;
+);
+
+@slider
+t_bits = bits;
+t_lrate = log(rate);
+t_jit = jitter / 100;
+t_mix = mix / 100;
+t_smooth = smooth / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_bits = t_bits; s_lrate = t_lrate; s_jit = t_jit; s_mix = t_mix; s_smooth = t_smooth; );
+s_bits += (t_bits - s_bits) * sk;
+s_lrate += (t_lrate - s_lrate) * sk;
+s_jit += (t_jit - s_jit) * sk;
+s_mix += (t_mix - s_mix) * sk;
+s_smooth += (t_smooth - s_smooth) * sk;
+q = exp((s_bits - 1) * 0.6931471805599453);
+iq = 1 / q;
+step = min(1, exp(s_lrate) / srate);
+// les convertisseurs : Butterworth (k = racine de 2) a 0,45 fois le Rate
+g = tan($pi * min(0.45 * srate, 0.45 * exp(s_lrate)) / srate);
+n1 = 1 / (1 + g * (g + 1.414213562373095)); n2 = g * n1; n3 = g * n2;
+snap ? (
+  mx = s_mix; sm = s_smooth; fa1 = n1; fa2 = n2; fa3 = n3;
+  mxi = smi = fa1i = fa2i = fa3i = 0;
+) : (
+  isb = 1 / samplesblock;
+  mxi = (s_mix - mx) * isb; smi = (s_smooth - sm) * isb;
+  fa1i = (n1 - fa1) * isb; fa2i = (n2 - fa2) * isb; fa3i = (n3 - fa3) * isb;
+);
+snap = 0;
+j = 0; loop(8, abs(SF[j]) < 0.00000000000000000001 ? SF[j] = 0; j += 1;);
+
+@sample
+mx += mxi; sm += smi; fa1 += fa1i; fa2 += fa2i; fa3 += fa3i;
+dry0 = spl0; dry1 = spl1;
+// l'entree du convertisseur, filtree selon Smooth
+xl = dry0 + sm * (svf(dry0, SF) - dry0);
+xr = dry1 + sm * (svf(dry1, SF + 2) - dry1);
+ph += step;
+ph >= 1 ? (
+  // l'horloge : la prochaine prise arrive en retard d'une fraction aleatoire
+  ph -= 1 + s_jit * rand(1) * 0.9;
+  hl = floor(xl * q + 0.5) * iq;
+  hr = floor(xr * q + 0.5) * iq;
+);
+// la sortie du convertisseur : les marches adoucies selon Smooth
+yl = hl + sm * (svf(hl, SF + 4) - hl);
+yr = hr + sm * (svf(hr, SF + 6) - hr);
+spl0 = dry0 + mx * (yl - dry0);
+spl1 = dry1 + mx * (yr - dry1);

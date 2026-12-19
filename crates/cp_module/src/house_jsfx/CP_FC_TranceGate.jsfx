@@ -1,0 +1,91 @@
+desc: CP - Trance Gate (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: modulation gate rhythm tempo
+about:
+  Rhythmic volume gate locked to the tempo. The pattern is generated: Density
+  decides how many steps play, Pattern picks which ones, Gate how long each
+  one stays open. Attack and release round every edge.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:res=1<0,4,1{1/32,1/16,1/8,1/4,1/2}>Step
+slider2:steps=16<2,16,1>Length
+slider3:density=60<0,100,0.1>Density (%)
+slider4:pattern=0.5<0,1,0.001>Pattern
+slider5:gate=60<5,100,0.1>Gate (%)
+slider6:attack=2<0.5,50,0.01:log>Attack (ms)
+slider7:release=20<1,500,0.1:log>Release (ms)
+slider8:depth=100<0,100,0.1>Depth (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// cp-test: nomix          la profondeur EST le melange d'un gate
+
+// ============================================================================
+// Un motif engendre, pas dessine
+// ============================================================================
+// ⚠ PAS SEIZE CURSEURS ON/OFF. FX Constellation les tirerait un par un, et un
+// motif se reglerait a seize clics. Le motif est ENGENDRE : chaque pas tire
+// une valeur fixe de (son rang, Pattern) et joue si elle passe sous Density.
+// Monter Density ajoute des pas sans deplacer ceux qui jouaient deja. Le
+// premier pas joue toujours (des que Density > 0) : le motif garde son appui.
+// ⚠ UN NOUVEAU MOTIF NE PREND EFFET QU'AU PAS SUIVANT, et chaque bord passe
+// par l'attaque et le relachement : aucun reglage ne coupe un son net.
+// ⚠ EN LECTURE, LE PAS SE LIT DANS `beat_position` ; a l'arret, l'horloge
+// avance au tempo, et le gate continue de battre.
+
+@init
+ext_noinit = 1;
+snap = 1;
+g = 1; last = -1; on = 1; pos = 0;
+
+// La valeur fixe d'un pas : un hache, pas un tirage (rejouable a l'identique).
+function hash(k) local(x) (
+  x = sin(k * 12.9898 + seed * 78.233 + 1.618) * 43758.5453;
+  x - floor(x);
+);
+
+@slider
+res == 0 ? sl = 0.125 : res == 1 ? sl = 0.25 : res == 2 ? sl = 0.5 :
+res == 3 ? sl = 1 : sl = 2;
+nsteps = max(2, min(16, floor(steps + 0.5)));
+seed = floor(pattern * 997 + 0.5);
+t_dens = density / 100;
+t_gate = gate / 100;
+t_attack = attack;
+t_release = release;
+t_depth = depth / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_dens = t_dens; s_gate = t_gate; s_attack = t_attack;
+         s_release = t_release; s_depth = t_depth; );
+s_dens += (t_dens - s_dens) * sk;
+s_gate += (t_gate - s_gate) * sk;
+s_attack += (t_attack - s_attack) * sk;
+s_release += (t_release - s_release) * sk;
+s_depth += (t_depth - s_depth) * sk;
+aa = 1 - exp(-1 / (s_attack * 0.001 * srate));
+ar = 1 - exp(-1 / (s_release * 0.001 * srate));
+bpm = tempo > 1 ? tempo : 120;
+pinc = bpm / 60 / srate;
+(play_state & 1) ? pos = beat_position;
+snap = 0;
+
+@sample
+u = pos / sl;
+k = floor(u);
+fr = u - k;
+idx = k - floor(k / nsteps) * nsteps;
+idx != last ? (
+  last = idx;
+  on = s_dens > 0 && (idx == 0 || hash(idx) < s_dens);
+);
+tg = (on && fr < s_gate) ? 1 : 1 - s_depth;
+g += (tg - g) * (tg > g ? aa : ar);
+pos += pinc;
+spl0 *= g;
+spl1 *= g;

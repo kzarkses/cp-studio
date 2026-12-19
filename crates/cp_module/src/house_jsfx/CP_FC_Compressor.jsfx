@@ -1,0 +1,243 @@
+desc: CP - Compressor (FX Constellation)
+author: CP Studio
+version: 2.1
+tags: dynamics compressor
+about:
+  Stereo-linked compressor with soft knee, makeup and parallel mix. The gain
+  is smoothed in decibels, the way the ear hears it, and the detector starts
+  from silence: nothing is ducked when playback starts.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:thresh=-18<-60,0,0.1>Threshold (dB)
+slider2:ratio=4<1,20,0.01:log>Ratio
+slider3:attack=10<0.1,100,0.01:log>Attack (ms)
+slider4:release=150<10,2000,0.1:log>Release (ms)
+slider5:knee=6<0,24,0.1>Knee (dB)
+slider6:makeup=0<0,12,0.1>Makeup (dB)
+slider7:mix=100<0,100,0.1>Mix (%)
+// LES SORTIES : ecrites par @block, lues par la fenetre et par FX Constellation
+// (TrackFX_GetParam). Cachees (le tiret), et `(meter)` en fin de libelle : FX
+// Constellation ne liste, ne tire et ne lie jamais un parametre qui le porte
+// (FXManager.shouldFilterParam). Toujours A LA FIN : un curseur ajoute devant
+// decalerait le rang de tous les parametres qui le suivent.
+slider8:cmp_gr=0<-60,0,0.01>-Gain Reduction (meter)
+slider9:cmp_lev=-120<-120,12,0.01>-Detector Level (meter)
+slider10:cmp_alive=0<0,1000000,1>-Alive (meter)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+import CP_FC_View.jsfx-inc
+
+// cp-view: graph comp     la courbe de transfert, la reduction vive, son historique
+
+// ============================================================================
+// Le detecteur part du silence, et le gain se lisse en decibels
+// ============================================================================
+// ⚠ L'ANCIEN DETECTEUR PARTAIT DE 0 dB (`env = 0` en dB) : un signal a -40 dBFS
+// sous un seuil a -30 etait ecrase de 15,8 dB pendant les 10 premieres ms de
+// CHAQUE lecture. Ici la puissance part de zero, donc de « rien a comprimer ».
+// ⚠ IL SUIVAIT |x| EN dB, ECHANTILLON PAR ECHANTILLON : chaque passage par zero
+// tirait l'enveloppe vers le bas -- 2,4 dB d'ondulation mesures sur une basse a
+// 100 Hz. Le detecteur moyenne la PUISSANCE sur 5 ms, et c'est le GAIN qui
+// porte l'attaque et le relachement, en dB, au rythme de controle (tous les 8
+// echantillons) : un log et une exponentielle par 8 echantillons, jamais par
+// echantillon.
+// ⚠ LE MAKEUP EST CONTINU (il etait un interrupteur de 28,5 dB, sans rampe), et
+// il s'arrete a +12 dB : un tirage qui pose le seuil a 0 dB ne comprime rien, et
+// +24 dB de makeup sur un signal intact sortaient a +21 dBFS.
+
+@init
+ext_noinit = 1;
+snap = 1;
+e2 = 0; gr = 0; g = 1; gi = 0; ctr = 0;
+CTL = 8;
+
+// Ce que le gain doit valoir pour ce niveau, en dB (genou doux).
+function computer(lev) local(over, w) (
+  over = lev - s_thresh;
+  w = s_knee;
+  2 * over < -w ? 0 :
+  (w > 0 && 2 * abs(over) <= w) ? (1 / s_ratio - 1) * (over + w * 0.5) * (over + w * 0.5) / (2 * w) :
+  (1 / s_ratio - 1) * over;
+);
+function tick() local(lev, t, a) (
+  lev = 10 * log10(e2 + 0.000000000000000000000000000001);
+  t = computer(lev);
+  a = t < gr ? aa : ar;
+  gr += (t - gr) * a;
+  gi = (exp((gr + s_makeup) * 0.1151292546497023) - g) / CTL;
+);
+
+// Les cibles, depuis les curseurs. Appelee par @slider ET en tete de @block :
+// une poignee tiree dans la fenetre (@gfx) change un curseur sans que rien ne
+// garantisse le passage de @slider.
+function comp_targets() (
+  t_thresh = thresh;
+  t_ratio = max(1, ratio);
+  t_attack = attack;
+  t_release = release;
+  t_knee = knee;
+  t_makeup = makeup;
+  t_mix = mix / 100;
+);
+
+// ---- ce que la fenetre dessine (voir CP_FC_View.jsfx-inc) ------------------
+// LE GAIN QUE LE COMPRESSEUR APPLIQUE EN REGIME ETABLI, en dB, a un niveau de
+// DETECTEUR `lev` (la puissance moyenne, en dB : -3 dB sous la crete d'un
+// sinus), pour un rapport `r` : le `computer` du DSP, puis le makeup et le Mix
+// parallele. Le niveau de sortie est lev + ce gain. La meme loi en Lua
+// (CP_Engine/FXView.lua, `comp`) ; Tools/fxview_test.py confronte les deux au
+// DSP mesure. `r` est un argument : la poignee du rapport cherche le sien.
+function cpv_comp_gain(lev, r) local(over, w, gr, mx) (
+  over = lev - thresh;
+  w = knee;
+  gr = 2 * over < -w ? 0 :
+       (w > 0 && 2 * abs(over) <= w) ? (1 / r - 1) * sqr(over + w * 0.5) / (2 * w) :
+       (1 / r - 1) * over;
+  mx = mix / 100;
+  20 * log10(max(abs((1 - mx) + mx * exp((gr + makeup) * 0.1151292546497023)), 0.000001));
+);
+gfx_ext_retina == 0 ? gfx_ext_retina = 1;
+gfx_clear = -1;
+cpv_mem = 8000000;
+
+@slider
+comp_targets();
+
+@block
+comp_targets();
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_thresh = t_thresh; s_ratio = t_ratio; s_attack = t_attack;
+         s_release = t_release; s_knee = t_knee; s_makeup = t_makeup; s_mix = t_mix; );
+s_thresh += (t_thresh - s_thresh) * sk;
+s_ratio += (t_ratio - s_ratio) * sk;
+s_attack += (t_attack - s_attack) * sk;
+s_release += (t_release - s_release) * sk;
+s_knee += (t_knee - s_knee) * sk;
+s_makeup += (t_makeup - s_makeup) * sk;
+s_mix += (t_mix - s_mix) * sk;
+// coefficients par TICK de controle
+aa = 1 - exp(-CTL / (s_attack * 0.001 * srate));
+ar = 1 - exp(-CTL / (s_release * 0.001 * srate));
+ae = 1 - exp(-1 / (0.005 * srate));
+snap ? (
+  g = exp(s_makeup * 0.1151292546497023); gi = 0; mx = s_mix; mxi = 0;
+) : (
+  mxi = (s_mix - mx) / samplesblock;
+);
+snap = 0;
+e2 < 0.000000000000000000000000000001 ? e2 = 0;
+// Les sorties (voir les curseurs 8 a 10) : la reduction et le niveau du
+// detecteur au debut du bloc, et un compteur qui dit que le DSP TOURNE -- un
+// effet contourne ou un transport arrete sans « run FX when stopped » ne
+// tourne plus, et sa derniere valeur resterait affichee pour toujours.
+cmp_gr = gr;
+cmp_lev = max(-120, 10 * log10(e2 + 0.000000000000000000000000000001));
+cmp_alive = (cmp_alive + 1) % 1000000;
+
+@sample
+ctr <= 0 ? ( tick(); ctr = CTL; );
+ctr -= 1;
+g += gi; mx += mxi;
+p = max(spl0 * spl0, spl1 * spl1);
+e2 += (p - e2) * ae;
+dry0 = spl0; dry1 = spl1;
+spl0 = dry0 + mx * (dry0 * g - dry0);
+spl1 = dry1 + mx * (dry1 * g - dry1);
+
+@gfx 560 240
+// A gauche, la courbe de transfert (entree du detecteur -> sortie, -60..+12 dB
+// sur les deux axes) : l'aire entre la diagonale et la courbe EST la reduction.
+// Deux poignees : le seuil (glisse en abscisse, sur la courbe) et le rapport (la
+// sortie a 0 dB d'entree, glisse en ordonnee). Le point blanc : le niveau vif.
+// A droite, la reduction vive (barre) et son historique, le niveau dessous.
+cpv_begin();
+cpv_side = cpv_compact ? gfx_h - 4 : min(gfx_h - 28 * cpv_s, gfx_w * 0.45);
+cpv_compact ? cpv_area(2, 2, cpv_side, cpv_side)
+            : cpv_area(34 * cpv_s, 8 * cpv_s, cpv_side, cpv_side);
+cpv_linx(-60, 12);
+cpv_liny(-60, 12);
+cpv_grid_dbx(12);
+cpv_grid_db(12);
+cpv_r = max(1, ratio);
+cpv_i = 0;
+loop(cpv_w,
+  cpv_v = cpv_xv(cpv_x + cpv_i + 0.5);
+  cpv_mem[cpv_i] = cpv_clampy(cpv_vy(cpv_v + cpv_comp_gain(cpv_v, cpv_r)));
+  cpv_mem[2048 + cpv_i] = cpv_clampy(cpv_vy(cpv_v));
+  cpv_i += 1;
+);
+cpv_plot_between(cpv_w, 11);
+
+// La vie du DSP : le compteur avance a chaque bloc ; immobile une demi-seconde
+// (quinze frames), on n'affiche plus de valeur vive.
+cpv_alive != cmp_alive ? ( cpv_alive = cmp_alive; cpv_still = 0; ) : cpv_still += 1;
+cpv_live = cpv_still < 15;
+cpv_live && cmp_lev > -60 ? (
+  cpv_lx = cpv_vx(min(12, cmp_lev));
+  cpv_ly = cpv_clampy(cpv_vy(cmp_lev + cpv_comp_gain(cmp_lev, cpv_r)));
+  cpv_col(5); gfx_circle(cpv_lx, cpv_ly, 3.5 * cpv_s, 1, 1);
+);
+
+cpv_ax = cpv_vx(thresh);  cpv_ay = cpv_clampy(cpv_vy(thresh + cpv_comp_gain(thresh, cpv_r)));
+cpv_bx = cpv_vx(0);       cpv_by = cpv_clampy(cpv_vy(cpv_comp_gain(0, cpv_r)));
+cpv_grab(1, cpv_ax, cpv_ay) ? (
+  thresh = min(0, max(-60, cpv_xv(mouse_x)));
+  slider_automate(thresh);
+);
+cpv_grab(2, cpv_bx, cpv_by) ? (
+  // Le rapport dont la sortie a 0 dB tombe sous la souris : le gain decroit
+  // avec le rapport, une dichotomie en log sur [1, 20] suffit.
+  cpv_want = cpv_yv(mouse_y);
+  cpv_lo = 0; cpv_hi = log(20);
+  loop(24,
+    cpv_mid = (cpv_lo + cpv_hi) * 0.5;
+    cpv_comp_gain(0, exp(cpv_mid)) > cpv_want ? cpv_lo = cpv_mid : cpv_hi = cpv_mid;
+  );
+  ratio = min(20, max(1, exp((cpv_lo + cpv_hi) * 0.5)));
+  slider_automate(ratio);
+);
+cpv_handle(cpv_ax, cpv_ay, cpv_hot(1, cpv_ax, cpv_ay));
+cpv_handle(cpv_bx, cpv_by, cpv_hot(2, cpv_bx, cpv_by));
+
+// La reduction vive, et son historique (256 frames, un anneau dans cpv_mem).
+cpv_gx = cpv_x + cpv_w + 8 * cpv_s;
+cpv_gw = 8 * cpv_s;
+cpv_bar_down(cpv_gx, cpv_y, cpv_gw, cpv_h, 24, cpv_live ? cmp_gr : 0, 10);
+cpv_live ? (
+  cpv_mem[4096 + cpv_hp] = cmp_gr;
+  cpv_mem[4096 + 256 + cpv_hp] = cmp_lev;
+  cpv_hp = (cpv_hp + 1) % 256;
+);
+cpv_hx = cpv_gx + cpv_gw + 8 * cpv_s;
+cpv_hw = gfx_w - cpv_hx - (cpv_compact ? 2 : 8 * cpv_s);
+cpv_hw > 40 * cpv_s ? (
+  cpv_col(1); gfx_rect(cpv_hx, cpv_y, cpv_hw, cpv_h);
+  cpv_i = 0;
+  loop(cpv_hw,
+    cpv_k = (cpv_hp + floor(cpv_i * 256 / cpv_hw)) % 256;
+    cpv_v = cpv_mem[4096 + 256 + cpv_k];
+    cpv_v > -60 ? (
+      cpv_col(12);
+      gfx_line(cpv_hx + cpv_i, cpv_y + cpv_h - 1,
+               cpv_hx + cpv_i, cpv_y + cpv_h * (1 - (min(12, cpv_v) + 60) / 72), 0);
+    );
+    cpv_v = cpv_mem[4096 + cpv_k];
+    cpv_v < -0.05 ? (
+      cpv_col(11);
+      gfx_line(cpv_hx + cpv_i, cpv_y, cpv_hx + cpv_i, cpv_y + cpv_h * min(24, -cpv_v) / 24, 0);
+    );
+    cpv_i += 1;
+  );
+  !cpv_compact ? (
+    cpv_col(5);
+    sprintf(#cpv_rd, "Thr %.1f dB   %.1f:1   Knee %.0f dB", thresh, cpv_r, knee);
+    cpv_text(cpv_hx + 6 * cpv_s, cpv_y + 4 * cpv_s, #cpv_rd);
+    cpv_live ? sprintf(#cpv_rd2, "GR %.1f dB", cmp_gr) : strcpy(#cpv_rd2, "GR --");
+    cpv_col(10);
+    cpv_text(cpv_hx + 6 * cpv_s, cpv_y + 20 * cpv_s, #cpv_rd2);
+  );
+);

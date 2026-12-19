@@ -1,0 +1,112 @@
+desc: CP - Flanger (FX Constellation)
+author: CP Studio
+version: 2.0
+tags: modulation flanger comb
+about:
+  Stereo flanger: a short modulated delay with positive or negative feedback.
+  The comb sings at high feedback and saturates instead of exploding.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:rate=0.3<0.02,10,0.001:log>Rate (Hz)
+slider2:depth=70<0,100,0.1>Depth (%)
+slider3:delay_ms=2<0.2,10,0.001:log>Delay (ms)
+slider4:feedback=50<-95,95,0.1>Feedback (%)
+slider5:spread=25<0,100,0.1>Stereo (%)
+slider6:mix=50<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// La meme ligne que le chorus, plus courte, et une boucle qui chante
+// ============================================================================
+// ⚠ L'INTERPOLATION EST CUBIQUE. Elle etait lineaire : sous 95 % de feedback,
+// une ligne modulee lue en lineaire perd ses aigus a chaque passage, d'autant
+// plus que la fraction tombe pres de 0,5 -- un assourdissement qui va et vient
+// avec le LFO.
+// ⚠ LE BALAYAGE EST PROPORTIONNEL AU RETARD (de 10 % a 190 % de lui) : c'est ce
+// qu'on entend comme un « flange ». Il ne descend jamais sous 2 echantillons.
+// ⚠ LA BOUCLE PASSE PAR UNE SATURATION : un peigne a 95 % monte a +26 dB sur sa
+// resonance, la saturation borne ce que la boucle rend a 1.
+
+@init
+ext_noinit = 1;
+snap = 1;
+N = ceil(0.022 * srate) + 8;
+bl = 0; br = N;
+memset(0, 0, 2 * N);
+wp = 0; ph = 0;
+fbl = fbr = 0;
+
+function sat(x) (
+  x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
+);
+function psin(p) local(x) (
+  x = p * 2 - 1;
+  4 * x * (1 - abs(x));
+);
+function rd(buf, d) local(p, i, f, i0, i1, i2, a, b, c, e) (
+  p = wp - d; p < 0 ? p += N;
+  i = floor(p); f = p - i;
+  i0 = i - 1; i0 < 0 ? i0 += N;
+  i1 = i + 1; i1 >= N ? i1 -= N;
+  i2 = i1 + 1; i2 >= N ? i2 -= N;
+  a = buf[i0]; b = buf[i]; c = buf[i1]; e = buf[i2];
+  b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)));
+);
+
+@slider
+t_rate = rate;
+t_depth = depth / 100;
+t_delay = delay_ms * 0.001;
+t_fb = feedback / 100;
+t_spread = spread / 100;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+sd = 1 - exp(-samplesblock / (0.100 * srate));
+snap ? ( s_rate = t_rate; s_depth = t_depth; s_delay = t_delay;
+         s_fb = t_fb; s_spread = t_spread; s_mix = t_mix; );
+s_rate += (t_rate - s_rate) * sk;
+s_depth += (t_depth - s_depth) * sk;
+s_delay += (t_delay - s_delay) * sd;
+s_fb += (t_fb - s_fb) * sk;
+s_spread += (t_spread - s_spread) * sk;
+s_mix += (t_mix - s_mix) * sk;
+
+nbase = s_delay * srate;
+namp = nbase * 0.9 * s_depth;
+snap ? (
+  base = nbase; amp = namp; fb = s_fb; off = s_spread * 0.5; mx = s_mix;
+  basei = ampi = fbi = offi = mxi = 0;
+) : (
+  isb = 1 / samplesblock;
+  basei = (nbase - base) * isb; ampi = (namp - amp) * isb;
+  fbi = (s_fb - fb) * isb; offi = (s_spread * 0.5 - off) * isb;
+  mxi = (s_mix - mx) * isb;
+);
+phi = s_rate / srate;
+snap = 0;
+abs(fbl) < 0.00000000000000000001 ? fbl = 0; abs(fbr) < 0.00000000000000000001 ? fbr = 0;
+
+@sample
+base += basei; amp += ampi; fb += fbi; off += offi; mx += mxi;
+ph += phi; ph >= 1 ? ph -= 1;
+pr = ph + off; pr >= 1 ? pr -= 1;
+// 3 au moins : la tete lit avant d'ecrire, et la quatrieme valeur de
+// l'interpolation ne doit pas etre la case qu'on va ecrire.
+dl = max(3, base + amp * psin(ph));
+dr = max(3, base + amp * psin(pr));
+dry0 = spl0; dry1 = spl1;
+wl = rd(bl, dl);
+wr = rd(br, dr);
+fbl = sat(fb * wl); fbr = sat(fb * wr);
+il = dry0 + fbl; ir = dry1 + fbr;
+abs(il) < 0.0000000000000000000000001 ? il = 0; abs(ir) < 0.0000000000000000000000001 ? ir = 0;
+bl[wp] = il; br[wp] = ir;
+wp += 1; wp >= N ? wp = 0;
+spl0 = dry0 + mx * (wl - dry0);
+spl1 = dry1 + mx * (wr - dry1);

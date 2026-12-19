@@ -1,0 +1,212 @@
+desc: CP - Filter (FX Constellation)
+author: CP Studio
+version: 2.1
+tags: filter svf lowpass highpass bandpass notch
+about:
+  State-variable filter that morphs continuously from low-pass to band-pass,
+  high-pass and notch. Resonance is tamed inside the loop: it sings, it never
+  explodes. Built to be randomized and modulated by FX Constellation.
+
+slider1:cutoff=1000<20,20000,0.1:log>Cutoff (Hz)
+slider2:reso=20<0,100,0.1>Resonance (%)
+slider3:morph=0<0,3,0.001>Type LP-BP-HP-Notch
+slider4:drive=0<0,24,0.1>Drive (dB)
+slider5:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+import CP_FC_View.jsfx-inc
+
+// cp-view: graph filter   la reponse en frequence, une poignee (coupure, resonance)
+
+// ============================================================================
+// Le filtre de Simper (TPT), a coefficients calcules AU BLOC
+// ============================================================================
+// ⚠ LA RESONANCE ETAIT LINEAIRE ET SANS BORNE : k = 2 - 2*reso donnait un
+// amortissement NUL a 100 %, et +70 dB mesures sur un bandpass. Ici le Q va de
+// 0,5 a 25 sur une echelle exponentielle, donc k > 0 toujours : le filtre est
+// STABLE par construction. Ce qui reste fort -- le pic d'un passe-bas a Q 25,
+// vingt-cinq fois l'entree -- passe par un LIMITEUR DOUX en sortie (`soft`) :
+// lineaire sous +3,5 dBFS, borne a 3 au-dela. Saturer l'etat du bandpass, la
+// premiere idee, ecrasait le bandpass normalise des -28 dBFS en resonance.
+// ⚠ LE BANDPASS EST NORMALISE (k * bp) : son pic vaut 1 quel que soit le Q,
+// comme le passe-bas et le passe-haut loin de la coupure.
+// ⚠ LE TYPE EST UN MORPHING CONTINU, pas une liste : un tirage ou un LFO sur une
+// liste saute, et un saut de type claque. Le filtre calcule ses quatre sorties
+// a chaque echantillon de toute facon -- les melanger ne coute rien.
+// ⚠ LE DRIVE N'A PLUS DE SEUIL. `s_drive > 1.01` faisait apparaitre la
+// distorsion d'un coup a 0,1 dB (3,4 dB de saut mesures). C'est un melange
+// continu : a 0 dB l'entree passe telle quelle.
+
+@init
+ext_noinit = 1;
+snap = 1;
+ic1l = ic2l = ic1r = ic2r = 0;
+
+// tanh approche (Pade), exacte a 0,1 % sous 3, bornee a 1 au-dela.
+function sat(x) (
+  x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
+);
+// Lineaire jusqu'a 1,5, puis une courbe qui tend vers 3 sans cassure de pente.
+function soft(y) local(a) (
+  a = abs(y);
+  a <= 1.5 ? y : (y > 0 ? 1 : -1) * (1.5 + (a - 1.5) / (1 + (a - 1.5) * 0.6666667));
+);
+
+// Les cibles, depuis les curseurs. Appelee par @slider ET en tete de @block :
+// une poignee tiree dans la fenetre (@gfx) change un curseur sans que rien ne
+// garantisse le passage de @slider. Un logarithme par bloc.
+function filter_targets() (
+  t_lf = log(cutoff);
+  t_res = reso / 100;
+  t_morph = max(0, min(3, morph));
+  t_drive = drive;
+  t_mix = mix / 100;
+);
+
+// ---- ce que la fenetre dessine (voir CP_FC_View.jsfx-inc) ------------------
+// LA REPONSE QUE LE FILTRE APPLIQUE VRAIMENT, en dB, a `f` Hz, pour un signal
+// QUI NE SATURE PAS. Le SVF de Simper est la transformee bilineaire exacte du
+// prototype : W = tan(pi f / sr) / tan(pi fc / sr), D = 1 - W^2 + j k W, et le
+// morphing donne le numerateur N = (wl + wn) - (wh + wn) W^2 + j wb k W. Le
+// drive, lineaire en petit signal, y ajoute un gain 1 + (dg - 1)^2 / dg ; le
+// limiteur doux de sortie est lineaire sous 1,5. Et le Mix :
+// (1 - mix) + mix * gd * N / D. La meme loi en Lua (CP_Engine/FXView.lua,
+// `filter`) ; Tools/fxview_test.py confronte les deux au DSP mesure.
+function cpv_filter_db(f) local(fc, k, m, wl, wb, wh, wn, w, a, b, dg, gd, mx, yr, yi) (
+  fc = min(cutoff, 0.45 * srate);
+  k = 2 / exp(reso / 100 * 3.912023005428146);
+  m = max(0, min(3, morph));
+  wl = max(0, 1 - m);
+  wb = m <= 1 ? m : max(0, 2 - m);
+  wh = m <= 1 ? 0 : (m <= 2 ? m - 1 : 3 - m);
+  wn = max(0, m - 2);
+  w = tan($pi * min(f, 0.499 * srate) / srate) / tan($pi * fc / srate);
+  a = 1 - w * w;
+  b = k * w;
+  dg = exp(drive * 0.1151292546497023);
+  gd = 1 + sqr(dg - 1) / dg;
+  mx = mix / 100;
+  yr = (1 - mx) * a + mx * gd * (wl + wn - (wh + wn) * w * w);
+  yi = (1 - mx) * b + mx * gd * wb * k * w;
+  10 * log10(max((yr * yr + yi * yi) / (a * a + b * b), 0.000000000001));
+);
+gfx_ext_retina == 0 ? gfx_ext_retina = 1;
+gfx_clear = -1;
+cpv_mem = 8000000;
+
+@slider
+filter_targets();
+
+@block
+filter_targets();
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_lf = t_lf; s_res = t_res; s_morph = t_morph; s_drive = t_drive; s_mix = t_mix; );
+s_lf += (t_lf - s_lf) * sk;
+s_res += (t_res - s_res) * sk;
+s_morph += (t_morph - s_morph) * sk;
+s_drive += (t_drive - s_drive) * sk;
+s_mix += (t_mix - s_mix) * sk;
+
+fc = min(exp(s_lf), 0.45 * srate);
+g = tan($pi * fc / srate);
+q = 0.5 * exp(s_res * 3.912023005428146);        // 0,5 .. 25
+nk = 1 / q;
+na1 = 1 / (1 + g * (g + nk));
+na2 = g * na1;
+na3 = g * na2;
+// les quatre poids du morphing
+m = s_morph;
+nwl = max(0, 1 - m);
+nwb = m <= 1 ? m : max(0, 2 - m);
+nwh = m <= 1 ? 0 : (m <= 2 ? m - 1 : 3 - m);
+nwn = max(0, m - 2);
+// le drive : un melange vers la saturation, nul a 0 dB
+dg = exp(s_drive * 0.1151292546497023);
+nda = 1 - 1 / dg;
+
+snap ? (
+  a1 = na1; a2 = na2; a3 = na3; k = nk;
+  wl = nwl; wb = nwb; wh = nwh; wn = nwn; da = nda; dgv = dg; mx = s_mix;
+  a1i = a2i = a3i = ki = wli = wbi = whi = wni = dai = dgi = mxi = 0;
+) : (
+  isb = 1 / samplesblock;
+  a1i = (na1 - a1) * isb; a2i = (na2 - a2) * isb; a3i = (na3 - a3) * isb;
+  ki = (nk - k) * isb;
+  wli = (nwl - wl) * isb; wbi = (nwb - wb) * isb;
+  whi = (nwh - wh) * isb; wni = (nwn - wn) * isb;
+  dai = (nda - da) * isb; dgi = (dg - dgv) * isb;
+  mxi = (s_mix - mx) * isb;
+);
+snap = 0;
+// un etat qui s'eteint ne descend pas dans les denormaux
+abs(ic1l) < 0.00000000000000000001 ? ic1l = 0; abs(ic2l) < 0.00000000000000000001 ? ic2l = 0;
+abs(ic1r) < 0.00000000000000000001 ? ic1r = 0; abs(ic2r) < 0.00000000000000000001 ? ic2r = 0;
+
+@sample
+a1 += a1i; a2 += a2i; a3 += a3i; k += ki;
+wl += wli; wb += wbi; wh += whi; wn += wni;
+da += dai; dgv += dgi; mx += mxi;
+
+dry0 = spl0; dry1 = spl1;
+x0 = spl0 + da * (sat(spl0 * dgv) - spl0);
+x1 = spl1 + da * (sat(spl1 * dgv) - spl1);
+
+v3 = x0 - ic2l;
+v1 = a1 * ic1l + a2 * v3;
+v2 = ic2l + a2 * ic1l + a3 * v3;
+ic1l = 2 * v1 - ic1l;
+ic2l = 2 * v2 - ic2l;
+hp = x0 - k * v1 - v2;
+y0 = soft(wl * v2 + wb * k * v1 + wh * hp + wn * (v2 + hp));
+
+v3 = x1 - ic2r;
+v1 = a1 * ic1r + a2 * v3;
+v2 = ic2r + a2 * ic1r + a3 * v3;
+ic1r = 2 * v1 - ic1r;
+ic2r = 2 * v2 - ic2r;
+hp = x1 - k * v1 - v2;
+y1 = soft(wl * v2 + wb * k * v1 + wh * hp + wn * (v2 + hp));
+
+spl0 = dry0 + mx * (y0 - dry0);
+spl1 = dry1 + mx * (y1 - dry1);
+
+@gfx 520 230
+// La reponse, et UNE poignee : la coupure en abscisse, la resonance en
+// ordonnee (de 0 % en bas a 100 % en haut du creux -- elle n'est pas SUR la
+// courbe, comme le point d'un Auto Filter). Le type se lit en haut a gauche.
+cpv_begin();
+cpv_std_area();
+cpv_logx(20, 20000);
+cpv_liny(-48, 30);
+cpv_grid_freq();
+cpv_grid_db(12);
+cpv_i = 0;
+loop(cpv_w,
+  cpv_mem[cpv_i] = cpv_clampy(cpv_vy(cpv_filter_db(cpv_xf(cpv_x + cpv_i + 0.5))));
+  cpv_i += 1;
+);
+cpv_plot(cpv_w, cpv_vy(0));
+
+cpv_ax = cpv_fx(cutoff);
+cpv_ay = cpv_y + cpv_h * (1 - max(0, min(100, reso)) / 100);
+cpv_grab(1, cpv_ax, cpv_ay) ? (
+  cutoff = min(20000, max(20, cpv_xf(mouse_x)));
+  reso = min(100, max(0, (cpv_y + cpv_h - mouse_y) / cpv_h * 100));
+  slider_automate(cutoff); slider_automate(reso);
+);
+cpv_col(6);
+gfx_line(cpv_ax, cpv_y, cpv_ax, cpv_y + cpv_h - 1, 0);
+cpv_handle(cpv_ax, cpv_ay, cpv_hot(1, cpv_ax, cpv_ay));
+
+!cpv_compact ? (
+  cpv_col(5);
+  cpv_m = max(0, min(3, morph));
+  sprintf(#cpv_rd, "%s  %s  Res %.0f %%",
+          cpv_m < 0.5 ? "LP" : cpv_m < 1.5 ? "BP" : cpv_m < 2.5 ? "HP" : "Notch",
+          cpv_fmt_hz(cutoff), reso);
+  cpv_text(cpv_x + 6 * cpv_s, cpv_y + 4 * cpv_s, #cpv_rd);
+);

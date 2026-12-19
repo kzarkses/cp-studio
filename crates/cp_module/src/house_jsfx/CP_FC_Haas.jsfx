@@ -1,0 +1,84 @@
+desc: CP - Haas (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: stereo haas width delay
+about:
+  Delays one channel by a few milliseconds to widen a sound (the precedence
+  effect). The Channel control slides continuously from delaying the left to
+  delaying the right; at zero nothing is delayed.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:delay_ms=10<0,30,0.01>Delay (ms)
+slider2:side=100<-100,100,0.1>Channel (%)
+slider3:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Un retard par voie, et un curseur qui passe de l'une a l'autre
+// ============================================================================
+// ⚠ PAS DE LISTE « Left / Right » : un tirage dessus sauterait d'un cote a
+// l'autre. Channel -100 retarde la gauche, +100 la droite, 0 aucune ; entre
+// les deux, le retard du cote choisi est proportionnel. Le retard glisse sur
+// 50 ms : il bouge une hauteur, juste assez pour ne pas claquer.
+// ⚠ SOUS DEUX ECHANTILLONS, ON NE LIT PAS LA LIGNE : l'interpolation cubique a
+// besoin de deux echantillons derriere la tete, donc on melange l'entree
+// directe et la lecture a 2. Le retard nul est l'entree elle-meme.
+
+@init
+ext_noinit = 1;
+snap = 1;
+N = ceil(0.035 * srate) + 8;
+bl = 0; br = N;
+memset(0, 0, 2 * N);
+wp = 0;
+
+function rd(buf, d) local(p, i, f, i0, i1, i2, a, b, c, e) (
+  p = wp - d; p < 0 ? p += N;
+  i = floor(p); f = p - i;
+  i0 = i - 1; i0 < 0 ? i0 += N;
+  i1 = i + 1; i1 >= N ? i1 -= N;
+  i2 = i1 + 1; i2 >= N ? i2 -= N;
+  a = buf[i0]; b = buf[i]; c = buf[i1]; e = buf[i2];
+  b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)));
+);
+// La voie retardee de `d` echantillons, `x` etant l'echantillon courant.
+function tap(buf, x, d) (
+  d < 2 ? x + d * 0.5 * (rd(buf, 2) - x) : rd(buf, d);
+);
+
+@slider
+t_delay = delay_ms * 0.001;
+t_side = side / 100;
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.050 * srate));
+snap ? ( s_delay = t_delay; s_side = t_side; s_mix = t_mix; );
+s_delay += (t_delay - s_delay) * sk;
+s_side += (t_side - s_side) * sk;
+s_mix += (t_mix - s_mix) * sk;
+DLEN = s_delay * srate;
+ndl = max(0, -s_side) * DLEN;
+ndr = max(0, s_side) * DLEN;
+snap ? (
+  dl = ndl; dr = ndr; mx = s_mix; dli = dri = mxi = 0;
+) : (
+  isb = 1 / samplesblock;
+  dli = (ndl - dl) * isb; dri = (ndr - dr) * isb; mxi = (s_mix - mx) * isb;
+);
+snap = 0;
+
+@sample
+dl += dli; dr += dri; mx += mxi;
+dry0 = spl0; dry1 = spl1;
+bl[wp] = abs(spl0) < 0.0000000000000000000000001 ? 0 : spl0;
+br[wp] = abs(spl1) < 0.0000000000000000000000001 ? 0 : spl1;
+yl = tap(bl, dry0, dl);
+yr = tap(br, dry1, dr);
+wp += 1; wp >= N ? wp = 0;
+spl0 = dry0 + mx * (yl - dry0);
+spl1 = dry1 + mx * (yr - dry1);

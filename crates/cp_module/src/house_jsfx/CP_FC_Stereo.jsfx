@@ -1,0 +1,76 @@
+desc: CP - Stereo (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: stereo utility midside width mono
+about:
+  Mid/side utility: width, mid and side levels, balance, and a mono bass
+  below a chosen frequency. Unity at its defaults.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:width=100<0,200,0.1>Width (%)
+slider2:mid_db=0<-24,6,0.1>Mid (dB)
+slider3:side_db=0<-24,6,0.1>Side (dB)
+slider4:balance=0<-100,100,0.1>Balance (%)
+slider5:bassmono=0<0,400,0.1>Mono Bass (Hz)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// cp-test: unity          aux defauts il ne fait rien, a l'echantillon pres
+// cp-test: nomix          un utilitaire n'a pas de Mix
+// cp-test: peak 6         la largeur a 200 % et le cote a +6 dB : jusqu'a +12 dB
+//                         de cote sur un signal tres large, c'est ce qu'on demande
+
+// ============================================================================
+// Le milieu, le cote, et une basse qu'on rend mono
+// ============================================================================
+// ⚠ LA BASSE MONO EST UN PASSE-HAUT SUR LE COTE, PAS UN INTERRUPTEUR. A 0 Hz
+// son coefficient vaut zero et le cote passe EXACTEMENT ; il monte en continu,
+// donc un LFO peut le promener sans claquer.
+
+@init
+ext_noinit = 1;
+snap = 1;
+lps = 0;
+
+@slider
+t_width = width / 100;
+t_mid = mid_db;
+t_side = side_db;
+t_bal = balance / 100;
+t_bass = bassmono;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_width = t_width; s_mid = t_mid; s_side = t_side; s_bal = t_bal; s_bass = t_bass; );
+s_width += (t_width - s_width) * sk;
+s_mid += (t_mid - s_mid) * sk;
+s_side += (t_side - s_side) * sk;
+s_bal += (t_bal - s_bal) * sk;
+s_bass += (t_bass - s_bass) * sk;
+ngm = exp(s_mid * 0.1151292546497023);
+ngs = exp(s_side * 0.1151292546497023) * s_width;
+ngl = min(1, 1 - s_bal);
+ngr = min(1, 1 + s_bal);
+nha = s_bass > 0 ? 1 - exp(-2 * $pi * s_bass / srate) : 0;
+snap ? (
+  gm = ngm; gs = ngs; gl = ngl; gr = ngr; ha = nha;
+  gmi = gsi = gli = gri = hai = 0;
+) : (
+  isb = 1 / samplesblock;
+  gmi = (ngm - gm) * isb; gsi = (ngs - gs) * isb;
+  gli = (ngl - gl) * isb; gri = (ngr - gr) * isb; hai = (nha - ha) * isb;
+);
+snap = 0;
+abs(lps) < 0.00000000000000000001 ? lps = 0;
+
+@sample
+gm += gmi; gs += gsi; gl += gli; gr += gri; ha += hai;
+m = (spl0 + spl1) * 0.5 * gm;
+sd = (spl0 - spl1) * 0.5;
+lps += ha * (sd - lps);
+sd = (sd - lps) * gs;
+spl0 = (m + sd) * gl;
+spl1 = (m - sd) * gr;

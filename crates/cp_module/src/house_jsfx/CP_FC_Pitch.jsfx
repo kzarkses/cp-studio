@@ -1,0 +1,91 @@
+desc: CP - Pitch Shifter (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: pitch shifter transpose
+about:
+  Transposes by up to an octave either way, with two crossfading read heads
+  on a short delay line: simple, light, a little grainy -- the classic
+  delay-line shifter. Window trades smoothness for latency.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:pitch=0<-12,12,0.01>Pitch (st)
+slider2:fine=0<-100,100,0.1>Fine (ct)
+slider3:window=60<20,150,0.1:log>Window (ms)
+slider4:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Deux tetes qui glissent sur une fenetre, et se relaient
+// ============================================================================
+// La phase avance de (1 - rapport) / W par echantillon : la tete A lit a
+// dmin + phase.W, la tete B a dmin + (phase + 1/2).W. Le poids de A est la
+// parabole 4p(1 - p), nulle juste ou A saute d'un bout de la fenetre a
+// l'autre ; B prend le reste, et la somme vaut 1.
+// ⚠ A HAUTEUR NULLE, LES DEUX TETES IMMOBILES FERAIENT UN PEIGNE (deux copies
+// a W/2 d'ecart). La phase est donc ramenee doucement (1 s) vers 1/2, ou A
+// est seule : un simple retard, sans coloration.
+
+@init
+ext_noinit = 1;
+snap = 1;
+N = ceil(0.16 * srate) + 8;
+bl = 0; br = N;
+memset(0, 0, 2 * N);
+wp = 0; ph = 0.5;
+dmin = 3;
+
+function rd(buf, d) local(p, i, f, i0, i1, i2, a, b, c, e) (
+  p = wp - d; p < 0 ? p += N;
+  i = floor(p); f = p - i;
+  i0 = i - 1; i0 < 0 ? i0 += N;
+  i1 = i + 1; i1 >= N ? i1 -= N;
+  i2 = i1 + 1; i2 >= N ? i2 -= N;
+  a = buf[i0]; b = buf[i]; c = buf[i1]; e = buf[i2];
+  b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)));
+);
+
+@slider
+t_semi = pitch + fine / 100;
+t_lwin = log(window);
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_semi = t_semi; s_lwin = t_lwin; s_mix = t_mix; );
+s_semi += (t_semi - s_semi) * sk;
+// la fenetre glisse sur 100 ms ET suit une rampe : les deux tetes lisent a
+// phase x W, et un W qui saute d'un bloc a l'autre fait sauter leurs lectures
+s_lwin += (t_lwin - s_lwin) * (1 - exp(-samplesblock / (0.100 * srate)));
+s_mix += (t_mix - s_mix) * sk;
+ratio = exp(s_semi * 0.05776226504666211);
+nW = min(N - 16, exp(s_lwin) * 0.001 * srate);
+dph = (1 - ratio) / nW;
+still = abs(s_semi) < 0.0005;
+pull = 1 / srate;
+snap ? ( mx = s_mix; W = nW; mxi = Wi = 0; ) : (
+  mxi = (s_mix - mx) / samplesblock; Wi = (nW - W) / samplesblock;
+);
+snap = 0;
+
+@sample
+mx += mxi; W += Wi;
+dry0 = spl0; dry1 = spl1;
+still ? ph += (0.5 - ph) * pull : (
+  ph += dph;
+  ph >= 1 ? ph -= 1; ph < 0 ? ph += 1;
+);
+pb = ph + 0.5; pb >= 1 ? pb -= 1;
+wa = 4 * ph * (1 - ph);
+da = dmin + ph * W;
+db = dmin + pb * W;
+yl = wa * rd(bl, da) + (1 - wa) * rd(bl, db);
+yr = wa * rd(br, da) + (1 - wa) * rd(br, db);
+bl[wp] = abs(dry0) < 0.0000000000000000000000001 ? 0 : dry0;
+br[wp] = abs(dry1) < 0.0000000000000000000000001 ? 0 : dry1;
+wp += 1; wp >= N ? wp = 0;
+spl0 = dry0 + mx * (yl - dry0);
+spl1 = dry1 + mx * (yr - dry1);
