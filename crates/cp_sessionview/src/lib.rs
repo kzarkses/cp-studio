@@ -380,6 +380,8 @@ pub struct View {
     /// La premiere scene montree.
     pub scroll_row: usize,
     pub cell_h: f32,
+    /// La largeur des colonnes (pixels a 100 %), Shift+molette.
+    pub col_w: f32,
     /// La hauteur des tranches.
     pub mixer_h: f32,
     pub hover: Hit,
@@ -440,6 +442,7 @@ impl View {
             scroll_col: 0,
             scroll_row: 0,
             cell_h: geo::CELL_H,
+            col_w: geo::COL_W,
             mixer_h: geo::MIXER,
             hover: Hit::None,
             mouse: (0.0, 0.0),
@@ -534,7 +537,7 @@ impl View {
         let stop_y = scroll_y - k(geo::STOP_H);
         let cell_h = k(self.cell_h);
         let grid_h = (stop_y - grid_y).max(0.0);
-        let col_w = k(geo::COL_W);
+        let col_w = k(self.col_w);
         let gap = k(geo::GAP);
         let gutter = k(geo::GUTTER);
         let cols_vis = (((w - gutter) / (col_w + gap)).floor() as usize).max(1);
@@ -828,7 +831,7 @@ impl View {
                     }
                 }
             }
-            Hit::Arm(_) => "Arm (Ctrl: keep the others armed)".into(),
+            Hit::Arm(_) => "Arm (Ctrl+Alt: only this column)".into(),
             Hit::Cell { col, scene, strip } => {
                 let st = ses.state(col, scene);
                 let clip = ses.clip(col, scene);
@@ -987,19 +990,56 @@ impl View {
                 self.down(ses, strips, th, &l, *x, *y, *b, *dbl, *mods)
             }
             Ev::Up { x, y, b, mods } => self.up(ses, th, &l, *x, *y, *b, *mods),
-            Ev::Wheel { dy, dx, mods, .. } => {
+            Ev::Wheel { x, y, dy, dx, mods } => {
                 let n = if *dy > 0.0 { -1i32 } else { 1 };
+                // Sur un reglage de la tranche, la molette le tourne d'un cran
+                // (Shift : fin), comme sur un fader de REAPER.
+                if *dy != 0.0 {
+                    if let Hit::Strip(col, part) = self.hit(ses, th, *x, *y) {
+                        let fine = if mods.shift { 0.1 } else { 1.0 };
+                        let up = if *dy > 0.0 { 1.0 } else { -1.0 } * fine;
+                        let st = strips.get(col).cloned().unwrap_or_default();
+                        let a = match part {
+                            Part::Fader => Some(Act::SetVol {
+                                col,
+                                vol: vol_of((db_of(st.vol) + 0.5 * up).clamp(-150.0, 12.0)),
+                                done: true,
+                            }),
+                            Part::Pan => Some(Act::SetPan {
+                                col,
+                                pan: (st.pan + 0.05 * up).clamp(-1.0, 1.0),
+                                done: true,
+                            }),
+                            Part::Send(k) => st.sends.get(k).map(|sd| Act::SendVol {
+                                col,
+                                k,
+                                vol: vol_of((db_of(sd.vol) + 0.5 * up).clamp(-60.0, 12.0)),
+                                done: true,
+                            }),
+                            _ => None,
+                        };
+                        if a.is_some() {
+                            return a;
+                        }
+                    }
+                }
+                // Ailleurs, la molette de REAPER chez Cedric : nue = les
+                // scenes (vertical), Alt ou la molette horizontale = les
+                // colonnes, Ctrl = la hauteur des cases, Shift = la largeur
+                // des colonnes.
                 if mods.ctrl {
                     self.cell_h = (self.cell_h + 2.0 * -n as f32).clamp(18.0, 72.0);
-                } else if mods.shift || mods.alt {
-                    self.scroll_row = (self.scroll_row as i32 + n).max(0) as usize;
-                } else if *dx != 0.0 || *dy != 0.0 {
+                } else if mods.shift {
+                    self.col_w = (self.col_w + 8.0 * -n as f32).clamp(64.0, 240.0);
+                } else if mods.alt || *dx != 0.0 {
                     let n = if *dx != 0.0 {
                         if *dx > 0.0 { 1 } else { -1 }
                     } else {
                         n
                     };
                     self.scroll_col = (self.scroll_col as i32 + n).max(0) as usize;
+                } else if *dy != 0.0 {
+                    self.scroll_row = (self.scroll_row as i32 + n).max(0) as usize;
                 }
                 self.clamp_scroll(ses, &l);
                 self.dirty = true;
@@ -1126,9 +1166,11 @@ impl View {
                 });
                 Some(Act::SelectTrack(col))
             }
+            // Comme REAPER : un clic arme ou desarme cette piste seule ;
+            // Ctrl+Alt : elle seule parmi les colonnes.
             Hit::Arm(col) => Some(Act::Arm {
                 col,
-                add: mods.ctrl,
+                add: !(mods.ctrl && mods.alt),
             }),
             Hit::Scene(scene) => Some(Act::Scene {
                 scene,

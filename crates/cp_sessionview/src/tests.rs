@@ -151,6 +151,7 @@ fn riff(n: usize) -> Vec<Note> {
             vel: 100,
             chan: 0,
             prob: 100,
+            mute: false,
         })
         .collect()
 }
@@ -488,9 +489,20 @@ fn scenes_arrets_en_tetes_et_barre() {
         v.event(&ses, &strips, &th, &down(x, y, Button::Left, m)),
         Some(Act::StopAll)
     );
+    // Arm comme REAPER : un clic bascule cette piste seule ; Ctrl+Alt :
+    // elle seule parmi les colonnes.
     let (x, y) = center(&v, &ses, &th, Hit::Arm(2));
     assert_eq!(
         v.event(&ses, &strips, &th, &down(x, y, Button::Left, m)),
+        Some(Act::Arm { col: 2, add: true })
+    );
+    let only = Mods {
+        ctrl: true,
+        alt: true,
+        ..Mods::default()
+    };
+    assert_eq!(
+        v.event(&ses, &strips, &th, &down(x, y, Button::Left, only)),
         Some(Act::Arm { col: 2, add: false })
     );
     let (x, y) = center(&v, &ses, &th, Hit::Ghost);
@@ -649,7 +661,11 @@ fn beaucoup_de_colonnes_defilent() {
                 y: 100.0,
                 dx: 0.0,
                 dy: -1.0,
-                mods: Mods::default(),
+                // La molette de REAPER chez Cedric : Alt = horizontal.
+                mods: Mods {
+                    alt: true,
+                    ..Mods::default()
+                },
             },
         );
     }

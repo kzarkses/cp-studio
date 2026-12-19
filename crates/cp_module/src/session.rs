@@ -1391,8 +1391,12 @@ impl App {
         if armed {
             r.set_track_value(&g, "I_RECARM", 0.0);
         } else {
+            // Seule parmi les colonnes (Ctrl+Alt) : les pistes hors de la
+            // Session (une guitare jouee en direct) restent armees.
             if !add {
-                r.set_all_tracks_value("I_RECARM", 0.0);
+                for c in &self.ses.ses.cols {
+                    r.set_track_value(&c.track.guid, "I_RECARM", 0.0);
+                }
             }
             r.set_track_value(&g, "I_RECARM", 1.0);
             if r.track_value(&g, "I_RECMON").unwrap_or(0.0) == 0.0 {
