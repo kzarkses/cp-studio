@@ -277,6 +277,8 @@ pub struct Browser {
     /// Position du curseur de volume, 0..1 (le gain en est deduit).
     pub volume: f32,
     pub status: String,
+    /// Ou sort l'apercu : la piste qui le recoit (rien : les sorties 1/2).
+    pub out: Option<String>,
     pub error: Option<String>,
     pub lay: Layout,
     favorites: Vec<PathBuf>,
@@ -337,6 +339,14 @@ pub enum Redraw {
 }
 
 impl Browser {
+    /// Ou sortira l'apercu (redessine la ligne d'etat s'il change).
+    pub fn set_out(&mut self, out: Option<String>) {
+        if self.out != out {
+            self.out = out;
+            self.dirty = true;
+        }
+    }
+
     /// `places` : le dossier d'enregistrement et les dossiers de Cedric ;
     /// `mediadb_dir` : les bases de REAPER (cherchees, plus montrees).
     pub fn new(places: Places, mediadb_dir: &Path, favorites: Vec<PathBuf>) -> Browser {
@@ -355,6 +365,7 @@ impl Browser {
             looping: false,
             volume: 0.794,
             status: String::new(),
+            out: None,
             error: None,
             lay: Layout::default(),
             favorites,

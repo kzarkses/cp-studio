@@ -159,6 +159,22 @@ impl Place {
 pub(crate) static DROP_SECTION: std::sync::Mutex<Option<(String, f64, f64)>> =
     std::sync::Mutex::new(None);
 
+/// Ou sort l'apercu (le port 0 : le navigateur, l'harmonie) : dans la
+/// premiere piste choisie, par ses effets, son volume et ses envois ; sans
+/// piste choisie, ou sur une piste a instrument (elle avalerait le son), sur
+/// les sorties 1/2. Rend (GUID, nom) de la piste.
+pub(crate) fn preview_dest(r: &Reaper) -> Option<(String, String)> {
+    r.first_selected_track()
+        .filter(|t| !t.2)
+        .map(|(g, n, _)| (g, n))
+}
+
+/// Pose l'apercu la ou il doit sortir (rien a faire s'il y est deja).
+pub(crate) fn preview_route(host: HostRef, r: &Reaper) {
+    let d = preview_dest(r);
+    host.audio_route(0, d.as_ref().map(|(g, _)| g.as_str()));
+}
+
 /// Ce que le navigateur demande, branche sur le chargeur et REAPER.
 /// La porte des reglages retenus (voir [`App::keep`]).
 fn keep(r: &Reaper, key: &str, value: &str) {
@@ -216,6 +232,7 @@ impl BrowserHost for Adapter<'_> {
         self.host.audio_peaks(clip, ch, start, fpp, min, max)
     }
     fn play(&mut self, clip: u32, start: i64, end: i64, looped: bool, gain: f64) -> u32 {
+        preview_route(self.host, &self.r);
         self.host.audio_play(0, clip, start, end, looped, gain)
     }
     fn stop(&mut self, voice: u32, fade_s: f64) {
@@ -2043,6 +2060,11 @@ impl Module for App {
         self.transport_tick();
         if self.view.is_none() {
             return;
+        }
+        // Ou sortira l'apercu : la piste choisie, montree dans la ligne d'etat.
+        if self.ticks % 6 == 0 {
+            let out = preview_dest(&self.r).map(|(_, n)| n);
+            self.browser.set_out(out);
         }
         self.with_browser(|b, h| b.tick(h));
         // Un fichier enregistre apparait tout seul ; le dossier

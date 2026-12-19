@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+cp_fxlist = { path = "../cp_fxlist" }
 
 [lints]
 workspace = true

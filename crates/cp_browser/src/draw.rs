@@ -810,7 +810,13 @@ impl Browser {
         // L'onglet de la vue ancree tient un bout de la ligne : le texte
         // s'ecarte de lui.
         let (rl, rr) = self.dock.reserve(l.w, l.h, self.scale);
-        let right = format!("{:+.1} dB", self.gain_db().max(-99.0));
+        // Ou sort l'apercu, puis son volume.
+        let out: String = match &self.out {
+            Some(n) if n.chars().count() > 24 => n.chars().take(23).chain(['…']).collect(),
+            Some(n) => n.clone(),
+            None => "Out 1/2".into(),
+        };
+        let right = format!("→ {out}    {:+.1} dB", self.gain_db().max(-99.0));
         let rw = g.text.measure(f, &right) + pad + rr;
         g.text.draw_in(
             cv,

@@ -42,7 +42,7 @@ use crate::{App, Place, SECTION, WinOp, hi16, lo16, mods, msg};
 const TITLE: &str = "Sampler";
 const IDENT: &str = "cp_studio_sampler";
 /// L'instrument, ecrit dans `Effects/CP_Studio/` au premier battement.
-const JSFX: &str = include_str!("cp_sampler.jsfx");
+pub(crate) const JSFX: &str = include_str!("cp_sampler.jsfx");
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 /// Les colonnes de la forme d'onde du pad choisi, et d'une vignette de pad.

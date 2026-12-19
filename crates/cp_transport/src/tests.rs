@@ -77,6 +77,7 @@ fn sample() -> Transport {
         metronome: true,
         rec_mode: RecMode::Normal,
         grid: None,
+        ext: None,
     };
     let mut img = Surface::new(90, 30);
     for y in 4..26 {

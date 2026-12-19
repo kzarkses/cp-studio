@@ -53,6 +53,9 @@ dependencies = [
 [[package]]
 name = "cp_fxc"
 version = "0.1.0"
+dependencies = [
+ "cp_fxlist",
+]
 
 [[package]]
 name = "cp_fxcview"

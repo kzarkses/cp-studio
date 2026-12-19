@@ -406,6 +406,7 @@ impl App {
                 RecMode::Normal
             },
             grid: r.project_grid().map(items::grid_label),
+            ext: self.tp.clock.shown_bpm(bpm),
         }
     }
 

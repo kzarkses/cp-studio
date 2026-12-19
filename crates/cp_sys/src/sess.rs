@@ -88,6 +88,33 @@ impl Reaper {
         )
     }
 
+    /// La premiere piste choisie : (GUID, nom ou « Track N », elle porte un
+    /// instrument).
+    pub fn first_selected_track(&self) -> Option<(String, String, bool)> {
+        type Sel = unsafe extern "C" fn(P, i32) -> P;
+        type Instr = unsafe extern "C" fn(P) -> i32;
+        let sel = self.sf::<Sel>(c"GetSelectedTrack")?;
+        // SAFETY: projet nul = courant ; fil principal.
+        let tr = unsafe { sel(null_mut(), 0) };
+        if tr.is_null() {
+            return None;
+        }
+        let guid = self.s_str(tr, "GUID")?;
+        let num = self
+            .sf::<GetVal>(c"GetMediaTrackInfo_Value")
+            // SAFETY: piste vivante, cle terminee par zero.
+            .map_or(0.0, |f| unsafe { f(tr, c"IP_TRACKNUMBER".as_ptr()) });
+        let name = self
+            .s_str(tr, "P_NAME")
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| format!("Track {}", num as i32));
+        let instrument = self
+            .sf::<Instr>(c"TrackFX_GetInstrument")
+            // SAFETY: piste vivante.
+            .is_some_and(|f| unsafe { f(tr) } >= 0);
+        Some((guid, name, instrument))
+    }
+
     fn s_track_of(&self, guid: &str) -> Option<P> {
         self.s_tracks()
             .into_iter()

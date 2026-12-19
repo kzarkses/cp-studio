@@ -433,7 +433,9 @@ pub enum FxKind {
     Notes,
     Seq,
     SoundGen,
-    /// Un effet protege (jamais liste ni deplace) : RS5K, le kit.
+    /// Un effet protege (jamais liste ni deplace) : RS5K, et tout effet du
+    /// systeme (`cp_fxlist::is_internal` : le kit CP Sampler, le synthe de
+    /// Guitar Tab).
     Protected,
     /// Un effet de l'utilisateur.
     User,
@@ -454,15 +456,7 @@ pub fn fx_kind(name: &str) -> FxKind {
         FxKind::Seq
     } else if l.contains("sound generator") {
         FxKind::SoundGen
-    } else if [
-        "reasamplomatic",
-        "cp_kit_choke",
-        "cp_kitsampler",
-        "cp kit sampler",
-    ]
-    .iter()
-    .any(|k| l.contains(k))
-    {
+    } else if l.contains("reasamplomatic") || cp_fxlist::is_internal(name) {
         FxKind::Protected
     } else {
         FxKind::User

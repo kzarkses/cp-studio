@@ -1989,7 +1989,8 @@ mod core_tests {
     #[test]
     fn every_internal_jsfx_is_core() {
         let mut all: Vec<(&str, &str)> = crate::fxc_sync::FILES.to_vec();
-        all.push(("", crate::gtab::SYNTH_SRC));
+        all.push(("cp_guitar_tab_synth.jsfx", crate::gtab::SYNTH_SRC));
+        all.push(("cp_sampler.jsfx", crate::sampler::JSFX));
         for (file, src) in all {
             let d = desc(src);
             assert!(!d.is_empty(), "{file} sans desc");
@@ -2004,5 +2005,6 @@ mod core_tests {
         }
         assert!(!super::is_core("VST3: kHs Delay (Kilohearts)"));
         assert!(!super::is_core("JS: CP_FC_Phaser"));
+        assert!(!cp_fxlist::is_internal("JS: CP_FC_Phaser"));
     }
 }

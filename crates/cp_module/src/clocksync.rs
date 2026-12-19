@@ -23,7 +23,13 @@
 //!   noire, on saute (trois fois de suite au plus, jamais en enregistrant) ;
 //! - le maitre qui change de tempo raccourcit son estimation : le verrou
 //!   tient a sa vitesse le temps qu'elle se refasse ; un projet a plus de
-//!   10 % du maitre en jouant prend son tempo une fois.
+//!   10 % du maitre en jouant prend son tempo une fois ;
+//! - un maitre dont on n'a pas vu le Start (il jouait avant qu'on l'ecoute,
+//!   ou il n'envoie que sa clock) n'a pas de position : en jouant, REAPER
+//!   suit alors son TEMPO seul, par la vitesse (des heures de lecture
+//!   restent au tempo du maitre) ;
+//! - le tempo montre par le transport est celui du maitre (`follow`) tant
+//!   que la vitesse le suit.
 //!
 //! L'ecart compare le bloc que REAPER calcule a la position du maitre PLUS
 //! la latence de sortie : ce qu'on calcule maintenant s'entend une latence
@@ -174,6 +180,10 @@ pub(crate) struct ClockSync {
     /// le dernier.
     jump_streak: u32,
     since_jump: u32,
+    /// La clock du maitre arrive.
+    pub present: bool,
+    /// Le tempo du maitre que la vitesse suit en jouant (0 : aucun).
+    pub follow: f64,
 }
 
 impl Default for ClockSync {
@@ -197,6 +207,8 @@ impl Default for ClockSync {
             jumps: 0,
             jump_streak: 0,
             since_jump: u32::MAX,
+            present: false,
+            follow: 0.0,
         }
     }
 }
@@ -238,6 +250,32 @@ impl ClockSync {
         self.err = 0.0;
         self.last_err = f64::NAN;
         self.jump_streak = 0;
+        self.follow = 0.0;
+    }
+
+    /// La vitesse que la synchro pose (celle d'avant gardee une fois).
+    fn drive(&mut self, t: &impl Transport, r: f64) {
+        if self.rate0.is_none() {
+            self.rate0 = Some(t.rate());
+            t.rate0_set(self.rate0);
+        }
+        if (r - self.rate_set).abs() > 1e-4 {
+            t.set_rate(r);
+            self.rate_set = r;
+        }
+    }
+
+    /// Le tempo a montrer : celui du maitre tant qu'on le suit en jouant,
+    /// sinon celui du projet ; rien sans clock.
+    pub fn shown_bpm(&self, project: f64) -> Option<f64> {
+        if self.dev < 0 || !self.present {
+            return None;
+        }
+        Some(if self.follow > 0.0 {
+            self.follow
+        } else {
+            project
+        })
     }
 
     /// Un battement : `v` = les 14 valeurs de la clock (voir
@@ -255,6 +293,7 @@ impl ClockSync {
             self.rate0 = t.rate0_get();
         }
         let present = flags & PRESENT != 0;
+        self.present = present;
         let running = flags & RUNNING != 0;
         let waiting = flags & WAITING != 0;
         let playing = t.playing();
@@ -299,8 +338,12 @@ impl ClockSync {
             self.started_by_us = false;
         }
         self.was_playing = playing;
-        if !(playing && running && !waiting && present) {
+        if !(playing && present) || (running && waiting) {
             self.release_rate(t);
+            return;
+        }
+        if !running {
+            self.tempo_only(t, bpm, beats, sure, target);
             return;
         }
         // Le maitre change de tempo : l'estimation repart d'une fenetre
@@ -337,6 +380,9 @@ impl ClockSync {
             self.rate0 = Some(t.rate());
             t.rate0_set(self.rate0);
         }
+        if sure {
+            self.follow = target;
+        }
         let base = (bpm / proj).clamp(0.25, 4.0);
         if e.abs() < JUMP_QN * 0.25 {
             self.jump_streak = 0;
@@ -359,11 +405,27 @@ impl ClockSync {
         }
         self.err += 0.3 * (e - self.err);
         let corr = (self.err / PLL_S * 60.0 / proj).clamp(-PLL_MAX * base, PLL_MAX * base);
-        let r = base + corr;
-        if (r - self.rate_set).abs() > 1e-4 {
-            t.set_rate(r);
-            self.rate_set = r;
+        self.drive(t, base + corr);
+    }
+
+    /// Le maitre joue sans position (pas de Start vu) : son tempo seul, par
+    /// la vitesse ; un projet a plus de 10 % de lui prend son tempo une fois.
+    fn tempo_only(&mut self, t: &impl Transport, bpm: f64, beats: f64, sure: bool, target: f64) {
+        self.offset = None;
+        self.last_err = f64::NAN;
+        if !(bpm.is_finite() && bpm > 20.0 && beats >= 0.25) {
+            return;
         }
+        let proj = t.bpm_here().max(1.0);
+        if sure && ((bpm / proj) - 1.0).abs() > TEMPO_GAP && (self.bpm_set - target).abs() >= 0.02 {
+            t.set_bpm(target);
+            self.bpm_set = target;
+            return;
+        }
+        if sure {
+            self.follow = target;
+        }
+        self.drive(t, (bpm / proj).clamp(0.25, 4.0));
     }
 }
 
@@ -726,6 +788,44 @@ mod tests {
         s.t.recording.set(true);
         s.run(5.0, |_| 128.0);
         assert_eq!(s.t.seeks.get(), 0);
+    }
+
+    #[test]
+    fn sans_start_la_lecture_suit_le_tempo_du_maitre() {
+        // Le maitre jouait avant qu'on l'ecoute (aucun Start vu) : a l'arret
+        // le tempo est pris ; en jouant, il change, la VITESSE le suit (sans
+        // saut ni tempo pose), et le transport montre le sien ; a l'arret, le
+        // tempo du projet le prend et la vitesse revient.
+        let t = Fake::default();
+        t.bpm.set(120.0);
+        t.rate.set(1.0);
+        let mut c = ClockSync {
+            dev: 0,
+            ..Default::default()
+        };
+        c.step(&t, snap(124.0, 16.0, PRESENT, 0, 0));
+        assert_eq!(t.bpm.get(), 124.0);
+        assert_eq!(c.shown_bpm(t.bpm.get()), Some(124.0));
+        t.playing.set(true);
+        c.step(&t, snap(124.0, 16.0, PRESENT, 0, 0));
+        assert!((t.rate.get() - 1.0).abs() < 1e-9);
+        c.step(&t, snap(130.0, 16.0, PRESENT, 0, 0));
+        assert!(
+            (t.rate.get() - 130.0 / 124.0).abs() < 1e-6,
+            "vitesse {}",
+            t.rate.get()
+        );
+        assert_eq!(t.bpm.get(), 124.0, "pas de tempo pose en jouant");
+        assert_eq!(c.shown_bpm(t.bpm.get()), Some(130.0));
+        assert_eq!(t.seeks.get(), 0);
+        t.playing.set(false);
+        c.step(&t, snap(130.0, 16.0, PRESENT, 0, 0));
+        assert_eq!(t.rate.get(), 1.0);
+        assert_eq!(t.bpm.get(), 130.0);
+        assert_eq!(c.shown_bpm(t.bpm.get()), Some(130.0));
+        // La clock partie : plus rien a montrer.
+        c.step(&t, snap(130.0, 16.0, 0, 0, 0));
+        assert_eq!(c.shown_bpm(t.bpm.get()), None);
     }
 
     #[test]

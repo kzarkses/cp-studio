@@ -410,7 +410,7 @@ impl Transport {
         let lw = text.measure(tiny, "BPM").ceil();
         let tw = text.measure(mid, "000.00").ceil() + lw + th.s(18.0);
         self.field(cv, th, sk, Hit::Bpm, x, by, tw, bh);
-        let bpm = fmt_bpm(self.st.bpm);
+        let bpm = fmt_bpm(self.st.shown_bpm());
         text.draw_in(
             cv,
             mid,
@@ -429,8 +429,12 @@ impl Transport {
             by,
             lw,
             bh,
-            "BPM",
-            sk.text_dim,
+            self.st.bpm_label(),
+            if self.st.ext.is_some() {
+                sk.on
+            } else {
+                sk.text_dim
+            },
             Align::Left,
         );
         self.push(Hit::Bpm, x, by, tw, bh);

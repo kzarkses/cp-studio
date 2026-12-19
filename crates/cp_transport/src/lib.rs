@@ -71,6 +71,9 @@ pub struct Status {
     pub rec_mode: RecMode,
     /// La division de la grille du projet (« 1/16 », « 1/8T »).
     pub grid: Option<String>,
+    /// Une clock MIDI externe mene : le tempo du maitre (en jouant, la
+    /// vitesse le suit et le tempo du projet ne bouge pas).
+    pub ext: Option<f64>,
 }
 
 impl Default for Status {
@@ -86,7 +89,20 @@ impl Default for Status {
             metronome: false,
             rec_mode: RecMode::Normal,
             grid: None,
+            ext: None,
         }
+    }
+}
+
+impl Status {
+    /// Le tempo montre : celui du maitre quand une clock externe mene.
+    pub fn shown_bpm(&self) -> f64 {
+        self.ext.unwrap_or(self.bpm)
+    }
+
+    /// L'etiquette du tempo : « EXT » quand une clock externe mene.
+    pub fn bpm_label(&self) -> &'static str {
+        if self.ext.is_some() { "EXT" } else { "BPM" }
     }
 }
 
@@ -604,6 +620,9 @@ impl Transport {
                 }
             },
             Hit::Repeat => "Repeat (loop playback)".into(),
+            Hit::Bpm if self.st.ext.is_some() => {
+                "Tempo of the external MIDI clock: REAPER follows it\n(while playing, through the playback speed)".into()
+            }
             Hit::Bpm => "Tempo: drag or wheel (Shift: fine), double-click to type".into(),
             Hit::Sig => "Time signature (project settings)".into(),
             Hit::Tap => "Tap tempo".into(),
@@ -1018,7 +1037,7 @@ impl Transport {
         let tw = text.measure(mid, "000.00").ceil() + text.measure(tiny, "BPM").ceil() + th.s(16.0);
         let bg = self.bg_for(Hit::Bpm, th).unwrap_or(th.field);
         cv.fill_round_rect(x, by, tw, bh, r, bg);
-        let bpm = fmt_bpm(self.st.bpm);
+        let bpm = fmt_bpm(self.st.shown_bpm());
         let lw = text.measure(tiny, "BPM").ceil();
         text.draw_in(
             cv,
@@ -1038,8 +1057,12 @@ impl Transport {
             by,
             lw,
             bh,
-            "BPM",
-            th.text_faint,
+            self.st.bpm_label(),
+            if self.st.ext.is_some() {
+                th.accent
+            } else {
+                th.text_faint
+            },
             Align::Left,
         );
         self.push(Hit::Bpm, x, by, tw, bh);

@@ -774,10 +774,12 @@ impl App {
 
     /// Lance ce qui doit sonner dans le prochain quart de seconde.
     fn hmy_pump(&mut self) {
-        let snd = &mut self.hmy.snd;
-        if snd.next >= snd.sched.len() {
+        if self.hmy.snd.next >= self.hmy.snd.sched.len() {
             return;
         }
+        // L'apercu sort la ou sort celui du navigateur.
+        crate::preview_route(self.host, &self.r);
+        let snd = &mut self.hmy.snd;
         let now = self.host.audio_now();
         let ahead = (snd.sr * 0.25) as i64;
         while snd.next < snd.sched.len() && snd.sched[snd.next].at <= now + ahead {

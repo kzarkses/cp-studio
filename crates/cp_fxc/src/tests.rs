@@ -81,6 +81,16 @@ fn fx_names_and_kinds() {
         FxKind::Protected
     );
     assert_eq!(fx_kind("VST3: Pro-Q 3 (FabFilter)"), FxKind::User);
+    // Les effets du systeme ne se listent pas : le kit, le synthe de Guitar
+    // Tab, l'ancien kit.
+    for n in [
+        "JS: CP Sampler",
+        "JS: CP_Studio/cp_sampler.jsfx",
+        "JS: CP Guitar Tab Synth",
+        "JS: CP_KitSampler",
+    ] {
+        assert_eq!(fx_kind(n), FxKind::Protected, "{n}");
+    }
     assert_eq!(short_fx_name("VST3: Pro-Q 3 (FabFilter)"), "Pro-Q 3");
     assert_eq!(
         short_fx_name("VST: A very long plugin name that goes on"),
