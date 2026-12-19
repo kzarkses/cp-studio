@@ -174,14 +174,23 @@ impl Reaper {
     }
 
     /// Ajoute un effet a la place `at` (aucune : a la fin). Rend sa place.
+    /// Sans ouvrir sa fenetre (la preference « Auto-float newly created FX
+    /// windows » de REAPER est coupee le temps de l'ajout).
     pub fn xc_fx_add(&self, t: Tk, name: &str, at: Option<usize>) -> Option<usize> {
         type F = unsafe extern "C" fn(P, *const c_char, bool, i32) -> i32;
         let p = self.xp(t)?;
         let f: F = self.xf(c"TrackFX_AddByName")?;
         let c = CString::new(name).ok()?;
         let inst = at.map_or(-1, |k| -1000 - k.min(4000) as i32);
+        let float = self.config_int("fxfloat_focus").filter(|&v| v != 0);
+        if float.is_some() {
+            self.set_config_int("fxfloat_focus", 0);
+        }
         // SAFETY: piste vivante ; nom termine par zero.
         let k = unsafe { f(p, c.as_ptr(), false, inst) };
+        if let Some(v) = float {
+            self.set_config_int("fxfloat_focus", v);
+        }
         (k >= 0).then_some(k as usize)
     }
 

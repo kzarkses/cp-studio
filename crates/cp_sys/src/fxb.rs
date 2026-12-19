@@ -233,15 +233,25 @@ impl Reaper {
     }
 
     /// Ajoute un effet (ou une chaine .RfxChain) a la place `at` (aucune : a
-    /// la fin). Rend sa place.
+    /// la fin). Rend sa place. Sans ouvrir sa fenetre : la preference de
+    /// REAPER « Auto-float newly created FX windows » (`fxfloat_focus`)
+    /// l'ouvrirait DANS l'appel, quel que soit le reglage du navigateur ; on
+    /// la coupe le temps de l'ajout (c'est l'appelant qui ouvre, s'il veut).
     pub fn fx_add(&self, guid: &str, name: &str, at: Option<usize>) -> Result<i32, String> {
         type Add = unsafe extern "C" fn(P, *const c_char, bool, i32) -> i32;
         let tr = self.fb_track(guid).ok_or("track not found")?;
         let add: Add = self.fb(c"TrackFX_AddByName").ok_or("REAPER API missing")?;
         let c = CString::new(name).map_err(|e| e.to_string())?;
         let inst = at.map_or(-1, |p| -1000 - p.min(4000) as i32);
+        let float = self.config_int("fxfloat_focus").filter(|&v| v != 0);
+        if float.is_some() {
+            self.set_config_int("fxfloat_focus", 0);
+        }
         // SAFETY: piste vivante ; nom termine par zero.
         let k = unsafe { add(tr, c.as_ptr(), false, inst) };
+        if let Some(v) = float {
+            self.set_config_int("fxfloat_focus", v);
+        }
         if k < 0 {
             Err(format!("REAPER could not add {name}"))
         } else {
