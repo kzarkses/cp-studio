@@ -1143,7 +1143,63 @@ impl App {
                 self.ses_refresh_tracks();
             }
             Act::Select { col, scene } => {
-                self.ses.ses.sel = (col, scene);
+                self.ses.ses.select_one(col, scene);
+            }
+            Act::SelToggle { col, scene } => self.ses.ses.select_toggle(col, scene),
+            Act::SelRange { col, scene } => self.ses.ses.select_range(col, scene),
+            Act::Copy => {
+                let n = self.ses.ses.copy_sel();
+                self.ses_say(format!("{n} clip(s) copied"));
+            }
+            Act::Paste => {
+                let at = self.ses.ses.sel;
+                let n = self.ses_with(|s, e| s.paste(e, at));
+                if n == 0 {
+                    self.ses_say("Nothing to paste");
+                }
+            }
+            Act::Duplicate => {
+                let n = self.ses_with(|s, e| s.duplicate_sel(e));
+                if n == 0 {
+                    self.ses_say("Nothing to duplicate");
+                }
+            }
+            Act::EraseSel => {
+                self.ses_with(|s, e| s.erase_sel(e));
+            }
+            Act::InsertScene(at) => {
+                if self.ses.ses.insert_scene(at) {
+                    self.ses_scenes_moved();
+                }
+            }
+            Act::DuplicateScene(s) => {
+                if self.ses.ses.duplicate_scene(s) {
+                    self.ses_scenes_moved();
+                }
+            }
+            Act::DeleteScene(s) => {
+                if self.ses_with(|ses, e| ses.delete_scene(e, s)) {
+                    self.ses_scenes_moved();
+                }
+            }
+            Act::SceneMenu { scene, x, y } => {
+                let items = [
+                    Some(item(1, "Insert a scene above", false, true)),
+                    Some(item(2, "Insert a scene below", false, true)),
+                    Some(item(3, "Duplicate the scene", false, true)),
+                    None,
+                    Some(item(4, "Delete the scene", false, true)),
+                ];
+                let a = match self.ses_menu(x, y, &items) {
+                    1 => Some(Act::InsertScene(scene)),
+                    2 => Some(Act::InsertScene(scene + 1)),
+                    3 => Some(Act::DuplicateScene(scene)),
+                    4 => Some(Act::DeleteScene(scene)),
+                    _ => None,
+                };
+                if let Some(a) = a {
+                    self.ses_act(a);
+                }
             }
             Act::Hint(m) => self.ses_say(m),
             Act::DockGrab => {
@@ -1435,6 +1491,15 @@ impl App {
                 self.ed_open_audio_cell(&g, scene, &clip);
             }
         }
+    }
+
+    /// Les scenes ont ete renumerotees : une case ouverte dans l'editeur
+    /// ne designe plus la bonne place, elle se ferme.
+    fn ses_scenes_moved(&mut self) {
+        if self.ses.editing.take().is_some() {
+            self.ed.ed.close();
+        }
+        self.ses.view.mark();
     }
 
     /// Remet le contenu d'une case (l'annulation de l'editeur) ; ce qui joue
@@ -2008,9 +2073,18 @@ impl App {
     fn ses_cell_menu(&mut self, col: usize, scene: usize, x: f32, y: f32) {
         let Some(clip) = self.ses.ses.clip(col, scene).cloned() else {
             // Une case vide : un clip neuf, ou y coller.
-            let items = [Some(item(1, "New MIDI clip", false, true))];
-            if self.ses_menu(x, y, &items) == 1 {
-                self.ses_open_cell(col, scene);
+            let can = !self.ses.ses.clipboard.is_empty();
+            let items = [
+                Some(item(1, "New MIDI clip", false, true)),
+                Some(item(2, "Paste", false, can)),
+            ];
+            match self.ses_menu(x, y, &items) {
+                1 => self.ses_open_cell(col, scene),
+                2 => {
+                    self.ses.ses.select_one(col, scene);
+                    self.ses_with(|s, e| s.paste(e, (col, scene)));
+                }
+                _ => {}
             }
             return;
         };

@@ -404,6 +404,14 @@ pub struct Session {
     pub next_id: u64,
     /// La derniere case effacee (Ctrl+Z).
     pub erased: Option<(String, usize, Clip)>,
+    /// Les dernieres cases effacees ensemble (une selection) : Ctrl+Z les
+    /// rend toutes.
+    pub erased_group: Vec<(String, usize, Clip)>,
+    /// La selection multiple (Ctrl+clic, Shift+clic) ; vide : la case
+    /// choisie seule (`sel`, qui reste l'ancre).
+    pub selection: Vec<(usize, usize)>,
+    /// Le presse-papiers : (colonne, scene) relatives au coin haut-gauche.
+    pub clipboard: Vec<(usize, usize, Clip)>,
     /// Les ports deja donnes : port -> piste.
     slots: Vec<Option<String>>,
     pub flash: Option<Flash>,
@@ -452,6 +460,9 @@ impl Session {
             sel: (0, 0),
             next_id: 1_000_001,
             erased: None,
+            erased_group: Vec::new(),
+            selection: Vec::new(),
+            clipboard: Vec::new(),
             slots: Vec::new(),
             flash: None,
             dirty: 0,
@@ -2084,8 +2095,22 @@ impl Session {
         }
     }
 
-    /// Rend la derniere case effacee (si sa place est libre).
+    /// Rend la derniere case effacee (si sa place est libre) ; un groupe
+    /// efface ensemble revient ensemble.
     pub fn undo_erase(&mut self) -> bool {
+        if !self.erased_group.is_empty() {
+            let mut any = false;
+            for (g, s, c) in std::mem::take(&mut self.erased_group) {
+                if let std::collections::hash_map::Entry::Vacant(v) = self.cells.entry((g, s)) {
+                    v.insert(c);
+                    any = true;
+                }
+            }
+            if any {
+                self.touch();
+            }
+            return any;
+        }
         let Some((g, s, c)) = self.erased.take() else {
             return false;
         };
@@ -2095,6 +2120,241 @@ impl Session {
         }
         self.cells.insert((g, s), c);
         self.touch();
+        true
+    }
+
+    // -----------------------------------------------------------------------
+    // La selection, le presse-papiers, les scenes
+    // -----------------------------------------------------------------------
+
+    /// Les cases choisies : la selection multiple, sinon la case choisie.
+    pub fn sel_cells(&self) -> Vec<(usize, usize)> {
+        if self.selection.is_empty() {
+            vec![self.sel]
+        } else {
+            self.selection.clone()
+        }
+    }
+
+    /// Un clic : une seule case.
+    pub fn select_one(&mut self, col: usize, scene: usize) {
+        self.sel = (col, scene);
+        self.selection.clear();
+    }
+
+    /// Ctrl+clic : la case entre dans la selection, ou en sort.
+    pub fn select_toggle(&mut self, col: usize, scene: usize) {
+        if self.selection.is_empty() {
+            self.selection.push(self.sel);
+        }
+        match self.selection.iter().position(|&c| c == (col, scene)) {
+            Some(i) => {
+                self.selection.remove(i);
+            }
+            None => self.selection.push((col, scene)),
+        }
+        self.sel = (col, scene);
+    }
+
+    /// Shift+clic : le rectangle de l'ancre (la case choisie) a celle-ci.
+    pub fn select_range(&mut self, col: usize, scene: usize) {
+        let (a, b) = self.sel;
+        let (c0, c1) = (a.min(col), a.max(col));
+        let (s0, s1) = (b.min(scene), b.max(scene));
+        self.selection = (c0..=c1)
+            .flat_map(|c| (s0..=s1).map(move |s| (c, s)))
+            .collect();
+    }
+
+    /// Ctrl+C : les clips choisis vont au presse-papiers (leur place les
+    /// uns par rapport aux autres gardee). Rend combien.
+    pub fn copy_sel(&mut self) -> usize {
+        let cells = self.sel_cells();
+        let c0 = cells.iter().map(|c| c.0).min().unwrap_or(0);
+        let s0 = cells.iter().map(|c| c.1).min().unwrap_or(0);
+        let board: Vec<(usize, usize, Clip)> = cells
+            .iter()
+            .filter_map(|&(c, s)| self.clip(c, s).map(|k| (c - c0, s - s0, k.clone())))
+            .collect();
+        if !board.is_empty() {
+            self.clipboard = board;
+        }
+        self.clipboard.len()
+    }
+
+    /// Ctrl+V : le presse-papiers a partir de la case `at` (son coin
+    /// haut-gauche) ; une case pleine est remplacee, et ce qui y jouait se
+    /// tait. Rend combien.
+    pub fn paste(&mut self, e: &mut dyn Engine, at: (usize, usize)) -> usize {
+        let items = self.clipboard.clone();
+        let mut n = 0;
+        let mut placed = Vec::new();
+        for (dc, ds, mut clip) in items {
+            let (c, s) = (at.0 + dc, at.1 + ds);
+            if c >= self.cols.len() || self.cols[c].held {
+                continue;
+            }
+            if self.playing_at(c, s) {
+                self.cut_col(e, c);
+            }
+            clip.id = self.fresh_id();
+            self.put(c, s, clip);
+            placed.push((c, s));
+            n += 1;
+        }
+        if n > 0 {
+            self.fit_scenes();
+            self.selection = placed;
+        }
+        n
+    }
+
+    /// Ctrl+D : les clips choisis, recopies juste sous la selection. La
+    /// copie devient la selection.
+    pub fn duplicate_sel(&mut self, e: &mut dyn Engine) -> usize {
+        let cells = self.sel_cells();
+        let saved = self.clipboard.clone();
+        if self.copy_sel() == 0 || cells.iter().all(|&(c, s)| self.clip(c, s).is_none()) {
+            self.clipboard = saved;
+            return 0;
+        }
+        let c0 = cells.iter().map(|c| c.0).min().unwrap_or(0);
+        let s0 = cells.iter().map(|c| c.1).min().unwrap_or(0);
+        let s1 = cells.iter().map(|c| c.1).max().unwrap_or(0);
+        let n = self.paste(e, (c0, s1 + 1));
+        self.clipboard = saved;
+        let h = s1 - s0 + 1;
+        self.sel = (self.sel.0, self.sel.1 + h);
+        n
+    }
+
+    /// Suppr : efface les cases choisies (Ctrl+Z les rend ensemble).
+    pub fn erase_sel(&mut self, e: &mut dyn Engine) -> usize {
+        let mut group = Vec::new();
+        for (c, s) in self.sel_cells() {
+            if self.cols.get(c).is_none() {
+                continue;
+            }
+            if self.playing_at(c, s) {
+                self.cut_col(e, c);
+            }
+            let g = self.cols[c].track.guid.clone();
+            if let Some(clip) = self.cells.remove(&(g.clone(), s)) {
+                group.push((g, s, clip));
+            }
+        }
+        let n = group.len();
+        if n > 0 {
+            self.erased = None;
+            self.erased_group = group;
+            self.touch();
+        }
+        n
+    }
+
+    /// Une case joue ou attend de jouer.
+    fn playing_at(&self, col: usize, scene: usize) -> bool {
+        self.cols.get(col).is_some_and(|c| {
+            c.run.play.as_ref().is_some_and(|p| p.scene == scene)
+                || c.run.next.as_ref().is_some_and(|p| p.scene == scene)
+        })
+    }
+
+    /// Une prise, un overdub ou une case qui attend tiennent un numero de
+    /// scene : on ne renumerote pas les scenes sous eux.
+    fn rows_busy(&self) -> bool {
+        self.cols.iter().any(|c| {
+            c.run.rec.is_some()
+                || c.run.rec_wait.is_some()
+                || c.run.dub.is_some()
+                || c.run.wait.is_some()
+        })
+    }
+
+    /// Renumerote les scenes (cases, ce qui joue, la selection) :
+    /// `f(scene)` rend la nouvelle place, `None` : la scene disparait.
+    fn renumber(&mut self, f: impl Fn(usize) -> Option<usize>) {
+        let cells = std::mem::take(&mut self.cells);
+        self.cells = cells
+            .into_iter()
+            .filter_map(|((g, s), c)| f(s).map(|t| ((g, t), c)))
+            .collect();
+        for c in &mut self.cols {
+            if let Some(p) = c.run.play.as_mut() {
+                if let Some(t) = f(p.scene) {
+                    p.scene = t;
+                }
+            }
+            if let Some(p) = c.run.next.as_mut() {
+                if let Some(t) = f(p.scene) {
+                    p.scene = t;
+                }
+            }
+        }
+        if let Some(t) = f(self.sel.1) {
+            self.sel.1 = t;
+        }
+        self.selection = self
+            .selection
+            .iter()
+            .filter_map(|&(c, s)| f(s).map(|t| (c, t)))
+            .collect();
+        self.erased = None;
+        self.erased_group.clear();
+        self.touch();
+    }
+
+    /// Une scene vide inseree a la place `at` (les suivantes descendent).
+    pub fn insert_scene(&mut self, at: usize) -> bool {
+        if self.rows_busy() {
+            self.say("Stop the recording first");
+            return false;
+        }
+        self.renumber(|s| Some(if s >= at { s + 1 } else { s }));
+        self.scenes += 1;
+        true
+    }
+
+    /// La scene `s` recopiee juste sous elle.
+    pub fn duplicate_scene(&mut self, s: usize) -> bool {
+        if !self.insert_scene(s + 1) {
+            return false;
+        }
+        let row: Vec<(String, Clip)> = self
+            .cells
+            .iter()
+            .filter(|((_, k), _)| *k == s)
+            .map(|((g, _), c)| (g.clone(), c.clone()))
+            .collect();
+        for (g, mut c) in row {
+            c.id = self.fresh_id();
+            self.cells.insert((g, s + 1), c);
+        }
+        self.sel.1 = s + 1;
+        self.selection.clear();
+        self.touch();
+        true
+    }
+
+    /// Supprime la scene `s` (ses clips ; ce qui y joue se tait) ; les
+    /// suivantes remontent.
+    pub fn delete_scene(&mut self, e: &mut dyn Engine, s: usize) -> bool {
+        if self.rows_busy() {
+            self.say("Stop the recording first");
+            return false;
+        }
+        for c in 0..self.cols.len() {
+            if self.playing_at(c, s) {
+                self.cut_col(e, c);
+            }
+        }
+        self.renumber(|k| match k.cmp(&s) {
+            std::cmp::Ordering::Less => Some(k),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(k - 1),
+        });
+        self.scenes = self.scenes.saturating_sub(1);
+        self.fit_scenes();
         true
     }
 

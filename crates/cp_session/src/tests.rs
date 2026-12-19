@@ -1541,3 +1541,72 @@ fn arrange_rec_prend_ce_qui_joue_deja() {
     assert!(p.from > 0.0 && p.from < p.len, "{}", p.from);
     assert!(p.audio.is_some());
 }
+
+/// Trois clips MIDI : (0,0), (0,1), (1,1).
+fn grille() -> (Session, Fake) {
+    let (mut s, e) = setup();
+    for (c, k) in [(0, 0), (0, 1), (1, 1)] {
+        let id = s.fresh_id();
+        let mut clip = Clip::midi(id, 1.0, notes(&[(0.0, 1.0, 60)]));
+        clip.name = format!("{c}{k}");
+        s.put(c, k, clip);
+    }
+    (s, e)
+}
+
+#[test]
+fn la_selection_le_presse_papiers_et_dupliquer() {
+    let (mut s, mut e) = grille();
+    s.select_one(0, 0);
+    s.select_range(1, 1);
+    assert_eq!(s.sel_cells().len(), 4);
+    assert_eq!(s.copy_sel(), 3);
+    // Colle en (0, 4) : la forme est gardee, les identites sont neuves.
+    assert_eq!(s.paste(&mut e, (0, 4)), 3);
+    assert_eq!(s.clip(0, 4).unwrap().name, "00");
+    assert_eq!(s.clip(1, 5).unwrap().name, "11");
+    assert!(s.clip(1, 4).is_none());
+    assert_ne!(s.clip(0, 4).unwrap().id, s.clip(0, 0).unwrap().id);
+    // Ctrl+clic : la selection change case par case.
+    s.select_one(0, 0);
+    s.select_toggle(0, 1);
+    assert_eq!(s.sel_cells(), vec![(0, 0), (0, 1)]);
+    s.select_toggle(0, 0);
+    assert_eq!(s.sel_cells(), vec![(0, 1)]);
+    // Ctrl+D : juste sous la selection.
+    s.select_one(0, 0);
+    s.select_range(0, 1);
+    assert_eq!(s.duplicate_sel(&mut e), 2);
+    assert_eq!(s.clip(0, 2).unwrap().name, "00");
+    assert_eq!(s.clip(0, 3).unwrap().name, "01");
+    // Suppr puis Ctrl+Z : ensemble.
+    assert_eq!(s.erase_sel(&mut e), 2);
+    assert!(s.clip(0, 2).is_none() && s.clip(0, 3).is_none());
+    assert!(s.undo_erase());
+    assert_eq!(s.clip(0, 3).unwrap().name, "01");
+}
+
+#[test]
+fn inserer_dupliquer_supprimer_une_scene_meme_en_jouant() {
+    let (mut s, mut e) = grille();
+    s.click(&mut e, 1, 1);
+    e.now = lat() + 10;
+    s.tick(&mut e);
+    assert_eq!(s.cols[1].run.play.as_ref().unwrap().scene, 1);
+    let n = s.scenes;
+    // Une scene inseree au-dessus : ce qui joue descend avec sa case.
+    assert!(s.insert_scene(0));
+    assert_eq!(s.scenes, n + 1);
+    assert_eq!(s.clip(1, 2).unwrap().name, "11");
+    assert!(s.clip(1, 1).is_none());
+    assert_eq!(s.cols[1].run.play.as_ref().unwrap().scene, 2);
+    // Dupliquer la scene 2 : une copie en 3.
+    assert!(s.duplicate_scene(2));
+    assert_eq!(s.clip(1, 3).unwrap().name, "11");
+    assert_eq!(s.clip(0, 3).unwrap().name, "01");
+    // Supprimer la scene 2 : ce qui y jouait se tait, la copie remonte.
+    assert!(s.delete_scene(&mut e, 2));
+    assert!(s.cols[1].run.play.is_none());
+    assert_eq!(s.clip(1, 2).unwrap().name, "11");
+    assert_eq!(s.clip(0, 1).unwrap().name, "00");
+}

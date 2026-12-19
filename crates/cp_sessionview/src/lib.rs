@@ -211,6 +211,31 @@ pub enum Act {
         col: usize,
         scene: usize,
     },
+    /// Ctrl+clic : la case entre dans la selection, ou en sort ; Shift+clic
+    /// : le rectangle depuis la case choisie.
+    SelToggle {
+        col: usize,
+        scene: usize,
+    },
+    SelRange {
+        col: usize,
+        scene: usize,
+    },
+    /// Ctrl+C, Ctrl+V, Ctrl+D, Suppr : sur la selection.
+    Copy,
+    Paste,
+    Duplicate,
+    EraseSel,
+    /// Les scenes : inserer une scene vide a cette place, dupliquer,
+    /// supprimer ; le menu d'une scene (clic droit).
+    InsertScene(usize),
+    DuplicateScene(usize),
+    DeleteScene(usize),
+    SceneMenu {
+        scene: usize,
+        x: f32,
+        y: f32,
+    },
     UndoErase,
     /// Un message bref (la case n'a pas pu faire ce qu'on demandait).
     Hint(String),
@@ -863,7 +888,10 @@ impl View {
                     }
                 }
             }
-            Hit::Scene(s) => format!("Launch scene {} (Ctrl: keep the other columns)", s + 1),
+            Hit::Scene(s) => format!(
+                "Launch scene {} (Ctrl: keep the other columns) · right-click: insert, duplicate, delete",
+                s + 1
+            ),
             Hit::StopAll => "Stop every clip".into(),
             Hit::StopCol(_) => "Stop this column".into(),
             Hit::Ghost => "A new track".into(),
@@ -1075,6 +1103,7 @@ impl View {
         if b == Button::Right {
             return match hit {
                 Hit::Cell { col, scene, .. } => Some(Act::CellMenu { col, scene, x, y }),
+                Hit::Scene(scene) => Some(Act::SceneMenu { scene, x, y }),
                 Hit::Header(col) => Some(Act::HeaderMenu { col, x, y }),
                 Hit::Strip(col, Part::Auto) => Some(Act::AutoMenu { col, x, y }),
                 Hit::Strip(col, Part::Fx(fx)) => Some(Act::FxMenu { col, fx, x, y }),
@@ -1138,7 +1167,16 @@ impl View {
                 if mods.alt {
                     return Some(Act::Erase { col, scene });
                 }
+                // La selection, comme dans REAPER : Shift etend depuis
+                // l'ancre ; Ctrl bascule (au lacher, s'il n'y a pas eu de
+                // glisser : Ctrl+glisser copie).
+                if mods.shift {
+                    return Some(Act::SelRange { col, scene });
+                }
                 if ses.clip(col, scene).is_none() {
+                    if mods.ctrl {
+                        return Some(Act::SelToggle { col, scene });
+                    }
                     return Some(Act::Open { col, scene });
                 }
                 self.drag = Some(Drag::Cell {
@@ -1149,6 +1187,9 @@ impl View {
                     copy: mods.ctrl,
                     moved: false,
                 });
+                if mods.ctrl {
+                    return None;
+                }
                 Some(Act::Select { col, scene })
             }
             Hit::Header(col) => {
@@ -1416,10 +1457,15 @@ impl View {
                 moved,
                 ..
             } => {
-                let copy = copy || mods.ctrl;
                 if !moved {
-                    return Some(Act::Open { col, scene });
+                    // Ctrl+clic sans glisser : la selection, pas l'editeur.
+                    return Some(if copy {
+                        Act::SelToggle { col, scene }
+                    } else {
+                        Act::Open { col, scene }
+                    });
                 }
+                let copy = copy || mods.ctrl;
                 if x < 0.0 || y < 0.0 || x >= l.w || y >= l.h {
                     return Some(Act::DropOut { col, scene, copy });
                 }
@@ -1506,7 +1552,12 @@ impl View {
                     Some(Act::StopCol(c))
                 }
             }
-            DELETE => Some(Act::Erase { col: c, scene: s }),
+            DELETE => Some(Act::EraseSel),
+            ESCAPE => Some(Act::Select { col: c, scene: s }),
+            0x43 if m.ctrl && !m.shift => Some(Act::Copy),
+            0x56 if m.ctrl && !m.shift => Some(Act::Paste),
+            0x44 if m.ctrl && !m.shift => Some(Act::Duplicate),
+            0x49 if m.ctrl && !m.shift => Some(Act::InsertScene(s + 1)),
             0x5A if m.ctrl && !m.shift => Some(Act::UndoErase),
             0x49 if m.ctrl && m.shift => Some(Act::Capture),
             _ => None,

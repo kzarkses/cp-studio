@@ -400,7 +400,7 @@ impl View {
             }
             _ => bg,
         };
-        let sel = ses.sel == (col, scene);
+        let sel = ses.sel == (col, scene) || ses.selection.contains(&(col, scene));
         let hov_cell =
             matches!(self.hover, Hit::Cell { col: c, scene: sc, .. } if c == col && sc == scene);
         if hov_cell {

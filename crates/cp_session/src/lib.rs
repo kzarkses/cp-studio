@@ -83,6 +83,8 @@ impl Session {
     pub fn load(&mut self, get: &dyn Fn(&str) -> Option<String>) {
         self.cells.clear();
         self.erased = None;
+        self.erased_group.clear();
+        self.selection.clear();
         if let Some(cfg) = get("cfg") {
             for kv in cfg.split('|') {
                 let Some((k, v)) = kv.split_once('=') else {

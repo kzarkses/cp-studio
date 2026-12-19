@@ -606,9 +606,18 @@ fn le_clavier() {
         key(&mut v, &ses, NEXT, m),
         Some(Act::Select { col: 1, scene: 2 })
     );
+    // Suppr efface la selection (la case choisie seule s'il n'y en a pas).
+    assert_eq!(key(&mut v, &ses, DELETE, m), Some(Act::EraseSel));
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    assert_eq!(key(&mut v, &ses, 0x43, ctrl), Some(Act::Copy));
+    assert_eq!(key(&mut v, &ses, 0x56, ctrl), Some(Act::Paste));
+    assert_eq!(key(&mut v, &ses, 0x44, ctrl), Some(Act::Duplicate));
     assert_eq!(
-        key(&mut v, &ses, DELETE, m),
-        Some(Act::Erase { col: 1, scene: 5 })
+        key(&mut v, &ses, 0x49, ctrl),
+        Some(Act::InsertScene(ses.sel.1 + 1))
     );
     assert_eq!(
         key(&mut v, &ses, 0x5A, Mods { ctrl: true, ..m }),
