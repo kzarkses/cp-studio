@@ -446,6 +446,8 @@ pub(crate) struct App {
     cmd_editor: i32,
     cmd_session: i32,
     cmd_session_test: i32,
+    /// Les actions de la Session (lancer, scenes, arreter...).
+    ses_cmds: Vec<(i32, session::SesCmd)>,
     cmd_fxb: i32,
     cmd_fxb_test: i32,
     cmd_fxc: i32,
@@ -1693,6 +1695,7 @@ impl Module for App {
             "CP Studio: Editor - open (the selected MIDI or audio item)",
         );
         let cmd_session = host.register_action("CPSTUDIO_SESSION", "CP Studio: Session - open");
+        let ses_cmds = session::register_actions(&host);
         let cmd_session_test = if crate::gtab::selftest() {
             host.register_action(
                 "CPSTUDIO_SESSION_SELFTEST",
@@ -1767,6 +1770,7 @@ impl Module for App {
             cmd_editor,
             cmd_session,
             cmd_session_test,
+            ses_cmds,
             cmd_fxb,
             cmd_fxb_test,
             fxb: fxb::FPart::new(&r),
@@ -2171,6 +2175,9 @@ impl Module for App {
             true
         } else if cmd != 0 && cmd == self.cmd_session_test {
             self.ses_selftest();
+            true
+        } else if let Some(&(_, c)) = self.ses_cmds.iter().find(|(k, _)| *k == cmd) {
+            self.ses_command(c);
             true
         } else {
             false

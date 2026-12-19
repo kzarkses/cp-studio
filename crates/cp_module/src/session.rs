@@ -392,6 +392,72 @@ pub(crate) struct SWin {
     hover: (Hit, Instant),
 }
 
+/// Les actions de la Session dans la liste de REAPER.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SesCmd {
+    Launch,
+    SceneNext,
+    Scene(usize),
+    StopCol,
+    StopAll,
+    Panic,
+    Capture,
+    ArrangeRec,
+    Overdub,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Les declare a REAPER (une fois, au chargement du module).
+pub(crate) fn register_actions(host: &HostRef) -> Vec<(i32, SesCmd)> {
+    let mut v = Vec::new();
+    let mut add = |id: String, name: String, c: SesCmd| {
+        let k = host.register_action(&id, &name);
+        if k != 0 {
+            v.push((k, c));
+        }
+    };
+    let base: [(&str, &str, SesCmd); 12] = [
+        ("LAUNCH", "launch or stop the selected clip", SesCmd::Launch),
+        (
+            "SCENE_NEXT",
+            "launch the selected scene, then select the next",
+            SesCmd::SceneNext,
+        ),
+        ("STOP_COL", "stop the selected column", SesCmd::StopCol),
+        ("STOP_ALL", "stop all clips", SesCmd::StopAll),
+        ("PANIC", "panic", SesCmd::Panic),
+        (
+            "CAPTURE",
+            "capture the playing clips into a scene",
+            SesCmd::Capture,
+        ),
+        ("ARRANGE_REC", "Arrange Rec", SesCmd::ArrangeRec),
+        ("OVERDUB", "overdub the selected column", SesCmd::Overdub),
+        ("SEL_UP", "select up", SesCmd::Up),
+        ("SEL_DOWN", "select down", SesCmd::Down),
+        ("SEL_LEFT", "select left", SesCmd::Left),
+        ("SEL_RIGHT", "select right", SesCmd::Right),
+    ];
+    for (id, name, c) in base {
+        add(
+            format!("CPSTUDIO_SES_{id}"),
+            format!("CP Studio: Session - {name}"),
+            c,
+        );
+    }
+    for n in 1..=8 {
+        add(
+            format!("CPSTUDIO_SES_SCENE_{n}"),
+            format!("CP Studio: Session - launch scene {n}"),
+            SesCmd::Scene(n - 1),
+        );
+    }
+    v
+}
+
 pub(crate) struct SPart {
     /// Les questions (menus, noms) en popover : le geste a rejouer.
     pub ask: crate::ask::Asker<Act>,
@@ -2384,6 +2450,42 @@ impl App {
 
     pub(crate) fn ses_start(&mut self) {
         self.queue(WinOp::SesOpen);
+    }
+
+    /// Une action de la Session : le geste du clavier ou de la barre
+    /// qu'elle remplace, la fenetre ouverte ou non (REAPER sait apprendre
+    /// une action en MIDI : une pedale, un controleur).
+    pub(crate) fn ses_command(&mut self, c: SesCmd) {
+        use cp_ui::vk;
+        let th = self.ses_theme();
+        let shift = cp_ui::Mods {
+            shift: true,
+            ..Default::default()
+        };
+        let key = |me: &mut Self, k: u32, m: cp_ui::Mods| me.ses.view.key(&me.ses.ses, &th, k, m);
+        let act = match c {
+            SesCmd::Launch => key(self, vk::RETURN, cp_ui::Mods::default()),
+            SesCmd::SceneNext => key(self, vk::RETURN, shift),
+            SesCmd::Scene(n) => Some(Act::Scene {
+                scene: n,
+                keep: false,
+            }),
+            SesCmd::StopCol => Some(Act::StopCol(self.ses.ses.sel.0)),
+            SesCmd::StopAll => Some(Act::StopAll),
+            SesCmd::Panic => Some(Act::Panic),
+            SesCmd::Capture => Some(Act::Capture),
+            SesCmd::ArrangeRec => Some(Act::ArrangeRec),
+            SesCmd::Overdub => Some(Act::Overdub(self.ses.ses.sel.0)),
+            SesCmd::Up => key(self, vk::UP, cp_ui::Mods::default()),
+            SesCmd::Down => key(self, vk::DOWN, cp_ui::Mods::default()),
+            SesCmd::Left => key(self, vk::LEFT, cp_ui::Mods::default()),
+            SesCmd::Right => key(self, vk::RIGHT, cp_ui::Mods::default()),
+        };
+        if let Some(a) = act {
+            self.ses_act(a);
+        }
+        self.ses.view.mark();
+        self.ses_kick();
     }
 
     pub(crate) fn ses_in_band(&self) -> bool {
