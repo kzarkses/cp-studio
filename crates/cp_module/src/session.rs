@@ -1670,8 +1670,8 @@ impl App {
             self.ses.ses.clock = ClockMode::Follow;
             self.ses.ses.dirty += 1;
         }
-        self.ses.ses.arr_rec = true;
-        self.ses.ses.arr_log.clear();
+        let now = self.host.audio_now();
+        self.ses.ses.arrange_start(now);
         if ps & play::PLAYING == 0 {
             let armed = self.ses.ses.cols.iter().any(|c| c.track.armed);
             r.main_on_command(if armed { 1013 } else { 1007 });
@@ -1716,13 +1716,45 @@ impl App {
                     let Some((s0, s1, sr, rate, _)) = p.audio else {
                         continue;
                     };
+                    // Une colonne a instrument joue son audio sur sa piste de
+                    // son : c'est la qu'il s'ecrit.
+                    let dest = self
+                        .ses
+                        .ses
+                        .cols
+                        .iter()
+                        .find(|c| c.track.guid == p.track)
+                        .and_then(|c| c.track.sound.clone())
+                        .unwrap_or_else(|| p.track.clone());
                     let region = (s1 - s0) as f64 / sr.max(1.0) / rate.max(1e-6);
+                    // Pris en cours de passe (Arrange Rec lance pendant
+                    // qu'il jouait, un verrou de phase) : le premier morceau
+                    // part de la ou en etait la matiere.
                     let mut k = 0.0;
+                    if p.from > 1e-6 && p.from < p.len {
+                        let lead = p.len - p.from;
+                        let q1 = (p.start_b + lead).min(end);
+                        let (a0, a1) = (t0, r.qn_to_time(q1));
+                        let off_real = r.qn_to_time(p.start_b + p.from) - t0;
+                        if let Some(item) = r.insert_audio_item(&dest, &a.path, a0) {
+                            let left = (region - off_real).max(0.001);
+                            r.set_item_value(&item, "D_LENGTH", (a1 - a0).min(left).max(0.001));
+                            r.set_active_take_value(
+                                &item,
+                                "D_STARTOFFS",
+                                s0 as f64 / sr.max(1.0) + off_real * rate,
+                            );
+                            r.set_active_take_value(&item, "D_PLAYRATE", rate);
+                            r.set_item_value(&item, "D_VOL", a.gain);
+                            n += 1;
+                        }
+                        k = lead;
+                    }
                     while k < dur - 1e-6 {
                         let q0 = p.start_b + k;
                         let q1 = (q0 + p.len).min(end);
                         let (a0, a1) = (r.qn_to_time(q0), r.qn_to_time(q1));
-                        if let Some(item) = r.insert_audio_item(&p.track, &a.path, a0) {
+                        if let Some(item) = r.insert_audio_item(&dest, &a.path, a0) {
                             r.set_item_value(&item, "D_LENGTH", (a1 - a0).min(region).max(0.001));
                             r.set_active_take_value(&item, "D_STARTOFFS", s0 as f64 / sr.max(1.0));
                             r.set_active_take_value(&item, "D_PLAYRATE", rate);

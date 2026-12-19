@@ -1703,10 +1703,12 @@ impl Session {
                         self.touch();
                         self.say(format!("Captured into {}", clip.name));
                         let at = now + lat;
-                        let tb = self.tl.beat(at);
                         // Entre la ou en serait la boucle lancee a la fin de
-                        // la prise.
+                        // la prise : son debut (frame ET noire, pour Arrange
+                        // Rec) est la fin de la prise, pas l'instant ou on la
+                        // voit finie (30 a 90 ms plus tard).
                         let late = (at - t.end_f).max(0);
+                        let tb = self.tl.beat(at - late);
                         self.launch_at(e, i, t.scene, clip, tb, at - late);
                     }
                 }
@@ -2391,6 +2393,39 @@ fn close_played(log: &mut [Played], track: &str, b: f64) {
 }
 
 impl Session {
+    /// Arrange Rec commence : le journal repart, et ce qui joue DEJA y
+    /// entre a partir de maintenant, a sa place dans le clip (il n'y
+    /// entrait qu'a son prochain lancement).
+    pub fn arrange_start(&mut self, now: i64) {
+        self.arr_rec = true;
+        self.arr_log.clear();
+        let fpb = self.tl.fpb.max(1.0);
+        let b = self.tl.beat(now);
+        for c in &self.cols {
+            let Some(p) = &c.run.play else { continue };
+            if now < p.start_f {
+                continue;
+            }
+            let Some(clip) = self.cells.get(&(c.track.guid.clone(), p.scene)) else {
+                continue;
+            };
+            let u = (now - p.start_f) as f64 / fpb;
+            self.arr_log.push(Played {
+                track: c.track.guid.clone(),
+                clip: clip.clone(),
+                from: crate::clip_pos(p.span, p.len, p.from, u),
+                span: p.span,
+                len: p.len,
+                start_b: b,
+                end_b: None,
+                audio: p
+                    .audio
+                    .as_ref()
+                    .map(|a| (a.start, a.end, a.src.srate, a.rate, a.looped)),
+            });
+        }
+    }
+
     /// Le journal d'Arrange Rec, une fois le transport arrete : ce qui a
     /// joue, ferme. Vide tant qu'Arrange Rec tourne.
     pub fn take_arrange(&mut self) -> Vec<Played> {

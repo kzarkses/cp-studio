@@ -709,6 +709,15 @@ fn une_prise_audio_devient_une_case_qui_boucle() {
     let Kind::Audio(a) = &clip.kind else { panic!() };
     assert!(a.looped);
     assert_eq!(a.src_bpm, Some(120.0));
+    // La boucle part (frame et noire) a la fin de la prise, pas a l'instant
+    // ou on l'a vue finie : Arrange Rec l'ecrit a sa place.
+    let run = &s.cols[1].run;
+    let p = run.play.as_ref().or(run.next.as_ref()).unwrap();
+    assert!(
+        (p.start_b - s.tl.beat(lat() + BAR)).abs() < 1e-9,
+        "{}",
+        p.start_b
+    );
     assert!(e.take().iter().any(|c| matches!(
         c,
         Call::VoicePlay {
@@ -1517,4 +1526,18 @@ fn une_note_muette_reste_dans_le_clip_et_ne_joue_jamais() {
     assert_eq!(l.notes.len(), 2);
     assert!(l.notes.iter().all(|n| n.3 != 62));
     assert!(l.notes.iter().any(|n| n.3 == 64 && n.5 == 40));
+}
+
+#[test]
+fn arrange_rec_prend_ce_qui_joue_deja() {
+    let (mut s, e, _) = boucle_qui_joue();
+    // La boucle joue depuis 1,5 mesure : Arrange Rec la prend maintenant, a
+    // sa place dans le clip.
+    s.arrange_start(e.now);
+    assert_eq!(s.arr_log.len(), 1);
+    let p = &s.arr_log[0];
+    assert_eq!(p.track, "B");
+    assert!((p.start_b - s.tl.beat(e.now)).abs() < 1e-9);
+    assert!(p.from > 0.0 && p.from < p.len, "{}", p.from);
+    assert!(p.audio.is_some());
 }
