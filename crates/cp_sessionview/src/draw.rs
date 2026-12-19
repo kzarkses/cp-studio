@@ -46,7 +46,7 @@ impl View {
         self.clamp_scroll(ses, &l);
         cv.fill_rect(0.0, 0.0, w, h, th.bg);
         self.draw_toolbar(cv, text, icons, th, ses, &l, t);
-        self.draw_headers(cv, text, th, ses, &l);
+        self.draw_headers(cv, text, th, ses, strips, &l);
         self.draw_grid(cv, text, icons, th, ses, &l, now, t);
         self.draw_stops(cv, icons, th, ses, &l);
         self.draw_scroll(cv, th, ses, &l);
@@ -198,6 +198,7 @@ impl View {
         text: &mut TextCache,
         th: &Theme,
         ses: &Session,
+        strips: &[Strip],
         l: &Layout,
     ) {
         let s = l.s;
@@ -209,16 +210,20 @@ impl View {
             if x > l.w {
                 break;
             }
-            let sel = ses.sel.0 == i;
+            // La piste choisie dans REAPER s'eclaire (comme sa tranche).
+            let sel = strips.get(i).is_some_and(|st| st.selected);
             let hov = self.hover == Hit::Header(i);
             let bg = if sel {
-                th.sel_dim
+                th.panel.mix(th.sel_dim, 0.75)
             } else if hov {
                 th.hover
             } else {
                 th.panel
             };
             cv.fill_rect(x, y + 1.0, l.col_w, hh - 2.0, bg);
+            if sel {
+                cv.fill_rect(x, y + hh - 3.0, l.col_w, (2.0 * s).round(), th.accent);
+            }
             // La couleur de la piste, un filet en haut.
             if let Some((r, g, b)) = c.track.color {
                 cv.fill_rect(x, y + 1.0, l.col_w, (3.0 * s).round(), rgb(r, g, b));
@@ -650,7 +655,16 @@ impl View {
                 continue;
             }
             let st = strips.get(i).cloned().unwrap_or_default();
-            cv.fill_rect(x, l.mixer_y, l.col_w, l.mixer_h, th.panel);
+            // La piste choisie : sa tranche s'eclaire, un filet en haut.
+            let bg = if st.selected {
+                th.panel.mix(th.sel_dim, 0.75)
+            } else {
+                th.panel
+            };
+            cv.fill_rect(x, l.mixer_y, l.col_w, l.mixer_h, bg);
+            if st.selected {
+                cv.fill_rect(x, l.mixer_y, l.col_w, (2.0 * s).round(), th.accent);
+            }
             let pad = (4.0 * s).round();
             let rows = self.strip_rows(l, st.fx.len(), st.sends.len());
             let nshown = rows.iter().filter(|r| matches!(r.0, Part::Fx(_))).count();

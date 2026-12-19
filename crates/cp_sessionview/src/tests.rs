@@ -794,6 +794,7 @@ fn la_tranche_comme_la_console_de_reaper() {
     strips[1].midi_in = true;
     strips[1].midi = 0.8;
     strips[2].midi_in = true;
+    strips[2].selected = true;
     let mut v = View::new();
     v.mixer_h = 300.0;
     let mut b = Bench::new(620, 640);
@@ -841,6 +842,16 @@ fn la_tranche_comme_la_console_de_reaper() {
     assert_eq!(
         v.event(&ses, &strips, &th, &up(x2, y2)),
         Some(Act::SendTo { col: 0, dest: 2 })
+    );
+    // Un endroit vide de la tranche (a cote du fader) : la piste est
+    // choisie.
+    let (_, fy) = center(&v, &ses, &th, Hit::Strip(3, Part::Fader));
+    let l = v.layout(&th, v.size.0, v.size.1);
+    let (x, y) = (v.col_x(&l, 3).unwrap() + 6.0, fy + 20.0);
+    assert_eq!(v.hit(&ses, &th, x, y), Hit::Strip(3, Part::Body));
+    assert_eq!(
+        v.event(&ses, &strips, &th, &down(x, y, Button::Left, m)),
+        Some(Act::SelectTrack(3))
     );
     for p in [
         Part::Arm,

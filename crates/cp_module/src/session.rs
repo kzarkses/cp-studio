@@ -762,6 +762,7 @@ impl App {
                 monitor: t.monitor,
                 meter: t.peak,
                 midi_in: t.input >= 0 && t.input & 4096 != 0,
+                selected: t.selected,
                 midi: old.get(i).map_or(0.0, |s| s.midi),
                 fx: shown,
             });

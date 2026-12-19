@@ -39,6 +39,8 @@ pub enum Tool {
 pub enum Part {
     Input,
     MidiOut,
+    /// Un endroit vide de la tranche : un clic choisit la piste.
+    Body,
     /// A droite du fader, comme la console de REAPER : l'armement et
     /// l'ecoute de l'entree.
     Arm,
@@ -114,6 +116,8 @@ pub struct Strip {
     /// derniere note, qui retombe).
     pub midi_in: bool,
     pub midi: f32,
+    /// La piste est choisie dans REAPER (la tranche s'eclaire).
+    pub selected: bool,
     /// Les effets : (nom, allume).
     pub fx: Vec<(String, bool)>,
     /// Les envois.
@@ -825,6 +829,14 @@ impl View {
                     // A droite du fader, comme REAPER : l'armement, l'ecoute,
                     // M, S, et le mode d'automation.
                     let bx = l.col_w - (22.0 * s).round();
+                    // Le fader se prend sur sa glissiere ; a cote, c'est
+                    // vide (un clic choisit la piste).
+                    let pad = (4.0 * s).round();
+                    let fw = l.col_w - 2.0 * pad - (22.0 * s).round();
+                    let gx = pad + fw * 0.5 - (2.0 * s).round();
+                    if x < bx && (x < gx - (10.0 * s).round() || x >= gx + (8.0 * s).round()) {
+                        return Hit::Strip(col, Part::Body);
+                    }
                     if x >= bx {
                         let bh = (16.0 * s).round();
                         let k = ((y - py) / (bh + 2.0)).floor() as usize;
@@ -839,7 +851,7 @@ impl View {
                 return Hit::Strip(col, p);
             }
         }
-        Hit::None
+        Hit::Strip(col, Part::Body)
     }
 
     /// Les noms a montrer au survol (pas de phrase a l'ecran).
@@ -938,6 +950,7 @@ impl View {
             Hit::Strip(_, p) => match p {
                 Part::Input => "Input".into(),
                 Part::MidiOut => "MIDI hardware output".into(),
+                Part::Body => return None,
                 Part::Arm => "Record arm (Ctrl+Alt: only this one)".into(),
                 Part::Monitor => "Input monitoring: off, on, auto".into(),
                 Part::Fx(_) => "Click: open · Shift: bypass · Alt: remove".into(),
@@ -1329,6 +1342,7 @@ impl View {
                 match p {
                     Part::Input => Some(Act::InputMenu { col, x, y }),
                     Part::MidiOut => Some(Act::MidiOutMenu { col, x, y }),
+                    Part::Body => Some(Act::SelectTrack(col)),
                     Part::Arm => Some(Act::Arm {
                         col,
                         add: !(mods.ctrl && mods.alt),
