@@ -1061,7 +1061,7 @@ impl View {
                                 let t = i as f64 / 48.0;
                                 to(
                                     t as f32,
-                                    shape_value(*sh, *curve, t * 2.0) as f32,
+                                    shape_value(*sh, *curve, t.min(0.99999)) as f32,
                                     &mut path,
                                 );
                             }
@@ -1147,7 +1147,7 @@ impl View {
                     let t = ph.fract();
                     let v = shape_value(*sh, *curve, t);
                     cv.fill_circle(
-                        vr.x + vr.w * (t * 0.5) as f32,
+                        vr.x + vr.w * t as f32,
                         vr.bottom() - vr.h * v as f32,
                         2.2 * s,
                         th.text,

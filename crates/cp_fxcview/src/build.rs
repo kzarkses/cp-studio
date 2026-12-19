@@ -2551,17 +2551,19 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
     let n = 96;
     let pts: Vec<(f32, f32)> = (0..=n)
         .map(|i| {
+            // Une periode (le dernier point juste avant la fin : sinon une
+            // dent de scie retombe a 0 au bord).
             let t = i as f64 / n as f64;
             (
                 t as f32,
-                crate::draw::shape_value(s.shape, s.curve, t * 2.0) as f32,
+                crate::draw::shape_value(s.shape, s.curve, t.min(0.99999)) as f32,
             )
         })
         .collect();
     let phase = s.on.then(|| {
         let t = s.pho.fract();
         (
-            (t * 0.5) as f32,
+            t as f32,
             crate::draw::shape_value(s.shape, s.curve, t) as f32,
         )
     });
