@@ -1258,7 +1258,7 @@ impl App {
 
     /// Un geste vient de changer la vue : au repos, l'image part tout de
     /// suite et l'horloge demarre ; sinon la prochaine image la prend.
-    fn ed_kick(&mut self) {
+    pub(crate) fn ed_kick(&mut self) {
         let on = self.ed.win.as_ref().is_some_and(|w| w.frame.frames_on);
         if !on {
             self.ed_render(false);
@@ -1426,7 +1426,7 @@ impl App {
         }
     }
 
-    fn ed_feed(&mut self, ev: Ev) {
+    pub(crate) fn ed_feed(&mut self, ev: Ev) {
         // Un popover ouvert prend tout ; sa reponse rejoue le geste.
         if let Some(replay) = self.ed.ph.feed(&ev) {
             if let Some(a) = replay {

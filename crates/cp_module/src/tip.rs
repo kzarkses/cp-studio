@@ -3,6 +3,9 @@
 //! rappelle jamais), plus le controle de Windows (sa boite jaune ou grise,
 //! sa police a lui).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
 use cp_gfx::text::TextCache;
 use cp_gfx::{Canvas, Color, Scratch, Surface};
 use cp_sys::overlay::Overlay;
@@ -10,17 +13,36 @@ use cp_sys::ui;
 use cp_sys::win::Hwnd;
 use cp_ui::Theme;
 
+/// Une infobulle posee : son image, la vue qui la montre, et son muet
+/// (partage avec elle).
+type Live = (Hwnd, Hwnd, Arc<AtomicBool>);
+
 thread_local! {
     /// Les images d'infobulle posees (pour les cacher toutes quand REAPER
     /// passe derriere une autre application : elles sont au-dessus de tout).
-    static LIVE: std::cell::RefCell<Vec<Hwnd>> = const { std::cell::RefCell::new(Vec::new()) };
+    static LIVE: std::cell::RefCell<Vec<Live>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Cache toutes les infobulles (REAPER n'est plus au premier plan).
 pub(crate) fn hide_all() {
     LIVE.with(|l| {
-        for &h in l.borrow().iter() {
-            cp_sys::overlay::hide_window(h);
+        for (h, _, _) in l.borrow().iter() {
+            cp_sys::overlay::hide_window(*h);
+        }
+    });
+}
+
+/// La police des infobulles, a chaque battement : un clic (ou qu'il soit)
+/// ou une souris qui n'est plus sur leur vue les cache, et elles restent
+/// muettes jusqu'a ce que la vue change de cible (son `hide`). Avant, une
+/// bulle restait affichee sous le menu que son bouton venait d'ouvrir.
+pub(crate) fn police(click: bool, under: Hwnd) {
+    LIVE.with(|l| {
+        for (h, owner, muted) in l.borrow().iter() {
+            if (click || !ui::is_within(*owner, under)) && !muted.load(Relaxed) {
+                cp_sys::overlay::hide_window(*h);
+                muted.store(true, Relaxed);
+            }
         }
     });
 }
@@ -32,6 +54,9 @@ pub(crate) struct Tip {
     /// Ce qui est a l'ecran (le meme texte au meme endroit ne se repeint
     /// pas).
     shown: Option<(String, i32, i32)>,
+    /// Cachee par la police (un clic, la souris partie) : plus rien ne se
+    /// montre avant que la vue change de cible.
+    muted: Arc<AtomicBool>,
 }
 
 impl Tip {
@@ -43,6 +68,7 @@ impl Tip {
             ov: None,
             surf: Surface::new(0, 0),
             shown: None,
+            muted: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -62,6 +88,9 @@ impl Tip {
         // elle).
         if s.trim().is_empty() || !ui::foreground_is_ours() {
             self.hide();
+            return;
+        }
+        if self.muted.load(Relaxed) {
             return;
         }
         if self
@@ -95,7 +124,8 @@ impl Tip {
             self.ov = Overlay::new(self.owner);
             if let Some(o) = &self.ov {
                 let h = o.hwnd();
-                LIVE.with(|l| l.borrow_mut().push(h));
+                let m = self.muted.clone();
+                LIVE.with(|l| l.borrow_mut().push((h, self.owner, m)));
             }
         }
         if let Some(ov) = &mut self.ov {
@@ -105,11 +135,14 @@ impl Tip {
         }
     }
 
+    /// La vue change de cible : la bulle se cache, la suivante pourra se
+    /// montrer.
     pub fn hide(&mut self) {
         if let Some(ov) = &mut self.ov {
             ov.hide();
         }
         self.shown = None;
+        self.muted.store(false, Relaxed);
     }
 
     pub fn is_shown(&self) -> bool {
@@ -121,7 +154,7 @@ impl Drop for Tip {
     fn drop(&mut self) {
         if let Some(o) = &self.ov {
             let h = o.hwnd();
-            LIVE.with(|l| l.borrow_mut().retain(|&x| x != h));
+            LIVE.with(|l| l.borrow_mut().retain(|x| x.0 != h));
         }
     }
 }

@@ -16,6 +16,11 @@
 //! clic dehors le ferme, comme un menu).
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+/// Le temps qu'un sous-menu attend avant de s'ouvrir ou de changer (la
+/// souris qui passe ne fait rien basculer).
+pub const SUB_DELAY: Duration = Duration::from_millis(200);
 
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color};
@@ -360,6 +365,11 @@ pub struct Pop {
     moved: bool,
     laid: bool,
     stamp: u32,
+    /// La souris a l'evenement d'avant (la direction du geste).
+    last: (f32, f32),
+    /// Un sous-menu qui doit s'ouvrir (ou changer) : le niveau, le choix,
+    /// depuis quand.
+    pending: Option<(usize, usize, Instant)>,
 }
 
 impl Pop {
@@ -377,6 +387,8 @@ impl Pop {
             moved: false,
             laid: false,
             stamp: 1,
+            last: (x, y),
+            pending: None,
         }
     }
 
@@ -692,6 +704,69 @@ impl Pop {
         self.bodies.iter().any(|r| r.has(x, y))
     }
 
+    /// Un menu (pas une saisie, une confirmation ni un panneau).
+    pub fn is_menu(&self) -> bool {
+        matches!(self.kind, Kind::Menu(_))
+    }
+
+    /// Le rectangle qui contient tout ce qui est dessine (un menu et ses
+    /// sous-menus), une fois pose.
+    pub fn bounds(&self) -> Option<R> {
+        let mut it = self.bodies.iter();
+        let f = *it.next()?;
+        let (mut x0, mut y0, mut x1, mut y1) = (f.x, f.y, f.right(), f.bottom());
+        for r in it {
+            x0 = x0.min(r.x);
+            y0 = y0.min(r.y);
+            x1 = x1.max(r.right());
+            y1 = y1.max(r.bottom());
+        }
+        Some(R::new(x0, y0, x1 - x0, y1 - y0))
+    }
+
+    /// Le temps passe : un sous-menu qui attendait s'ouvre (ou change).
+    /// `true` : a redessiner. A appeler a chaque battement tant qu'il est
+    /// ouvert.
+    pub fn tick(&mut self) -> bool {
+        match self.pending {
+            Some((_, _, t)) if t.elapsed() >= SUB_DELAY => self.settle(),
+            _ => false,
+        }
+    }
+
+    /// Fait la bascule qui attendait : les niveaux plus profonds se ferment,
+    /// le sous-menu du choix s'ouvre.
+    fn settle(&mut self) -> bool {
+        let Some((li, k, _)) = self.pending.take() else {
+            return false;
+        };
+        let Kind::Menu(levels) = &mut self.kind else {
+            return false;
+        };
+        if li >= levels.len() || levels[li].hot != Some(k) {
+            return false;
+        }
+        if levels.get(li + 1).is_some_and(|l| l.from == Some(k)) {
+            return false;
+        }
+        levels.truncate(li + 1);
+        if let Some(Entry::Sub { entries, .. }) = levels[li].entries.get(k) {
+            let e = entries.clone();
+            levels.push(Level {
+                entries: e,
+                r: R::default(),
+                rows: Vec::new(),
+                hot: None,
+                from: Some(k),
+            });
+            // La geometrie du nouveau niveau vient au prochain `layout`
+            // (avant le dessin).
+            self.laid = false;
+        }
+        self.stamp += 1;
+        true
+    }
+
     // -----------------------------------------------------------------------
     // Les evenements
     // -----------------------------------------------------------------------
@@ -744,36 +819,46 @@ impl Pop {
             self.stamp += 1;
             return Some(slide_out(s, v, false));
         }
+        let prev = self.last;
+        self.last = (x, y);
         let dx = x - self.at.0;
         let dy = y - self.at.1;
         if dx * dx + dy * dy > 36.0 {
             self.moved = true;
         }
         let h = self.hit(x, y);
-        if h != self.hover {
-            self.hover = h;
-            self.stamp += 1;
-        }
         if let (Kind::Menu(levels), Hit::Item(li, k)) = (&mut self.kind, h) {
-            // Le survol ouvre un sous-menu, ferme les niveaux plus profonds.
+            // Revenu dans un sous-menu ouvert : la bascule qui attendait au
+            // niveau d'avant s'annule, son choix se rallume.
+            if let Some((pli, _, _)) = self.pending {
+                if li > pli && pli + 1 < levels.len() {
+                    self.pending = None;
+                    levels[pli].hot = levels[pli + 1].from;
+                    self.stamp += 1;
+                }
+            }
             if levels[li].hot != Some(k) {
+                // En route vers le sous-menu ouvert (en diagonale, par-dessus
+                // les autres choix) : rien ne bascule.
+                let aiming = levels
+                    .get(li + 1)
+                    .is_some_and(|sub| sub.from.is_some() && aims_at(prev, (x, y), sub.r));
+                if aiming {
+                    return None;
+                }
+                // Le survol s'allume tout de suite ; le sous-menu s'ouvre (et
+                // les niveaux plus profonds se ferment) apres SUB_DELAY.
                 levels[li].hot = Some(k);
-                levels.truncate(li + 1);
-                if let Entry::Sub { entries, .. } = &levels[li].entries[k] {
-                    let e = entries.clone();
-                    levels.push(Level {
-                        entries: e,
-                        r: R::default(),
-                        rows: Vec::new(),
-                        hot: None,
-                        from: Some(k),
-                    });
-                    // La geometrie du nouveau niveau vient au prochain
-                    // `layout` (avant le dessin).
-                    self.laid = false;
+                let is_sub = matches!(levels[li].entries.get(k), Some(Entry::Sub { .. }));
+                if is_sub || levels.len() > li + 1 {
+                    self.pending = Some((li, k, Instant::now()));
                 }
                 self.stamp += 1;
             }
+        }
+        if h != self.hover {
+            self.hover = h;
+            self.stamp += 1;
         }
         None
     }
@@ -787,6 +872,19 @@ impl Pop {
             return None;
         }
         let h = self.hit(x, y);
+        // Un clic sur un choix qui a un sous-menu l'ouvre tout de suite.
+        if let (Kind::Menu(levels), Hit::Item(li, k)) = (&mut self.kind, h) {
+            let sub = matches!(
+                levels.get(li).and_then(|l| l.entries.get(k)),
+                Some(Entry::Sub { .. })
+            );
+            if sub {
+                levels[li].hot = Some(k);
+                self.pending = Some((li, k, Instant::now()));
+                self.settle();
+                return None;
+            }
+        }
         match (&mut self.kind, h) {
             (Kind::Ask { .. }, Hit::Field) => None,
             (Kind::Panel(st), _) => {
@@ -2289,6 +2387,25 @@ fn draw_field_bare(
         );
     }
     cv.pop_clip();
+}
+
+/// La souris va de `a` a `b` vers le rectangle `r` (un sous-menu) : `b` est
+/// dans le triangle forme par `a` et le bord de `r` qui lui fait face.
+fn aims_at(a: (f32, f32), b: (f32, f32), r: R) -> bool {
+    if (b.0 - a.0).abs() + (b.1 - a.1).abs() < 0.5 {
+        return false;
+    }
+    let ex = if r.x >= a.0 { r.x } else { r.right() };
+    let (c1, c2) = ((ex, r.y - 4.0), (ex, r.bottom() + 4.0));
+    let cross = |p: (f32, f32), q: (f32, f32), t: (f32, f32)| {
+        (q.0 - p.0) * (t.1 - p.1) - (q.1 - p.1) * (t.0 - p.0)
+    };
+    let d1 = cross(a, c1, b);
+    let d2 = cross(c1, c2, b);
+    let d3 = cross(c2, a, b);
+    let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(neg && pos)
 }
 
 #[cfg(test)]

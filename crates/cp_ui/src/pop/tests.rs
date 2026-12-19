@@ -149,6 +149,9 @@ fn a_submenu_opens_on_hover_and_its_choice_comes_back() {
     let sub = rect(&p, Hit::Item(0, 4));
     p.event(&mv(sub.x + 10.0, sub.cy()));
     p.layout(&th, &mut t, 800.0, 600.0);
+    assert_eq!(p.rects().len(), 1, "le sous-menu attend son delai");
+    p.settle();
+    p.layout(&th, &mut t, 800.0, 600.0);
     assert_eq!(p.rects().len(), 2, "le sous-menu est ouvert");
     let all = rect(&p, Hit::Item(1, 1));
     assert!(all.x >= sub.right() - 10.0, "a droite du menu");
@@ -381,4 +384,42 @@ fn every_kind_draws() {
         assert_ne!(px(&s, cx, cy), 0x000A_0A0A, "le corps est peint");
         assert_eq!(px(&s, 2, 498), 0x000A_0A0A, "rien hors du popover");
     }
+}
+
+#[test]
+fn the_way_to_a_submenu_is_a_triangle() {
+    let r = R::new(100.0, -50.0, 80.0, 100.0);
+    assert!(aims_at((0.0, 0.0), (50.0, 10.0), r), "vers le sous-menu");
+    assert!(!aims_at((0.0, 0.0), (50.0, -80.0), r), "au-dessus");
+    assert!(!aims_at((0.0, 0.0), (-10.0, 0.0), r), "en s'eloignant");
+    assert!(!aims_at((0.0, 0.0), (0.0, 0.0), r), "sans bouger");
+}
+
+#[test]
+fn a_submenu_waits_before_it_switches_and_a_return_cancels() {
+    let th = Theme::dark(1.0);
+    let mut t = text();
+    let mut p = Pop::menu(1, menu(), 100.0, 80.0);
+    p.layout(&th, &mut t, 800.0, 600.0);
+    let sub = rect(&p, Hit::Item(0, 4));
+    p.event(&mv(sub.x + 10.0, sub.cy()));
+    p.settle();
+    p.layout(&th, &mut t, 800.0, 600.0);
+    assert_eq!(p.rects().len(), 2);
+    // Sur un autre choix (loin du chemin) : la bascule attend.
+    let open = rect(&p, Hit::Item(0, 1));
+    p.event(&mv(open.x + 4.0, open.cy()));
+    assert!(p.pending.is_some());
+    assert!(!p.tick(), "pas avant le delai");
+    p.layout(&th, &mut t, 800.0, 600.0);
+    assert_eq!(p.rects().len(), 2, "encore ouvert");
+    // Revenu dans le sous-menu : la bascule s'annule.
+    let all = rect(&p, Hit::Item(1, 1));
+    p.event(&mv(all.x + 6.0, all.cy()));
+    assert!(p.pending.is_none());
+    // Repartie pour de bon : apres le delai, il se ferme.
+    p.event(&mv(open.x + 4.0, open.cy()));
+    p.settle();
+    p.layout(&th, &mut t, 800.0, 600.0);
+    assert_eq!(p.rects().len(), 1);
 }

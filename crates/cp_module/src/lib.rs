@@ -54,6 +54,7 @@ mod gtab;
 mod harmony;
 mod items;
 mod native;
+mod popwatch;
 mod sampler;
 mod screenpop;
 mod session;
@@ -508,6 +509,8 @@ pub(crate) struct App {
     carry: Option<carry::Carry>,
     /// Les menus du navigateur de fichiers, en popover.
     bph: ask::PopHost<Ev>,
+    /// Les popovers et les infobulles de toutes les vues (`popwatch`).
+    pw: popwatch::PopWatch,
 }
 
 fn read_shortcuts(r: &Reaper) -> (Vec<Shortcut>, PathBuf) {
@@ -1807,6 +1810,7 @@ impl Module for App {
             last_mods: Mods::default(),
             carry: None,
             bph: Default::default(),
+            pw: Default::default(),
         };
         // Les curseurs personnalises de REAPER (Cursors\<nom>.cur).
         if let Some(res) = app.r.resource_path() {
@@ -2025,6 +2029,7 @@ impl Module for App {
         self.fxc_tick();
         self.smp_tick();
         self.hmy_tick();
+        self.pop_watch();
         // Les infobulles sont au-dessus de tout : une autre application
         // devant, elles se cachent.
         if !ui::foreground_is_ours() {

@@ -720,6 +720,17 @@ pub fn mouse_held() -> bool {
     down(0x01) || down(0x02) || down(0x04)
 }
 
+/// Un bouton de la souris a ete enfonce depuis la question d'avant (un
+/// clic plus court qu'un battement compte aussi). Le bit bas de
+/// `GetAsyncKeyState` : un complement de [`mouse_held`], pas une certitude.
+pub fn mouse_pressed() -> bool {
+    // SAFETY: aucune precondition.
+    let hit = |vk: i32| unsafe { GetAsyncKeyState(vk) } & 1 != 0;
+    // Les trois sont lus (chaque lecture remet son bit a zero).
+    let (l, r, m) = (hit(0x01), hit(0x02), hit(0x04));
+    l || r || m
+}
+
 /// Le texte que produirait la touche `vk` (clavier courant, AZERTY compris),
 /// sans toucher a l'etat des touches mortes.
 pub fn key_text(vk: u32, scan: u32) -> Option<String> {

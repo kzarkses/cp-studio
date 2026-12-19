@@ -1419,7 +1419,7 @@ impl App {
         }
     }
 
-    fn fxb_kick(&mut self) {
+    pub(crate) fn fxb_kick(&mut self) {
         let on = self.fxb.win.as_ref().is_some_and(|w| w.frame.frames_on);
         if !on {
             self.fxb_render(false);
@@ -1484,7 +1484,7 @@ impl App {
         w.frame.show(w.hwnd, &damage, &[]);
     }
 
-    fn fxb_feed(&mut self, ev: Ev) {
+    pub(crate) fn fxb_feed(&mut self, ev: Ev) {
         let th = self.fxb_theme();
         let a = self.fxb.view.event(
             &self.fxb.cat,

@@ -911,7 +911,7 @@ impl App {
         }
     }
 
-    fn smp_kick(&mut self) {
+    pub(crate) fn smp_kick(&mut self) {
         let on = self.smp.win.as_ref().is_some_and(|w| w.frame.frames_on);
         if !on {
             self.smp_render(false);
@@ -1001,7 +1001,7 @@ impl App {
     }
 
     /// Un evenement pour la vue ; ce qu'elle rend s'execute.
-    fn smp_feed(&mut self, ev: Ev) {
+    pub(crate) fn smp_feed(&mut self, ev: Ev) {
         let th = self.smp_theme();
         let msg = self.smp.flash.as_ref().map(|f| f.0.clone());
         let acts = {

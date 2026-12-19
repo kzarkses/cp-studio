@@ -774,6 +774,9 @@ fn a_popover_draws_over_the_view() {
         mods: Mods::default(),
     });
     assert_eq!(a, None);
+    // Il s'ouvre apres son delai (le battement l'ouvre).
+    std::thread::sleep(cp_ui::pop::SUB_DELAY);
+    assert!(v.pop.as_mut().unwrap().tick());
     b.shot(&mut v, &d, "pop_submenu");
     assert_eq!(v.pop.as_ref().unwrap().rects().len(), 2);
     // Un clic dehors ferme, et la vue le sait.

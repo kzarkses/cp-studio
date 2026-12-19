@@ -4233,7 +4233,7 @@ impl App {
     /// Un geste vient de changer la vue : au repos, l'image part tout de
     /// suite et l'horloge demarre ; sinon la prochaine image la prend (les
     /// mouvements de souris entre deux images n'en coutent qu'une).
-    fn gtab_kick(&mut self) {
+    pub(crate) fn gtab_kick(&mut self) {
         let on = self.gt.win.as_ref().is_some_and(|w| w.frame.frames_on);
         if !on {
             self.gtab_render(false);
@@ -4283,7 +4283,7 @@ impl App {
         w.frame.show(w.hwnd, &damage, &strokes);
     }
 
-    fn gtab_feed(&mut self, ev: Ev) {
+    pub(crate) fn gtab_feed(&mut self, ev: Ev) {
         // Un popover ouvert prend tout ; sa reponse rejoue le geste.
         if let Some(replay) = self.gt.ph.feed(&ev) {
             if let Some(a) = replay {

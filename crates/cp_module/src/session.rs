@@ -2422,7 +2422,7 @@ impl App {
         }
     }
 
-    fn ses_kick(&mut self) {
+    pub(crate) fn ses_kick(&mut self) {
         let on = self.ses.win.as_ref().is_some_and(|w| w.frame.frames_on);
         if !on {
             self.ses_render(false);
@@ -2485,7 +2485,7 @@ impl App {
         w.frame.show(w.hwnd, &damage, &[]);
     }
 
-    fn ses_feed(&mut self, ev: Ev) {
+    pub(crate) fn ses_feed(&mut self, ev: Ev) {
         let th = self.ses_theme();
         let a = self
             .ses

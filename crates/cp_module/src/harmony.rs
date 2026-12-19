@@ -1663,7 +1663,7 @@ impl App {
         }
     }
 
-    fn hmy_kick(&mut self) {
+    pub(crate) fn hmy_kick(&mut self) {
         let on = self.hmy.win.as_ref().is_some_and(|w| w.frame.frames_on);
         if !on {
             self.hmy_render(false);
@@ -1746,7 +1746,7 @@ impl App {
     }
 
     /// Un evenement pour la vue ; ce qu'elle rend s'execute.
-    fn hmy_feed(&mut self, ev: Ev) {
+    pub(crate) fn hmy_feed(&mut self, ev: Ev) {
         let th = self.hmy_theme();
         let (playing, _) = self.hmy_playing();
         let can_undo = !self.hmy.undo.is_empty();
