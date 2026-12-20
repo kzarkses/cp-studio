@@ -824,6 +824,26 @@ fn back_to_arrangement_s_allume_quand_la_session_tient_des_pistes() {
 }
 
 #[test]
+fn le_clic_droit_du_pan_ouvre_un_menu() {
+    let mut e = Null { now: 0 };
+    let (ses, strips) = session(&mut e);
+    let mut v = View::new();
+    let mut b = Bench::new(620, 640);
+    b.draw(&mut v, &ses, &strips, 0);
+    let th = Theme::dark(1.0);
+    let (x, y) = center(&v, &ses, &th, Hit::Strip(1, Part::Pan));
+    assert_eq!(
+        v.event(
+            &ses,
+            &strips,
+            &th,
+            &down(x, y, Button::Right, Mods::default())
+        ),
+        Some(Act::PanMenu { col: 1, x, y })
+    );
+}
+
+#[test]
 fn la_tranche_comme_la_console_de_reaper() {
     let mut e = Null { now: 0 };
     let (mut ses, mut strips) = session(&mut e);

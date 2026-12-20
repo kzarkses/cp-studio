@@ -1237,6 +1237,27 @@ impl App {
                     self.ses_scenes_moved();
                 }
             }
+            Act::PanMenu { col, x, y } => {
+                let items = [
+                    Some(item(1, "Center", false, true)),
+                    None,
+                    Some(item(2, "Hard left", false, true)),
+                    Some(item(3, "Hard right", false, true)),
+                ];
+                let pan = match self.ses_menu(x, y, &items) {
+                    1 => Some(0.0),
+                    2 => Some(-1.0),
+                    3 => Some(1.0),
+                    _ => None,
+                };
+                if let Some(pan) = pan {
+                    self.ses_act(Act::SetPan {
+                        col,
+                        pan,
+                        done: true,
+                    });
+                }
+            }
             Act::SceneMenu { scene, x, y } => {
                 let items = [
                     Some(item(5, "Rename the scene", false, true)),

@@ -2812,6 +2812,7 @@ impl App {
                 }
             }
             GAct::FxMenu { t, idx, x, y } => self.gtab_fx_menu(t, idx, x, y),
+            GAct::FxBtnMenu { t, x, y } => self.gtab_fx_btn_menu(t, x, y),
             GAct::PageSetup { t } => {
                 // Pendant un geste : retenue avec la guitare (dans le
                 // projet), sans pas d'annulation (il vient a la fin du geste).
@@ -3168,6 +3169,42 @@ impl App {
     }
 
     /// Clic droit sur un effet de la guitare.
+    /// Le bouton FX d'une guitare : ajouter un effet (ce que faisait son
+    /// clic droit), ouvrir la chaine, tout contourner ou rallumer.
+    fn gtab_fx_btn_menu(&mut self, t: usize, x: f32, y: f32) {
+        let Some(h) = self.gt.arr.tracks.get(t).map(|x| x.head.clone()) else {
+            return;
+        };
+        let any = !h.fx.is_empty();
+        let all_off = any && h.fx.iter().all(|f| !f.on);
+        let mi = |id: u32, text: &'static str, checked: bool, enabled: bool| {
+            Some(MenuItem {
+                id,
+                text,
+                checked,
+                enabled,
+            })
+        };
+        let items = [
+            mi(1, "Add an effect", false, true),
+            mi(2, "Open the guitar's FX chain", false, any),
+            None,
+            mi(3, "Bypass every effect", all_off, any),
+        ];
+        let r = self.r;
+        match self.gtab_menu(x, y, &items) {
+            1 => self.gtab_fx_add(&h.guid),
+            2 => r.track_fx_chain(&h.guid),
+            3 => {
+                for f in &h.fx {
+                    r.track_fx_enable(&h.guid, f.idx as i32, all_off);
+                }
+                r.undo_point("CP Guitar Tab: bypass");
+            }
+            _ => {}
+        }
+    }
+
     fn gtab_fx_menu(&mut self, t: usize, idx: usize, x: f32, y: f32) {
         let Some(h) = self.gt.arr.tracks.get(t).map(|x| x.head.clone()) else {
             return;

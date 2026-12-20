@@ -836,6 +836,12 @@ pub enum Act {
     FxAdd {
         t: usize,
     },
+    /// Clic droit sur le bouton FX d'une guitare.
+    FxBtnMenu {
+        t: usize,
+        x: f32,
+        y: f32,
+    },
     /// Clic droit sur un effet.
     FxMenu {
         t: usize,
@@ -3009,7 +3015,7 @@ impl Arr {
                 | Hit::Mute(t)
                 | Hit::Solo(t)
                 | Hit::Tuning(t) => Some(Act::TrackMenu { t, x, y }),
-                Hit::Fx(t) => Some(Act::FxAdd { t }),
+                Hit::Fx(t) => Some(Act::FxBtnMenu { t, x, y }),
                 Hit::FxRow(k) | Hit::FxPower(k) => {
                     let t = self.sel_track()?;
                     let idx = self.tracks.get(t)?.head.fx.get(k)?.idx;
@@ -3742,7 +3748,7 @@ impl Arr {
                 } else {
                     let names: Vec<&str> = fx.iter().map(|f| f.short()).collect();
                     format!(
-                        "FX: {}\nClick: the chain \u{00b7} right-click: add",
+                        "FX: {}\nClick: the chain \u{00b7} right-click: menu",
                         names.join(", ")
                     )
                 }

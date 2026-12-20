@@ -3006,8 +3006,24 @@ fn les_effets_et_les_reglages_par_defaut_du_panneau() {
             mods: none,
         })
     };
-    // Le bouton FX de l'en-tete : la chaine.
+    // Le bouton FX de l'en-tete : la chaine ; clic droit : son menu.
     assert_eq!(click(&mut v, Hit::Fx(0)), Some(Act::TrackFx { t: 0 }));
+    let r = v.rect_of(Hit::Fx(0)).unwrap();
+    let (fx, fy) = (r.0 + r.2 * 0.5, r.1 + r.3 * 0.5);
+    let a = v.event(&Ev::Down {
+        x: fx,
+        y: fy,
+        b: Button::Right,
+        dbl: false,
+        mods: none,
+    });
+    assert_eq!(a, Some(Act::FxBtnMenu { t: 0, x: fx, y: fy }));
+    v.event(&Ev::Up {
+        x: fx,
+        y: fy,
+        b: Button::Right,
+        mods: none,
+    });
     // Un effet : l'ouvrir, le couper (sa vraie place dans la chaine).
     assert_eq!(
         click(&mut v, Hit::FxRow(0)),

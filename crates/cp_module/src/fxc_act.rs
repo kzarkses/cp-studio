@@ -1357,8 +1357,34 @@ impl App {
                 self.fxc_source_menu(&k, x, y)
             }
             Ctl::RollAxis(i) => {
-                if let Some(a) = AXES.get(i as usize) {
-                    self.fxc_roll(Some(*a));
+                let Some(&a) = AXES.get(i as usize) else {
+                    return;
+                };
+                let armed = self.fxc.roll.armed[i as usize];
+                let e = vec![
+                    MenuEntry::item(1, "Roll this axis now"),
+                    MenuEntry::check(2, "Armed (rolled by ROLL)", armed),
+                    MenuEntry::Sep,
+                    MenuEntry::item(3, "Arm only this axis"),
+                    MenuEntry::item(4, "Arm every axis"),
+                ];
+                match self.fxc_popup(x, y, &e) {
+                    1 => self.fxc_roll(Some(a)),
+                    2 => {
+                        self.fxc.roll.armed[i as usize] = !armed;
+                        self.fxc.prefs_dirty = true;
+                    }
+                    3 => {
+                        for (k, v) in self.fxc.roll.armed.iter_mut().enumerate() {
+                            *v = k == i as usize;
+                        }
+                        self.fxc.prefs_dirty = true;
+                    }
+                    4 => {
+                        self.fxc.roll.armed = [true; 8];
+                        self.fxc.prefs_dirty = true;
+                    }
+                    _ => {}
                 }
             }
             c @ (Ctl::Js(..) | Ctl::SlotKnob(_))
@@ -1378,10 +1404,23 @@ impl App {
                 }
             }
             Ctl::Macro(n) | Ctl::MacroDot(n) => {
-                let cur = self.fxc.t.macro_names[n as usize - 1].clone();
-                if let Some(s) = self.fxc_ask("Rename the macro", "Name", &cur) {
-                    self.fxc.t.macro_names[n as usize - 1] = s;
-                    self.fxc_changed();
+                let e = vec![
+                    MenuEntry::item(1, "Rename…"),
+                    MenuEntry::item(2, "Default name"),
+                ];
+                match self.fxc_popup(x, y, &e) {
+                    1 => {
+                        let cur = self.fxc.t.macro_names[n as usize - 1].clone();
+                        if let Some(s) = self.fxc_ask("Rename the macro", "Name", &cur) {
+                            self.fxc.t.macro_names[n as usize - 1] = s;
+                            self.fxc_changed();
+                        }
+                    }
+                    2 => {
+                        self.fxc.t.macro_names[n as usize - 1].clear();
+                        self.fxc_changed();
+                    }
+                    _ => {}
                 }
             }
             Ctl::FxHead(g) | Ctl::FxVerb(g, _) => self.fxc_fx_menu(&g, x, y),

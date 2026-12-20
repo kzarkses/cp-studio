@@ -1748,7 +1748,18 @@ impl Browser {
                     self.wave.pan = Some((x, self.wave.start));
                 }
                 Button::Right => {
-                    self.wave.sel = None;
+                    let items = [
+                        MenuEntry::new(1, "Clear the section", false),
+                        MenuEntry::new(2, "Show the whole file", false),
+                    ];
+                    match h.menu(x, y, &items) {
+                        1 => self.wave.sel = None,
+                        2 => {
+                            self.wave.sel = None;
+                            self.wave.fit();
+                        }
+                        _ => {}
+                    }
                 }
             }
             return;

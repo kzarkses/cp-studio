@@ -263,6 +263,12 @@ pub enum Act {
         vol: f64,
         done: bool,
     },
+    /// Le menu du pan d'une tranche (recentrer, tout a gauche, a droite).
+    PanMenu {
+        col: usize,
+        x: f32,
+        y: f32,
+    },
     SetPan {
         col: usize,
         pan: f64,
@@ -971,7 +977,7 @@ impl View {
                     "Drag: resize · double-click: default".into()
                 }
                 Part::Fader => "Volume (double-click: 0 dB, Shift: fine)".into(),
-                Part::Pan => "Pan (double-click: center)".into(),
+                Part::Pan => "Pan \u{00b7} double-click: center \u{00b7} right-click: menu".into(),
                 Part::Mute => "Mute".into(),
                 Part::Solo => "Solo (Ctrl: exclusive)".into(),
                 Part::Auto => "Automation mode (click: Read/Latch, right-click: all)".into(),
@@ -1196,11 +1202,7 @@ impl View {
                 Hit::Header(col) => Some(Act::HeaderMenu { col, x, y }),
                 Hit::Strip(col, Part::Auto) => Some(Act::AutoMenu { col, x, y }),
                 Hit::Strip(col, Part::Fx(fx)) => Some(Act::FxMenu { col, fx, x, y }),
-                Hit::Strip(col, Part::Pan) => Some(Act::SetPan {
-                    col,
-                    pan: 0.0,
-                    done: true,
-                }),
+                Hit::Strip(col, Part::Pan) => Some(Act::PanMenu { col, x, y }),
                 Hit::Tool(Tool::Quant) => Some(Act::QuantMenu { x, y }),
                 Hit::Tool(Tool::Rec) => Some(Act::RecMenu { x, y }),
                 Hit::DockHandle => Some(Act::ViewMenu { x, y }),

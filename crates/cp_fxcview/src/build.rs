@@ -1256,7 +1256,7 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             Ctl::RollAxis(i as u8),
             ic,
             d.roll.armed[i],
-            &format!("{} — click to arm, right-click to roll it now", a.tip()),
+            &format!("{} — click to arm, right-click: roll it now, arm", a.tip()),
         );
     }
     y += 2.0 * ah + ag + cp;
