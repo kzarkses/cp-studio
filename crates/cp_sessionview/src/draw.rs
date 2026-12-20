@@ -42,6 +42,11 @@ impl View {
         self.size = (w, h);
         self.scale = th.scale;
         self.set_strips(strips);
+        self.gutter_w = if ses.scene_meta.values().any(|m| !m.name.is_empty()) {
+            crate::geo::GUTTER_NAMED
+        } else {
+            crate::geo::GUTTER
+        };
         let l = self.layout(th, w, h);
         self.clamp_scroll(ses, &l);
         cv.fill_rect(0.0, 0.0, w, h, th.bg);
@@ -313,25 +318,38 @@ impl View {
             } else {
                 th.text_faint
             };
+            // Sa couleur : un trait au bord et le triangle teinte.
+            let col = ses
+                .scene_color(scene)
+                .and_then(|c| cp_session::COLORS.get(c as usize - 1))
+                .map(|c| rgb(c.1.0, c.1.1, c.1.2));
+            if let Some(c) = col {
+                cv.fill_rect(0.0, y + 1.0, (3.0 * s).round(), l.cell_h - 2.0, c);
+            }
             let isz = (12.0 * s).round() as u16;
             icons.draw(
                 cv,
                 Icon::Play,
-                (4.0 * s).round(),
+                (5.0 * s).round(),
                 y + (l.cell_h - isz as f32) * 0.5,
                 isz,
-                fg,
-                any,
+                col.filter(|_| !hov).unwrap_or(fg),
+                any || col.is_some(),
             );
+            // Son nom, sinon son numero.
+            let (label, lc) = match ses.scene_name(scene) {
+                Some(n) => (n.to_string(), if hov { th.text } else { th.text_dim }),
+                None => (format!("{}", scene + 1), th.text_faint),
+            };
             text.draw_in(
                 cv,
                 font,
-                (16.0 * s).round(),
+                (18.0 * s).round(),
                 y,
-                l.gutter - (17.0 * s).round(),
+                l.gutter - (19.0 * s).round(),
                 l.cell_h,
-                &format!("{}", scene + 1),
-                th.text_faint,
+                &label,
+                lc,
                 Align::Left,
             );
             for (i, _) in ses.cols.iter().enumerate() {

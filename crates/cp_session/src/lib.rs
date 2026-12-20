@@ -18,7 +18,7 @@ pub mod time;
 pub use clip::{Audio, COLORS, Clip, Kind, Note, TempoMode, TempoWhy};
 pub use session::{
     AudioSrc, AudioView, CellState, ColRun, Column, Engine, Hush, Input, LaneClip, Motion, Play,
-    Played, RecLive, RecPoll, Session, Take, TrackInfo, unfold,
+    Played, RecLive, RecPoll, SceneMeta, Session, Take, TrackInfo, unfold,
 };
 pub use time::{ClockMode, Quant, Timeline};
 
@@ -70,11 +70,25 @@ impl Session {
             self.next_id
         );
         let hush: Vec<String> = self.hushed.iter().map(Hush::to_text).collect();
+        // Les scenes nommees ou colorees : « scene \t couleur \t nom ».
+        let mut sk: Vec<&usize> = self.scene_meta.keys().collect();
+        sk.sort();
+        let mut scenes = String::new();
+        for s in sk {
+            let m = &self.scene_meta[s];
+            scenes.push_str(&format!(
+                "{}\t{}\t{}\n",
+                s,
+                m.color.unwrap_or(0),
+                m.name.replace(['\t', '\n', '\r'], " ")
+            ));
+        }
         vec![
             ("grid", grid),
             ("cfg", cfg),
             ("motion", motion),
             ("hush", hush.join(";")),
+            ("scenes", scenes),
         ]
     }
 
@@ -82,6 +96,23 @@ impl Session {
     /// ouvre ne joue rien).
     pub fn load(&mut self, get: &dyn Fn(&str) -> Option<String>) {
         self.cells.clear();
+        self.scene_meta.clear();
+        if let Some(sc) = get("scenes") {
+            for line in sc.lines() {
+                let mut it = line.splitn(3, '\t');
+                let (Some(s), Some(c), n) = (it.next(), it.next(), it.next()) else {
+                    continue;
+                };
+                let Ok(s) = s.parse::<usize>() else { continue };
+                let m = session::SceneMeta {
+                    name: n.unwrap_or("").trim().to_string(),
+                    color: c.parse::<u8>().ok().filter(|c| (1..=8).contains(c)),
+                };
+                if !m.name.is_empty() || m.color.is_some() {
+                    self.scene_meta.insert(s, m);
+                }
+            }
+        }
         self.erased = None;
         self.erased_group.clear();
         self.selection.clear();

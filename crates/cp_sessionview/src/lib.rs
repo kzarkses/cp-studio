@@ -348,6 +348,8 @@ pub mod geo {
     pub const TOOLBAR: f32 = 28.0;
     pub const HEADER: f32 = 22.0;
     pub const GUTTER: f32 = 26.0;
+    /// La gouttiere quand une scene a un nom.
+    pub const GUTTER_NAMED: f32 = 96.0;
     pub const COL_W: f32 = 104.0;
     pub const GAP: f32 = 3.0;
     pub const CELL_H: f32 = 30.0;
@@ -466,6 +468,9 @@ pub struct View {
     pub sends_h: f32,
     /// Les onglets du docker de la vue ancree (le module les pose).
     pub dock: cp_ui::handle::DockTabs,
+    /// La largeur de la gouttiere des scenes (pixels a 100 %) : plus large
+    /// des qu'une scene a un nom.
+    pub gutter_w: f32,
 }
 
 impl Default for View {
@@ -520,6 +525,7 @@ impl View {
             fx_h: geo::FX_H,
             sends_h: geo::SENDS_H,
             dock: cp_ui::handle::DockTabs::new("Session"),
+            gutter_w: geo::GUTTER,
         }
     }
 
@@ -603,7 +609,7 @@ impl View {
         let grid_h = (stop_y - grid_y).max(0.0);
         let col_w = k(self.col_w);
         let gap = k(geo::GAP);
-        let gutter = k(geo::GUTTER);
+        let gutter = k(self.gutter_w);
         let cols_vis = (((w - gutter) / (col_w + gap)).floor() as usize).max(1);
         let rows_vis = ((grid_h / cell_h).floor() as usize).max(1);
         Layout {
@@ -940,8 +946,9 @@ impl View {
                 }
             }
             Hit::Scene(s) => format!(
-                "Launch scene {} (Ctrl: keep the other columns) · right-click: insert, duplicate, delete",
-                s + 1
+                "Launch {} (Ctrl: keep the other columns) · right-click: name, color, insert, duplicate, delete",
+                ses.scene_name(s)
+                    .map_or_else(|| format!("scene {}", s + 1), |n| format!("« {n} »"))
             ),
             Hit::StopAll => "Stop every clip".into(),
             Hit::StopCol(_) => "Stop this column".into(),

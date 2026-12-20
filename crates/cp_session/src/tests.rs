@@ -585,6 +585,38 @@ fn l_editeur_voit_la_prise_et_l_overdub_en_direct() {
 }
 
 #[test]
+fn une_scene_a_un_nom_et_une_couleur() {
+    let (mut s, mut e) = setup();
+    s.set_scene_name(2, "  Refrain\t1 ");
+    s.set_scene_color(2, Some(3));
+    s.set_scene_color(4, Some(9));
+    assert_eq!(s.scene_name(2), Some("Refrain 1"));
+    assert_eq!(s.scene_color(2), Some(3));
+    // Une couleur hors des huit : rien.
+    assert!(!s.scene_meta.contains_key(&4));
+    // Une scene inseree au-dessus : le nom descend avec la sienne.
+    assert!(s.insert_scene(0));
+    assert_eq!(s.scene_name(3), Some("Refrain 1"));
+    assert_eq!(s.scene_name(2), None);
+    // Dupliquee : la copie garde le nom ; supprimee : il part avec elle.
+    assert!(s.duplicate_scene(3));
+    assert_eq!(s.scene_name(4), Some("Refrain 1"));
+    assert!(s.delete_scene(&mut e, 3));
+    assert_eq!(s.scene_name(3), Some("Refrain 1"));
+    assert_eq!(s.scene_color(3), Some(3));
+    // Enregistree et relue.
+    let saved: std::collections::HashMap<&str, String> = s.save().into_iter().collect();
+    let mut t = Session::new();
+    t.load(&|k| saved.get(k).cloned());
+    assert_eq!(t.scene_name(3), Some("Refrain 1"));
+    assert_eq!(t.scene_color(3), Some(3));
+    // Vider le nom et la couleur : plus rien.
+    s.set_scene_name(3, "");
+    s.set_scene_color(3, None);
+    assert!(s.scene_meta.is_empty());
+}
+
+#[test]
 fn une_prise_dans_une_session_silencieuse_part_tout_de_suite() {
     let (mut s, mut e) = setup();
     s.rec_bars = 4;

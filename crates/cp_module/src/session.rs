@@ -1239,6 +1239,9 @@ impl App {
             }
             Act::SceneMenu { scene, x, y } => {
                 let items = [
+                    Some(item(5, "Rename the scene", false, true)),
+                    Some(item(6, "Scene color", false, true)),
+                    None,
                     Some(item(1, "Insert a scene above", false, true)),
                     Some(item(2, "Insert a scene below", false, true)),
                     Some(item(3, "Duplicate the scene", false, true)),
@@ -1250,6 +1253,34 @@ impl App {
                     2 => Some(Act::InsertScene(scene + 1)),
                     3 => Some(Act::DuplicateScene(scene)),
                     4 => Some(Act::DeleteScene(scene)),
+                    5 => {
+                        let cur = self.ses.ses.scene_name(scene).unwrap_or("").to_string();
+                        if let Some(v) = self.ses_ask("Scene name", &cur) {
+                            self.ses.ses.set_scene_name(scene, &v);
+                            self.ses.view.mark();
+                        }
+                        None
+                    }
+                    6 => {
+                        let cur = self.ses.ses.scene_color(scene);
+                        let mut items: Vec<Option<MenuItem<'_>>> = COLORS
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (n, _))| {
+                                Some(item(i as u32 + 1, n, cur == Some(i as u8 + 1), true))
+                            })
+                            .collect();
+                        items.push(None);
+                        items.push(Some(item(100, "No color", cur.is_none(), true)));
+                        let c = self.ses_menu(x, y, &items);
+                        if c > 0 {
+                            self.ses
+                                .ses
+                                .set_scene_color(scene, (c <= 8).then_some(c as u8));
+                            self.ses.view.mark();
+                        }
+                        None
+                    }
                     _ => None,
                 };
                 if let Some(a) = a {

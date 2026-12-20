@@ -574,6 +574,43 @@ fn scenes_arrets_en_tetes_et_barre() {
 }
 
 #[test]
+fn une_scene_nommee_elargit_la_gouttiere() {
+    let mut e = Null { now: 0 };
+    let (mut ses, strips) = session(&mut e);
+    let mut v = View::new();
+    let mut b = Bench::new(620, 640);
+    b.draw(&mut v, &ses, &strips, 0);
+    let th = Theme::dark(1.0);
+    let narrow = v.layout(&th, 620.0, 640.0).gutter;
+    ses.set_scene_name(1, "Couplet");
+    ses.set_scene_color(1, Some(2));
+    ses.set_scene_color(3, Some(6));
+    b.shot(&mut v, &ses, &strips, 0, "scenes_nommees");
+    let wide = v.layout(&th, 620.0, 640.0).gutter;
+    assert!(wide > narrow * 3.0, "{narrow} -> {wide}");
+    // La scene se lance toujours par sa gouttiere, et son nom est dans
+    // l'infobulle.
+    let (x, y) = center(&v, &ses, &th, Hit::Scene(1));
+    assert_eq!(
+        v.event(
+            &ses,
+            &strips,
+            &th,
+            &down(x, y, Button::Left, Mods::default())
+        ),
+        Some(Act::Scene {
+            scene: 1,
+            keep: false
+        })
+    );
+    assert!(v.label(&ses, Hit::Scene(1)).unwrap().contains("Couplet"));
+    // Plus de nom : la gouttiere revient.
+    ses.set_scene_name(1, "");
+    b.draw(&mut v, &ses, &strips, 0);
+    assert_eq!(v.layout(&th, 620.0, 640.0).gutter, narrow);
+}
+
+#[test]
 fn le_clavier() {
     let mut e = Null { now: 0 };
     let (mut ses, strips) = session(&mut e);

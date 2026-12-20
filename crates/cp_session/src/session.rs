@@ -271,6 +271,20 @@ pub struct Take {
     pub cut: bool,
 }
 
+/// Le nom et la couleur d'une scene (la gouttiere les montre).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneMeta {
+    pub name: String,
+    /// 1..8 (voir [`crate::COLORS`]), `None` : aucune.
+    pub color: Option<u8>,
+}
+
+impl SceneMeta {
+    fn is_empty(&self) -> bool {
+        self.name.is_empty() && self.color.is_none()
+    }
+}
+
 /// Une prise MIDI qui court, vue de l'editeur ([`Session::rec_live`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RecLive {
@@ -460,6 +474,8 @@ pub struct Session {
     /// Back to Arrangement demande : chaque piste est rendue quand sa
     /// colonne s'est tue (a la frontiere de l'arret).
     pub returning: bool,
+    /// Le nom et la couleur des scenes qui en ont.
+    pub scene_meta: HashMap<usize, SceneMeta>,
 }
 
 /// Au moins tant de scenes, et une rangee vide sous la derniere pleine.
@@ -500,6 +516,7 @@ impl Session {
             orphans: Vec::new(),
             hushed: Vec::new(),
             returning: false,
+            scene_meta: HashMap::new(),
         }
     }
 
@@ -520,7 +537,13 @@ impl Session {
 
     /// Le nombre de scenes : au moins 8, et une rangee vide en bas.
     pub fn fit_scenes(&mut self) {
-        let last = self.cells.keys().map(|k| k.1 + 1).max().unwrap_or(0);
+        let last = self
+            .cells
+            .keys()
+            .map(|k| k.1 + 1)
+            .chain(self.scene_meta.keys().map(|s| s + 1))
+            .max()
+            .unwrap_or(0);
         self.scenes = self.scenes.max(MIN_SCENES).max(last + 1);
     }
 
@@ -2433,6 +2456,11 @@ impl Session {
             .into_iter()
             .filter_map(|((g, s), c)| f(s).map(|t| ((g, t), c)))
             .collect();
+        let meta = std::mem::take(&mut self.scene_meta);
+        self.scene_meta = meta
+            .into_iter()
+            .filter_map(|(s, m)| f(s).map(|t| (t, m)))
+            .collect();
         for c in &mut self.cols {
             if let Some(p) = c.run.play.as_mut() {
                 if let Some(t) = f(p.scene) {
@@ -2455,6 +2483,45 @@ impl Session {
             .collect();
         self.erased = None;
         self.erased_group.clear();
+        self.touch();
+    }
+
+    /// Le nom d'une scene (rien : son numero).
+    pub fn scene_name(&self, s: usize) -> Option<&str> {
+        self.scene_meta
+            .get(&s)
+            .map(|m| m.name.as_str())
+            .filter(|n| !n.is_empty())
+    }
+
+    /// La couleur d'une scene (1..8, voir [`crate::COLORS`]).
+    pub fn scene_color(&self, s: usize) -> Option<u8> {
+        self.scene_meta.get(&s).and_then(|m| m.color)
+    }
+
+    /// Nomme une scene (vide : son numero revient).
+    pub fn set_scene_name(&mut self, s: usize, name: &str) {
+        let name: String = name
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .trim()
+            .to_string();
+        let m = self.scene_meta.entry(s).or_default();
+        m.name = name;
+        if m.is_empty() {
+            self.scene_meta.remove(&s);
+        }
+        self.touch();
+    }
+
+    /// Colore une scene (rien : aucune couleur).
+    pub fn set_scene_color(&mut self, s: usize, color: Option<u8>) {
+        let m = self.scene_meta.entry(s).or_default();
+        m.color = color.filter(|c| (1..=8).contains(c));
+        if m.is_empty() {
+            self.scene_meta.remove(&s);
+        }
         self.touch();
     }
 
@@ -2483,6 +2550,9 @@ impl Session {
         for (g, mut c) in row {
             c.id = self.fresh_id();
             self.cells.insert((g, s + 1), c);
+        }
+        if let Some(m) = self.scene_meta.get(&s).cloned() {
+            self.scene_meta.insert(s + 1, m);
         }
         self.sel.1 = s + 1;
         self.selection.clear();
