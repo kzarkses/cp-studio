@@ -8,7 +8,8 @@
 //!   couverture EXACTE (aire vraie du pixel sous le bord, `raster`).
 //! - Le decoupage est au pixel, pour TOUTES les primitives, par une pile.
 //! - Le texte passe par un atlas de glyphes ([`text`]) que la plateforme
-//!   remplit (GDI dans `cp_sys`).
+//!   remplit (DirectWrite, ou GDI a defaut, dans `cp_sys`), pose au quart
+//!   de pixel et corrige selon sa clarte comme le fait Chrome.
 
 // Le dessin prend naturellement x, y, w, h, rayon, epaisseur, couleur... : des
 // parametres positionnels nombreux sont la forme juste ici.
@@ -1096,6 +1097,33 @@ impl<'a> Canvas<'a> {
                 if m != 0 {
                     let d = &mut self.s.px[drow + px as usize];
                     *d = over(*d, src, m);
+                }
+            }
+        }
+    }
+
+    /// Un glyphe : un masque de couverture LINEAIRE (celle de la police),
+    /// corrige a la pose selon la clarte du texte, comme Chrome
+    /// ([`text::gamma_lut`]) : un texte clair sur fond sombre releve ses
+    /// bords, un texte sombre sur l'accent les garde presque. Le reste est
+    /// [`Canvas::draw_mask`] (composition en sRGB, comme Chrome aussi).
+    pub fn draw_glyph(&mut self, mask: &[u8], mw: i32, mh: i32, x: i32, y: i32, c: Color) {
+        let lut = text::gamma_lut(c);
+        let src = c.premul();
+        let dx = x + self.ox.round() as i32;
+        let dy = y + self.oy.round() as i32;
+        let r = IRect::new(dx, dy, mw, mh).intersect(&self.clip);
+        if r.is_empty() || mask.len() < (mw.max(0) * mh.max(0)) as usize {
+            return;
+        }
+        for py in r.y..r.bottom() {
+            let mrow = ((py - dy) * mw) as usize;
+            let drow = (py * self.s.w) as usize;
+            let ms = &mask[mrow + (r.x - dx) as usize..mrow + (r.right() - dx) as usize];
+            let ds = &mut self.s.px[drow + r.x as usize..drow + r.right() as usize];
+            for (d, &m) in ds.iter_mut().zip(ms) {
+                if m != 0 {
+                    *d = over(*d, src, lut[m as usize] as u32);
                 }
             }
         }
