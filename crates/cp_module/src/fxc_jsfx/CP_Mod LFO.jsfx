@@ -147,8 +147,21 @@ slider144:lfo8_len=16<1,16,1>LFO 8 Step Count
 slider145:shp=0<0,1,1>-Shapes converted (internal)
 slider146:fch=0<0,255,1>-Fast channel (internal)
 slider147:fmask=0<0,255,1>-Fast slots (internal)
+slider148:lfo1_seed=0<0,1000000,1>-LFO 1 Seed (internal)
+slider149:lfo2_seed=0<0,1000000,1>-LFO 2 Seed (internal)
+slider150:lfo3_seed=0<0,1000000,1>-LFO 3 Seed (internal)
+slider151:lfo4_seed=0<0,1000000,1>-LFO 4 Seed (internal)
+slider152:lfo5_seed=0<0,1000000,1>-LFO 5 Seed (internal)
+slider153:lfo6_seed=0<0,1000000,1>-LFO 6 Seed (internal)
+slider154:lfo7_seed=0<0,1000000,1>-LFO 7 Seed (internal)
+slider155:lfo8_seed=0<0,1000000,1>-LFO 8 Seed (internal)
 
 @init
+// LE HASARD DETERMINISTE : un tirage par cycle, hache du numero du cycle
+// et d'une graine. Deux copies du meme modulateur (la meme graine, posee
+// par CP Studio) tirent les memes valeurs ; sans graine, le rang du slot
+// separe les slots d'une meme banque.
+function rnd_at(c, s) local(h) ( h = sin((c + 1) * 12.9898 + s * 78.233 + 0.5) * 43758.5453; h - floor(h); );
 obuf = 0;
 stp = 8;
 ph1 = 0; held1 = 0.5; cyc1 = -1; sm1 = 0.5; lps1 = 0; str1 = 0; don1 = 0; obuf[0] = 0.5;
@@ -376,13 +389,13 @@ lfo1_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc1 ? (
       shs = lfo1_sh | 0;
-      held1 = (shs < 1 || shs == 1) ? rand() : obuf[shs - 1];
+      held1 = (shs < 1 || shs == 1) ? rnd_at(cc, (lfo1_seed > 0.5 ? lfo1_seed : 1 * 1000003)) : obuf[shs - 1];
       cyc1 = cc;
     );
     vv = held1;
   ) : lfo1_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc1 ? ( held1 = rand(); cyc1 = cc; );
+    cc != cyc1 ? ( held1 = rnd_at(cc, (lfo1_seed > 0.5 ? lfo1_seed : 1 * 1000003)); cyc1 = cc; );
     vv = held1;
   ) : lfo1_shape > 3.5 ? ( vv = pf < 0.5 + lfo1_curve * 0.45 ? 1 : 0; )
   : lfo1_shape > 2.5 ? ( vv = 1 - pf; )
@@ -452,13 +465,13 @@ lfo1_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc1 ? (
       shs = lfo1_sh | 0;
-      held1 = (shs < 1 || shs == 1) ? rand() : obuf[shs - 1];
+      held1 = (shs < 1 || shs == 1) ? rnd_at(cc, (lfo1_seed > 0.5 ? lfo1_seed : 1 * 1000003)) : obuf[shs - 1];
       cyc1 = cc;
     );
     vv = held1;
   ) : lfo1_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc1 ? ( held1 = rand(); cyc1 = cc; );
+    cc != cyc1 ? ( held1 = rnd_at(cc, (lfo1_seed > 0.5 ? lfo1_seed : 1 * 1000003)); cyc1 = cc; );
     vv = held1;
   ) : lfo1_shape > 3.5 ? ( vv = pf < 0.5 + lfo1_curve * 0.45 ? 1 : 0; )
   : lfo1_shape > 2.5 ? ( vv = 1 - pf; )
@@ -531,13 +544,13 @@ lfo2_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc2 ? (
       shs = lfo2_sh | 0;
-      held2 = (shs < 1 || shs == 2) ? rand() : obuf[shs - 1];
+      held2 = (shs < 1 || shs == 2) ? rnd_at(cc, (lfo2_seed > 0.5 ? lfo2_seed : 2 * 1000003)) : obuf[shs - 1];
       cyc2 = cc;
     );
     vv = held2;
   ) : lfo2_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc2 ? ( held2 = rand(); cyc2 = cc; );
+    cc != cyc2 ? ( held2 = rnd_at(cc, (lfo2_seed > 0.5 ? lfo2_seed : 2 * 1000003)); cyc2 = cc; );
     vv = held2;
   ) : lfo2_shape > 3.5 ? ( vv = pf < 0.5 + lfo2_curve * 0.45 ? 1 : 0; )
   : lfo2_shape > 2.5 ? ( vv = 1 - pf; )
@@ -607,13 +620,13 @@ lfo2_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc2 ? (
       shs = lfo2_sh | 0;
-      held2 = (shs < 1 || shs == 2) ? rand() : obuf[shs - 1];
+      held2 = (shs < 1 || shs == 2) ? rnd_at(cc, (lfo2_seed > 0.5 ? lfo2_seed : 2 * 1000003)) : obuf[shs - 1];
       cyc2 = cc;
     );
     vv = held2;
   ) : lfo2_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc2 ? ( held2 = rand(); cyc2 = cc; );
+    cc != cyc2 ? ( held2 = rnd_at(cc, (lfo2_seed > 0.5 ? lfo2_seed : 2 * 1000003)); cyc2 = cc; );
     vv = held2;
   ) : lfo2_shape > 3.5 ? ( vv = pf < 0.5 + lfo2_curve * 0.45 ? 1 : 0; )
   : lfo2_shape > 2.5 ? ( vv = 1 - pf; )
@@ -686,13 +699,13 @@ lfo3_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc3 ? (
       shs = lfo3_sh | 0;
-      held3 = (shs < 1 || shs == 3) ? rand() : obuf[shs - 1];
+      held3 = (shs < 1 || shs == 3) ? rnd_at(cc, (lfo3_seed > 0.5 ? lfo3_seed : 3 * 1000003)) : obuf[shs - 1];
       cyc3 = cc;
     );
     vv = held3;
   ) : lfo3_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc3 ? ( held3 = rand(); cyc3 = cc; );
+    cc != cyc3 ? ( held3 = rnd_at(cc, (lfo3_seed > 0.5 ? lfo3_seed : 3 * 1000003)); cyc3 = cc; );
     vv = held3;
   ) : lfo3_shape > 3.5 ? ( vv = pf < 0.5 + lfo3_curve * 0.45 ? 1 : 0; )
   : lfo3_shape > 2.5 ? ( vv = 1 - pf; )
@@ -762,13 +775,13 @@ lfo3_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc3 ? (
       shs = lfo3_sh | 0;
-      held3 = (shs < 1 || shs == 3) ? rand() : obuf[shs - 1];
+      held3 = (shs < 1 || shs == 3) ? rnd_at(cc, (lfo3_seed > 0.5 ? lfo3_seed : 3 * 1000003)) : obuf[shs - 1];
       cyc3 = cc;
     );
     vv = held3;
   ) : lfo3_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc3 ? ( held3 = rand(); cyc3 = cc; );
+    cc != cyc3 ? ( held3 = rnd_at(cc, (lfo3_seed > 0.5 ? lfo3_seed : 3 * 1000003)); cyc3 = cc; );
     vv = held3;
   ) : lfo3_shape > 3.5 ? ( vv = pf < 0.5 + lfo3_curve * 0.45 ? 1 : 0; )
   : lfo3_shape > 2.5 ? ( vv = 1 - pf; )
@@ -841,13 +854,13 @@ lfo4_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc4 ? (
       shs = lfo4_sh | 0;
-      held4 = (shs < 1 || shs == 4) ? rand() : obuf[shs - 1];
+      held4 = (shs < 1 || shs == 4) ? rnd_at(cc, (lfo4_seed > 0.5 ? lfo4_seed : 4 * 1000003)) : obuf[shs - 1];
       cyc4 = cc;
     );
     vv = held4;
   ) : lfo4_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc4 ? ( held4 = rand(); cyc4 = cc; );
+    cc != cyc4 ? ( held4 = rnd_at(cc, (lfo4_seed > 0.5 ? lfo4_seed : 4 * 1000003)); cyc4 = cc; );
     vv = held4;
   ) : lfo4_shape > 3.5 ? ( vv = pf < 0.5 + lfo4_curve * 0.45 ? 1 : 0; )
   : lfo4_shape > 2.5 ? ( vv = 1 - pf; )
@@ -917,13 +930,13 @@ lfo4_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc4 ? (
       shs = lfo4_sh | 0;
-      held4 = (shs < 1 || shs == 4) ? rand() : obuf[shs - 1];
+      held4 = (shs < 1 || shs == 4) ? rnd_at(cc, (lfo4_seed > 0.5 ? lfo4_seed : 4 * 1000003)) : obuf[shs - 1];
       cyc4 = cc;
     );
     vv = held4;
   ) : lfo4_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc4 ? ( held4 = rand(); cyc4 = cc; );
+    cc != cyc4 ? ( held4 = rnd_at(cc, (lfo4_seed > 0.5 ? lfo4_seed : 4 * 1000003)); cyc4 = cc; );
     vv = held4;
   ) : lfo4_shape > 3.5 ? ( vv = pf < 0.5 + lfo4_curve * 0.45 ? 1 : 0; )
   : lfo4_shape > 2.5 ? ( vv = 1 - pf; )
@@ -996,13 +1009,13 @@ lfo5_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc5 ? (
       shs = lfo5_sh | 0;
-      held5 = (shs < 1 || shs == 5) ? rand() : obuf[shs - 1];
+      held5 = (shs < 1 || shs == 5) ? rnd_at(cc, (lfo5_seed > 0.5 ? lfo5_seed : 5 * 1000003)) : obuf[shs - 1];
       cyc5 = cc;
     );
     vv = held5;
   ) : lfo5_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc5 ? ( held5 = rand(); cyc5 = cc; );
+    cc != cyc5 ? ( held5 = rnd_at(cc, (lfo5_seed > 0.5 ? lfo5_seed : 5 * 1000003)); cyc5 = cc; );
     vv = held5;
   ) : lfo5_shape > 3.5 ? ( vv = pf < 0.5 + lfo5_curve * 0.45 ? 1 : 0; )
   : lfo5_shape > 2.5 ? ( vv = 1 - pf; )
@@ -1072,13 +1085,13 @@ lfo5_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc5 ? (
       shs = lfo5_sh | 0;
-      held5 = (shs < 1 || shs == 5) ? rand() : obuf[shs - 1];
+      held5 = (shs < 1 || shs == 5) ? rnd_at(cc, (lfo5_seed > 0.5 ? lfo5_seed : 5 * 1000003)) : obuf[shs - 1];
       cyc5 = cc;
     );
     vv = held5;
   ) : lfo5_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc5 ? ( held5 = rand(); cyc5 = cc; );
+    cc != cyc5 ? ( held5 = rnd_at(cc, (lfo5_seed > 0.5 ? lfo5_seed : 5 * 1000003)); cyc5 = cc; );
     vv = held5;
   ) : lfo5_shape > 3.5 ? ( vv = pf < 0.5 + lfo5_curve * 0.45 ? 1 : 0; )
   : lfo5_shape > 2.5 ? ( vv = 1 - pf; )
@@ -1151,13 +1164,13 @@ lfo6_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc6 ? (
       shs = lfo6_sh | 0;
-      held6 = (shs < 1 || shs == 6) ? rand() : obuf[shs - 1];
+      held6 = (shs < 1 || shs == 6) ? rnd_at(cc, (lfo6_seed > 0.5 ? lfo6_seed : 6 * 1000003)) : obuf[shs - 1];
       cyc6 = cc;
     );
     vv = held6;
   ) : lfo6_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc6 ? ( held6 = rand(); cyc6 = cc; );
+    cc != cyc6 ? ( held6 = rnd_at(cc, (lfo6_seed > 0.5 ? lfo6_seed : 6 * 1000003)); cyc6 = cc; );
     vv = held6;
   ) : lfo6_shape > 3.5 ? ( vv = pf < 0.5 + lfo6_curve * 0.45 ? 1 : 0; )
   : lfo6_shape > 2.5 ? ( vv = 1 - pf; )
@@ -1227,13 +1240,13 @@ lfo6_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc6 ? (
       shs = lfo6_sh | 0;
-      held6 = (shs < 1 || shs == 6) ? rand() : obuf[shs - 1];
+      held6 = (shs < 1 || shs == 6) ? rnd_at(cc, (lfo6_seed > 0.5 ? lfo6_seed : 6 * 1000003)) : obuf[shs - 1];
       cyc6 = cc;
     );
     vv = held6;
   ) : lfo6_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc6 ? ( held6 = rand(); cyc6 = cc; );
+    cc != cyc6 ? ( held6 = rnd_at(cc, (lfo6_seed > 0.5 ? lfo6_seed : 6 * 1000003)); cyc6 = cc; );
     vv = held6;
   ) : lfo6_shape > 3.5 ? ( vv = pf < 0.5 + lfo6_curve * 0.45 ? 1 : 0; )
   : lfo6_shape > 2.5 ? ( vv = 1 - pf; )
@@ -1306,13 +1319,13 @@ lfo7_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc7 ? (
       shs = lfo7_sh | 0;
-      held7 = (shs < 1 || shs == 7) ? rand() : obuf[shs - 1];
+      held7 = (shs < 1 || shs == 7) ? rnd_at(cc, (lfo7_seed > 0.5 ? lfo7_seed : 7 * 1000003)) : obuf[shs - 1];
       cyc7 = cc;
     );
     vv = held7;
   ) : lfo7_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc7 ? ( held7 = rand(); cyc7 = cc; );
+    cc != cyc7 ? ( held7 = rnd_at(cc, (lfo7_seed > 0.5 ? lfo7_seed : 7 * 1000003)); cyc7 = cc; );
     vv = held7;
   ) : lfo7_shape > 3.5 ? ( vv = pf < 0.5 + lfo7_curve * 0.45 ? 1 : 0; )
   : lfo7_shape > 2.5 ? ( vv = 1 - pf; )
@@ -1382,13 +1395,13 @@ lfo7_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc7 ? (
       shs = lfo7_sh | 0;
-      held7 = (shs < 1 || shs == 7) ? rand() : obuf[shs - 1];
+      held7 = (shs < 1 || shs == 7) ? rnd_at(cc, (lfo7_seed > 0.5 ? lfo7_seed : 7 * 1000003)) : obuf[shs - 1];
       cyc7 = cc;
     );
     vv = held7;
   ) : lfo7_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc7 ? ( held7 = rand(); cyc7 = cc; );
+    cc != cyc7 ? ( held7 = rnd_at(cc, (lfo7_seed > 0.5 ? lfo7_seed : 7 * 1000003)); cyc7 = cc; );
     vv = held7;
   ) : lfo7_shape > 3.5 ? ( vv = pf < 0.5 + lfo7_curve * 0.45 ? 1 : 0; )
   : lfo7_shape > 2.5 ? ( vv = 1 - pf; )
@@ -1461,13 +1474,13 @@ lfo8_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc8 ? (
       shs = lfo8_sh | 0;
-      held8 = (shs < 1 || shs == 8) ? rand() : obuf[shs - 1];
+      held8 = (shs < 1 || shs == 8) ? rnd_at(cc, (lfo8_seed > 0.5 ? lfo8_seed : 8 * 1000003)) : obuf[shs - 1];
       cyc8 = cc;
     );
     vv = held8;
   ) : lfo8_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc8 ? ( held8 = rand(); cyc8 = cc; );
+    cc != cyc8 ? ( held8 = rnd_at(cc, (lfo8_seed > 0.5 ? lfo8_seed : 8 * 1000003)); cyc8 = cc; );
     vv = held8;
   ) : lfo8_shape > 3.5 ? ( vv = pf < 0.5 + lfo8_curve * 0.45 ? 1 : 0; )
   : lfo8_shape > 2.5 ? ( vv = 1 - pf; )
@@ -1537,13 +1550,13 @@ lfo8_on > 0.5 ? (
     cc = floor(pp);
     cc != cyc8 ? (
       shs = lfo8_sh | 0;
-      held8 = (shs < 1 || shs == 8) ? rand() : obuf[shs - 1];
+      held8 = (shs < 1 || shs == 8) ? rnd_at(cc, (lfo8_seed > 0.5 ? lfo8_seed : 8 * 1000003)) : obuf[shs - 1];
       cyc8 = cc;
     );
     vv = held8;
   ) : lfo8_shape > 4.5 ? (
     cc = floor(pp);
-    cc != cyc8 ? ( held8 = rand(); cyc8 = cc; );
+    cc != cyc8 ? ( held8 = rnd_at(cc, (lfo8_seed > 0.5 ? lfo8_seed : 8 * 1000003)); cyc8 = cc; );
     vv = held8;
   ) : lfo8_shape > 3.5 ? ( vv = pf < 0.5 + lfo8_curve * 0.45 ? 1 : 0; )
   : lfo8_shape > 2.5 ? ( vv = 1 - pf; )

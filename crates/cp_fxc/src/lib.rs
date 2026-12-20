@@ -17,6 +17,7 @@ pub mod adopt;
 pub mod chain;
 pub mod links;
 pub mod model;
+pub mod mods;
 pub mod pad;
 pub mod preset;
 pub mod roll;

@@ -300,7 +300,9 @@ pub mod bank {
     pub const UNI_COUNT: usize = 96;
     pub const SH_COUNT: usize = 104;
     pub const ST_COUNT: usize = 136;
-    pub const COUNT: usize = 147;
+    /// Avec les graines des 8 slots (148..155, le hasard partage des
+    /// copies d'un modulateur).
+    pub const COUNT: usize = 155;
     pub const SHAPES: [&str; 8] = [
         "Sine", "Triangle", "Saw Up", "Saw Down", "Square", "Random", "S&H", "Steps",
     ];
