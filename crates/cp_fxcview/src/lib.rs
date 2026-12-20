@@ -199,8 +199,8 @@ pub struct Data<'a> {
     pub seq: Option<&'a Js>,
     /// « CP Source » (le plugin) sur la piste : ses reglages, 0..1.
     pub source: Option<&'a Js>,
-    /// Le nom du son qu'il joue (vide : aucun).
-    pub source_sample: &'a str,
+    /// Le nom du son de chaque couche (vide : aucun).
+    pub source_samples: [&'a str; cp_source::LAYERS],
     pub macros: [f64; 8],
     pub preset: &'a str,
     pub modified: bool,
@@ -284,7 +284,11 @@ pub fn internal_key(c: &Ctl, g: &Guids, sel_slot: i32) -> Option<String> {
             }
             Some(pkey(g.seq.as_ref()?, *p))
         }
-        Ctl::Js(panels::SRC, p) if *p < cp_source::N_PARAMS => Some(pkey(g.source.as_ref()?, *p)),
+        Ctl::Js(panels::SRC, p)
+            if *p < cp_source::N_PARAMS && cp_source::mailbox::layer_of(*p).is_none() =>
+        {
+            Some(pkey(g.source.as_ref()?, *p))
+        }
         Ctl::SlotKnob(k) => {
             if !(1..=8).contains(&sel_slot) {
                 return None;
@@ -425,8 +429,13 @@ pub enum Ctl {
     /// Pose « CP Source » sur la piste.
     SourceAdd,
     SourceOn,
-    /// Le son de CP Source : le fichier choisi dans le navigateur.
-    SourceSample,
+    /// Le son d'une couche de CP Source : le fichier choisi dans le
+    /// navigateur.
+    SourceSample(u8),
+    /// Allumer la couche suivante de CP Source.
+    SourceLayerAdd,
+    /// Eteindre une couche (B ou C).
+    SourceLayerOff(u8),
     /// Ouvrir une bande de la Source (en accordeon).
     SourceBand(u8),
     SeqAdd,
@@ -989,7 +998,9 @@ impl View {
         match c {
             Ctl::Knob(_) | Ctl::Macro(_) => true,
             Ctl::Js(panels::SEQ, p) => seq_modulable(*p),
-            Ctl::Js(panels::SRC, p) => *p < cp_source::N_PARAMS,
+            Ctl::Js(panels::SRC, p) => {
+                *p < cp_source::N_PARAMS && cp_source::mailbox::layer_of(*p).is_none()
+            }
             Ctl::Js(..) => true,
             Ctl::SlotKnob(_) => !self_source(c, self.sel_slot, self.sel_slot),
             _ => false,

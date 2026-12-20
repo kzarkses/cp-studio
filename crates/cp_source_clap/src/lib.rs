@@ -1,7 +1,8 @@
 //! « CP Source » : la Source de la WorkStation en plugin CLAP. Le moteur est
 //! `cp_source` (pur, teste a part) ; ici, seulement ce qui le relie a REAPER :
-//! les reglages (ceux du moteur, puis « Sample », la boite aux lettres d'un
-//! son), les notes (CLAP ou MIDI, a l'echantillon pres), l'etat.
+//! les reglages (ceux du moteur, dont « Sample », « Sample B », « Sample C » :
+//! la boite aux lettres du son de chaque couche), les notes (CLAP ou MIDI, a
+//! l'echantillon pres), l'etat.
 //!
 //! Les fils : REAPER appelle depuis son fil principal (reglages lus, etat,
 //! rappels) et depuis son fil audio (`process`). Les valeurs vivent dans des
@@ -16,10 +17,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cp_source::{Engine, N_PARAMS, PARAMS, Sample, mailbox, param_text};
+use cp_source::{Engine, LAYERS, N_PARAMS, PARAMS, Sample, mailbox, param_text};
 use cp_sys::clap::{ClapPlugin, Event, Events, HostRef, Param};
 
-const COUNT: usize = N_PARAMS + 1;
+const COUNT: usize = N_PARAMS;
 
 const fn param_list() -> [Param; COUNT] {
     let mut out = [Param {
@@ -37,8 +38,6 @@ const fn param_list() -> [Param; COUNT] {
         out[i].default = PARAMS[i].1;
         i += 1;
     }
-    out[N_PARAMS].id = N_PARAMS as u32;
-    out[N_PARAMS].name = "Sample";
     out
 }
 
@@ -47,19 +46,23 @@ static PARAM_LIST: [Param; COUNT] = param_list();
 /// L'amplitude de la roue de hauteur, en demi-tons.
 const BEND_RANGE: f64 = 2.0;
 
+type Layered<T> = [T; LAYERS];
+
 pub struct Source {
     host: HostRef,
     values: [AtomicU64; COUNT],
     engine: Mutex<Option<Engine>>,
-    /// Un son pret pour le fil audio.
-    pending: Mutex<Option<Arc<Sample>>>,
-    /// Le son courant et les anciens que le fil audio tient peut-etre encore
-    /// (fil principal seulement).
+    /// Les sons prets pour le fil audio, par couche.
+    pending: Mutex<Layered<Option<Arc<Sample>>>>,
+    /// Le son de chaque couche (fil principal).
+    current: Mutex<Layered<Option<Arc<Sample>>>>,
+    /// Tous les sons que le fil audio tient peut-etre encore : aucun n'est
+    /// libere sur le fil audio.
     keep: Mutex<Vec<Arc<Sample>>>,
-    path: Mutex<String>,
-    /// La boite demandee par le fil audio, et celle deja lue.
-    want: AtomicU32,
-    loaded: AtomicU32,
+    path: Mutex<Layered<String>>,
+    /// La boite demandee par le fil audio, et celle deja lue, par couche.
+    want: Layered<AtomicU32>,
+    loaded: Layered<AtomicU32>,
 }
 
 impl Source {
@@ -79,16 +82,14 @@ impl Source {
         }
         let v = v.clamp(0.0, 1.0);
         self.store(i, v);
-        if i < N_PARAMS {
-            if let Some(e) = e {
-                e.params[i] = v;
-            }
-        } else {
+        if let Some(l) = mailbox::layer_of(i) {
             let n = mailbox::slot_of(v);
-            if n != 0 && n != self.loaded.load(Ordering::Relaxed) {
-                self.want.store(n, Ordering::Relaxed);
+            if n != 0 && n != self.loaded[l].load(Ordering::Relaxed) {
+                self.want[l].store(n, Ordering::Relaxed);
                 self.host.request_callback();
             }
+        } else if let Some(e) = e {
+            e.params[i] = v;
         }
     }
 
@@ -122,8 +123,11 @@ impl Source {
         }
     }
 
-    /// Charge un son (fil principal) et le confie au fil audio.
-    fn load_path(&self, path: &str) -> bool {
+    /// Charge le son d'une couche (fil principal) et le confie au fil audio.
+    fn load_path(&self, layer: usize, path: &str) -> bool {
+        if let Ok(mut pth) = self.path.lock() {
+            pth[layer] = path.to_string();
+        }
         let Some(s) = std::fs::read(Path::new(path))
             .ok()
             .and_then(|b| Sample::from_wav(&b))
@@ -134,30 +138,33 @@ impl Source {
         if let Ok(mut k) = self.keep.lock() {
             k.push(s.clone());
         }
-        if let Ok(mut g) = self.pending.lock() {
-            *g = Some(s);
+        if let Ok(mut c) = self.current.lock() {
+            c[layer] = Some(s.clone());
         }
-        if let Ok(mut pth) = self.path.lock() {
-            *pth = path.to_string();
+        if let Ok(mut g) = self.pending.lock() {
+            g[layer] = Some(s);
         }
         true
     }
 
-    /// Lache les sons que plus personne ne tient (sauf le dernier).
+    /// Lache les sons que plus personne ne tient (ni une couche, ni le fil
+    /// audio, ni une case en attente).
     fn sweep(&self) {
         if let Ok(mut k) = self.keep.lock() {
-            let last = k.len().saturating_sub(1);
-            let mut i = 0;
-            k.retain(|s| {
-                let keep = i == last || Arc::strong_count(s) > 1;
-                i += 1;
-                keep
-            });
+            k.retain(|s| Arc::strong_count(s) > 1);
         }
     }
 
-    fn current(&self) -> Option<Arc<Sample>> {
-        self.keep.lock().ok().and_then(|k| k.last().cloned())
+    fn file_name(&self, layer: usize) -> String {
+        self.path
+            .lock()
+            .ok()
+            .and_then(|pth| {
+                Path::new(pth[layer].as_str())
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -165,9 +172,9 @@ impl ClapPlugin for Source {
     const ID: &'static CStr = c"studio.cp.source";
     const NAME: &'static CStr = c"CP Source";
     const VENDOR: &'static CStr = c"CP Studio";
-    const VERSION: &'static CStr = c"0.1.0";
+    const VERSION: &'static CStr = c"0.2.0";
     const DESCRIPTION: &'static CStr =
-        c"La Source de la WorkStation : oscillateur, table d'ondes, sample, granulaire";
+        c"La Source de la WorkStation : trois couches (oscillateur, table d'ondes, sample, granulaire)";
 
     fn new(host: HostRef) -> Source {
         let values = std::array::from_fn(|i| AtomicU64::new(PARAM_LIST[i].default.to_bits()));
@@ -175,11 +182,12 @@ impl ClapPlugin for Source {
             host,
             values,
             engine: Mutex::new(None),
-            pending: Mutex::new(None),
+            pending: Mutex::new([None, None, None]),
+            current: Mutex::new([None, None, None]),
             keep: Mutex::new(Vec::new()),
-            path: Mutex::new(String::new()),
-            want: AtomicU32::new(0),
-            loaded: AtomicU32::new(0),
+            path: Mutex::new(Default::default()),
+            want: std::array::from_fn(|_| AtomicU32::new(0)),
+            loaded: std::array::from_fn(|_| AtomicU32::new(0)),
         }
     }
 
@@ -188,9 +196,13 @@ impl ClapPlugin for Source {
         for (i, v) in e.params.iter_mut().enumerate() {
             *v = self.value(i);
         }
-        e.set_sample(self.current());
+        if let Ok(c) = self.current.lock() {
+            for (l, s) in c.iter().enumerate() {
+                e.set_sample(l, s.clone());
+            }
+        }
         if let Ok(mut g) = self.pending.lock() {
-            *g = None;
+            *g = [None, None, None];
         }
         match self.engine.lock() {
             Ok(mut g) => {
@@ -226,10 +238,12 @@ impl ClapPlugin for Source {
             r.fill(0.0);
             return false;
         };
-        if let Ok(mut pd) = self.pending.try_lock()
-            && let Some(s) = pd.take()
-        {
-            e.set_sample(Some(s));
+        if let Ok(mut pd) = self.pending.try_lock() {
+            for (layer, slot) in pd.iter_mut().enumerate() {
+                if let Some(s) = slot.take() {
+                    e.set_sample(layer, Some(s));
+                }
+            }
         }
         let n = l.len().min(r.len());
         let mut at = 0;
@@ -249,12 +263,14 @@ impl ClapPlugin for Source {
     }
 
     fn on_main_thread(&self) {
-        let n = self.want.swap(0, Ordering::Relaxed);
-        if n != 0 && n != self.loaded.load(Ordering::Relaxed) {
-            let path = std::fs::read_to_string(mailbox::path(n)).unwrap_or_default();
-            let path = path.trim();
-            if !path.is_empty() && self.load_path(path) {
-                self.loaded.store(n, Ordering::Relaxed);
+        for layer in 0..LAYERS {
+            let n = self.want[layer].swap(0, Ordering::Relaxed);
+            if n != 0 && n != self.loaded[layer].load(Ordering::Relaxed) {
+                let path = std::fs::read_to_string(mailbox::path(n)).unwrap_or_default();
+                let path = path.trim();
+                if !path.is_empty() && self.load_path(layer, path) {
+                    self.loaded[layer].store(n, Ordering::Relaxed);
+                }
             }
         }
         self.sweep();
@@ -270,20 +286,12 @@ impl ClapPlugin for Source {
 
     fn param_text(&self, id: u32, v: f64) -> String {
         let i = id as usize;
-        if i < N_PARAMS {
-            param_text(i, v)
-        } else {
-            let name = self
-                .path
-                .lock()
-                .ok()
-                .and_then(|pth| {
-                    Path::new(pth.as_str())
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                })
-                .unwrap_or_default();
-            if name.is_empty() { "-".into() } else { name }
+        match mailbox::layer_of(i) {
+            Some(layer) => {
+                let name = self.file_name(layer);
+                if name.is_empty() { "-".into() } else { name }
+            }
+            None => param_text(i, v),
         }
     }
 
@@ -298,13 +306,19 @@ impl ClapPlugin for Source {
     }
 
     fn save(&self) -> Vec<u8> {
-        let mut s = String::from("CPSRC1\n");
-        for (i, pm) in PARAM_LIST.iter().enumerate().take(N_PARAMS) {
-            s.push_str(&format!("{}={}\n", pm.name, self.value(i)));
+        let mut s = String::from("CPSRC2\n");
+        for (i, pm) in PARAM_LIST.iter().enumerate() {
+            if mailbox::layer_of(i).is_none() {
+                s.push_str(&format!("{}={}\n", pm.name, self.value(i)));
+            }
         }
-        s.push_str(&format!("slot={}\n", self.loaded.load(Ordering::Relaxed)));
-        if let Ok(pth) = self.path.lock() {
-            s.push_str(&format!("path={}\n", *pth));
+        let paths = self.path.lock().map(|p| p.clone()).unwrap_or_default();
+        for layer in 0..LAYERS {
+            s.push_str(&format!(
+                "slot{layer}={}\n",
+                self.loaded[layer].load(Ordering::Relaxed)
+            ));
+            s.push_str(&format!("path{layer}={}\n", paths[layer]));
         }
         s.into_bytes()
     }
@@ -314,7 +328,7 @@ impl ClapPlugin for Source {
             return false;
         };
         let mut lines = text.lines();
-        if lines.next() != Some("CPSRC1") {
+        if !matches!(lines.next(), Some("CPSRC1" | "CPSRC2")) {
             return false;
         }
         let mut g = self.engine.try_lock().ok();
@@ -322,18 +336,26 @@ impl ClapPlugin for Source {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
             };
-            if k == "path" {
-                if !v.is_empty() && !self.load_path(v) {
-                    // Le fichier a disparu : le chemin reste, pour le dire.
-                    if let Ok(mut pth) = self.path.lock() {
-                        *pth = v.to_string();
-                    }
+            // « path » et « slot » sans numero : la couche A (CPSRC1).
+            let layer_key = |base: &str| -> Option<usize> {
+                let rest = k.strip_prefix(base)?;
+                if rest.is_empty() {
+                    Some(0)
+                } else {
+                    rest.parse::<usize>().ok().filter(|&l| l < LAYERS)
                 }
-            } else if k == "slot" {
+            };
+            if let Some(layer) = layer_key("path") {
+                if !v.is_empty() {
+                    // Un fichier disparu garde son chemin, pour le dire.
+                    self.load_path(layer, v);
+                }
+            } else if let Some(layer) = layer_key("slot") {
                 let n = v.parse().unwrap_or(0);
-                self.loaded.store(n, Ordering::Relaxed);
-                self.store(mailbox::PARAM, mailbox::value_of(n));
-            } else if let Some(i) = PARAM_LIST.iter().take(N_PARAMS).position(|pm| pm.name == k)
+                self.loaded[layer].store(n, Ordering::Relaxed);
+                self.store(mailbox::PARAMS[layer], mailbox::value_of(n));
+            } else if let Some(i) = PARAM_LIST.iter().position(|pm| pm.name == k)
+                && mailbox::layer_of(i).is_none()
                 && let Ok(x) = v.parse::<f64>()
             {
                 let x = x.clamp(0.0, 1.0);
@@ -492,5 +514,72 @@ mod tests {
             }],
         );
         assert_eq!(c.callbacks(), 0);
+    }
+
+    #[test]
+    fn each_layer_has_its_own_sound() {
+        use cp_source::{g, layer_param};
+        let wav = wav_file("layer_b.wav");
+        let n = 3777;
+        std::fs::create_dir_all(mailbox::dir()).unwrap();
+        std::fs::write(mailbox::path(n), wav.to_string_lossy().as_bytes()).unwrap();
+        let b = Bench::<Source>::new(48000.0, 512).unwrap();
+        // A muette, B allumee en sample.
+        b.flush(&[
+            BenchEvent::Param {
+                time: 0,
+                id: p::A_LEVEL as u32,
+                value: 0.0,
+            },
+            BenchEvent::Param {
+                time: 0,
+                id: p::B_ON as u32,
+                value: 1.0,
+            },
+            BenchEvent::Param {
+                time: 0,
+                id: layer_param(1, g::MODE) as u32,
+                value: 0.6,
+            },
+        ]);
+        let _ = b.process(
+            64,
+            &[BenchEvent::Param {
+                time: 0,
+                id: mailbox::PARAMS[1] as u32,
+                value: mailbox::value_of(n),
+            }],
+        );
+        b.main_thread();
+        assert_eq!(
+            b.text(mailbox::PARAMS[1] as u32, 0.0).as_deref(),
+            Some("layer_b")
+        );
+        assert_eq!(b.text(mailbox::PARAMS[0] as u32, 0.0).as_deref(), Some("-"));
+        let (l, _, _) = b.process(
+            512,
+            &[BenchEvent::NoteOn {
+                time: 0,
+                key: 60,
+                velocity: 1.0,
+            }],
+        );
+        assert!(rms(&l) > 0.01, "B joue son son : {}", rms(&l));
+        let saved = String::from_utf8(b.save().unwrap()).unwrap();
+        assert!(
+            saved.starts_with("CPSRC2")
+                && saved.contains("path1=")
+                && saved.contains("layer_b.wav"),
+            "{saved}"
+        );
+        let c = Bench::<Source>::new(44100.0, 256).unwrap();
+        assert!(c.load(saved.as_bytes()));
+        assert_eq!(
+            c.text(mailbox::PARAMS[1] as u32, 0.0).as_deref(),
+            Some("layer_b")
+        );
+        // L'ancien etat (une couche) se relit encore.
+        assert!(c.load(b"CPSRC1\nMode=0.3\nslot=0\npath=\n"));
+        assert_eq!(c.value(p::MODE as u32), Some(0.3));
     }
 }

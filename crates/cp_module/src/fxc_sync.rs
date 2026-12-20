@@ -371,7 +371,7 @@ impl App {
             self.fxc.seq.clone(),
             self.fxc.macros,
             self.fxc.source.clone(),
-            self.fxc.source_sample.clone(),
+            self.fxc.source_samples.clone(),
         );
         // Les banques.
         self.fxc.bank = chain.find(FxKind::Bank).map(|fx| {
@@ -407,10 +407,13 @@ impl App {
             let prev = self.fxc.source.take();
             self.fxc_read_js(t, fx, false, true, prev.as_ref(), &[])
         });
-        self.fxc.source_sample = sfx
-            .map(|fx| r.xc_format(t, fx, cp_source::mailbox::PARAM))
-            .filter(|s| s != "-")
-            .unwrap_or_default();
+        // Le nom du son de chaque couche (le plugin le dit par le texte de sa
+        // boite aux lettres).
+        self.fxc.source_samples = std::array::from_fn(|l| {
+            sfx.map(|fx| r.xc_format(t, fx, cp_source::mailbox::PARAMS[l]))
+                .filter(|s| s != "-")
+                .unwrap_or_default()
+        });
         // Les macros et la position du pad.
         if let Some(bfx) = chain.find(FxKind::Bridge) {
             for (n, m) in self.fxc.macros.iter_mut().enumerate() {
@@ -425,7 +428,7 @@ impl App {
                 self.fxc.seq.clone(),
                 self.fxc.macros,
                 self.fxc.source.clone(),
-                self.fxc.source_sample.clone(),
+                self.fxc.source_samples.clone(),
             );
         changed |= self.fxc_collect_src(t);
         // Les parametres : la valeur jouee.

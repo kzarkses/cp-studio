@@ -13,8 +13,14 @@
 //! - [`Mode::Granular`] : des grains du meme son (position, taille,
 //!   densite, dispersion), fenetre de Hann.
 //!
-//! Chaque reglage est un nombre de 0 a 1 ([`Params`]) : le plugin les
+//! Trois couches (A, B, C) se superposent : chacune a son mode, son
+//! generateur, son niveau et son son ; le filtre et l'enveloppe sont
+//! partages. A joue toujours, B et C quand on les allume.
+//!
+//! Chaque reglage est un nombre de 0 a 1 ([`PARAMS`]) : le plugin les
 //! expose tels quels a REAPER, la WorkStation et ses modulateurs les menent.
+//! Les rangs de A sont ceux d'avant les couches (0 a 22) : B et C viennent
+//! apres ([`layer_param`]).
 
 use std::sync::Arc;
 
@@ -38,6 +44,15 @@ impl Mode {
     pub fn of(v: f64) -> Mode {
         Mode::ALL[((v * 4.0).floor().max(0.0) as usize).min(3)]
     }
+    /// Le nom court (les boutons de la WorkStation).
+    pub fn short(self) -> &'static str {
+        match self {
+            Mode::Osc => "OSC",
+            Mode::Wavetable => "WAVE",
+            Mode::Sample => "SAMPLE",
+            Mode::Granular => "GRAIN",
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             Mode::Osc => "OSC",
@@ -48,8 +63,11 @@ impl Mode {
     }
 }
 
+/// Les couches qui se superposent.
+pub const LAYERS: usize = 3;
+
 /// Les reglages, tous de 0 a 1 (leur sens : [`PARAMS`]).
-pub const N_PARAMS: usize = 22;
+pub const N_PARAMS: usize = 56;
 
 /// (nom court, defaut) de chaque reglage, dans l'ordre de leur numero.
 pub const PARAMS: [(&str, f64); N_PARAMS] = [
@@ -75,9 +93,43 @@ pub const PARAMS: [(&str, f64); N_PARAMS] = [
     ("Sustain", 0.7),
     ("Release", 0.25),
     ("Level", 0.7),
+    ("Sample", 0.0),
+    ("A Level", 1.0),
+    ("B On", 0.0),
+    ("B Mode", 0.0),
+    ("B Shape", 0.5),
+    ("B Detune", 0.2),
+    ("B Voices", 0.0),
+    ("B Pitch", 0.5),
+    ("B Position", 0.0),
+    ("B Warp", 0.0),
+    ("B Start", 0.0),
+    ("B Length", 1.0),
+    ("B Loop", 0.0),
+    ("B Size", 0.3),
+    ("B Density", 0.5),
+    ("B Spray", 0.2),
+    ("B Level", 0.7),
+    ("Sample B", 0.0),
+    ("C On", 0.0),
+    ("C Mode", 0.0),
+    ("C Shape", 0.5),
+    ("C Detune", 0.2),
+    ("C Voices", 0.0),
+    ("C Pitch", 0.5),
+    ("C Position", 0.0),
+    ("C Warp", 0.0),
+    ("C Start", 0.0),
+    ("C Length", 1.0),
+    ("C Loop", 0.0),
+    ("C Size", 0.3),
+    ("C Density", 0.5),
+    ("C Spray", 0.2),
+    ("C Level", 0.7),
+    ("Sample C", 0.0),
 ];
 
-/// Le rang de chaque reglage.
+/// Le rang des reglages de la couche A et des reglages partages.
 pub mod p {
     pub const MODE: usize = 0;
     pub const SHAPE: usize = 1;
@@ -101,18 +153,78 @@ pub mod p {
     pub const SUSTAIN: usize = 19;
     pub const RELEASE: usize = 20;
     pub const LEVEL: usize = 21;
+    pub const A_LEVEL: usize = 23;
+    pub const B_ON: usize = 24;
+    pub const C_ON: usize = 40;
+}
+
+/// Les reglages d'une couche (son generateur), par leur place dans son bloc.
+pub mod g {
+    pub const MODE: usize = 0;
+    pub const SHAPE: usize = 1;
+    pub const DETUNE: usize = 2;
+    pub const VOICES: usize = 3;
+    pub const PITCH: usize = 4;
+    pub const POSITION: usize = 5;
+    pub const WARP: usize = 6;
+    pub const START: usize = 7;
+    pub const LENGTH: usize = 8;
+    pub const LOOP: usize = 9;
+    pub const SIZE: usize = 10;
+    pub const DENSITY: usize = 11;
+    pub const SPRAY: usize = 12;
+    pub const LEVEL: usize = 13;
+    pub const COUNT: usize = 14;
+}
+
+/// Le rang d'un reglage `gi` ([`g`]) de la couche `layer` (0 A, 1 B, 2 C).
+pub const fn layer_param(layer: usize, gi: usize) -> usize {
+    match layer {
+        0 => {
+            if gi == g::LEVEL {
+                p::A_LEVEL
+            } else {
+                gi
+            }
+        }
+        1 => p::B_ON + 1 + gi,
+        _ => p::C_ON + 1 + gi,
+    }
+}
+
+/// Le reglage qui allume la couche (A joue toujours).
+pub const fn layer_on(layer: usize) -> Option<usize> {
+    match layer {
+        0 => None,
+        1 => Some(p::B_ON),
+        _ => Some(p::C_ON),
+    }
+}
+
+/// La couche et la place dans son bloc d'un reglage de generateur.
+pub fn gen_of(i: usize) -> Option<(usize, usize)> {
+    (0..LAYERS)
+        .flat_map(|l| (0..g::COUNT).map(move |gi| (l, gi)))
+        .find(|&(l, gi)| layer_param(l, gi) == i)
 }
 
 /// La valeur lisible d'un reglage (ce que REAPER montre).
 pub fn param_text(i: usize, v: f64) -> String {
+    let on_off = |v: f64| if v >= 0.5 { "On" } else { "Off" }.to_string();
+    if let Some((_, gi)) = gen_of(i) {
+        return match gi {
+            g::MODE => Mode::of(v).name().to_string(),
+            g::VOICES => format!("{}", unison_of(v)),
+            g::PITCH => format!("{:+.0} st", pitch_st(v)),
+            g::SIZE => format!("{:.0} ms", grain_ms(v)),
+            g::LOOP => on_off(v),
+            _ => format!("{:.0} %", v * 100.0),
+        };
+    }
     match i {
-        p::MODE => Mode::of(v).name().to_string(),
-        p::VOICES => format!("{}", unison_of(v)),
-        p::PITCH => format!("{:+.0} st", pitch_st(v)),
         p::CUTOFF => format!("{:.0} Hz", cutoff_hz(v)),
         p::ATTACK | p::DECAY | p::RELEASE => format!("{:.0} ms", time_s(v) * 1000.0),
-        p::SIZE => format!("{:.0} ms", grain_ms(v)),
-        p::LOOP => if v >= 0.5 { "On" } else { "Off" }.to_string(),
+        p::B_ON | p::C_ON => on_off(v),
         _ => format!("{:.0} %", v * 100.0),
     }
 }
@@ -375,6 +487,29 @@ enum Stage {
     Release,
 }
 
+/// Ce qu'une couche garde dans une voix.
+#[derive(Clone, Copy, Debug)]
+struct LayerState {
+    phases: [f64; MAX_UNISON],
+    spos: f64,
+    grains: [Grain; MAX_GRAINS],
+    next_grain: f64,
+    /// Un son joue une fois et fini (apres son court fondu).
+    done: bool,
+}
+
+impl Default for LayerState {
+    fn default() -> LayerState {
+        LayerState {
+            phases: [0.0; MAX_UNISON],
+            spos: 0.0,
+            grains: [Grain::default(); MAX_GRAINS],
+            next_grain: 0.0,
+            done: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Voice {
     key: u8,
@@ -382,12 +517,9 @@ struct Voice {
     stage: Stage,
     env: f64,
     age: u64,
-    phases: [f64; MAX_UNISON],
     /// Le filtre (TPT SVF) : deux etats par canal.
     ic: [[f64; 2]; 2],
-    spos: f64,
-    grains: [Grain; MAX_GRAINS],
-    next_grain: f64,
+    lay: [LayerState; LAYERS],
 }
 
 impl Default for Voice {
@@ -398,13 +530,169 @@ impl Default for Voice {
             stage: Stage::Idle,
             env: 0.0,
             age: 0,
-            phases: [0.0; MAX_UNISON],
             ic: [[0.0; 2]; 2],
-            spos: 0.0,
-            grains: [Grain::default(); MAX_GRAINS],
-            next_grain: 0.0,
+            lay: [LayerState::default(); LAYERS],
         }
     }
+}
+
+/// Les reglages d'une couche, lus une fois par bloc.
+#[derive(Clone, Copy, Debug)]
+struct Lay {
+    on: bool,
+    mode: Mode,
+    uni: usize,
+    det: f64,
+    st: f64,
+    shape: f64,
+    warp: f64,
+    pos: f64,
+    start: f64,
+    len: f64,
+    looped: bool,
+    size: f64,
+    dens: f64,
+    spray: f64,
+    level: f64,
+}
+
+impl Lay {
+    fn of(pr: &[f64; N_PARAMS], li: usize, bend: f64) -> Lay {
+        let q = |gi: usize| pr[layer_param(li, gi)];
+        Lay {
+            on: layer_on(li).is_none_or(|i| pr[i] >= 0.5) && q(g::LEVEL) > 0.0,
+            mode: Mode::of(q(g::MODE)),
+            uni: unison_of(q(g::VOICES)),
+            det: q(g::DETUNE) * 0.5,
+            st: pitch_st(q(g::PITCH)) + bend,
+            shape: q(g::SHAPE),
+            warp: q(g::WARP),
+            pos: q(g::POSITION),
+            start: q(g::START),
+            len: q(g::LENGTH),
+            looped: q(g::LOOP) >= 0.5,
+            size: q(g::SIZE),
+            dens: q(g::DENSITY),
+            spray: q(g::SPRAY),
+            level: q(g::LEVEL),
+        }
+    }
+}
+
+/// Le fondu d'un son joue une fois qui arrive au bout de sa plage.
+const END_FADE: f64 = 64.0;
+
+/// Un echantillon d'une couche (stereo), avant le filtre.
+#[allow(clippy::too_many_arguments)]
+fn layer_sample(
+    ly: &Lay,
+    st: &mut LayerState,
+    key: u8,
+    sr: f64,
+    wt: &Wavetable,
+    sample: Option<&Sample>,
+    rnd: f64,
+    rnd2: f64,
+) -> (f64, f64) {
+    let note = key as f64 + ly.st;
+    let (mut a, mut b) = (0.0f64, 0.0f64);
+    match ly.mode {
+        Mode::Osc | Mode::Wavetable => {
+            let hz = 440.0 * ((note - 69.0) / 12.0).exp2();
+            let uni = ly.uni;
+            for (u, ph_u) in st.phases.iter_mut().enumerate().take(uni) {
+                let spread = if uni > 1 {
+                    u as f64 / (uni - 1) as f64 * 2.0 - 1.0
+                } else {
+                    0.0
+                };
+                let f = hz * (spread * ly.det / 12.0).exp2();
+                let dt = (f / sr).min(0.5);
+                let ph = *ph_u;
+                let x = if ly.mode == Mode::Osc {
+                    osc(ph, dt, ly.shape)
+                } else {
+                    // Le gauchissement replie la phase.
+                    let pw = if ly.warp > 0.0 {
+                        ph.powf(1.0 + 3.0 * ly.warp)
+                    } else {
+                        ph
+                    };
+                    wt.at(pw, ly.pos) as f64
+                };
+                let pan = 0.5 + 0.5 * spread * 0.8;
+                a += x * (1.0 - pan).sqrt();
+                b += x * pan.sqrt();
+                *ph_u = (ph + dt).fract();
+            }
+            let norm = 1.0 / (uni as f64).sqrt();
+            a *= norm * 1.4;
+            b *= norm * 1.4;
+        }
+        Mode::Sample => {
+            if let Some(sm) = sample.filter(|s| s.frames() > 1) {
+                let frames = sm.frames() as f64;
+                let ratio = (note - 60.0).exp2_semi() * sm.rate / sr;
+                let s0 = ly.start * frames;
+                let s1 = (s0 + ly.len.max(0.001) * frames).min(frames - 1.0);
+                let mut fade = 1.0;
+                if st.spos >= s1 {
+                    if ly.looped && s1 > s0 + 1.0 {
+                        st.spos = s0 + (st.spos - s1);
+                    } else {
+                        fade = 1.0 - (st.spos - s1) / (END_FADE * ratio.max(1e-6));
+                        if fade <= 0.0 {
+                            st.done = true;
+                            return (0.0, 0.0);
+                        }
+                    }
+                }
+                let (x, y) = sm.at(st.spos);
+                a = x as f64 * fade;
+                b = y as f64 * fade;
+                st.spos += ratio;
+            }
+        }
+        Mode::Granular => {
+            if let Some(sm) = sample.filter(|s| s.frames() > 1) {
+                let frames = sm.frames() as f64;
+                let ratio = (note - 60.0).exp2_semi() * sm.rate / sr;
+                // Un grain neuf a sa cadence.
+                st.next_grain -= 1.0;
+                if st.next_grain <= 0.0 {
+                    let per_s = 2.0 + 98.0 * ly.dens;
+                    st.next_grain = sr / per_s;
+                    if let Some(gr) = st.grains.iter_mut().find(|g| !g.on) {
+                        let len = grain_ms(ly.size) * 0.001 * sr;
+                        let spray = (rnd - 0.5) * ly.spray * 0.5 * frames;
+                        *gr = Grain {
+                            on: true,
+                            pos: (ly.pos * frames + spray).clamp(0.0, frames - 2.0),
+                            step: ratio,
+                            age: 0.0,
+                            len,
+                            pan: (0.5 + (rnd2 - 0.5) * ly.spray) as f32,
+                        };
+                    }
+                }
+                for gr in st.grains.iter_mut().filter(|g| g.on) {
+                    let w = (std::f64::consts::PI * gr.age / gr.len).sin().powi(2);
+                    let (x, y) = sm.at(gr.pos);
+                    let pan = gr.pan as f64;
+                    a += x as f64 * w * (1.0 - pan).sqrt();
+                    b += y as f64 * w * pan.sqrt();
+                    gr.pos += gr.step;
+                    gr.age += 1.0;
+                    if gr.age >= gr.len || gr.pos >= frames - 2.0 {
+                        gr.on = false;
+                    }
+                }
+                a *= 0.6;
+                b *= 0.6;
+            }
+        }
+    }
+    (a, b)
 }
 
 /// Le moteur : ses voix, ses reglages, son son charge.
@@ -417,7 +705,7 @@ pub struct Engine {
     clock: u64,
     rng: u64,
     wt: Arc<Wavetable>,
-    sample: Option<Arc<Sample>>,
+    samples: [Option<Arc<Sample>>; LAYERS],
 }
 
 impl Engine {
@@ -434,16 +722,22 @@ impl Engine {
             clock: 0,
             rng: 0x2545_F491_4F6C_DD1D,
             wt: Arc::new(Wavetable::builtin()),
-            sample: None,
+            samples: [None, None, None],
         }
     }
 
-    pub fn set_sample(&mut self, s: Option<Arc<Sample>>) {
-        self.sample = s;
+    /// Le son d'une couche (0 A, 1 B, 2 C).
+    pub fn set_sample(&mut self, layer: usize, s: Option<Arc<Sample>>) {
+        if let Some(x) = self.samples.get_mut(layer) {
+            *x = s;
+        }
     }
 
-    pub fn has_sample(&self) -> bool {
-        self.sample.as_ref().is_some_and(|s| s.frames() > 1)
+    pub fn has_sample(&self, layer: usize) -> bool {
+        self.samples
+            .get(layer)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|s| s.frames() > 1)
     }
 
     pub fn active_voices(&self) -> usize {
@@ -473,11 +767,14 @@ impl Engine {
                     .min_by_key(|&i| self.voices[i].age)
                     .unwrap_or(0)
             });
-        let start = self.params[p::START];
-        let frames = self.sample.as_ref().map_or(0, |s| s.frames());
-        let mut ph = [0.0; MAX_UNISON];
-        for p in ph.iter_mut() {
-            *p = self.rand();
+        let mut lay = [LayerState::default(); LAYERS];
+        for (li, st) in lay.iter_mut().enumerate() {
+            let start = self.params[layer_param(li, g::START)];
+            let frames = self.samples[li].as_ref().map_or(0, |s| s.frames());
+            st.spos = start * frames as f64;
+            for ph in st.phases.iter_mut() {
+                *ph = self.rand();
+            }
         }
         let v = &mut self.voices[i];
         *v = Voice {
@@ -486,8 +783,7 @@ impl Engine {
             stage: Stage::Attack,
             env: 0.0,
             age: self.clock,
-            phases: ph,
-            spos: start * frames as f64,
+            lay,
             ..Voice::default()
         };
     }
@@ -521,21 +817,18 @@ impl Engine {
         l[..n].fill(0.0);
         r[..n].fill(0.0);
         let pr = self.params;
-        let mode = Mode::of(pr[p::MODE]);
         let sr = self.sr;
         let atk = 1.0 / (time_s(pr[p::ATTACK]) * sr);
         let dec = 1.0 - (-1.0 / (time_s(pr[p::DECAY]) * sr * 0.25)).exp();
         let rel = 1.0 - (-1.0 / (time_s(pr[p::RELEASE]) * sr * 0.25)).exp();
         let sus = pr[p::SUSTAIN];
-        let uni = unison_of(pr[p::VOICES]);
-        let det = pr[p::DETUNE] * 0.5;
-        let st = pitch_st(pr[p::PITCH]) + self.bend_st;
         let reso = pr[p::RESO].clamp(0.0, 1.0);
         let k = 2.0 - 1.98 * reso;
         let drive = 1.0 + pr[p::DRIVE] * 6.0;
         let gain = pr[p::LEVEL] * 0.5;
+        let lays: [Lay; LAYERS] = std::array::from_fn(|li| Lay::of(&pr, li, self.bend_st));
         let wt = self.wt.clone();
-        let sample = self.sample.clone();
+        let samples = self.samples.clone();
         for vi in 0..MAX_VOICES {
             if self.voices[vi].stage == Stage::Idle {
                 continue;
@@ -569,95 +862,30 @@ impl Engine {
                     }
                     Stage::Idle => break,
                 }
-                let note = v.key as f64 + st;
-                let hz = 440.0 * ((note - 69.0) / 12.0).exp2();
+                // Les couches, additionnees.
                 let (mut a, mut b) = (0.0f64, 0.0f64);
-                match mode {
-                    Mode::Osc | Mode::Wavetable => {
-                        for (u, ph_u) in v.phases.iter_mut().enumerate().take(uni) {
-                            let spread = if uni > 1 {
-                                u as f64 / (uni - 1) as f64 * 2.0 - 1.0
-                            } else {
-                                0.0
-                            };
-                            let f = hz * (spread * det / 12.0).exp2();
-                            let dt = (f / sr).min(0.5);
-                            let ph = *ph_u;
-                            let x = if mode == Mode::Osc {
-                                osc(ph, dt, pr[p::SHAPE])
-                            } else {
-                                // Le gauchissement replie la phase.
-                                let w = pr[p::WARP];
-                                let pw = if w > 0.0 { ph.powf(1.0 + 3.0 * w) } else { ph };
-                                wt.at(pw, pr[p::POSITION]) as f64
-                            };
-                            let pan = 0.5 + 0.5 * spread * 0.8;
-                            a += x * (1.0 - pan).sqrt();
-                            b += x * pan.sqrt();
-                            *ph_u = (ph + dt).fract();
-                        }
-                        let norm = 1.0 / (uni as f64).sqrt();
-                        a *= norm * 1.4;
-                        b *= norm * 1.4;
+                let mut sounding = false;
+                for (li, ly) in lays.iter().enumerate() {
+                    if !ly.on || v.lay[li].done {
+                        continue;
                     }
-                    Mode::Sample => {
-                        if let Some(sm) = sample.as_ref().filter(|s| s.frames() > 1) {
-                            let frames = sm.frames() as f64;
-                            let ratio = (note - 60.0).exp2_semi() * sm.rate / sr;
-                            let s0 = pr[p::START] * frames;
-                            let s1 = (s0 + pr[p::LENGTH].max(0.001) * frames).min(frames - 1.0);
-                            if v.spos >= s1 {
-                                if pr[p::LOOP] >= 0.5 && s1 > s0 + 1.0 {
-                                    v.spos = s0 + (v.spos - s1);
-                                } else if v.stage != Stage::Release {
-                                    v.stage = Stage::Release;
-                                }
-                            }
-                            let (x, y) = sm.at(v.spos);
-                            a = x as f64;
-                            b = y as f64;
-                            v.spos += ratio;
-                        }
-                    }
-                    Mode::Granular => {
-                        if let Some(sm) = sample.as_ref().filter(|s| s.frames() > 1) {
-                            let frames = sm.frames() as f64;
-                            let ratio = (note - 60.0).exp2_semi() * sm.rate / sr;
-                            // Un grain neuf a sa cadence.
-                            v.next_grain -= 1.0;
-                            if v.next_grain <= 0.0 {
-                                let per_s = 2.0 + 98.0 * pr[p::DENSITY];
-                                v.next_grain = sr / per_s;
-                                if let Some(g) = v.grains.iter_mut().find(|g| !g.on) {
-                                    let len = grain_ms(pr[p::SIZE]) * 0.001 * sr;
-                                    let spray = (rnd - 0.5) * pr[p::SPRAY] * 0.5 * frames;
-                                    *g = Grain {
-                                        on: true,
-                                        pos: (pr[p::POSITION] * frames + spray)
-                                            .clamp(0.0, frames - 2.0),
-                                        step: ratio,
-                                        age: 0.0,
-                                        len,
-                                        pan: (0.5 + (rnd2 - 0.5) * pr[p::SPRAY]) as f32,
-                                    };
-                                }
-                            }
-                            for g in v.grains.iter_mut().filter(|g| g.on) {
-                                let w = (std::f64::consts::PI * g.age / g.len).sin().powi(2);
-                                let (x, y) = sm.at(g.pos);
-                                let pan = g.pan as f64;
-                                a += x as f64 * w * (1.0 - pan).sqrt();
-                                b += y as f64 * w * pan.sqrt();
-                                g.pos += g.step;
-                                g.age += 1.0;
-                                if g.age >= g.len || g.pos >= frames - 2.0 {
-                                    g.on = false;
-                                }
-                            }
-                            a *= 0.6;
-                            b *= 0.6;
-                        }
-                    }
+                    let (x, y) = layer_sample(
+                        ly,
+                        &mut v.lay[li],
+                        v.key,
+                        sr,
+                        &wt,
+                        samples[li].as_deref(),
+                        rnd,
+                        rnd2,
+                    );
+                    a += x * ly.level;
+                    b += y * ly.level;
+                    sounding |= !v.lay[li].done;
+                }
+                // Tout ce qui jouait une fois a fini : la voix se relache.
+                if !sounding && v.stage != Stage::Release {
+                    v.stage = Stage::Release;
                 }
                 // Le filtre passe-bas (TPT SVF), ouvert par l'enveloppe.
                 let cut =
@@ -665,7 +893,8 @@ impl Engine {
                 let g = (std::f64::consts::PI * cut / sr).tan();
                 let a1 = 1.0 / (1.0 + g * (g + k));
                 for (ch, x) in [&mut a, &mut b].into_iter().enumerate() {
-                    let inp = (*x * drive).tanh() / drive.tanh().max(1e-6);
+                    // Une saturation douce, neutre aux petits niveaux.
+                    let inp = (*x * drive).tanh() / drive;
                     let ic = &mut v.ic[ch];
                     let v1 = a1 * (ic[0] + g * (inp - ic[1]));
                     let v2 = ic[1] + g * v1;
@@ -727,7 +956,7 @@ mod tests {
             let mut e = Engine::new(48000.0);
             e.params[p::MODE] = (mode as usize as f64 + 0.5) / 4.0;
             assert_eq!(Mode::of(e.params[p::MODE]), mode);
-            e.set_sample(Some(sample()));
+            e.set_sample(0, Some(sample()));
             e.note_on(60, 0.9);
             let (l, r) = render(&mut e, 9600);
             assert!(
@@ -801,6 +1030,81 @@ mod tests {
     }
 
     #[test]
+    fn three_layers_add_up_and_b_c_wait_to_be_switched_on() {
+        let tone = |f: &dyn Fn(&mut Engine)| {
+            let mut e = Engine::new(48000.0);
+            e.params[p::ATTACK] = 0.0;
+            f(&mut e);
+            e.note_on(60, 1.0);
+            let (l, _) = render(&mut e, 4800);
+            rms(&l[2400..])
+        };
+        let a = tone(&|_| {});
+        // B eteinte par defaut : rien ne change ; allumee (une quinte) : plus.
+        assert_eq!(tone(&|e| e.params[layer_param(1, g::PITCH)] = 0.65), a);
+        let ab = tone(&|e| {
+            e.params[p::B_ON] = 1.0;
+            e.params[layer_param(1, g::PITCH)] = 0.5 + 7.0 / 48.0;
+        });
+        assert!(ab > a * 1.08, "{ab} {a}");
+        // A muette, C seule en sample avec son propre son.
+        let c = tone(&|e| {
+            e.params[p::A_LEVEL] = 0.0;
+            e.params[p::C_ON] = 1.0;
+            e.params[layer_param(2, g::MODE)] = 0.6;
+            e.set_sample(2, Some(sample()));
+        });
+        assert!(c > 0.01, "{c}");
+        // Le son de C n'est pas celui de A.
+        let none = tone(&|e| {
+            e.params[p::A_LEVEL] = 0.0;
+            e.params[p::C_ON] = 1.0;
+            e.params[layer_param(2, g::MODE)] = 0.6;
+            e.set_sample(0, Some(sample()));
+        });
+        assert_eq!(none, 0.0);
+        // Les rangs : A comme avant, B et C apres, une boite par couche.
+        assert_eq!(layer_param(0, g::MODE), p::MODE);
+        assert_eq!(layer_param(0, g::LEVEL), p::A_LEVEL);
+        assert_eq!(gen_of(layer_param(1, g::SPRAY)), Some((1, g::SPRAY)));
+        assert_eq!(param_text(layer_param(2, g::MODE), 0.6), "SAMPLE");
+        assert_eq!(param_text(p::B_ON, 1.0), "On");
+        for (l, &m) in mailbox::PARAMS.iter().enumerate() {
+            assert_eq!(mailbox::layer_of(m), Some(l));
+            assert!(PARAMS[m].0.starts_with("Sample"));
+            assert!(gen_of(m).is_none());
+        }
+        let mut names: Vec<&str> = PARAMS.iter().map(|x| x.0).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), N_PARAMS);
+    }
+
+    #[test]
+    fn a_one_shot_layer_ends_with_a_short_fade_and_frees_the_voice() {
+        let mut e = Engine::new(48000.0);
+        e.params[p::MODE] = 0.6;
+        e.params[p::LENGTH] = 0.05;
+        e.params[p::ATTACK] = 0.0;
+        e.params[p::RELEASE] = 0.0;
+        e.set_sample(0, Some(sample()));
+        e.note_on(60, 1.0);
+        let (l, _) = render(&mut e, 48000);
+        assert!(rms(&l[..2000]) > 0.01);
+        assert_eq!(
+            e.active_voices(),
+            0,
+            "la note tenue, le son fini : la voix est rendue"
+        );
+        // Pas de saut : le dernier pas avant le silence reste petit.
+        let jump = l
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0f32, f32::max);
+        assert!(jump < 0.2, "{jump}");
+    }
+
+    #[test]
     fn sixteen_voices_then_the_oldest_is_taken() {
         let mut e = Engine::new(44100.0);
         for k in 0..20u8 {
@@ -826,12 +1130,20 @@ mod tests {
 pub mod mailbox {
     use std::path::PathBuf;
 
-    /// Le reglage « Sample » (apres les reglages du moteur).
-    pub const PARAM: usize = super::N_PARAMS;
+    /// Le reglage « Sample » de la couche A (avant les couches : le dernier).
+    pub const PARAM: usize = 22;
     pub const SLOTS: u32 = 4096;
 
     pub fn dir() -> PathBuf {
         std::env::temp_dir().join("cp_studio_source")
+    }
+
+    /// Le reglage « Sample » de chaque couche.
+    pub const PARAMS: [usize; super::LAYERS] = [22, 39, 55];
+
+    /// La couche dont ce reglage est la boite aux lettres.
+    pub fn layer_of(i: usize) -> Option<usize> {
+        PARAMS.iter().position(|&x| x == i)
     }
 
     pub fn path(n: u32) -> PathBuf {

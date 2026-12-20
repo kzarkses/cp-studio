@@ -199,7 +199,7 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
         sg: Some(&w.sg),
         seq: Some(&w.seq),
         source: None,
-        source_sample: "",
+        source_samples: ["", "", ""],
         macros: [0.2, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
         preset: "Big one",
         modified: true,
@@ -1040,7 +1040,7 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
         src.raw[p::MODE] = mode;
         let d2 = Data {
             source: Some(&src),
-            source_sample: if mode > 0.5 { "Kick 01" } else { "" },
+            source_samples: [if mode > 0.5 { "Kick 01" } else { "" }, "", ""],
             ..data(&w, &p_)
         };
         let d2 = Data {
@@ -1067,7 +1067,7 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
         }
         // Le bouton du son : en SAMPLE et GRAIN (ou quand un son est la).
         assert_eq!(
-            v.items().iter().any(|i| i.ctl == Ctl::SourceSample),
+            v.items().iter().any(|i| i.ctl == Ctl::SourceSample(0)),
             mode > 0.5,
             "{name}"
         );
@@ -1173,13 +1173,16 @@ fn the_source_arranges_itself_by_the_room_it_has() {
     src.norm.push(0.0);
     src.norm[p::MODE] = 0.6;
     let th = Theme::dark(1.0);
-    assert_eq!(arrange(&th, 830.0, 240.0), Arrange::Bands);
-    assert_eq!(arrange(&th, 830.0, 150.0), Arrange::Accordion);
-    assert_eq!(arrange(&th, 400.0, 600.0), Arrange::Stack);
-    assert_eq!(arrange(&th, 400.0, 200.0), Arrange::Accordion);
+    // Trois bandes (A, FILTER, AMP) ; cinq quand B et C jouent.
+    assert_eq!(arrange(&th, 830.0, 240.0, 3), Arrange::Bands);
+    assert_eq!(arrange(&th, 830.0, 240.0, 5), Arrange::Accordion);
+    assert_eq!(arrange(&th, 830.0, 340.0, 5), Arrange::Bands);
+    assert_eq!(arrange(&th, 830.0, 150.0, 3), Arrange::Accordion);
+    assert_eq!(arrange(&th, 400.0, 600.0, 3), Arrange::Stack);
+    assert_eq!(arrange(&th, 400.0, 200.0, 3), Arrange::Accordion);
     let d = Data {
         source: Some(&src),
-        source_sample: "Kick 01",
+        source_samples: ["Kick 01", "", ""],
         ..data(&w, &p_)
     };
     let mut v = View::new();
@@ -1202,4 +1205,45 @@ fn the_source_arranges_itself_by_the_room_it_has() {
     v.show_panel("source");
     b.shot(&mut v, &d, "ws_source_small");
     assert!(v.items().iter().any(|i| i.ctl == Ctl::SourceBand(1)));
+}
+
+#[test]
+fn every_layer_has_its_band_its_mode_and_its_sound() {
+    use cp_source::{PARAMS, g, layer_param, mailbox, p};
+    let w = world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let mut src = Js {
+        raw: PARAMS.iter().map(|(_, v)| *v).collect(),
+        norm: PARAMS.iter().map(|(_, v)| *v).collect(),
+        enabled: true,
+    };
+    src.norm[p::B_ON] = 1.0;
+    src.norm[p::C_ON] = 1.0;
+    src.norm[layer_param(2, g::MODE)] = 0.9;
+    let d = Data {
+        source: Some(&src),
+        source_samples: ["", "", "Pad"],
+        ..data(&w, &p_)
+    };
+    let th = Theme::dark(1.0);
+    let mut v = View::new();
+    v.layout(&d, &th, 1000.0, 560.0);
+    v.show_panel("source");
+    let mut b = Bench::new(1000, 560);
+    b.shot(&mut v, &d, "ws_source_layers");
+    let has = |c: Ctl| v.items().iter().any(|i| i.ctl == c);
+    // Chaque couche : son mode en menu ; B et C s'eteignent ; C a son son.
+    for l in 0..3 {
+        assert!(has(Ctl::JsMenu(SRC, layer_param(l, g::MODE))), "{l}");
+        assert!(has(Ctl::Js(SRC, layer_param(l, g::LEVEL))), "{l}");
+    }
+    assert!(has(Ctl::SourceLayerOff(1)) && has(Ctl::SourceLayerOff(2)));
+    assert!(!has(Ctl::SourceLayerOff(0)));
+    assert!(has(Ctl::SourceSample(2)) && !has(Ctl::SourceSample(1)));
+    // Trois couches : plus de « + Layer ».
+    assert!(!has(Ctl::SourceLayerAdd));
+    // Les boites aux lettres ne sont pas des boutons a moduler.
+    for m in mailbox::PARAMS {
+        assert!(!v.linkable(&Ctl::Js(SRC, m)));
+    }
 }

@@ -865,7 +865,9 @@ impl App {
                 self.fxc_source_add();
             }
             Ctl::SourceOn => self.fxc_source_toggle(),
-            Ctl::SourceSample => self.fxc_source_from_browser(),
+            Ctl::SourceSample(l) => self.fxc_source_from_browser(l as usize),
+            Ctl::SourceLayerAdd => self.fxc_source_layer(None),
+            Ctl::SourceLayerOff(l) => self.fxc_source_layer(Some(l as usize)),
             Ctl::SeqAdd => self.fxc_seq_add(),
             Ctl::SeqRemove => self.fxc_seq_remove(),
             Ctl::SeqPattern(k) => self.fxc_seq_request(1, k as u32),
@@ -2449,6 +2451,20 @@ impl App {
         let Some((t, fx)) = self.fxc_js(panel) else {
             return;
         };
+        // CP Source : le mode d'une couche.
+        if panel == panels::SRC {
+            let cur = cp_source::Mode::of(self.r.xc_get(t, fx, p));
+            let e: Vec<MenuEntry> = cp_source::Mode::ALL
+                .iter()
+                .enumerate()
+                .map(|(i, m)| MenuEntry::check(1 + i as u32, m.short(), *m == cur))
+                .collect();
+            if let i @ 1..=4 = self.fxc_popup(x, y, &e) {
+                self.r.xc_set(t, fx, p, (i as f64 - 0.5) / 4.0);
+                self.fxc_read_values(true);
+            }
+            return;
+        }
         let cur = self.r.xc_get_raw(t, fx, p).0.round() as i64;
         let opts: Vec<(i64, String)> = if panel == SG {
             if panels::OSC.iter().any(|o| o.wave == p) {
