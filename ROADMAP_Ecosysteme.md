@@ -1,6 +1,7 @@
 # CP Studio — vers un écosystème complet
 
-Le bilan du 2026-12-19 et l'ordre des chantiers qui en sort.
+Le bilan du 2026-12-19 et l'ordre des chantiers qui en sort. Mis à jour le
+2026-12-20 : ce qui est fait est coché dans chaque phase.
 
 Demande de Cedric, ce jour-là : « faire le point sur tout » depuis la perte du
 20 novembre. Le moteur a été refait en Rust, mais toutes les fonctions
@@ -133,15 +134,20 @@ ne les lance.
 ## 2. Les pièges d'aujourd'hui
 
 À connaître tant qu'ils ne sont pas corrigés :
-- Session : un clic nu sur Arm désarme toutes les pistes du projet (Ctrl+clic
-  garde les autres) ; basculer Free/Follow fait un Panic ; changer d'onglet
-  de projet coupe tout ; une seule prise audio à la fois ; une colonne à
-  instrument rejoue ses cases audio sur une piste sœur, sans ses effets.
+- Session : basculer Free/Follow fait un Panic ; changer d'onglet de projet
+  coupe tout ; une seule prise audio à la fois ; une colonne à instrument
+  rejoue ses cases audio sur une piste sœur, sans ses effets. (Arm comme
+  REAPER depuis le 19 au soir.)
 - Un rechargement du module arrête ce que joue la Session : rien ne se
   construit pendant qu'on joue.
-- Éditeur sur une case : voir plus haut (Ctrl+Z, curseur, probabilité) ;
-  Ctrl+V colle à 0 quand la case est arrêtée ; un bend posé ne s'écrit pas.
+- Éditeur sur une case : Ctrl+V colle à 0 quand la case est arrêtée ; un
+  bend posé ne s'écrit pas. (Ctrl+Z, curseur et probabilité réglés le 19.)
 - Le Sound Gen remplace le son de sa piste.
+- **Non résolu (20 décembre)** : le séquenceur de FXC en « Keys arp » ne
+  réagit pas aux notes d'un clip de la Session (il réagit au clavier). Le
+  code du JSFX traite les deux pareil ; à mesurer : le clip fait-il sonner
+  le Sound Gen en « Keys thru » ? REAPER jouait-il ? Et « le playhead
+  scintille » : la fenêtre reste à identifier.
 
 ## 3. La feuille de route
 
@@ -201,9 +207,11 @@ Cedric : la molette nue sur un bouton (régler ou défiler).
   diagonale ; un clic cache l'infobulle (`popwatch.rs`).
 - ☐ Le socle commun `cp_ui::gesture` (la table en donnée) : les correctifs
   ci-dessus sont faits vue par vue, la table reste à écrire.
-- ☐ Clic droit = menu partout (pan de la Session, axe de ROLL, onde du
-  navigateur, bouton FX de Guitar Tab, macro de FXC) ; double-clic = défaut
-  là où il manque ; Ctrl/Shift+clic dans les listes du navigateur.
+- ✅ (20/12, 7b7590a) Clic droit = menu là où il agissait, l'action d'avant
+  en première ligne : pan de la Session, axe de ROLL et macro de FXC, bouton
+  FX de Guitar Tab, forme d'onde du navigateur.
+- ☐ Double-clic = défaut là où il manque ; Ctrl/Shift+clic dans les listes
+  du navigateur.
 
 ### Phase 2 — La Session, à la Ableton (~5 à 7 j)
 
@@ -237,15 +245,28 @@ Cedric : la molette nue sur un bouton (régler ou défiler).
   place (plus 30 à 90 ms trop tard).
 - ✅ La tranche comme REAPER : effets et envois redimensionnables, les envois
   (niveau, couper, retirer, ajouter).
-- ☐ Le nom et la couleur d'une scène ; le clavier en données ; le décompte ;
-  la capture MIDI ; sortir d'Arrange Rec sans arrêter ; les items déjà là.
+- ✅ (20/12, 47202e7) Le nom et la couleur d'une scène (clic droit sur sa
+  gouttière ; la gouttière s'élargit dès qu'une scène a un nom).
+- ✅ (20/12, 702f114) Une prise MIDI (ou un overdub) se voit en direct dans
+  l'éditeur, en rouge ; la case relue quand elle se pose, et l'éditeur relit
+  une case changée ailleurs (un geste après un overdub n'efface plus rien).
+- ✅ (20/12, 3db428d) La clock MIDI externe suivie en lecture, même sans
+  Start (la vitesse de lecture suit le maître, « EXT » au transport).
+- ☐ Le clavier en données ; le décompte ; la capture MIDI ; sortir
+  d'Arrange Rec sans arrêter ; les items déjà là.
 
 ### Phase 3 — L'éditeur complet (~6 à 10 j)
 
 - ✅ **La case sûre** (2026-12-19) : sa propre annulation (Ctrl+Z / Ctrl+Y,
   200 pas), un curseur à elle (le clic ne déplace plus celui de REAPER), la
   probabilité gardée, le muet (`Note.mute`, écrit « ,m », jamais joué).
-- L'accolade et la lane de probabilité : le moteur les joue déjà.
+- ✅ (20/12, 702f114) La longueur d'une case à la poignée : une bande au
+  pied de la règle, sa fin se tire (calée sur les mesures, Maj : la grille),
+  la puce « 2 bars » ouvre la liste des longueurs, la molette ajoute une
+  mesure.
+- ✅ (20/12, 69dadec) L'accolade (le début de la boucle, une poignée au
+  pied de la règle) et la lane de probabilité (l'icône de la lane du bas
+  bascule velocité / chance).
 - « Lire d'ici » (touche le moteur des lanes : chargeur, REAPER fermé).
 - Les transitoires et la découpe vers les pads du Sampler.
 - ADSR/ENV et l'établi d'un son (la recette, ses envois).
@@ -288,15 +309,21 @@ Alt+clic vide) ; l'import d'un ancien kit.
 
 ### Phase 6 — Le ménage et ce qui manque encore (au fil de l'eau)
 
-- Les actions mortes : le double-clic sur un item vers l'éditeur de CP
-  Studio, Tab vers FX Constellation, Z (effacer sous la souris) et C
-  (sélecteur de couleur) refaits en actions CP Studio, Ctrl+Alt+X vers le
-  navigateur.
-- Le Sampler et Harmony ancrables comme les autres (proprement : la branche
-  `_ =>` de `dock_tabs_tick` les enverrait dans le FX Browser).
-- L'écoute du navigateur et d'Harmony vers le master ou une piste.
-- Les effets maison `CP_FC_*.jsfx` remis dans le dépôt et installés par CP
-  Studio, puis leurs vues.
+- ✅ (20/12, 70f588a et 6588237) Les actions mortes reprises par le module
+  (reconnues à leur fichier absent, rien ne change dans les réglages de
+  REAPER) : le double-clic sur un item ouvre l'éditeur, Tab FX
+  Constellation, Ctrl+Alt+X le navigateur, Z refait (`cp_sys::under` : une
+  enveloppe, une piste ou un dossier, un item, une zone de razor), C refait
+  (une grille de couleurs à la souris, pistes sinon items).
+- ☐ Le Sampler et Harmony ancrables comme les autres : nos onglets de
+  docker (`DockTabs`) dans leurs vues, `view_refs`, une branche chacun dans
+  `dock_tabs_tick` (la branche `_ =>` les enverrait dans le FX Browser).
+- ✅ (20/12, 3db428d) L'écoute du navigateur et d'Harmony passe par la piste
+  choisie (sinon les sorties 1/2), le navigateur dit où.
+- ✅ (19/12, 601d8d2) Les effets maison `CP_FC_*.jsfx` dans le dépôt,
+  installés par CP Studio. ☐ Leurs vues.
+- ✅ (20/12, 3db428d) Les effets du système (CP Sampler, le synthé de
+  Guitar Tab, FXC) cachés partout, une seule liste (`cp_fxlist::is_internal`).
 - La fenêtre des liaisons (les raccourcis réglables, l'ancien CP_Keymap).
 - Plus tard, s'il les redemande : l'inspecteur des items, les analyseurs, la
   vidéo (`ROADMAP_Video.md` de l'ancien dépôt), PaintSynth.
