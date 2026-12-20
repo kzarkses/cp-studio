@@ -16,7 +16,8 @@
 //! - [`audio`] : le crochet de bloc, l'apercu permanent, l'ouverture de fichiers.
 //! - [`ui`] : afficher une image, souris, clavier, curseurs, menus,
 //!   presse-papiers, l'heure exacte et la cadence de l'ecran.
-//! - [`font`] : les lettres par GDI, pour le cache de `cp_gfx`.
+//! - [`font`] : les lettres, pour le cache de `cp_gfx` : DirectWrite comme
+//!   Chrome (`dwrite`), GDI a defaut.
 //! - [`rui`] : REAPER cote interface (dockers, crochet clavier, actions a
 //!   bascule, ExtState, crochet souris).
 
@@ -25,6 +26,7 @@ pub use cp_abi as abi;
 pub mod audio;
 pub mod clap;
 pub mod dark;
+mod dwrite;
 pub mod dylib;
 pub mod folders;
 pub mod font;
