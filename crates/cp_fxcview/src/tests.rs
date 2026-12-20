@@ -1500,6 +1500,43 @@ fn his_arrangement_at_his_size() {
     );
     let path = std::env::temp_dir().join("cp_fxc_his_1786_tip.png");
     std::fs::write(&path, png::encode(&b.s)).unwrap();
+    // Saisir un nom, confirmer.
+    v.open_pop(Pop::ask(
+        2,
+        "Save the preset as",
+        "Big one",
+        "Save",
+        600.0,
+        300.0,
+    ));
+    b.shot(&mut v, &d, "his_1786_ask");
+    v.open_pop(Pop::confirm(
+        3,
+        "Delete this preset?",
+        "Delete",
+        true,
+        600.0,
+        300.0,
+    ));
+    b.shot(&mut v, &d, "his_1786_confirm");
+    v.pop = None;
+    // SWING sur la premiere ligne du sequenceur : pas de place au-dessus
+    // dans sa zone, la bulle passe dessous, entiere.
+    v.show_panel("source");
+    let sw = rect(&v, &Ctl::Js(panels::SEQ, 4));
+    v.event(&mv(sw.cx(), sw.cy(), none()));
+    v.layout(&d, &b.th, ww as f32, hh as f32);
+    let (br, text) = v
+        .items()
+        .iter()
+        .find_map(|i| match &i.look {
+            Look::Bubble { text } => Some((i.r, text.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert!(!text.is_empty());
+    assert!(br.y >= sw.bottom(), "dessous : {br:?} {sw:?}");
+    b.shot(&mut v, &d, "his_1786_swing");
 }
 
 /// L'image entiere de l'etat courant, dessinee a neuf sur une autre surface.
