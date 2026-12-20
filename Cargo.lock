@@ -63,6 +63,7 @@ version = "0.1.0"
 dependencies = [
  "cp_fxc",
  "cp_gfx",
+ "cp_source",
  "cp_sys",
  "cp_theme",
  "cp_ui",
@@ -137,6 +138,7 @@ dependencies = [
  "cp_samplerview",
  "cp_session",
  "cp_sessionview",
+ "cp_source",
  "cp_sys",
  "cp_tab",
  "cp_tabview",

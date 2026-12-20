@@ -21,6 +21,7 @@ mod build;
 mod damage;
 mod draw;
 pub mod panels;
+mod source;
 
 /// La colonne et l'effet sous un point (voir [`View::drop_place`]) : la
 /// colonne sous le point, puis le premier en-tete d'effet de cette colonne
@@ -196,6 +197,10 @@ pub struct Data<'a> {
     pub gbank: Option<&'a Bank>,
     pub sg: Option<&'a Js>,
     pub seq: Option<&'a Js>,
+    /// « CP Source » (le plugin) sur la piste : ses reglages, 0..1.
+    pub source: Option<&'a Js>,
+    /// Le nom du son qu'il joue (vide : aucun).
+    pub source_sample: &'a str,
     pub macros: [f64; 8],
     pub preset: &'a str,
     pub modified: bool,
@@ -234,6 +239,7 @@ pub struct ModRow {
 pub struct Guids {
     pub sg: Option<String>,
     pub seq: Option<String>,
+    pub source: Option<String>,
     pub bank: Option<String>,
     pub bridge: Option<String>,
 }
@@ -278,6 +284,7 @@ pub fn internal_key(c: &Ctl, g: &Guids, sel_slot: i32) -> Option<String> {
             }
             Some(pkey(g.seq.as_ref()?, *p))
         }
+        Ctl::Js(panels::SRC, p) if *p < cp_source::N_PARAMS => Some(pkey(g.source.as_ref()?, *p)),
         Ctl::SlotKnob(k) => {
             if !(1..=8).contains(&sel_slot) {
                 return None;
@@ -415,6 +422,11 @@ pub enum Ctl {
     JsSet(u8, usize, i32),
     SgOn,
     SgHold,
+    /// Pose « CP Source » sur la piste.
+    SourceAdd,
+    SourceOn,
+    /// Le son de CP Source : le fichier choisi dans le navigateur.
+    SourceSample,
     SeqAdd,
     SeqRemove,
     SeqPattern(u8),

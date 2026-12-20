@@ -67,6 +67,9 @@ pub(crate) struct CPart {
     pub(crate) gbank: Option<Bank>,
     pub(crate) sg: Option<Js>,
     pub(crate) seq: Option<Js>,
+    /// « CP Source » sur la piste : ses reglages, et le nom de son son.
+    pub(crate) source: Option<Js>,
+    pub(crate) source_sample: String,
     pub(crate) macros: [f64; 8],
     pub(crate) src: BTreeMap<i32, f64>,
     pub(crate) roll: Settings,
@@ -218,6 +221,8 @@ impl CPart {
             gbank: None,
             sg: None,
             seq: None,
+            source: None,
+            source_sample: String::new(),
             macros: [0.0; 8],
             src: BTreeMap::new(),
             roll,
@@ -557,6 +562,8 @@ impl App {
             tip: None,
             hover: (Ctl::None, Instant::now()),
         });
+        // Un WAV depose sur la fenetre va a CP Source.
+        cp_sys::shell::accept_files(hwnd, true);
         self.fxc_follow();
         self.fxc.view.mark();
         self.fxc_render(true);
@@ -710,6 +717,8 @@ impl App {
             gbank: p.gbank.as_ref(),
             sg: p.sg.as_ref(),
             seq: p.seq.as_ref(),
+            source: p.source.as_ref(),
+            source_sample: &p.source_sample,
             macros: p.macros,
             preset: &p.t.preset,
             modified: p.preset_modified,
@@ -1135,6 +1144,13 @@ impl App {
                 self.queue(WinOp::FxcClose);
                 Some(0)
             }
+            cp_sys::shell::WM_DROPFILES => {
+                let (files, _, _) = cp_sys::shell::take_drop(m.wp);
+                if let Some(f) = files.into_iter().next() {
+                    self.fxc_source_load(&f);
+                }
+                Some(0)
+            }
             msg::DESTROY => {
                 let ours = self.fxc.win.as_ref().is_some_and(|w| w.closing);
                 if !ours {
@@ -1154,6 +1170,10 @@ impl App {
         cp_fxcview::Guids {
             sg: g(FxKind::SoundGen),
             seq: g(FxKind::Seq),
+            source: self
+                .fxc_source_fx()
+                .and_then(|i| c.fx.get(i))
+                .map(|f| f.guid.clone()),
             bank: g(FxKind::Bank),
             bridge: g(FxKind::Bridge),
         }

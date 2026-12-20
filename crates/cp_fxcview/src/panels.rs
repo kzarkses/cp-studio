@@ -9,6 +9,8 @@ use crate::{Ctl, Data, Js, R, View};
 
 pub const SG: u8 = 0;
 pub const SEQ: u8 = 1;
+/// « CP Source », le plugin (`source.rs`).
+pub const SRC: u8 = 2;
 
 pub const WAVES: [&str; 6] = ["Sine", "Triangle", "Square", "Saw", "Noise", "Click"];
 pub const SCALES: [&str; 17] = [
@@ -104,7 +106,7 @@ pub fn midi_of(hz: f64) -> f64 {
     69.0 + 12.0 * (hz.max(1.0) / 440.0).log2()
 }
 
-fn card(b: &mut B, r: R, title: &str, caption: &str) -> f32 {
+pub(crate) fn card(b: &mut B, r: R, title: &str, caption: &str) -> f32 {
     let th = b.th;
     b.panel(r, Shade::Card);
     let hh = b.s(20.0);
@@ -129,7 +131,7 @@ fn card(b: &mut B, r: R, title: &str, caption: &str) -> f32 {
 
 /// Une rangee de boutons tournes sur des curseurs du JSFX.
 #[allow(clippy::type_complexity)]
-fn knobs(
+pub(crate) fn knobs(
     b: &mut B,
     panel: u8,
     j: &Js,
@@ -210,6 +212,15 @@ pub(crate) fn sound_gen(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         true,
         "Turn the Sound Gen on or off (off, it leaves the chain and keeps its patch)",
     );
+    let add_w = b.s(84.0);
+    b.chip(
+        R::new(r.right() - add_w, y, add_w, bh),
+        Ctl::SourceAdd,
+        "+ Source",
+        false,
+        true,
+        "Add CP Source: oscillator, wavetable, sample, granular",
+    );
     let Some(j) = d.sg.filter(|j| j.enabled) else {
         b.clip = None;
         b.dy = 0.0;
@@ -228,7 +239,7 @@ pub(crate) fn sound_gen(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     );
     let n_on = OSC.iter().filter(|o| j.r(o.on) > 0.5).count();
     b.text(
-        R::new(r.x, y, r.w, bh),
+        R::new(r.x, y, r.w - add_w - b.s(6.0), bh),
         &format!("{n_on} osc"),
         F::Small,
         th.text_dim,

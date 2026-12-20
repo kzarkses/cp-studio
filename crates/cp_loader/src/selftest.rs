@@ -2120,6 +2120,40 @@ impl SelfTest {
                     pts >= 2,
                     format!("FX Constellation : la capture ecrit le pad en enveloppe ({st})"),
                 );
+                self.keys_step = 30;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // CP Source, le plugin CLAP de la WorkStation : pose par REAPER,
+            // puis un WAV par sa boite aux lettres.
+            30 => {
+                if t < 0.3 {
+                    return false;
+                }
+                act("src_add");
+                let st = out();
+                self.say(
+                    field(&st, "found") == "1",
+                    format!("WorkStation : CP Source (plugin CLAP) posee sur la piste ({st})"),
+                );
+                self.keys_step = 31;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            31 => {
+                if t < 0.3 {
+                    return false;
+                }
+                act("src_check");
+                let st = out();
+                let ok = field(&st, "sample") == "cp_selftest_tone";
+                if !ok && t < 4.0 {
+                    return false;
+                }
+                self.say(
+                    ok,
+                    format!("CP Source : un WAV arrive par la boite aux lettres, REAPER montre son nom ({st})"),
+                );
                 self.keys_step = 4;
                 self.ui_at = Some(Instant::now());
                 false

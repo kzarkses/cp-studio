@@ -49,6 +49,7 @@ mod fxc_capture;
 mod fxc_mods;
 mod fxc_settings;
 mod fxc_smooth;
+mod fxc_source;
 mod fxc_sync;
 mod fxc_test;
 mod grip;

@@ -842,11 +842,21 @@ impl App {
             }
             Ctl::JsSet(panel, p, i) => {
                 if let Some((t, fx)) = self.fxc_js(panel) {
-                    self.r.xc_set_raw(t, fx, p, i as f64);
+                    if panel == panels::SRC {
+                        // Le mode de CP Source : le milieu de sa case.
+                        self.r.xc_set(t, fx, p, (i as f64 + 0.5) / 4.0);
+                    } else {
+                        self.r.xc_set_raw(t, fx, p, i as f64);
+                    }
                     self.fxc_read_values(true);
                 }
             }
             Ctl::SgOn => self.fxc_sg_toggle(),
+            Ctl::SourceAdd => {
+                self.fxc_source_add();
+            }
+            Ctl::SourceOn => self.fxc_source_toggle(),
+            Ctl::SourceSample => self.fxc_source_from_browser(),
             Ctl::SeqAdd => self.fxc_seq_add(),
             Ctl::SeqRemove => self.fxc_seq_remove(),
             Ctl::SeqPattern(k) => self.fxc_seq_request(1, k as u32),
@@ -2326,6 +2336,9 @@ impl App {
 
     fn fxc_js(&self, panel: u8) -> Option<(Tk, usize)> {
         let t = self.fxc_t()?;
+        if panel == panels::SRC {
+            return Some((t, self.fxc_source_fx()?));
+        }
         let k = if panel == SG {
             FxKind::SoundGen
         } else {
@@ -2339,6 +2352,12 @@ impl App {
             return;
         };
         let r = self.r;
+        if panel == panels::SRC {
+            // CP Source : chaque reglage va de 0 a 1.
+            r.xc_set(t, fx, p, v);
+            self.fxc_read_values(true);
+            return;
+        }
         if panel == SG {
             // PITCH d'un oscillateur libre : par demi-tons.
             if let Some(o) = panels::OSC.iter().find(|o| o.freq == p) {
@@ -2628,7 +2647,7 @@ impl App {
 
     /// Allume ou eteint le Sound Gen. Eteint, il quitte la chaine et son
     /// reglage reste dans la piste (`P_EXT:CP_FXC_SG_PARK`).
-    fn fxc_sg_toggle(&mut self) {
+    pub(crate) fn fxc_sg_toggle(&mut self) {
         let Some(t) = self.fxc_t() else { return };
         match self.fxc.chain.find(FxKind::SoundGen) {
             Some(fx) => {

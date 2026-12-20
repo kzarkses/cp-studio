@@ -621,6 +621,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
             "mods" => content[1] = rack(&mut b, v, d, c),
             "constellation" => content[2] = left_zone(&mut b, v, d, c, 0),
             "macros" => content[5] = left_zone(&mut b, v, d, c, 1),
+            "source" if d.source.is_some() => content[3] = crate::source::panel(&mut b, v, d, c),
             "source" => content[3] = crate::panels::sound_gen(&mut b, v, d, c),
             "seq" => content[4] = crate::panels::sequencer(&mut b, v, d, c),
             "keys" => keyboard(&mut b, v, d, c),

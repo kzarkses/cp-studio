@@ -465,6 +465,12 @@ pub fn fx_kind(name: &str) -> FxKind {
     }
 }
 
+/// « CP Source », la Source de la WorkStation en plugin CLAP (un effet de
+/// l'utilisateur : liste, modulable ; l'onglet Source le montre a part).
+pub fn is_source(name: &str) -> bool {
+    name.to_lowercase().contains("cp source")
+}
+
 /// Le nom court d'un effet : sans « VST3: », sans parentheses, 25 signes.
 pub fn short_fx_name(full: &str) -> String {
     let s = match full.split_once(": ") {

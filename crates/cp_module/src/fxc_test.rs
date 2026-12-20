@@ -16,6 +16,32 @@ use crate::{App, Place, SECTION};
 const TRACK: &str = "CPC test";
 const PRESET: &str = "CPC selftest";
 
+/// Une demi-seconde de la a 440 Hz, WAV 16 bits mono.
+fn selftest_tone() -> Vec<u8> {
+    let sr = 44100u32;
+    let body: Vec<u8> = (0..sr / 2)
+        .flat_map(|i| {
+            let v = (i as f64 * 440.0 / sr as f64 * std::f64::consts::TAU).sin() * 12000.0;
+            (v as i16).to_le_bytes()
+        })
+        .collect();
+    let mut b = Vec::new();
+    b.extend(b"RIFF");
+    b.extend(((36 + body.len()) as u32).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(sr.to_le_bytes());
+    b.extend((sr * 2).to_le_bytes());
+    b.extend(2u16.to_le_bytes());
+    b.extend(16u16.to_le_bytes());
+    b.extend(b"data");
+    b.extend((body.len() as u32).to_le_bytes());
+    b.extend(body);
+    b
+}
+
 impl App {
     pub(crate) fn fxc_selftest(&mut self) {
         let r = self.r;
@@ -80,6 +106,31 @@ impl App {
                     "snap hwnd={h} full_ms={full:.2} pad_ms={part:.2} pad_fulls={fulls} pop={pop} carry={carry} moving={moving} clock={clock} src_ms={src_ms:.2}"
                 )
             }
+            // CP Source (le plugin CLAP) : posee, puis un WAV par la boite aux
+            // lettres ; le nom du son, relu plus tard, dit que REAPER a charge
+            // le plugin, lui a passe le reglage, l'a rappele sur son fil
+            // principal et que le fichier a ete lu.
+            "src_add" => {
+                let wav = std::env::temp_dir().join("cp_selftest_tone.wav");
+                let _ = std::fs::write(&wav, selftest_tone());
+                self.fxc_source_load(&wav.to_string_lossy());
+                let found = self.fxc_source_fx();
+                format!(
+                    "src add found={} fx={}",
+                    found.is_some() as u8,
+                    found.map_or(-1, |f| f as i64)
+                )
+            }
+            "src_check" => match (self.fxc.tk, self.fxc_source_fx()) {
+                (Some(t), Some(fx)) => format!(
+                    "src sample={} mode={} on={}",
+                    r.xc_format(t, fx, cp_source::mailbox::PARAM)
+                        .replace(' ', "_"),
+                    r.xc_format(t, fx, cp_source::p::MODE),
+                    r.xc_fx_enabled(t, fx) as u8
+                ),
+                _ => "src none".to_string(),
+            },
             // Les popovers du transport (poses sur l'ecran).
             s @ ("tpop_open" | "tpop_check") => self.transport_selftest_pop(s),
             s => format!("unknown step {s}"),

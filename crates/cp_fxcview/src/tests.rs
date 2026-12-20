@@ -13,6 +13,7 @@ use cp_sys::font::GdiGlyphs;
 use cp_ui::{Button, Ev, IconCache, Mods, Theme};
 
 use super::*;
+use crate::panels::SRC;
 
 struct Bench {
     s: Surface,
@@ -197,6 +198,8 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
         gbank: None,
         sg: Some(&w.sg),
         seq: Some(&w.seq),
+        source: None,
+        source_sample: "",
         macros: [0.2, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
         preset: "Big one",
         modified: true,
@@ -997,4 +1000,65 @@ fn the_project_modulators_come_first() {
     ));
     // Le « + ».
     assert!(v.items().iter().any(|i| i.ctl == Ctl::ModAdd));
+}
+
+#[test]
+fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
+    use cp_source::{PARAMS, p};
+    let w = world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let mut src = Js {
+        raw: PARAMS.iter().map(|(_, v)| *v).collect(),
+        norm: PARAMS.iter().map(|(_, v)| *v).collect(),
+        enabled: true,
+    };
+    src.raw.push(0.0);
+    src.norm.push(0.0);
+    let mut d = data(&w, &p_);
+    d.guids.source = Some("{SRC}".into());
+    let th = Theme::dark(1.0);
+    let mut b = Bench::new(1500, 820);
+    let mut v = View::new();
+    v.show_panel("source");
+    for (mode, name) in [(0.1, "osc"), (0.3, "wave"), (0.6, "sample"), (0.9, "grain")] {
+        src.norm[p::MODE] = mode;
+        src.raw[p::MODE] = mode;
+        let d2 = Data {
+            source: Some(&src),
+            source_sample: if mode > 0.5 { "Kick 01" } else { "" },
+            ..data(&w, &p_)
+        };
+        let d2 = Data {
+            guids: d.guids.clone(),
+            ..d2
+        };
+        b.shot(&mut v, &d2, &format!("source_{name}"));
+        v.layout(&d2, &th, 1500.0, 820.0);
+        let knobs: Vec<usize> = v
+            .items()
+            .iter()
+            .filter_map(|i| match i.ctl {
+                Ctl::Js(SRC, p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            knobs.contains(&p::CUTOFF) && knobs.contains(&p::RELEASE),
+            "{name}"
+        );
+        for k in &knobs {
+            let key = crate::internal_key(&Ctl::Js(SRC, *k), &d2.guids, 0);
+            assert_eq!(key, Some(pkey("{SRC}", *k)), "{name} {k}");
+        }
+        assert!(v.items().iter().any(|i| i.ctl == Ctl::SourceSample));
+    }
+    // Sans le plugin, l'onglet garde le Sound Gen et offre de poser la Source.
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert!(v.items().iter().any(|i| i.ctl == Ctl::SourceAdd));
+    assert!(!v.items().iter().any(|i| matches!(i.ctl, Ctl::Js(SRC, _))));
+    // La boite aux lettres n'est pas un bouton modulable.
+    assert_eq!(
+        crate::internal_key(&Ctl::Js(SRC, cp_source::N_PARAMS), &d.guids, 0),
+        None
+    );
 }
