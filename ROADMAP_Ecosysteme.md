@@ -335,7 +335,8 @@ L'ordre :
 4. ✅ (20/12, 96bffec) Les panneaux qu'on place (`cp_ui::layout`) et le nom
    WorkStation : sept panneaux, onglets qu'on tire, coutures, dispositions
    Classic (défaut) et Studio (la maquette).
-5. ☐ Le navigateur général à catégories.
+5. ✅ (20/12, a577392) Le navigateur général à catégories (Everything,
+   Favorites, Effects, Instruments, Patches, Samples, MIDI, Recordings).
 6. ☐ La Source en plugin Rust.
 
 Restent de l'ancien plan du hub : un panneau dans sa propre fenêtre (le
