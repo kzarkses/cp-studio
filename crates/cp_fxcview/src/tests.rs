@@ -823,11 +823,13 @@ fn a_popover_draws_over_the_view() {
     ];
     v.open_pop(Pop::menu(1, menu, 400.0, 200.0));
     b.shot(&mut v, &d, "pop_menu");
-    // Le survol du sous-menu l'ouvre (un evenement de la vue va au popover).
+    // Le survol du sous-menu l'ouvre (un evenement de la vue va au popover) :
+    // le milieu de sa rangee, la troisieme (les jetons des menus).
     let r = v.pop.as_ref().unwrap().rects()[0];
+    let tk = cp_ui::Tokens::of(&b.th);
     let a = v.event(&Ev::Move {
         x: r.x + 20.0,
-        y: r.y + 5.0 + 28.0 * 2.0 + 14.0,
+        y: r.y + tk.inset.pop + tk.h.menu * 2.5,
         mods: Mods::default(),
     });
     assert_eq!(a, None);
