@@ -316,46 +316,27 @@ impl Rd<'_> {
 }
 
 impl Layout {
-    /// La disposition de la maquette du 20 decembre : la Source et les
-    /// macros, la Constellation et le sequenceur, les modulateurs ; dessous
-    /// la chaine d'effets et le clavier.
+    /// La disposition par defaut : celle d'avant la WorkStation (la
+    /// Constellation et les macros a gauche, les effets, la Source et le
+    /// sequenceur en onglets au centre sur le clavier, les modulateurs a
+    /// droite). Chaque panneau se deplace ensuite.
     pub fn workstation() -> Layout {
-        let t = Node::tabs;
-        Layout {
-            root: Node::Split {
-                dir: Dir::Col,
-                kids: vec![
-                    (
-                        0.72,
-                        Node::Split {
-                            dir: Dir::Row,
-                            kids: vec![
-                                (
-                                    0.3,
-                                    Node::Split {
-                                        dir: Dir::Col,
-                                        kids: vec![(0.72, t(&["source"])), (0.28, t(&["macros"]))],
-                                    },
-                                ),
-                                (
-                                    0.44,
-                                    Node::Split {
-                                        dir: Dir::Col,
-                                        kids: vec![
-                                            (0.72, t(&["constellation"])),
-                                            (0.28, t(&["seq"])),
-                                        ],
-                                    },
-                                ),
-                                (0.26, t(&["mods"])),
-                            ],
-                        },
-                    ),
-                    (0.18, t(&["fx"])),
-                    (0.1, t(&["keys"])),
-                ],
-            },
-        }
+        Layout::from_text(
+            "row(0.27:tabs(constellation,macros),0.47:col(0.9:tabs(fx,source,seq),0.1:tabs(keys)),0.26:tabs(mods))",
+        )
+        .unwrap_or(Layout {
+            root: Node::tabs(&["fx"]),
+        })
+    }
+
+    /// La disposition de la maquette du 20 decembre : tout a la fois (la
+    /// Source et les macros, la Constellation et le sequenceur, les
+    /// modulateurs ; dessous les effets et le clavier).
+    pub fn workstation_wide() -> Layout {
+        Layout::from_text(
+            "col(0.72:row(0.3:col(0.72:tabs(source),0.28:tabs(macros)),0.44:col(0.72:tabs(constellation),0.28:tabs(seq)),0.26:tabs(mods)),0.18:tabs(fx),0.1:tabs(keys))",
+        )
+        .unwrap_or_else(Layout::workstation)
     }
 
     pub fn to_text(&self) -> String {
@@ -673,7 +654,13 @@ mod tests {
 
     #[test]
     fn la_ligne_de_texte_se_relit() {
-        let l = Layout::workstation();
+        let d = Layout::workstation();
+        assert_eq!(d.panels().len(), 7);
+        assert!(
+            d.to_text()
+                .starts_with("row(0.27:tabs(constellation,macros)")
+        );
+        let l = Layout::workstation_wide();
         let t = l.to_text();
         assert!(t.starts_with("col(0.72:row("), "{t}");
         assert_eq!(Layout::from_text(&t), Some(l.clone()));
@@ -700,7 +687,13 @@ mod tests {
 
     #[test]
     fn chaque_panneau_a_sa_place_et_son_minimum() {
-        let l = Layout::workstation();
+        let d = Layout::workstation();
+        assert_eq!(d.panels().len(), 7);
+        assert!(
+            d.to_text()
+                .starts_with("row(0.27:tabs(constellation,macros)")
+        );
+        let l = Layout::workstation_wide();
         let s = l.solve(R::new(0.0, 0.0, 1400.0, 880.0), &min, 28.0, 4.0);
         assert_eq!(s.groups.len(), 7);
         let c = s.content_of("constellation").unwrap();
@@ -740,7 +733,7 @@ mod tests {
 
     #[test]
     fn un_onglet_lache_change_de_groupe_ou_partage_la_place() {
-        let mut l = Layout::workstation();
+        let mut l = Layout::workstation_wide();
         // Les macros rejoignent les modulateurs : la colonne de gauche
         // n'a plus qu'un groupe, et se fond.
         assert!(l.move_panel("macros", "mods", Zone::Center));

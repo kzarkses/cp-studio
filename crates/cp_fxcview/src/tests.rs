@@ -248,12 +248,12 @@ fn the_three_tabs_draw() {
     let mut b = Bench::new(1500, 820);
     let mut v = View::new();
     b.shot(&mut v, &d, "params");
-    v.tab = 1;
+    v.show_panel("source");
     b.shot(&mut v, &d, "soundgen");
-    v.tab = 2;
+    v.show_panel("seq");
     v.kb_open = true;
     b.shot(&mut v, &d, "seq");
-    v.tab = 0;
+    v.show_panel("fx");
     v.sel_slot = 3;
     b.shot(&mut v, &d, "step");
     v.sel_slot = 202;
@@ -395,7 +395,7 @@ fn painting_fills_skipped_steps_and_bool_lanes_toggle() {
     let d = data(&w, &p);
     let th = Theme::dark(1.0);
     let mut v = View::new();
-    v.tab = 2;
+    v.show_panel("seq");
     v.layout(&d, &th, 1500.0, 820.0);
     // Une voie a interrupteurs : le premier pas touche pose son inverse,
     // et toute la peinture pose cette valeur.
@@ -436,18 +436,54 @@ fn the_seam_follows_the_mouse_at_any_scale() {
     let th = Theme::dark(1.5);
     let mut v = View::new();
     v.layout(&d, &th, 2200.0, 1200.0);
-    let r = rect(&v, &Ctl::Seam(0));
-    let w0 = v.left_w;
+    // La premiere couture : entre la Constellation et le centre.
+    let r = rect(&v, &Ctl::LSeam(0));
+    let w0 = v.solve_now().content_of("constellation").unwrap().w;
     v.event(&down(r.cx(), r.cy(), Button::Left, none()));
     v.event(&mv(r.cx() + 30.0, r.cy(), none()));
-    // 30 pixels a l'echelle 1,5 = 20 points.
-    assert!(
-        (v.left_w - (w0 + 20.0)).abs() < 0.01,
-        "{} -> {}",
-        w0,
-        v.left_w
+    let w1 = v.solve_now().content_of("constellation").unwrap().w;
+    assert!((w1 - (w0 + 30.0)).abs() < 1.0, "{w0} -> {w1}");
+    assert_eq!(
+        v.event(&up(r.cx() + 30.0, r.cy(), Button::Left, none())),
+        Some(Act::Changed)
     );
-    v.event(&up(r.cx() + 30.0, r.cy(), Button::Left, none()));
+}
+
+#[test]
+fn a_tab_dropped_on_a_side_splits_the_group() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let th = Theme::dark(1.0);
+    let mut v = View::new();
+    v.layout(&d, &th, 1500.0, 820.0);
+    // Un clic sur l'onglet Source le montre.
+    let src = Ctl::PanelTab(0);
+    let r = rect(&v, &src);
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    assert_eq!(
+        v.event(&up(r.cx(), r.cy(), Button::Left, none())),
+        Some(Act::Changed)
+    );
+    assert!(v.solve_now().content_of("source").is_some());
+    // Tire sur le bord droit des modulateurs : un groupe a lui.
+    v.layout(&d, &th, 1500.0, 820.0);
+    let r = rect(&v, &src);
+    let m = v.solve_now().content_of("mods").unwrap();
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    v.event(&mv(m.x + m.w - 10.0, m.y + m.h * 0.5, none()));
+    assert!(v.drop_preview.is_some());
+    v.event(&up(m.x + m.w - 10.0, m.y + m.h * 0.5, Button::Left, none()));
+    assert!(v.drop_preview.is_none());
+    let t = v.layout.to_text();
+    assert!(
+        t.contains("row(0.5:tabs(mods),0.5:tabs(source))")
+            || t.contains("tabs(mods),0.13:tabs(source)"),
+        "{t}"
+    );
+    // La vue se dessine avec la nouvelle disposition.
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert!(v.items().iter().any(|i| i.ctl == Ctl::PanelTab(0)));
 }
 
 #[test]
@@ -648,7 +684,8 @@ fn a_drop_from_another_view_finds_its_place() {
     let d = data(&w, &p);
     let th = Theme::dark(1.0);
     let mut v = View::new();
-    v.layout(&d, &th, 1500.0, 820.0);
+    // Assez haute pour que la chaine tienne sans defiler.
+    v.layout(&d, &th, 1500.0, 1200.0);
     // Juste au-dessus de l'en-tete de « Valhalla Delay » (ROLL) : avant lui.
     let hb = v
         .items()
@@ -669,7 +706,8 @@ fn a_drop_from_another_view_finds_its_place() {
     // Survolee : un trait marque la place.
     let n = v.items().len();
     v.ext_drop = Some((hb.cx(), hb.y - 2.0));
-    v.layout(&d, &th, 1500.0, 820.0);
+    // Assez haute pour que la chaine tienne sans defiler.
+    v.layout(&d, &th, 1500.0, 1200.0);
     assert_eq!(v.items().len(), n + 1, "le trait de la place du lacher");
     // `None` : toute l'image (un element de plus) ; sinon des rectangles.
     assert!(

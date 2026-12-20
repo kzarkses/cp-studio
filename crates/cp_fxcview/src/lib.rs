@@ -414,6 +414,10 @@ pub enum Ctl {
     KbFold,
     Key(u8),
     Seam(u8),
+    /// L'onglet d'un panneau (son rang dans [`PANELS`]).
+    PanelTab(u8),
+    /// Une couture de la disposition (son rang parmi celles posees).
+    LSeam(u8),
     /// Le champ de recherche des parametres.
     Search,
     /// Les mots qui cachent des parametres : montrer, modifier.
@@ -499,6 +503,18 @@ pub enum KeyUse {
 /// Le geste en cours.
 #[derive(Clone, Debug, PartialEq)]
 enum Drag {
+    /// Une couture de la disposition, tiree.
+    LSeam {
+        seam: cp_ui::layout::Seam,
+        off: f32,
+    },
+    /// L'onglet d'un panneau : un clic le montre, un glisser le deplace.
+    PanelTab {
+        panel: u8,
+        x0: f32,
+        y0: f32,
+        moved: bool,
+    },
     /// Un bouton : sa valeur et sa profondeur au depart.
     Knob {
         ctl: Ctl,
@@ -586,6 +602,23 @@ enum Drag {
     },
 }
 
+impl View {
+    /// La disposition posee dans la taille de la derniere image.
+    pub fn solve_now(&self) -> cp_ui::layout::Solved {
+        crate::build::ws_solve(self, self.size.0, self.size.1)
+    }
+
+    /// Montre un panneau (le rouvre s'il etait ferme).
+    pub fn show_panel(&mut self, name: &str) {
+        if !self.layout.has(name) {
+            self.layout.add(name, None);
+        } else {
+            self.layout.activate(name);
+        }
+        self.mark();
+    }
+}
+
 /// L'etat propre de la vue (rien de ce qu'elle montre du modele).
 pub struct View {
     pub dock: DockTabs,
@@ -603,9 +636,13 @@ pub struct View {
     pub sel_slot: i32,
     pub left_w: f32,
     pub right_w: f32,
-    /// Les defilements : 0 la liste, 1 le rack, 2 la gauche, 3 Sound Gen,
-    /// 4 sequenceur.
-    pub scroll: [f32; 5],
+    /// Les defilements : 0 les effets, 1 les modulateurs, 2 la
+    /// Constellation, 3 la Source, 4 le sequenceur, 5 les macros.
+    pub scroll: [f32; 6],
+    /// La disposition des panneaux (la WorkStation).
+    pub layout: cp_ui::layout::Layout,
+    /// La ou tomberait l'onglet qu'on tire.
+    pub drop_preview: Option<R>,
     pub show_values: bool,
     pub kb_open: bool,
     /// La recherche des parametres, et si elle a le clavier.
@@ -639,7 +676,7 @@ pub struct View {
     pop_drawn: Option<PopKey>,
     pop_changed: bool,
     /// La hauteur de contenu de chaque zone qui defile (pour borner).
-    content_h: [f32; 5],
+    content_h: [f32; 6],
     /// Les actions en plus de celle que rend un evenement (les pas sautes
     /// d'une peinture, la fin d'un geste interrompu) : le module les vide.
     pending: Vec<Act>,
@@ -685,7 +722,9 @@ impl View {
             sel_slot: 1,
             left_w: 300.0,
             right_w: 280.0,
-            scroll: [0.0; 5],
+            scroll: [0.0; 6],
+            layout: cp_ui::layout::Layout::workstation(),
+            drop_preview: None,
             show_values: true,
             kb_open: false,
             search: cp_ui::TextField::default(),
@@ -704,7 +743,7 @@ impl View {
             pop: None,
             pop_drawn: None,
             pop_changed: false,
-            content_h: [0.0; 5],
+            content_h: [0.0; 6],
             pending: Vec::new(),
             prev: Vec::new(),
             prev_hover: Ctl::None,
@@ -1272,6 +1311,27 @@ impl View {
         let look = self.look_of(&c).cloned();
         match (&c, look) {
             (Ctl::None, _) => None,
+            (Ctl::PanelTab(i), _) => {
+                self.drag = Some(Drag::PanelTab {
+                    panel: *i,
+                    x0: x,
+                    y0: y,
+                    moved: false,
+                });
+                None
+            }
+            (Ctl::LSeam(i), _) => {
+                if let Some(seam) = self.solve_now().seams.get(*i as usize).cloned() {
+                    // La souris tient la couture la ou elle l'a prise.
+                    let off = if seam.dir == cp_ui::layout::Dir::Row {
+                        x - seam.rect.x
+                    } else {
+                        y - seam.rect.y
+                    };
+                    self.drag = Some(Drag::LSeam { seam, off });
+                }
+                None
+            }
             (Ctl::Seam(k), _) => {
                 if dbl {
                     if *k == 0 {
@@ -1625,6 +1685,55 @@ impl View {
                 self.mark();
                 Some(Act::Changed)
             }
+            Drag::LSeam { seam, off } => {
+                let pos = if seam.dir == cp_ui::layout::Dir::Row {
+                    x
+                } else {
+                    y
+                } - off;
+                self.layout.drag_seam(&seam, pos);
+                self.mark();
+                Some(Act::Changed)
+            }
+            Drag::PanelTab {
+                panel,
+                x0,
+                y0,
+                moved,
+            } => {
+                let far = (x - x0).abs() + (y - y0).abs() > 6.0 * self.scale;
+                if moved || far {
+                    self.drag = Some(Drag::PanelTab {
+                        panel,
+                        x0,
+                        y0,
+                        moved: true,
+                    });
+                    let s = self.solve_now();
+                    self.drop_preview = s.group_at(x, y).map(|g| {
+                        let z = cp_ui::layout::zone_at(g, x, y);
+                        let c = g.content;
+                        let r = match z {
+                            cp_ui::layout::Zone::Center => g.rect,
+                            cp_ui::layout::Zone::Left => {
+                                cp_ui::pop::R::new(c.x, c.y, c.w * 0.5, c.h)
+                            }
+                            cp_ui::layout::Zone::Right => {
+                                cp_ui::pop::R::new(c.x + c.w * 0.5, c.y, c.w * 0.5, c.h)
+                            }
+                            cp_ui::layout::Zone::Top => {
+                                cp_ui::pop::R::new(c.x, c.y, c.w, c.h * 0.5)
+                            }
+                            cp_ui::layout::Zone::Bottom => {
+                                cp_ui::pop::R::new(c.x, c.y + c.h * 0.5, c.w, c.h * 0.5)
+                            }
+                        };
+                        R::new(r.x, r.y, r.w, r.h)
+                    });
+                    self.mark();
+                }
+                None
+            }
             Drag::Seam { which, x0, w0 } => {
                 let dx = x - x0;
                 let min = 160.0 * self.scale;
@@ -1728,7 +1837,25 @@ impl View {
                 let c = self.hit(x, y);
                 (c != Ctl::None).then_some(Act::Drop(slot, c))
             }
-            Some(Drag::Seam { .. }) => Some(Act::Changed),
+            Some(Drag::Seam { .. }) | Some(Drag::LSeam { .. }) => Some(Act::Changed),
+            Some(Drag::PanelTab { panel, moved, .. }) => {
+                let name =
+                    crate::build::PANELS[(panel as usize).min(crate::build::PANELS.len() - 1)].0;
+                self.drop_preview = None;
+                if !moved {
+                    self.layout.activate(name);
+                } else {
+                    let s = self.solve_now();
+                    if let Some(g) = s.group_at(x, y) {
+                        let z = cp_ui::layout::zone_at(g, x, y);
+                        if let Some(onto) = g.panels.get(g.active).cloned() {
+                            self.layout.move_panel(name, &onto, z);
+                        }
+                    }
+                }
+                self.mark();
+                Some(Act::Changed)
+            }
             Some(Drag::FxHead { guid, moved, .. }) => {
                 if !moved {
                     return Some(Act::Click(Ctl::FxHead(guid), mods));

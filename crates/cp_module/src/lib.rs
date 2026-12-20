@@ -1737,7 +1737,7 @@ impl Module for App {
         };
         let cmd_fxc = host.register_action(
             "CPSTUDIO_FXCONSTELLATION",
-            "CP Studio: FX Constellation - open",
+            "CP Studio: WorkStation - open (FX Constellation)",
         );
         let cmd_fxc_test = if crate::gtab::selftest() {
             host.register_action(

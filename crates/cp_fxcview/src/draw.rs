@@ -201,6 +201,11 @@ impl View {
             cv.fill_rect(z.x, z.y, z.w, z.h, th.text.fade(0.08));
             cv.stroke_rect(z.x, z.y, z.w, z.h, 1.0, th.text.fade(0.85));
         }
+        // La ou tomberait l'onglet qu'on tire.
+        if let Some(z) = self.drop_preview {
+            cv.fill_rect(z.x, z.y, z.w, z.h, th.accent.fade(0.16));
+            cv.stroke_rect(z.x, z.y, z.w, z.h, 1.0, th.accent);
+        }
         if let Some((slot, x, y)) = self.carry {
             let c = src_color(th, slot);
             cv.fill_circle(x, y, th.s(11.0), c.fade(0.25));

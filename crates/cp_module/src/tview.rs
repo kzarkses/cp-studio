@@ -474,7 +474,7 @@ impl App {
                 ),
             ),
             tab(
-                "FX Constellation",
+                "WorkStation",
                 Icon::Move,
                 self.placed(
                     self.fxc.win.as_ref().map(|w| (w.hwnd, w.place)),

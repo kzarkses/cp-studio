@@ -487,14 +487,73 @@ fn gap_of(b: &B) -> f32 {
     b.s(8.0)
 }
 
-pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item>, [f32; 5]) {
+/// Les panneaux de la WorkStation : (nom, titre, icone). Leur rang est celui
+/// de [`Ctl::PanelTab`].
+pub(crate) const PANELS: [(&str, &str, Icon); 7] = [
+    ("source", "Source", Icon::AudioLines),
+    ("mods", "Modulators", Icon::Activity),
+    ("constellation", "Constellation", Icon::Move),
+    ("macros", "Macros", Icon::SlidersVertical),
+    ("seq", "Sequencer", Icon::Grid),
+    ("fx", "Effects", Icon::List),
+    ("keys", "Keyboard", Icon::Piano),
+];
+
+/// La place minimale d'un panneau (px a 100 %).
+fn panel_min(name: &str) -> (f32, f32) {
+    match name {
+        "source" => (280.0, 300.0),
+        "mods" => (230.0, 220.0),
+        "constellation" => (240.0, 260.0),
+        "macros" => (220.0, 110.0),
+        "seq" => (320.0, 150.0),
+        "fx" => (280.0, 140.0),
+        "keys" => (240.0, 64.0),
+        _ => (120.0, 80.0),
+    }
+}
+
+/// Le corps de la vue (sous la barre de commande, au-dessus de la ligne
+/// d'information).
+fn ws_body(v: &View, w: f32, h: f32) -> R {
+    let s = |x: f32| (x * v.scale).round();
+    let row_h = s(40.0);
+    let two = w < s(1240.0);
+    let bar_h = if two { 2.0 * row_h } else { row_h };
+    let info_h = s(28.0);
+    let gap = s(8.0);
+    R::new(
+        gap,
+        bar_h + gap,
+        (w - 2.0 * gap).max(0.0),
+        (h - bar_h - info_h - 2.0 * gap).max(0.0),
+    )
+}
+
+/// La disposition des panneaux posee dans la vue.
+pub(crate) fn ws_solve(v: &View, w: f32, h: f32) -> cp_ui::layout::Solved {
+    let body = ws_body(v, w, h);
+    let sc = v.scale.max(0.1);
+    let min = |n: &str| {
+        let (a, b) = panel_min(n);
+        (a * sc, b * sc)
+    };
+    v.layout.solve(
+        cp_ui::pop::R::new(body.x, body.y, body.w, body.h),
+        &min,
+        (30.0 * sc).round(),
+        (8.0 * sc).round(),
+    )
+}
+
+pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item>, [f32; 6]) {
     let mut b = B {
         items: Vec::with_capacity(512),
         th,
         clip: None,
         dy: 0.0,
     };
-    let mut content = [0.0f32; 5];
+    let mut content = [0.0f32; 6];
     b.panel(R::new(0.0, 0.0, w, h), Shade::Zone);
     // Etroite, la barre de commande passe sur deux rangees.
     let row_h = b.s(40.0);
@@ -514,47 +573,57 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
         );
         return (b.items, content);
     };
-    let gap = gap_of(&b);
-    let body = R::new(0.0, bar_h, w, (h - bar_h - info_h).max(0.0));
-    let lw = b.s(v.left_w).min((w * 0.4).max(b.s(160.0)));
-    let rw = if v.rack_fold {
-        b.s(28.0)
-    } else {
-        b.s(v.right_w).min((w * 0.4).max(b.s(160.0)))
-    };
-    let left = R::new(gap, body.y + gap, lw - gap, body.h - 2.0 * gap);
-    let right = R::new(w - rw, body.y + gap, rw - gap, body.h - 2.0 * gap);
-    let center = R::new(
-        left.right() + gap,
-        body.y + gap,
-        (right.x - left.right() - 2.0 * gap).max(b.s(80.0)),
-        body.h - 2.0 * gap,
-    );
-    // Les coutures (glisser = largeur, double-clic = celle d'origine).
-    b.push(
-        R::new(left.right(), body.y, gap, body.h),
-        Ctl::Seam(0),
-        Look::Panel(Shade::Zone),
-        "",
-    );
-    if !v.rack_fold {
+    let solved = ws_solve(v, w, h);
+    // Les coutures (glisser = la place des deux voisins).
+    for (i, s) in solved.seams.iter().enumerate() {
         b.push(
-            R::new(center.right(), body.y, gap, body.h),
-            Ctl::Seam(1),
+            R::new(s.rect.x, s.rect.y, s.rect.w, s.rect.h),
+            Ctl::LSeam(i as u8),
             Look::Panel(Shade::Zone),
             "",
         );
     }
-    content[2] = left_zone(&mut b, v, d, left);
-    content[0] = center_zone(&mut b, v, d, center, &mut content);
-    content[1] = rack(&mut b, v, d, right);
+    for g in &solved.groups {
+        // La barre d'onglets du groupe.
+        let bar = R::new(g.bar.x, g.bar.y, g.bar.w, g.bar.h - b.s(4.0));
+        let n = g.panels.len().max(1) as f32;
+        let tw = (bar.w / n).min(b.s(150.0));
+        for (k, name) in g.panels.iter().enumerate() {
+            let Some(i) = PANELS.iter().position(|p| p.0 == name) else {
+                continue;
+            };
+            let (_, label, icon) = PANELS[i];
+            b.button(
+                R::new(bar.x + k as f32 * tw, bar.y, tw - b.s(2.0), bar.h),
+                Ctl::PanelTab(i as u8),
+                label,
+                Some(icon),
+                k == g.active,
+                "Click: show · drag: move it beside or into another group · right-click: panels",
+            );
+        }
+        let c = R::new(g.content.x, g.content.y, g.content.w, g.content.h);
+        let Some(active) = g.panels.get(g.active) else {
+            continue;
+        };
+        match active.as_str() {
+            "fx" => content[0] = fx_panel(&mut b, v, d, c),
+            "mods" => content[1] = rack(&mut b, v, d, c),
+            "constellation" => content[2] = left_zone(&mut b, v, d, c, 0),
+            "macros" => content[5] = left_zone(&mut b, v, d, c, 1),
+            "source" => content[3] = crate::panels::sound_gen(&mut b, v, d, c),
+            "seq" => content[4] = crate::panels::sequencer(&mut b, v, d, c),
+            "keys" => keyboard(&mut b, v, d, c),
+            _ => {}
+        }
+    }
     dress_internal(&mut b.items, v, d, th);
     scroll_bars(&mut b, v, &content);
     (b.items, content)
 }
 
 /// Une barre de defilement par zone qui deborde (posee par-dessus).
-fn scroll_bars(b: &mut B, v: &View, content: &[f32; 5]) {
+fn scroll_bars(b: &mut B, v: &View, content: &[f32; 6]) {
     let clips: Vec<(u8, R)> = b
         .items
         .iter()
@@ -601,7 +670,7 @@ fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, bh: f32, two: bool) {
     let mut x = b.s(10.0);
     let narrow = w < b.s(1000.0);
     if !narrow {
-        let t = "FX Constellation";
+        let t = "WorkStation";
         b.text(
             R::new(x, 0.0, tw(th, t), bh),
             t,
@@ -893,11 +962,12 @@ fn info_bar(b: &mut B, v: &View, d: &Data, w: f32, y: f32, ih: f32) {
 // La colonne de gauche : le pad, son mouvement, ROLL, les macros
 // ---------------------------------------------------------------------------
 
-fn left_zone(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
+fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
     let th = b.th;
-    b.push(r, Ctl::None, Look::Clip(2), "");
-    b.clip = Some(2);
-    b.dy = v.scroll[2];
+    let zone = if part == 0 { 2 } else { 5 };
+    b.push(r, Ctl::None, Look::Clip(zone), "");
+    b.clip = Some(zone);
+    b.dy = v.scroll[zone as usize];
     let cp = pad_of(b);
     let gap = gap_of(b);
     let x = r.x;
@@ -906,410 +976,419 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let ix = x + cp;
     let mut y = r.y;
     let p = &d.t.pad;
-    // Le pad : un carre, et ses deux axes.
-    let side = iw.min((r.h * 0.52).max(b.s(120.0))).max(b.s(80.0));
-    let card = b.open_card(x, y, w);
-    y += cp;
-    let pr = R::new(ix + (iw - side) / 2.0, y, side, side);
-    let grains = if p.granular {
-        d.t.grains.iter().map(|g| (g.x, g.y)).collect()
-    } else {
-        Vec::new()
-    };
-    let figure = (p.nav == Nav::Figures).then(|| {
-        (0..=96)
-            .map(|i| {
-                cp_fxc::pad::figure_point(p.fig_mode, i as f64 / 96.0, p.fig_size, p.zone_ordered())
-            })
-            .collect()
-    });
-    b.push(
-        pr,
-        Ctl::Pad,
-        Look::Pad(PadLook {
-            x: p.x,
-            y: p.y,
-            ax: p.ax,
-            ay: p.ay,
-            zone: p.has_zone().then(|| p.zone_ordered()),
-            grains,
-            grid: p.grid,
-            drive_x: d.plan.pad_link_x.then(|| src_color(th, p.src_x)),
-            drive_y: d.plan.pad_link_y.then(|| src_color(th, p.src_y)),
-            figure,
-            runs: d.engine_runs,
-            trail: {
-                let now = std::time::Instant::now();
-                let life = crate::TRAIL_LIFE.as_secs_f32();
-                v.trail
-                    .iter()
-                    .map(|&(x, y, t, start)| {
-                        let left = 1.0 - now.duration_since(t).as_secs_f32() / life;
-                        // Quantifie : deux images presque pareilles restent pareilles.
-                        (x, y, (left.clamp(0.0, 1.0) * 64.0).round() / 64.0, start)
-                    })
-                    .collect()
-            },
-            jumps: {
-                let now = std::time::Instant::now();
-                let life = crate::JUMP_LIFE.as_secs_f32();
-                v.jumps
-                    .iter()
-                    .map(|&(a, z, t)| {
-                        let u = now.duration_since(t).as_secs_f32() / life;
-                        (
-                            a.0,
-                            a.1,
-                            z.0,
-                            z.1,
-                            (u.clamp(0.0, 1.0) * 96.0).round() / 96.0,
-                        )
-                    })
-                    .collect()
-            },
-        }),
-        "Drag: move the pad · right-drag: draw a zone · right-click: clear it",
-    );
-    y += side + b.s(8.0);
-    let rh = b.s(26.0);
-    let mut px = ix;
-    for axis in [0u8, 1u8] {
-        let slot = if axis == 0 { p.src_x } else { p.src_y };
-        let name = if axis == 0 { "X" } else { "Y" };
-        let pv = if axis == 0 { p.x } else { p.y };
-        let pw = b.s(92.0);
-        let label = if slot != 0 {
-            format!("{name}  {}", short_label(slot))
+    if part == 0 {
+        // Le pad : un carre, et ses deux axes.
+        let side = iw.min((r.h * 0.52).max(b.s(120.0))).max(b.s(80.0));
+        let card = b.open_card(x, y, w);
+        y += cp;
+        let pr = R::new(ix + (iw - side) / 2.0, y, side, side);
+        let grains = if p.granular {
+            d.t.grains.iter().map(|g| (g.x, g.y)).collect()
         } else {
-            format!("{name}  {pv:.2}")
+            Vec::new()
         };
+        let figure = (p.nav == Nav::Figures).then(|| {
+            (0..=96)
+                .map(|i| {
+                    cp_fxc::pad::figure_point(
+                        p.fig_mode,
+                        i as f64 / 96.0,
+                        p.fig_size,
+                        p.zone_ordered(),
+                    )
+                })
+                .collect()
+        });
         b.push(
-            R::new(px, y, pw, rh),
-            Ctl::Pill(axis),
-            Look::Pill {
-                color: src_color(
-                    th,
-                    if slot != 0 {
-                        slot
-                    } else if axis == 0 {
-                        -1
-                    } else {
-                        -2
-                    },
-                ),
-                label,
-                driven: slot != 0,
-            },
-            &if slot != 0 {
-                format!(
-                    "Pad {name} is driven by {}\nClick: free it",
-                    long_label(slot)
-                )
+            pr,
+            Ctl::Pad,
+            Look::Pad(PadLook {
+                x: p.x,
+                y: p.y,
+                ax: p.ax,
+                ay: p.ay,
+                zone: p.has_zone().then(|| p.zone_ordered()),
+                grains,
+                grid: p.grid,
+                drive_x: d.plan.pad_link_x.then(|| src_color(th, p.src_x)),
+                drive_y: d.plan.pad_link_y.then(|| src_color(th, p.src_y)),
+                figure,
+                runs: d.engine_runs,
+                trail: {
+                    let now = std::time::Instant::now();
+                    let life = crate::TRAIL_LIFE.as_secs_f32();
+                    v.trail
+                        .iter()
+                        .map(|&(x, y, t, start)| {
+                            let left = 1.0 - now.duration_since(t).as_secs_f32() / life;
+                            // Quantifie : deux images presque pareilles restent pareilles.
+                            (x, y, (left.clamp(0.0, 1.0) * 64.0).round() / 64.0, start)
+                        })
+                        .collect()
+                },
+                jumps: {
+                    let now = std::time::Instant::now();
+                    let life = crate::JUMP_LIFE.as_secs_f32();
+                    v.jumps
+                        .iter()
+                        .map(|&(a, z, t)| {
+                            let u = now.duration_since(t).as_secs_f32() / life;
+                            (
+                                a.0,
+                                a.1,
+                                z.0,
+                                z.1,
+                                (u.clamp(0.0, 1.0) * 96.0).round() / 96.0,
+                            )
+                        })
+                        .collect()
+                },
+            }),
+            "Drag: move the pad · right-drag: draw a zone · right-click: clear it",
+        );
+        y += side + b.s(8.0);
+        let rh = b.s(26.0);
+        let mut px = ix;
+        for axis in [0u8, 1u8] {
+            let slot = if axis == 0 { p.src_x } else { p.src_y };
+            let name = if axis == 0 { "X" } else { "Y" };
+            let pv = if axis == 0 { p.x } else { p.y };
+            let pw = b.s(92.0);
+            let label = if slot != 0 {
+                format!("{name}  {}", short_label(slot))
             } else {
-                format!("Pad {name}: {pv:.2}\nDrop a source here to drive it")
-            },
-        );
-        let ds = b.s(12.0);
-        b.push(
-            R::new(px + b.s(7.0), y + (rh - ds) / 2.0, ds, ds),
-            Ctl::AxisDot(axis),
-            Look::Dot {
-                color: src_color(th, if axis == 0 { -1 } else { -2 }),
-                hollow: false,
-            },
-            &format!("Pad {name}: drag onto a knob to modulate it"),
-        );
-        px += pw + b.s(6.0);
-    }
-    let sq = rh;
-    b.icon_btn(
-        R::new(ix + iw - sq, y, sq, sq),
-        Ctl::PadReset,
-        Icon::Locate,
-        false,
-        "Pad and anchor back to the center",
-    );
-    if p.has_zone() {
-        b.icon_btn(
-            R::new(ix + iw - 2.0 * sq - b.s(2.0), y, sq, sq),
-            Ctl::ZoneClear,
-            Icon::Scan,
-            true,
-            "Clear the zone (right-drag on the pad draws a new one)",
-        );
-    }
-    y += rh + cp;
-    b.close(card, y);
-    y += gap;
-    // Le mouvement du pad.
-    let card = b.open_card(x, y, w);
-    y += cp;
-    let hh = b.s(24.0);
-    let (nic, nname) = match p.nav {
-        Nav::Manual => (Icon::Hand, "MANUAL"),
-        Nav::Walk => (Icon::Footprints, "WALK"),
-        Nav::Figures => (Icon::Spline, "FIGURES"),
-    };
-    b.glyph(R::new(ix, y, b.s(16.0), hh), nic, th.accent);
-    b.label(R::new(ix + b.s(22.0), y, b.s(90.0), hh), nname);
-    let kh = b.s(58.0);
-    let kw = (iw / 4.0).floor();
-    let knob =
-        |b: &mut B, i: usize, y: f32, f: PadF, v: f64, label: &str, val: String, tip: &str| {
-            b.knob(
-                R::new(ix + kw * i as f32, y, kw, kh),
-                Ctl::PadField(f),
-                v,
-                label,
-                &val,
-                true,
-                false,
-                tip,
+                format!("{name}  {pv:.2}")
+            };
+            b.push(
+                R::new(px, y, pw, rh),
+                Ctl::Pill(axis),
+                Look::Pill {
+                    color: src_color(
+                        th,
+                        if slot != 0 {
+                            slot
+                        } else if axis == 0 {
+                            -1
+                        } else {
+                            -2
+                        },
+                    ),
+                    label,
+                    driven: slot != 0,
+                },
+                &if slot != 0 {
+                    format!(
+                        "Pad {name} is driven by {}\nClick: free it",
+                        long_label(slot)
+                    )
+                } else {
+                    format!("Pad {name}: {pv:.2}\nDrop a source here to drive it")
+                },
             );
-        };
-    match p.nav {
-        Nav::Manual => {
-            y += hh + b.s(4.0);
-            knob(
-                b,
-                0,
-                y,
-                PadF::Smooth,
-                p.smooth,
-                "SMOOTH",
-                format!("{:.2}", p.smooth),
-                "Smooth: the pad chases the mouse",
+            let ds = b.s(12.0);
+            b.push(
+                R::new(px + b.s(7.0), y + (rh - ds) / 2.0, ds, ds),
+                Ctl::AxisDot(axis),
+                Look::Dot {
+                    color: src_color(th, if axis == 0 { -1 } else { -2 }),
+                    hollow: false,
+                },
+                &format!("Pad {name}: drag onto a knob to modulate it"),
             );
-            knob(
-                b,
-                1,
-                y,
-                PadF::MaxSpeed,
-                (p.max_speed - 0.1) / 9.9,
-                "SPEED",
-                format!("{:.1}", p.max_speed),
-                "Top speed of the smoothed pad",
-            );
-            y += kh;
+            px += pw + b.s(6.0);
         }
-        Nav::Walk => {
-            let sync_w = b.s(64.0);
-            b.chip(
-                R::new(ix + iw - sync_w, y + b.s(1.0), sync_w, hh - b.s(2.0)),
-                Ctl::WalkSync,
-                WALK_SYNCS[p.walk_sync as usize % 6],
-                p.walk_sync > 0,
+        let sq = rh;
+        b.icon_btn(
+            R::new(ix + iw - sq, y, sq, sq),
+            Ctl::PadReset,
+            Icon::Locate,
+            false,
+            "Pad and anchor back to the center",
+        );
+        if p.has_zone() {
+            b.icon_btn(
+                R::new(ix + iw - 2.0 * sq - b.s(2.0), y, sq, sq),
+                Ctl::ZoneClear,
+                Icon::Scan,
                 true,
-                "Walk timing: free (Hz) or synced to the tempo",
+                "Clear the zone (right-drag on the pad draws a new one)",
             );
-            b.icon_chip(
-                R::new(ix + iw - sync_w - b.s(4.0) - hh, y, hh, hh),
-                Ctl::WalkJump,
-                Icon::Zap,
-                p.walk_jump,
-                "Jump: teleport to each new point",
-            );
-            y += hh + b.s(4.0);
-            if p.walk_sync == 0 {
+        }
+        y += rh + cp;
+        b.close(card, y);
+        y += gap;
+        // Le mouvement du pad.
+        let card = b.open_card(x, y, w);
+        y += cp;
+        let hh = b.s(24.0);
+        let (nic, nname) = match p.nav {
+            Nav::Manual => (Icon::Hand, "MANUAL"),
+            Nav::Walk => (Icon::Footprints, "WALK"),
+            Nav::Figures => (Icon::Spline, "FIGURES"),
+        };
+        b.glyph(R::new(ix, y, b.s(16.0), hh), nic, th.accent);
+        b.label(R::new(ix + b.s(22.0), y, b.s(90.0), hh), nname);
+        let kh = b.s(58.0);
+        let kw = (iw / 4.0).floor();
+        let knob =
+            |b: &mut B, i: usize, y: f32, f: PadF, v: f64, label: &str, val: String, tip: &str| {
+                b.knob(
+                    R::new(ix + kw * i as f32, y, kw, kh),
+                    Ctl::PadField(f),
+                    v,
+                    label,
+                    &val,
+                    true,
+                    false,
+                    tip,
+                );
+            };
+        match p.nav {
+            Nav::Manual => {
+                y += hh + b.s(4.0);
                 knob(
                     b,
                     0,
                     y,
-                    PadF::WalkSpeed,
-                    (p.walk_speed - 0.1) / 9.9,
-                    "SPEED",
-                    format!("{:.1} Hz", p.walk_speed),
-                    "Walk speed",
+                    PadF::Smooth,
+                    p.smooth,
+                    "SMOOTH",
+                    format!("{:.2}", p.smooth),
+                    "Smooth: the pad chases the mouse",
                 );
                 knob(
                     b,
                     1,
                     y,
-                    PadF::WalkJitter,
-                    p.walk_jitter,
-                    "JITTER",
-                    format!("{:.2}", p.walk_jitter),
-                    "Walk jitter: uneven steps",
+                    PadF::MaxSpeed,
+                    (p.max_speed - 0.1) / 9.9,
+                    "SPEED",
+                    format!("{:.1}", p.max_speed),
+                    "Top speed of the smoothed pad",
+                );
+                y += kh;
+            }
+            Nav::Walk => {
+                let sync_w = b.s(64.0);
+                b.chip(
+                    R::new(ix + iw - sync_w, y + b.s(1.0), sync_w, hh - b.s(2.0)),
+                    Ctl::WalkSync,
+                    WALK_SYNCS[p.walk_sync as usize % 6],
+                    p.walk_sync > 0,
+                    true,
+                    "Walk timing: free (Hz) or synced to the tempo",
+                );
+                b.icon_chip(
+                    R::new(ix + iw - sync_w - b.s(4.0) - hh, y, hh, hh),
+                    Ctl::WalkJump,
+                    Icon::Zap,
+                    p.walk_jump,
+                    "Jump: teleport to each new point",
+                );
+                y += hh + b.s(4.0);
+                if p.walk_sync == 0 {
+                    knob(
+                        b,
+                        0,
+                        y,
+                        PadF::WalkSpeed,
+                        (p.walk_speed - 0.1) / 9.9,
+                        "SPEED",
+                        format!("{:.1} Hz", p.walk_speed),
+                        "Walk speed",
+                    );
+                    knob(
+                        b,
+                        1,
+                        y,
+                        PadF::WalkJitter,
+                        p.walk_jitter,
+                        "JITTER",
+                        format!("{:.2}", p.walk_jitter),
+                        "Walk jitter: uneven steps",
+                    );
+                    y += kh;
+                }
+            }
+            Nav::Figures => {
+                y += hh + b.s(4.0);
+                let cell = b.s(26.0);
+                for (i, name) in FIGURES.iter().enumerate() {
+                    b.chip(
+                        R::new(ix + (cell + b.s(4.0)) * i as f32, y, cell, cell),
+                        Ctl::Figure(i as u8),
+                        &name[..1],
+                        p.fig_mode == i as u8,
+                        true,
+                        name,
+                    );
+                }
+                y += cell + b.s(6.0);
+                knob(
+                    b,
+                    0,
+                    y,
+                    PadF::FigSpeed,
+                    (p.fig_speed - 0.01) / 9.99,
+                    "SPEED",
+                    format!("{:.2} Hz", p.fig_speed),
+                    "Figure speed",
+                );
+                knob(
+                    b,
+                    1,
+                    y,
+                    PadF::FigSize,
+                    (p.fig_size - 0.1) / 0.9,
+                    "SIZE",
+                    format!("{:.2}", p.fig_size),
+                    "Figure size",
                 );
                 y += kh;
             }
         }
-        Nav::Figures => {
-            y += hh + b.s(4.0);
-            let cell = b.s(26.0);
-            for (i, name) in FIGURES.iter().enumerate() {
-                b.chip(
-                    R::new(ix + (cell + b.s(4.0)) * i as f32, y, cell, cell),
-                    Ctl::Figure(i as u8),
-                    &name[..1],
-                    p.fig_mode == i as u8,
-                    true,
-                    name,
-                );
-            }
-            y += cell + b.s(6.0);
-            knob(
-                b,
-                0,
-                y,
-                PadF::FigSpeed,
-                (p.fig_speed - 0.01) / 9.99,
-                "SPEED",
-                format!("{:.2} Hz", p.fig_speed),
-                "Figure speed",
-            );
-            knob(
-                b,
-                1,
-                y,
-                PadF::FigSize,
-                (p.fig_size - 0.1) / 0.9,
-                "SIZE",
-                format!("{:.2}", p.fig_size),
-                "Figure size",
-            );
-            y += kh;
-        }
-    }
-    let rrh = b.s(22.0);
-    b.glyph(
-        R::new(ix, y, b.s(14.0), rrh),
-        Icon::MoveHorizontal,
-        th.text_dim,
-    );
-    b.push(
-        R::new(
-            ix + b.s(24.0),
-            y + b.s(7.0),
-            iw - b.s(28.0),
-            rrh - b.s(14.0),
-        ),
-        Ctl::GRange,
-        Look::Range {
-            lo: p.gmin,
-            hi: p.gmax,
-        },
-        "Range: how far the values may go",
-    );
-    y += rrh;
-    if p.granular {
-        y += b.s(6.0);
-        b.chip(
-            R::new(ix, y, b.s(60.0), rrh + b.s(4.0)),
-            Ctl::GrainGrid,
-            &format!("{0}x{0}", p.grid),
-            true,
-            true,
-            "Grain grid",
+        let rrh = b.s(22.0);
+        b.glyph(
+            R::new(ix, y, b.s(14.0), rrh),
+            Icon::MoveHorizontal,
+            th.text_dim,
         );
-        b.icon_btn(
-            R::new(ix + b.s(64.0), y, rrh + b.s(4.0), rrh + b.s(4.0)),
-            Ctl::GrainRoll,
-            Icon::Dices,
-            false,
-            "New values for every grain",
-        );
-        y += rrh + b.s(4.0);
-    }
-    y += cp;
-    b.close(card, y);
-    y += gap;
-    // ROLL.
-    let card = b.open_card(x, y, w);
-    y += cp;
-    let rollh = b.s(34.0);
-    b.button_ex(
-        R::new(ix, y, iw, rollh),
-        Ctl::Roll,
-        "ROLL",
-        Some(Icon::Dices),
-        true,
-        true,
-        Tone::Accent,
-        &format!(
-            "Roll every armed axis ({} of 8 armed)",
-            d.roll.armed_count()
-        ),
-    );
-    y += rollh + b.s(6.0);
-    let ag = b.s(5.0);
-    let aw = ((iw - 3.0 * ag) / 4.0).floor();
-    let ah = b.s(26.0);
-    for (i, a) in AXES.iter().enumerate() {
-        let ic = match i {
-            0 => Icon::ListChecks,
-            1 => Icon::Gauge,
-            2 => Icon::MoveHorizontal,
-            3 => Icon::Move,
-            4 => Icon::FlipVertical,
-            5 => Icon::Power,
-            6 => Icon::ArrowDownUp,
-            _ => Icon::Activity,
-        };
-        b.icon_chip(
+        b.push(
             R::new(
-                ix + (aw + ag) * (i % 4) as f32,
-                y + (ah + ag) * (i / 4) as f32,
-                aw,
-                ah,
+                ix + b.s(24.0),
+                y + b.s(7.0),
+                iw - b.s(28.0),
+                rrh - b.s(14.0),
             ),
-            Ctl::RollAxis(i as u8),
-            ic,
-            d.roll.armed[i],
-            &format!("{} — click to arm, right-click: roll it now, arm", a.tip()),
-        );
-    }
-    y += 2.0 * ah + ag + cp;
-    b.close(card, y);
-    y += gap;
-    // Les macros.
-    let card = b.open_card(x, y, w);
-    y += cp;
-    let mw = (iw / 4.0).floor();
-    let mh = b.s(60.0);
-    for n in 1..=8u8 {
-        let i = (n - 1) as usize;
-        let mx = ix + mw * (i % 4) as f32;
-        let my = y + mh * (i / 4) as f32;
-        let slot = 210 + n as i32;
-        let c = src_color(th, slot);
-        let hl =
-            (v.hover == Ctl::TileDot(slot) || v.carry.is_some_and(|c| c.0 == slot)).then_some(c);
-        b.push(
-            R::new(mx, my, mw, mh - b.s(4.0)),
-            Ctl::Macro(n),
-            Look::Knob {
-                v: d.macros[i],
-                depth: 0.0,
-                bipolar: false,
-                enabled: d.bridge,
-                rings: Vec::new(),
-                live: None,
-                label: d.t.macro_name(n as usize),
-                value: format!("{:.0} %", d.macros[i] * 100.0),
-                hl,
-                size: b.s(32.0),
-                dim: false,
+            Ctl::GRange,
+            Look::Range {
+                lo: p.gmin,
+                hi: p.gmax,
             },
+            "Range: how far the values may go",
+        );
+        y += rrh;
+        if p.granular {
+            y += b.s(6.0);
+            b.chip(
+                R::new(ix, y, b.s(60.0), rrh + b.s(4.0)),
+                Ctl::GrainGrid,
+                &format!("{0}x{0}", p.grid),
+                true,
+                true,
+                "Grain grid",
+            );
+            b.icon_btn(
+                R::new(ix + b.s(64.0), y, rrh + b.s(4.0), rrh + b.s(4.0)),
+                Ctl::GrainRoll,
+                Icon::Dices,
+                false,
+                "New values for every grain",
+            );
+            y += rrh + b.s(4.0);
+        }
+        y += cp;
+        b.close(card, y);
+        y += gap;
+        // ROLL.
+        let card = b.open_card(x, y, w);
+        y += cp;
+        let rollh = b.s(34.0);
+        b.button_ex(
+            R::new(ix, y, iw, rollh),
+            Ctl::Roll,
+            "ROLL",
+            Some(Icon::Dices),
+            true,
+            true,
+            Tone::Accent,
             &format!(
-                "{}  {:.0} %\nRight-click: rename · drag the dot onto a knob to modulate it",
-                d.t.macro_name(n as usize),
-                d.macros[i] * 100.0
+                "Roll every armed axis ({} of 8 armed)",
+                d.roll.armed_count()
             ),
         );
-        let ds = b.s(9.0);
-        b.push(
-            R::new(mx + mw - ds - b.s(8.0), my + b.s(1.0), ds, ds),
-            Ctl::MacroDot(n),
-            Look::Dot {
-                color: c,
-                hollow: false,
-            },
-            "Drag onto a knob to modulate it",
-        );
+        y += rollh + b.s(6.0);
+        let ag = b.s(5.0);
+        let aw = ((iw - 3.0 * ag) / 4.0).floor();
+        let ah = b.s(26.0);
+        for (i, a) in AXES.iter().enumerate() {
+            let ic = match i {
+                0 => Icon::ListChecks,
+                1 => Icon::Gauge,
+                2 => Icon::MoveHorizontal,
+                3 => Icon::Move,
+                4 => Icon::FlipVertical,
+                5 => Icon::Power,
+                6 => Icon::ArrowDownUp,
+                _ => Icon::Activity,
+            };
+            b.icon_chip(
+                R::new(
+                    ix + (aw + ag) * (i % 4) as f32,
+                    y + (ah + ag) * (i / 4) as f32,
+                    aw,
+                    ah,
+                ),
+                Ctl::RollAxis(i as u8),
+                ic,
+                d.roll.armed[i],
+                &format!("{} — click to arm, right-click: roll it now, arm", a.tip()),
+            );
+        }
+        y += 2.0 * ah + ag + cp;
+        b.close(card, y);
+        y += gap;
     }
-    y += 2.0 * mh + cp - b.s(4.0);
-    b.close(card, y);
+    if part == 1 {
+        // Les macros.
+        let card = b.open_card(x, y, w);
+        y += cp;
+        let mw = (iw / 4.0).floor();
+        let mh = b.s(60.0);
+        for n in 1..=8u8 {
+            let i = (n - 1) as usize;
+            let mx = ix + mw * (i % 4) as f32;
+            let my = y + mh * (i / 4) as f32;
+            let slot = 210 + n as i32;
+            let c = src_color(th, slot);
+            let hl = (v.hover == Ctl::TileDot(slot) || v.carry.is_some_and(|c| c.0 == slot))
+                .then_some(c);
+            b.push(
+                R::new(mx, my, mw, mh - b.s(4.0)),
+                Ctl::Macro(n),
+                Look::Knob {
+                    v: d.macros[i],
+                    depth: 0.0,
+                    bipolar: false,
+                    enabled: d.bridge,
+                    rings: Vec::new(),
+                    live: None,
+                    label: d.t.macro_name(n as usize),
+                    value: format!("{:.0} %", d.macros[i] * 100.0),
+                    hl,
+                    size: b.s(32.0),
+                    dim: false,
+                },
+                &format!(
+                    "{}  {:.0} %\nRight-click: rename · drag the dot onto a knob to modulate it",
+                    d.t.macro_name(n as usize),
+                    d.macros[i] * 100.0
+                ),
+            );
+            let ds = b.s(9.0);
+            b.push(
+                R::new(mx + mw - ds - b.s(8.0), my + b.s(1.0), ds, ds),
+                Ctl::MacroDot(n),
+                Look::Dot {
+                    color: c,
+                    hollow: false,
+                },
+                "Drag onto a knob to modulate it",
+            );
+        }
+        y += 2.0 * mh + cp - b.s(4.0);
+        b.close(card, y);
+    }
     b.clip = None;
     b.dy = 0.0;
     y - r.y
@@ -1319,108 +1398,74 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
 // Le centre : les onglets, les parametres
 // ---------------------------------------------------------------------------
 
-fn center_zone(b: &mut B, v: &View, d: &Data, r: R, content: &mut [f32; 5]) -> f32 {
-    let th = b.th;
+/// Le panneau des effets : sa barre (chercher, cacher, valeurs, replier,
+/// tout retirer) et la chaine.
+fn fx_panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let tab_h = b.s(30.0);
-    let tabs_w = b.s(330.0).min(r.w);
-    b.seg_ic(
-        R::new(r.x, r.y, tabs_w, tab_h),
-        &[
-            (Some(Icon::SlidersVertical), "Params"),
-            (Some(Icon::AudioLines), "Sound Gen"),
-            (Some(Icon::Grid), "Seq"),
-        ],
-        v.tab as usize,
-        |i| Ctl::Tab(i as u8),
-        &[
-            "The tracked params of the chain",
-            "The Sound Generator of this track",
-            "The sequencer of this track",
-        ],
+    let sq = tab_h;
+    let mut x = r.right() - sq;
+    b.icon_btn(
+        R::new(x, r.y, sq, sq),
+        Ctl::UntrackAll,
+        Icon::ListX,
+        false,
+        "Untrack every param",
     );
-    if v.tab == 0 {
-        // A droite : chercher, cacher, les valeurs, replier, tout retirer.
-        let sq = tab_h;
-        let mut x = r.right() - sq;
-        b.icon_btn(
-            R::new(x, r.y, sq, sq),
-            Ctl::UntrackAll,
-            Icon::ListX,
-            false,
-            "Untrack every param",
-        );
-        x -= sq + b.s(2.0);
-        b.icon_btn(
-            R::new(x, r.y, sq, sq),
-            Ctl::CollapseAll,
-            Icon::Fold,
-            false,
-            "Fold or unfold every FX",
-        );
-        x -= sq + b.s(2.0);
-        b.icon_btn(
-            R::new(x, r.y, sq, sq),
-            Ctl::Values,
-            Icon::Eye,
-            v.show_values,
-            "Show the values",
-        );
-        x -= b.s(10.0);
-        let hidden: usize = d.fx.iter().map(|f| f.hidden).sum();
-        let hw = if hidden > 0 { b.s(64.0) } else { sq };
-        x -= hw;
-        b.button(
-            R::new(x, r.y, hw, sq),
-            Ctl::HideMenu,
-            &if hidden > 0 {
-                hidden.to_string()
-            } else {
-                String::new()
+    x -= sq + b.s(2.0);
+    b.icon_btn(
+        R::new(x, r.y, sq, sq),
+        Ctl::CollapseAll,
+        Icon::Fold,
+        false,
+        "Fold or unfold every FX",
+    );
+    x -= sq + b.s(2.0);
+    b.icon_btn(
+        R::new(x, r.y, sq, sq),
+        Ctl::Values,
+        Icon::Eye,
+        v.show_values,
+        "Show the values",
+    );
+    x -= b.s(10.0);
+    let hidden: usize = d.fx.iter().map(|f| f.hidden).sum();
+    let hw = if hidden > 0 { b.s(64.0) } else { sq };
+    x -= hw;
+    b.button(
+        R::new(x, r.y, hw, sq),
+        Ctl::HideMenu,
+        &if hidden > 0 {
+            hidden.to_string()
+        } else {
+            String::new()
+        },
+        Some(Icon::Funnel),
+        v.show_hidden,
+        &format!(
+            "{hidden} params hidden by their name (MIDI, CC…)\nClick: show them, edit the words"
+        ),
+    );
+    x -= b.s(6.0);
+    let sw = b.s(210.0).min((x - r.x - b.s(4.0)).max(0.0));
+    if sw > b.s(60.0) {
+        b.push(
+            R::new(x - sw, r.y, sw, sq),
+            Ctl::Search,
+            Look::Search {
+                focus: v.search_focus,
+                text: v.search.text.clone(),
+                caret: v.search.caret(),
             },
-            Some(Icon::Funnel),
-            v.show_hidden,
-            &format!(
-                "{hidden} params hidden by their name (MIDI, CC…)\nClick: show them, edit the words"
-            ),
+            "Filter the params by name (Esc clears)",
         );
-        x -= b.s(6.0);
-        let sw = b.s(210.0).min((x - r.x - tabs_w - b.s(10.0)).max(0.0));
-        if sw > b.s(60.0) {
-            b.push(
-                R::new(x - sw, r.y, sw, sq),
-                Ctl::Search,
-                Look::Search {
-                    focus: v.search_focus,
-                    text: v.search.text.clone(),
-                    caret: v.search.caret(),
-                },
-                "Filter the params by name (Esc clears)",
-            );
-        }
     }
-    // Le clavier, en bas.
-    let kb_bar = b.s(30.0);
-    let kb_keys = if v.kb_open { b.s(64.0) } else { 0.0 };
-    let kb = R::new(r.x, r.bottom() - kb_bar - kb_keys, r.w, kb_bar + kb_keys);
-    keyboard(b, v, d, kb);
     let body = R::new(
         r.x,
         r.y + tab_h + b.s(8.0),
         r.w,
-        (kb.y - r.y - tab_h - b.s(16.0)).max(0.0),
+        (r.h - tab_h - b.s(8.0)).max(0.0),
     );
-    let _ = th;
-    match v.tab {
-        1 => {
-            content[3] = crate::panels::sound_gen(b, v, d, body);
-            0.0
-        }
-        2 => {
-            content[4] = crate::panels::sequencer(b, v, d, body);
-            0.0
-        }
-        _ => params_tab(b, v, d, body),
-    }
+    params_tab(b, v, d, body)
 }
 
 fn keyboard(b: &mut B, v: &View, d: &Data, r: R) {

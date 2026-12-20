@@ -84,7 +84,8 @@ pub(crate) fn decode_roll(t: &str) -> Option<Settings> {
 
 pub(crate) fn encode_view(v: &View) -> String {
     format!(
-        "tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={}",
+        "layout={} tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={}",
+        v.layout.to_text(),
         v.tab,
         v.rack_tab,
         v.rack_fold as u8,
@@ -101,6 +102,11 @@ pub(crate) fn decode_view(t: &str, v: &mut View) {
     for (k, val) in t.split_whitespace().filter_map(|p| p.split_once('=')) {
         let n = val.parse::<f32>().unwrap_or(0.0);
         match k {
+            "layout" => {
+                if let Some(l) = cp_ui::layout::Layout::from_text(val) {
+                    v.layout = l;
+                }
+            }
             "tab" => v.tab = (n as u8).min(2),
             "rack" => v.rack_tab = (n as u8).min(2),
             "fold" => v.rack_fold = n > 0.5,
@@ -609,6 +615,9 @@ impl App {
             Ctl::MacroDot(n) => self.fxc.view.sel_slot = 210 + n as i32,
             Ctl::Tab(i) => {
                 self.fxc.view.tab = i;
+                self.fxc
+                    .view
+                    .show_panel(["fx", "source", "seq"][(i as usize).min(2)]);
                 self.fxc.prefs_dirty = true;
             }
             Ctl::AddFx(det) => {
@@ -717,8 +726,8 @@ impl App {
             Ctl::Tile(s) => {
                 self.fxc.view.sel_slot = s;
                 match band_of(s) {
-                    Some(Band::Env(1)) => self.fxc.view.tab = 1,
-                    Some(Band::Seq(_)) => self.fxc.view.tab = 2,
+                    Some(Band::Env(1)) => self.fxc.view.show_panel("source"),
+                    Some(Band::Seq(_)) => self.fxc.view.show_panel("seq"),
                     // Un LFO choisi : sa banque est posee s'il n'y en a pas
                     // (aucune etape technique avant de s'en servir).
                     Some(Band::Lfo(_)) if self.fxc.bank.is_none() => {
@@ -1377,6 +1386,59 @@ impl App {
             Ctl::Knob(k) | Ctl::Src(k) | Ctl::Sel(k) | Ctl::Chip(k, _) => {
                 self.fxc_source_menu(&k, x, y)
             }
+            Ctl::PanelTab(i) => {
+                let all = [
+                    "source",
+                    "mods",
+                    "constellation",
+                    "macros",
+                    "seq",
+                    "fx",
+                    "keys",
+                ];
+                let titles = [
+                    "Source",
+                    "Modulators",
+                    "Constellation",
+                    "Macros",
+                    "Sequencer",
+                    "Effects",
+                    "Keyboard",
+                ];
+                let me = all[(i as usize).min(all.len() - 1)];
+                let mut e = vec![MenuEntry::item(1, "Close")];
+                let closed: Vec<usize> = (0..all.len())
+                    .filter(|&k| !self.fxc.view.layout.has(all[k]))
+                    .collect();
+                if !closed.is_empty() {
+                    e.push(MenuEntry::Sep);
+                    for &k in &closed {
+                        e.push(MenuEntry::item(
+                            10 + k as u32,
+                            format!("Open {} here", titles[k]),
+                        ));
+                    }
+                }
+                e.push(MenuEntry::Sep);
+                e.push(MenuEntry::item(2, "Classic layout"));
+                e.push(MenuEntry::item(3, "Studio layout (every panel)"));
+                match self.fxc_popup(x, y, &e) {
+                    1 => {
+                        self.fxc.view.layout.remove(me);
+                    }
+                    2 => self.fxc.view.layout = cp_ui::layout::Layout::workstation(),
+                    3 => self.fxc.view.layout = cp_ui::layout::Layout::workstation_wide(),
+                    k if k >= 10 => {
+                        let k = (k - 10) as usize;
+                        if let Some(&p) = all.get(k) {
+                            self.fxc.view.layout.add(p, Some(me));
+                        }
+                    }
+                    _ => return,
+                }
+                self.fxc.prefs_dirty = true;
+                self.fxc.view.mark();
+            }
             Ctl::RollAxis(i) => {
                 let Some(&a) = AXES.get(i as usize) else {
                     return;
@@ -1746,6 +1808,7 @@ impl App {
         }
         if self.fxc.view.tab != 0 {
             self.fxc.view.tab = 0;
+            self.fxc.view.show_panel("fx");
             self.fxc.prefs_dirty = true;
         }
         self.fxc.view.ext_drop = Some((x, y));
@@ -2976,7 +3039,7 @@ impl App {
         let src_guid = self.fxc.guid.clone();
         let has_sg = self.fxc.chain.find(FxKind::SoundGen).is_some();
         let name = if self.fxc.t.preset.is_empty() {
-            "FX Constellation".to_string()
+            "WorkStation".to_string()
         } else {
             self.fxc.t.preset.clone()
         };

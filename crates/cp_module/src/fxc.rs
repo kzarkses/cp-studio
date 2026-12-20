@@ -29,7 +29,7 @@ use cp_ui::{Button, Ev, Theme};
 use crate::gtab::{LOOK, selftest};
 use crate::{App, Place, SECTION, WinOp, hi16, lo16, mods, msg};
 
-pub(crate) const TITLE: &str = "FX Constellation";
+pub(crate) const TITLE: &str = "WorkStation";
 pub(crate) const IDENT: &str = "cp_studio_fxconstellation";
 /// La section de projet de l'etat des pistes.
 pub(crate) const PROJ: &str = "CPS_FXC";

@@ -182,7 +182,7 @@ impl App {
             ),
             v(
                 self.fxc.win.as_ref().map(|w| w.hwnd),
-                "FX Constellation",
+                "WorkStation",
                 "cp_studio_fxconstellation",
             ),
         ]
@@ -291,7 +291,7 @@ impl App {
                         self.ses_render(true);
                     }
                 }
-                "FX Constellation" => {
+                "WorkStation" => {
                     if apply(&mut self.fxc.view.dock, t) {
                         self.fxc.view.mark();
                         self.fxc_render(true);
