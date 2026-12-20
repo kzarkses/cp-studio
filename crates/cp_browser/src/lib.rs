@@ -115,6 +115,12 @@ pub trait Host {
     fn installed_fx(&mut self) -> Vec<String> {
         Vec::new()
     }
+    /// Les patchs de la WorkStation (les noms de ses presets).
+    fn patches(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Charger un patch dans la WorkStation (la piste qu'elle montre).
+    fn load_patch(&mut self, _name: &str) {}
     fn add_fx(&mut self, _name: &str) -> Result<(), String> {
         Err("effects are not available".into())
     }
@@ -221,6 +227,9 @@ pub struct Layout {
     pub star_x: f32,
     pub sync_x: f32,
     pub view_x: f32,
+    /// La rangee des categories (sous la barre).
+    pub cat_y: f32,
+    pub cat_h: f32,
 }
 
 /// Un appui de souris en cours sur la liste.
@@ -316,6 +325,8 @@ pub struct Browser {
     fx_wanted: bool,
     /// La vue « samples » : une forme d'onde sous chaque fichier.
     pub samples_view: bool,
+    /// La categorie montree (la rangee sous la barre).
+    pub cat: crate::model::Cat,
     /// Des vignettes visibles sont en cours de calcul (ecrit pendant le
     /// dessin).
     pub thumbs_pending: std::cell::Cell<bool>,
@@ -391,6 +402,7 @@ impl Browser {
             seed: v2::seed(),
             wave_h_pref: 120.0,
             fx_wanted: false,
+            cat: crate::model::Cat::All,
             samples_view: false,
             thumbs_pending: std::cell::Cell::new(false),
             theme_btn_w: None,
@@ -658,10 +670,18 @@ impl Browser {
     pub fn rebuild(&mut self) {
         let keep = self.sel.and_then(|i| self.rows.get(i).copied());
         if self.searching() {
-            self.rows = (0..self.hits.len()).map(Row::Hit).collect();
+            let cat = self.cat;
+            self.rows = (0..self.hits.len())
+                .filter(|&i| match cat {
+                    crate::model::Cat::Midi => crate::model::is_midi(&self.hits[i].path),
+                    crate::model::Cat::Samples => crate::model::is_audio(&self.hits[i].path),
+                    _ => true,
+                })
+                .map(Row::Hit)
+                .collect();
         } else {
             let mut v = Vec::new();
-            self.tree.rows(&mut v);
+            self.tree.rows_in(&mut v, self.cat);
             self.rows = v.into_iter().map(Row::Node).collect();
         }
         self.sel = keep.and_then(|k| self.rows.iter().position(|&r| r == k));
@@ -733,7 +753,9 @@ impl Browser {
         let view_x = sync_x - s(4.0) - btn;
         let search_x = pad;
         let search_w = (view_x - s(8.0) - search_x).max(s(40.0));
-        let list_y = bar_h + 1.0;
+        let cat_y = bar_h + 1.0;
+        let cat_h = s(28.0);
+        let list_y = cat_y + cat_h + 1.0;
         let wave_y = h - status_h - wave_h;
         self.lay = Layout {
             w,
@@ -759,6 +781,8 @@ impl Browser {
             star_x,
             sync_x,
             view_x,
+            cat_y,
+            cat_h,
         };
         self.wave.layout(w);
         self.layout_scroll();
@@ -1146,6 +1170,55 @@ impl Browser {
     // L'arbre
     // -----------------------------------------------------------------------
 
+    /// Montre une categorie : sa racine ouverte et remplie.
+    pub fn set_cat(&mut self, h: &mut dyn Host, cat: crate::model::Cat) {
+        use crate::model::Cat;
+        self.cat = cat;
+        let root = match cat {
+            Cat::Effects | Cat::Instruments => {
+                self.ensure_fx(h);
+                Some(self.tree.fx_root)
+            }
+            Cat::Patches => {
+                let names = h.patches();
+                self.tree.set_patches(&names);
+                Some(self.tree.patch_root)
+            }
+            Cat::Favorites => Some(self.tree.favorites),
+            Cat::Recordings => self.tree.recordings,
+            _ => None,
+        };
+        if let Some(r) = root {
+            self.tree.nodes[r].expanded = true;
+            // Les familles d'effets ouvertes aussi : la liste tout de suite.
+            if matches!(cat, Cat::Effects | Cat::Instruments) {
+                let kids = self.tree.nodes[r].children.clone().unwrap_or_default();
+                for k in kids {
+                    self.tree.nodes[k].expanded = true;
+                }
+            }
+        }
+        h.save("cat", cat.key());
+        self.sel = None;
+        self.scroll.pos = 0.0;
+        self.rebuild();
+    }
+
+    /// Le patch choisi : charge dans la WorkStation.
+    pub fn load_selected_patch(&mut self, h: &mut dyn Host) -> bool {
+        let Some(Row::Node(id)) = self.sel.and_then(|i| self.rows.get(i).copied()) else {
+            return false;
+        };
+        if self.tree.nodes[id].kind != Kind::Patch {
+            return false;
+        }
+        let name = self.tree.nodes[id].name.clone();
+        h.load_patch(&name);
+        self.status = format!("Patch {name}");
+        self.mark();
+        true
+    }
+
     fn toggle(&mut self, id: usize) {
         if !self.tree.is_container(id) {
             return;
@@ -1370,6 +1443,7 @@ impl Browser {
             }
             vk::ESCAPE if self.swap.is_some() => self.swap_cancel(h),
             vk::RETURN if self.add_selected_fx(h) => {}
+            vk::RETURN if self.load_selected_patch(h) => {}
             vk::RETURN => {
                 if let Some(r) = self.sel.and_then(|i| self.rows.get(i).copied()) {
                     match r {
@@ -1503,8 +1577,24 @@ impl Browser {
 
     /// L'infobulle de ce qui est sous la souris dans la barre (les mots ne
     /// sont pas a l'ecran) : son texte et le rectangle qu'elle explique.
+    /// La categorie sous l'abscisse `x` de la rangee.
+    pub fn cat_at(&self, x: f32) -> Option<crate::model::Cat> {
+        let n = crate::model::Cat::ALL.len() as f32;
+        let w = (self.lay.w / n).max(1.0);
+        crate::model::Cat::ALL
+            .get((x / w).floor().max(0.0) as usize)
+            .copied()
+    }
+
     pub fn tip_at(&self, x: f32, y: f32) -> Option<(String, (f32, f32, f32, f32))> {
         let l = self.lay;
+        if y >= l.cat_y && y < l.cat_y + l.cat_h {
+            let n = crate::model::Cat::ALL.len() as f32;
+            let w = l.w / n;
+            let c = self.cat_at(x)?;
+            let i = crate::model::Cat::ALL.iter().position(|k| *k == c)? as f32;
+            return Some((c.name().to_string(), (i * w, l.cat_y, w, l.cat_h)));
+        }
         if self.on_tab(x, y) {
             return Some((cp_ui::handle::HANDLE_TIP.into(), self.tab_rect()));
         }
@@ -1725,6 +1815,14 @@ impl Browser {
             }
             return;
         }
+        if y >= self.lay.cat_y && y < self.lay.cat_y + self.lay.cat_h {
+            if b == Button::Left {
+                if let Some(c) = self.cat_at(x) {
+                    self.set_cat(h, c);
+                }
+            }
+            return;
+        }
         self.focus = Focus::List;
         if b == Button::Left && self.over_split(y) {
             self.grab = Grab::Split;
@@ -1802,6 +1900,11 @@ impl Browser {
                             if self.tree.nodes[id].kind == Kind::Fx {
                                 self.sel = Some(i);
                                 self.add_selected_fx(h);
+                                return;
+                            }
+                            if self.tree.nodes[id].kind == Kind::Patch {
+                                self.sel = Some(i);
+                                self.load_selected_patch(h);
                                 return;
                             }
                         }

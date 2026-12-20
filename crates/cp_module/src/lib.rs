@@ -197,6 +197,8 @@ struct Adapter<'a> {
     place: Place,
     perf: bool,
     action: &'a mut Option<u32>,
+    /// Un patch a charger dans la WorkStation (le navigateur l'a choisi).
+    patch: &'a mut Option<String>,
     /// Les menus en popover devant la vue (le geste a rejouer : l'evenement).
     ph: &'a mut crate::ask::PopHost<Ev>,
 }
@@ -366,6 +368,26 @@ impl BrowserHost for Adapter<'_> {
     fn add_fx(&mut self, name: &str) -> Result<(), String> {
         self.r.add_fx(name)
     }
+    fn patches(&mut self) -> Vec<String> {
+        let Some(dir) = crate::fxc_sync::preset_dir(&self.r) else {
+            return Vec::new();
+        };
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        n.strip_suffix(".fxc").map(str::to_string)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort_by_key(|s| s.to_lowercase());
+        v
+    }
+    fn load_patch(&mut self, name: &str) {
+        *self.patch = Some(name.to_string());
+    }
     fn pick_folder(&mut self, start: Option<&std::path::Path>) -> Option<PathBuf> {
         cp_sys::folders::pick_folder(self.hwnd, start, "Add a folder to CP Browser")
     }
@@ -514,6 +536,10 @@ pub(crate) struct App {
     icons: IconCache,
     scratch: Scratch,
     action: Option<u32>,
+    /// Un patch choisi dans le navigateur, a charger dans la WorkStation.
+    patch_pending: Option<String>,
+    /// La categorie du navigateur rouverte (au premier battement).
+    browser_cat_ready: bool,
     show_perf: bool,
     ops: Vec<WinOp>,
     /// Battements depuis le chargement : au demarrage de REAPER, on attend
@@ -643,6 +669,7 @@ impl App {
             place,
             perf: self.show_perf,
             action: &mut self.action,
+            patch: &mut self.patch_pending,
             ph: &mut self.bph,
         };
         f(&mut self.browser, &mut ad)
@@ -972,6 +999,7 @@ impl App {
                 place,
                 perf: self.show_perf,
                 action: &mut self.action,
+                patch: &mut self.patch_pending,
                 ph: &mut self.bph,
             };
             if kind == Redraw::Full {
@@ -1064,6 +1092,24 @@ impl App {
 
     fn on_frame(&mut self) {
         self.with_browser(|b, h| b.tick(h));
+        // La categorie gardee : sa racine ouverte au premier battement.
+        if !self.browser_cat_ready {
+            self.browser_cat_ready = true;
+            let c = self.browser.cat;
+            if c != model::Cat::All {
+                self.with_browser(|b, h| b.set_cat(h, c));
+            }
+        }
+        // Un patch choisi dans le navigateur : la WorkStation ouverte, puis
+        // le patch sur la piste qu'elle montre.
+        if let Some(name) = self.patch_pending.take() {
+            if self.fxc.win.is_none() {
+                self.fxc_toggle();
+                self.patch_pending = Some(name);
+            } else if self.fxc.tk.is_some() {
+                self.fxc_load_preset(&name);
+            }
+        }
         self.run_action();
         self.render(false);
         let hidden = self.view.as_ref().is_some_and(|v| !ui::is_shown(v.hwnd));
@@ -1647,6 +1693,7 @@ impl Module for App {
         }
         browser.looping = r.ext_get(SECTION, "browser_loop").as_deref() == Some("1");
         browser.sync = r.ext_get(SECTION, "browser_sync").as_deref() == Some("1");
+        browser.cat = model::Cat::of_key(&r.ext_get(SECTION, "browser_cat").unwrap_or_default());
         browser.samples_view = r.ext_get(SECTION, "browser_samples").as_deref() == Some("1");
         if let Some(v) = r
             .ext_get(SECTION, "browser_wave_h")
@@ -1828,6 +1875,8 @@ impl Module for App {
             icons: IconCache::default(),
             scratch: Scratch::default(),
             action: None,
+            patch_pending: None,
+            browser_cat_ready: false,
             ops: Vec::new(),
             ticks: 0,
             ddrag: None,
@@ -1997,6 +2046,7 @@ impl Module for App {
             place,
             perf: self.show_perf,
             action: &mut self.action,
+            patch: &mut self.patch_pending,
             ph: &mut self.bph,
         };
         self.browser.release_all(&mut ad);

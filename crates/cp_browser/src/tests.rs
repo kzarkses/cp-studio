@@ -1091,3 +1091,45 @@ fn l_onglet_de_la_vue_ancree() {
     let mut sc = Screen::new(460, 520);
     sc.shot(&mut b, &mut h, "poignee");
 }
+
+#[test]
+fn the_categories_show_their_part_of_the_tree() {
+    use crate::model::{Cat, Kind, Tree, is_instr_family};
+    let mut t = Tree::build(&Default::default(), &[]);
+    t.set_fx(&[
+        "VST3: Pro-Q 3 (FabFilter)".to_string(),
+        "VST3i: Vital (Vital Audio)".to_string(),
+        "JS: CP Chorus".to_string(),
+    ]);
+    t.set_patches(&["Deep Sub".to_string(), "Glass Pad".to_string()]);
+    // Tout ouvert.
+    for id in 0..t.nodes.len() {
+        if matches!(
+            t.nodes[id].kind,
+            Kind::FxRoot | Kind::FxGroup | Kind::PatchRoot
+        ) {
+            t.nodes[id].expanded = true;
+        }
+    }
+    let names = |cat: Cat| {
+        let mut v = Vec::new();
+        t.rows_in(&mut v, cat);
+        v.into_iter()
+            .map(|i| t.nodes[i].name.clone())
+            .collect::<Vec<_>>()
+    };
+    let fx = names(Cat::Effects);
+    assert!(fx.iter().any(|n| n.contains("Pro-Q")), "{fx:?}");
+    assert!(!fx.iter().any(|n| n.contains("Vital")), "{fx:?}");
+    let ins = names(Cat::Instruments);
+    assert!(ins.iter().any(|n| n.contains("Vital")), "{ins:?}");
+    assert!(!ins.iter().any(|n| n.contains("Pro-Q")), "{ins:?}");
+    assert_eq!(
+        names(Cat::Patches),
+        vec!["Patches", "Deep Sub", "Glass Pad"]
+    );
+    assert!(is_instr_family("VSTi") && is_instr_family("CLAPi") && !is_instr_family("JS"));
+    assert_eq!(Cat::of_key(Cat::Midi.key()), Cat::Midi);
+    assert_eq!(Cat::of_key("?"), Cat::All);
+    assert!(crate::model::is_midi(std::path::Path::new("a/riff.MID")));
+}

@@ -31,6 +31,9 @@ pub enum Kind {
     FxRoot,
     FxGroup,
     Fx,
+    /// La racine des patchs de la WorkStation (ses presets), un patch.
+    PatchRoot,
+    Patch,
     /// La ligne « Add folder… » sous les dossiers de Cedric.
     Add,
 }
@@ -126,6 +129,83 @@ pub fn strip_prefix_ci(target: &Path, base: &Path) -> Option<PathBuf> {
         }
     }
     Some(t.as_path().to_path_buf())
+}
+
+/// Les categories du navigateur general (la WorkStation, 20 decembre) :
+/// chacune montre sa part de l'arbre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cat {
+    All,
+    Favorites,
+    Effects,
+    Instruments,
+    Patches,
+    Samples,
+    Midi,
+    Recordings,
+}
+
+impl Cat {
+    pub const ALL: [Cat; 8] = [
+        Cat::All,
+        Cat::Favorites,
+        Cat::Effects,
+        Cat::Instruments,
+        Cat::Patches,
+        Cat::Samples,
+        Cat::Midi,
+        Cat::Recordings,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Cat::All => "Everything",
+            Cat::Favorites => "Favorites",
+            Cat::Effects => "Effects",
+            Cat::Instruments => "Instruments",
+            Cat::Patches => "Patches (WorkStation presets)",
+            Cat::Samples => "Samples",
+            Cat::Midi => "MIDI files",
+            Cat::Recordings => "Recordings",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Cat::All => "all",
+            Cat::Favorites => "fav",
+            Cat::Effects => "fx",
+            Cat::Instruments => "inst",
+            Cat::Patches => "patch",
+            Cat::Samples => "samples",
+            Cat::Midi => "midi",
+            Cat::Recordings => "rec",
+        }
+    }
+
+    pub fn of_key(k: &str) -> Cat {
+        Cat::ALL
+            .into_iter()
+            .find(|c| c.key() == k)
+            .unwrap_or(Cat::All)
+    }
+}
+
+/// Une famille d'effets d'instruments (« VSTi », « VST3i », « CLAPi »...).
+pub fn is_instr_family(fam: &str) -> bool {
+    let f = fam.trim();
+    f.len() > 2 && f.ends_with('i') && f != "JSFXi"
+}
+
+pub fn is_midi(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("mid") || e.eq_ignore_ascii_case("midi"))
+}
+
+/// Ce que l'arbre liste dans un dossier : le son et le MIDI.
+pub fn is_media(p: &Path) -> bool {
+    is_audio(p) || is_midi(p)
 }
 
 pub fn is_audio(p: &Path) -> bool {
@@ -372,6 +452,8 @@ pub struct Tree {
     pub favorites: usize,
     pub collections: [usize; 7],
     pub fx_root: usize,
+    /// La racine des patchs de la WorkStation.
+    pub patch_root: usize,
     /// Le dossier d'enregistrement (en tete), s'il est connu.
     pub recordings: Option<usize>,
     /// Le titre « FOLDERS » et la ligne « Add folder… ».
@@ -443,7 +525,87 @@ impl Tree {
         let fx = t.add(Node::new(Kind::FxRoot, "Effects", PathBuf::new(), None, 0));
         t.fx_root = fx;
         t.roots.push(fx);
+        let pr = t.add(Node::new(
+            Kind::PatchRoot,
+            "Patches",
+            PathBuf::new(),
+            None,
+            0,
+        ));
+        t.patch_root = pr;
+        t.roots.push(pr);
         t
+    }
+
+    /// Les patchs de la WorkStation (les noms de ses presets).
+    pub fn set_patches(&mut self, names: &[String]) {
+        let root = self.patch_root;
+        let mut kids = Vec::new();
+        for n in names {
+            let id =
+                self.add(Node::new(Kind::Patch, n.clone(), PathBuf::from(n), Some(root), 1).leaf());
+            kids.push(id);
+        }
+        self.nodes[root].children = Some(kids);
+    }
+
+    /// Les lignes visibles d'une categorie : ses racines, et dans les effets
+    /// ou les fichiers, ce qui en est (les instruments a part, le son ou le
+    /// MIDI).
+    pub fn rows_in(&self, out: &mut Vec<usize>, cat: Cat) {
+        self.rows(out);
+        if cat == Cat::All {
+            return;
+        }
+        let root_of = |mut id: usize| {
+            while let Some(p) = self.nodes[id].parent {
+                id = p;
+            }
+            id
+        };
+        out.retain(|&id| {
+            let n = &self.nodes[id];
+            let r = root_of(id);
+            let rk = self.nodes[r].kind.clone();
+            match cat {
+                Cat::All => true,
+                Cat::Favorites => rk == Kind::Favorites,
+                Cat::Recordings => Some(r) == self.recordings,
+                Cat::Patches => r == self.patch_root,
+                Cat::Effects | Cat::Instruments => {
+                    if r != self.fx_root {
+                        return false;
+                    }
+                    // La famille : le groupe, ou le groupe du parent.
+                    let g = match n.kind {
+                        Kind::FxGroup => Some(id),
+                        Kind::Fx => n.parent,
+                        _ => None,
+                    };
+                    match g {
+                        Some(g) => {
+                            let fam = self.nodes[g].name.split(" (").next().unwrap_or("");
+                            is_instr_family(fam) == (cat == Cat::Instruments)
+                        }
+                        None => true,
+                    }
+                }
+                Cat::Samples | Cat::Midi => {
+                    let place = matches!(
+                        rk,
+                        Kind::Dir | Kind::Drive | Kind::Db | Kind::Section | Kind::Add
+                    ) && Some(r) != self.recordings;
+                    if !place {
+                        return false;
+                    }
+                    match n.kind {
+                        Kind::File if cat == Cat::Midi => is_midi(&n.path),
+                        Kind::File => is_audio(&n.path),
+                        _ => true,
+                    }
+                }
+            }
+        });
     }
 
     /// Les dossiers de Cedric, dans l'ordre de l'arbre.
@@ -554,7 +716,7 @@ impl Tree {
         let root = self.collections[(n - 1) as usize];
         let mut kids = Vec::new();
         for p in paths {
-            let kind = if is_audio(p) { Kind::File } else { Kind::Dir };
+            let kind = if is_media(p) { Kind::File } else { Kind::Dir };
             kids.push(self.add(Node::new(kind, display_name(p), p.clone(), Some(root), 1)));
         }
         self.nodes[root].children = Some(kids);
@@ -607,7 +769,7 @@ impl Tree {
         let fav = self.favorites;
         let mut kids = Vec::new();
         for p in favs {
-            let kind = if is_audio(p) { Kind::File } else { Kind::Dir };
+            let kind = if is_media(p) { Kind::File } else { Kind::Dir };
             kids.push(self.add(Node::new(kind, display_name(p), p.clone(), Some(fav), 1)));
         }
         self.nodes[fav].children = Some(kids);
@@ -650,7 +812,7 @@ impl Tree {
                             };
                             if is_dir {
                                 dirs.push((name, p, mtime));
-                            } else if is_audio(&p) {
+                            } else if is_media(&p) {
                                 files.push((name, p, mtime));
                             }
                         }
@@ -751,6 +913,7 @@ impl Tree {
                 | Kind::Collection(_)
                 | Kind::FxRoot
                 | Kind::FxGroup
+                | Kind::PatchRoot
         )
     }
 
@@ -873,7 +1036,8 @@ mod tests {
                 Kind::Db,
                 Kind::Dir,
                 Kind::Add,
-                Kind::FxRoot
+                Kind::FxRoot,
+                Kind::PatchRoot
             ]
         );
         assert_eq!(t.nodes[rows[2]].name, "DB: Medias");
@@ -921,9 +1085,9 @@ mod tests {
         assert_eq!(names, vec!["alpha", "Zed", "A.flac", "b.wav"]);
         let mut rows = Vec::new();
         t.rows(&mut rows);
-        // Le titre, le dossier et ses 4 enfants, la ligne d'ajout, les effets
-        // (favoris et collections vides ne se montrent pas).
-        assert_eq!(rows.len(), 1 + 1 + 4 + 1 + 1);
+        // Le titre, le dossier et ses 4 enfants, la ligne d'ajout, les effets,
+        // les patchs (favoris et collections vides ne se montrent pas).
+        assert_eq!(rows.len(), 1 + 1 + 4 + 1 + 1 + 1);
         let found = t.reveal(&root.join("Zed"));
         assert!(found.is_some());
     }

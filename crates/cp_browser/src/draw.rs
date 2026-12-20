@@ -71,6 +71,7 @@ impl Browser {
         cv.clear(th.bg);
         self.draw_bar(cv, g);
         cv.fill_rect(0.0, l.bar_h, l.w, 1.0, th.seam);
+        self.draw_cats(cv, g);
         self.thumbs_pending.set(false);
         self.draw_list(cv, g, h);
         cv.fill_rect(0.0, l.wave_y - 1.0, l.w, 1.0, th.seam);
@@ -105,6 +106,52 @@ impl Browser {
             )));
         self.draw_status(cv, g, rate);
         self.draw_dock_tab(cv, g);
+    }
+
+    /// La rangee des categories : une icone chacune (son nom en bulle), la
+    /// categorie montree allumee.
+    fn draw_cats(&mut self, cv: &mut Canvas<'_>, g: &mut Gfx<'_>) {
+        use crate::model::Cat;
+        let th = g.th;
+        let l = self.lay;
+        cv.fill_rect(0.0, l.cat_y, l.w, l.cat_h, th.bar);
+        cv.fill_rect(0.0, l.cat_y + l.cat_h, l.w, 1.0, th.seam);
+        let n = Cat::ALL.len() as f32;
+        let w = l.w / n;
+        let ic = th.s(15.0);
+        for (i, c) in Cat::ALL.iter().enumerate() {
+            let x = i as f32 * w;
+            let on = *c == self.cat;
+            if on {
+                cv.fill_round_rect(
+                    x + th.s(2.0),
+                    l.cat_y + th.s(3.0),
+                    w - th.s(4.0),
+                    l.cat_h - th.s(6.0),
+                    th.s(4.0),
+                    th.accent.fade(0.25),
+                );
+            }
+            let icon = match c {
+                Cat::All => Icon::List,
+                Cat::Favorites => Icon::Star,
+                Cat::Effects => Icon::AudioLines,
+                Cat::Instruments => Icon::Piano,
+                Cat::Patches => Icon::Activity,
+                Cat::Samples => Icon::FileMusic,
+                Cat::Midi => Icon::Music,
+                Cat::Recordings => Icon::Folder,
+            };
+            g.icons.draw(
+                cv,
+                icon,
+                (x + (w - ic) * 0.5).round(),
+                (l.cat_y + (l.cat_h - ic) * 0.5).round(),
+                ic as u16,
+                if on { th.accent } else { th.text_dim },
+                false,
+            );
+        }
     }
 
     fn draw_bar(&mut self, cv: &mut Canvas<'_>, g: &mut Gfx<'_>) {
@@ -296,6 +343,8 @@ impl Browser {
                     Kind::Collection(_) => (Icon::List, Self::dir_color(th), false),
                     Kind::FxRoot | Kind::FxGroup => (folder, th.text_dim, false),
                     Kind::Fx => (Icon::AudioLines, th.text_dim, false),
+                    Kind::PatchRoot => (folder, th.text_dim, false),
+                    Kind::Patch => (Icon::Activity, th.accent, false),
                     Kind::Add => (Icon::Plus, th.text_faint, false),
                 }
             }
