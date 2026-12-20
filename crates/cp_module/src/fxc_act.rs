@@ -723,6 +723,12 @@ impl App {
                 self.fxc.view.map = false;
                 self.fxc.prefs_dirty = true;
             }
+            Ctl::ModTile(id) => {
+                if let Some(s) = self.mods_place(id) {
+                    self.fxc.view.sel_slot = s as i32;
+                }
+            }
+            Ctl::ModAdd => self.mods_new(),
             Ctl::Tile(s) => {
                 self.fxc.view.sel_slot = s;
                 match band_of(s) {
@@ -1538,6 +1544,13 @@ impl App {
                 self.fxc_slot_menu(c, x, y)
             }
             Ctl::Tile(s) if (231..=234).contains(&s) => self.fxc_notes_menu(s, x, y),
+            Ctl::ModTile(id) => self.mods_menu(id, None, x, y),
+            Ctl::Tile(s) if self.mods_id_of_slot(s).is_some() => {
+                if let Some(id) = self.mods_id_of_slot(s) {
+                    self.fxc.view.sel_slot = s;
+                    self.mods_menu(id, Some(s), x, y);
+                }
+            }
             Ctl::Tile(s) => {
                 self.fxc.view.sel_slot = s;
                 if let Some(Band::Lfo(_)) | Some(Band::Global(_)) = band_of(s) {
@@ -1561,6 +1574,41 @@ impl App {
                     _ => {}
                 }
             }
+            _ => {}
+        }
+    }
+
+    /// Le menu d'un modulateur du projet (`slot` : sa copie sur la piste).
+    fn mods_menu(&mut self, id: u32, slot: Option<i32>, x: f32, y: f32) {
+        let name = self
+            .fxc
+            .mods
+            .get(id)
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
+        let mut e = vec![MenuEntry::off(name.clone()), MenuEntry::item(1, "Rename…")];
+        if slot.is_some() {
+            e.push(MenuEntry::item(2, "Shape…"));
+            e.push(MenuEntry::item(3, "Remove from this track"));
+        } else {
+            e.push(MenuEntry::item(4, "Bring it to this track"));
+        }
+        e.push(MenuEntry::Sep);
+        e.push(MenuEntry::item(5, "Delete everywhere"));
+        match self.fxc_popup(x, y, &e) {
+            1 => {
+                if let Some(n) = self.fxc_ask("Rename the modulator", "Name", &name) {
+                    self.mods_rename(id, &n);
+                }
+            }
+            2 => self.fxc_slot_menu(Ctl::SlotType, x, y),
+            3 => self.mods_take_off(id),
+            4 => {
+                if let Some(s) = self.mods_place(id) {
+                    self.fxc.view.sel_slot = s as i32;
+                }
+            }
+            5 => self.mods_delete(id),
             _ => {}
         }
     }

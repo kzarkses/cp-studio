@@ -215,6 +215,18 @@ pub struct Data<'a> {
     pub guids: Guids,
     /// Les sources armees pour la capture.
     pub capture: usize,
+    /// Les modulateurs du projet (un seul modele : ni piste, ni global).
+    pub mods: &'a [ModRow],
+}
+
+/// Un modulateur du projet, tel que la vue le montre : son slot sur la
+/// piste montree (aucun : il n'y a pas encore de copie).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModRow {
+    pub id: u32,
+    pub name: String,
+    pub color: u8,
+    pub slot: Option<u8>,
 }
 
 /// Les GUID des effets internes de la piste (les reglages modulables).
@@ -414,6 +426,10 @@ pub enum Ctl {
     KbFold,
     Key(u8),
     Seam(u8),
+    /// Un modulateur du projet sans copie sur cette piste : un clic l'y pose.
+    ModTile(u32),
+    /// Un modulateur neuf.
+    ModAdd,
     /// L'onglet d'un panneau (son rang dans [`PANELS`]).
     PanelTab(u8),
     /// Une couture de la disposition (son rang parmi celles posees).

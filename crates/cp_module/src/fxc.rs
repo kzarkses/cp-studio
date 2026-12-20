@@ -142,6 +142,10 @@ pub(crate) struct CPart {
     pub(crate) gbank_at: Option<(cp_sys::fxc::Tk, usize)>,
     /// Les sources montrees, lissees entre deux blocs audio.
     pub(crate) smooth: crate::fxc_smooth::Smooth,
+    /// Les modulateurs du projet (un seul modele), et leurs lignes pour le
+    /// panneau (le slot de chacun sur la piste montree).
+    pub(crate) mods: cp_fxc::mods::Mods,
+    pub(crate) mods_rows: Vec<cp_fxcview::ModRow>,
 }
 
 /// Les mots caches par defaut : ceux de l'ancienne version.
@@ -251,6 +255,8 @@ impl CPart {
             anim_until: None,
             gbank_at: None,
             smooth: Default::default(),
+            mods: Default::default(),
+            mods_rows: Vec::new(),
         }
     }
 }
@@ -718,6 +724,7 @@ impl App {
             kb_note: p.kb_note,
             guids: self.fxc_guids(),
             capture: self.fxc.capture.armed.len(),
+            mods: &p.mods_rows,
         };
         view.layout(&d, &th, w, h);
         self.fxc.view = view;
@@ -887,6 +894,10 @@ impl App {
         let down = self.fxc.view.dragging();
         if self.fxc.ticks % 3 == 0 && !down {
             self.fxc_follow();
+        }
+        // Les modulateurs du projet : la liste, la reprise, les copies.
+        if self.fxc.ticks % 6 == 0 && !down {
+            self.mods_tick();
         }
         // Les effets colles en fin de chaine y reviennent (jamais pendant un
         // geste, ni bouton tenu : on ne restructure pas une chaine sous la

@@ -211,6 +211,7 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
         kb_note: None,
         guids: Guids::default(),
         capture: 2,
+        mods: &[],
     }
 }
 
@@ -953,4 +954,47 @@ fn shift_in_the_middle_of_a_gesture_does_not_jump() {
     // Shift relache : toujours sans saut.
     let e = val(v.event(&mv(r.cx(), r.cy() - 100.0, none())));
     assert!((e - c).abs() < 1e-9);
+}
+
+#[test]
+fn the_project_modulators_come_first() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let rows = vec![
+        crate::ModRow {
+            id: 7,
+            name: "Wobble".into(),
+            color: 2,
+            slot: Some(1),
+        },
+        crate::ModRow {
+            id: 9,
+            name: "Drift".into(),
+            color: 3,
+            slot: None,
+        },
+    ];
+    let mut d = data(&w, &p);
+    d.mods = &rows;
+    let th = Theme::dark(1.0);
+    let mut v = View::new();
+    let mut b = Bench::new(1500, 820);
+    b.shot(&mut v, &d, "modulators");
+    v.layout(&d, &th, 1500.0, 820.0);
+    // La copie d'ici : un slot, nomme par son modulateur.
+    let tile1 = v
+        .items()
+        .iter()
+        .find(|i| i.ctl == Ctl::Tile(1))
+        .expect("tile 1");
+    assert!(matches!(&tile1.look, Look::Tile { title, .. } if title == "Wobble"));
+    // Sans copie ici : un clic l'y pose.
+    let r = rect(&v, &Ctl::ModTile(9));
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    assert!(matches!(
+        v.event(&up(r.cx(), r.cy(), Button::Left, none())),
+        Some(Act::Click(Ctl::ModTile(9), _))
+    ));
+    // Le « + ».
+    assert!(v.items().iter().any(|i| i.ctl == Ctl::ModAdd));
 }

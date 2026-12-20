@@ -487,6 +487,16 @@ fn gap_of(b: &B) -> f32 {
     b.s(8.0)
 }
 
+/// Le nom d'une source : celui de son modulateur si c'est une copie d'un
+/// modulateur du projet (un slot de la piste), sinon son nom de slot.
+fn label_of(d: &Data, slot: i32) -> String {
+    d.mods
+        .iter()
+        .find(|m| m.slot.map(i32::from) == Some(slot))
+        .map(|m| m.name.clone())
+        .unwrap_or_else(|| long_label(slot))
+}
+
 /// Les panneaux de la WorkStation : (nom, titre, icone). Leur rang est celui
 /// de [`Ctl::PanelTab`].
 pub(crate) const PANELS: [(&str, &str, Icon); 7] = [
@@ -1079,7 +1089,7 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                 &if slot != 0 {
                     format!(
                         "Pad {name} is driven by {}\nClick: free it",
-                        long_label(slot)
+                        label_of(d, slot)
                     )
                 } else {
                     format!("Pad {name}: {pv:.2}\nDrop a source here to drive it")
@@ -2110,7 +2120,11 @@ fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
                 ps.srcs
                     .iter()
                     .enumerate()
-                    .map(|(i, s)| format!("{} {:+.0} %", long_label(s.slot), ps.span(i, g) * 100.0))
+                    .map(|(i, s)| format!(
+                        "{} {:+.0} %",
+                        label_of(d, s.slot),
+                        ps.span(i, g) * 100.0
+                    ))
                     .collect::<Vec<_>>()
                     .join("\n")
             );
@@ -2187,7 +2201,7 @@ fn param_tip(d: &Data, p: &crate::ParamRow, ps: &PState, standby: bool) -> Strin
             let dep = ps.span(i, d.t.pad.gesture_range) * 100.0;
             t.push_str(&format!(
                 "\n{}  {:+.0} %{}",
-                long_label(s.slot),
+                label_of(d, s.slot),
                 dep,
                 if s.off { " (bypassed)" } else { "" }
             ));
@@ -2244,7 +2258,7 @@ fn links_tab(b: &mut B, _v: &View, d: &Data, r: R) -> f32 {
             );
             b.text(
                 R::new(r.x + b.s(18.0), y, r.w * 0.33, lh),
-                &long_label(s.slot),
+                &label_of(d, s.slot),
                 F::Small,
                 th.text_dim,
                 Align::Left,
@@ -2287,7 +2301,7 @@ fn links_tab(b: &mut B, _v: &View, d: &Data, r: R) -> f32 {
                 );
                 b.text(
                     R::new(ix + b.s(12.0), y, r.w * 0.33 - b.s(16.0), lh),
-                    &format!("↳ {}", long_label(dm.slot)),
+                    &format!("↳ {}", label_of(d, dm.slot)),
                     F::Small,
                     th.text_faint,
                     Align::Left,
@@ -2348,21 +2362,35 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     }
     let bh = b.s(30.0);
     let sq = bh;
-    b.seg_ic(
-        R::new(r.x, r.y, r.w - 2.0 * sq - b.s(10.0), bh),
-        &[
-            (Some(Icon::List), "Track"),
-            (Some(Icon::Globe), "Global"),
-            (Some(Icon::Link), "Links"),
-        ],
-        v.rack_tab as usize,
-        |i| Ctl::RackTab(i as u8),
-        &[
-            "Sources of this track",
-            "The global bank: a hidden CP MOD track, reaches any track by 14-bit CC",
-            "Every link of this track",
-        ],
-    );
+    // La banque globale d'avant n'a d'onglet que si le projet en a une.
+    if d.gbank.is_some() {
+        b.seg_ic(
+            R::new(r.x, r.y, r.w - 2.0 * sq - b.s(10.0), bh),
+            &[
+                (Some(Icon::Activity), "Mods"),
+                (Some(Icon::Globe), "Global"),
+                (Some(Icon::Link), "Links"),
+            ],
+            v.rack_tab as usize,
+            |i| Ctl::RackTab(i as u8),
+            &[
+                "The modulators of the project, and the sources of this track",
+                "The old global bank (a hidden CP MOD track)",
+                "Every link of this track",
+            ],
+        );
+    } else {
+        b.seg_ic(
+            R::new(r.x, r.y, r.w - 2.0 * sq - b.s(10.0), bh),
+            &[(Some(Icon::Activity), "Mods"), (Some(Icon::Link), "Links")],
+            if v.rack_tab == 2 { 1 } else { 0 },
+            |i| Ctl::RackTab(if i == 1 { 2 } else { 0 }),
+            &[
+                "The modulators of the project, and the sources of this track",
+                "Every link of this track",
+            ],
+        );
+    }
     b.icon_btn(
         R::new(r.right() - 2.0 * sq - b.s(2.0), r.y, sq, sq),
         Ctl::Map,
@@ -2400,7 +2428,7 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             b.close(card, bottom);
             bottom - body.y
         }
-        t => sources_tab(b, v, d, body, t == 1),
+        t => sources_tab(b, v, d, body, t == 1 && d.gbank.is_some()),
     };
     b.clip = None;
     b.dy = 0.0;
@@ -2471,7 +2499,86 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
     let card = b.open_card(r.x, y, r.w);
     y += cp;
     let mut i = 0;
+    let idle = idle_slot();
     if !global {
+        // LES MODULATEURS DU PROJET : une copie sur cette piste se regle et
+        // se tire comme un slot ; sans copie, un clic l'y pose.
+        for m in d.mods {
+            match m.slot {
+                Some(s) => {
+                    let st = d
+                        .bank
+                        .and_then(|bk| bk.slots.get(s as usize - 1))
+                        .unwrap_or(&idle);
+                    tile(
+                        b,
+                        i,
+                        y,
+                        s as i32,
+                        m.name.clone(),
+                        st.on,
+                        Some((st.shape, st.curve)),
+                        st.on.then_some(st.pho),
+                        "Click: edit · drag the dot onto a knob · right-click: rename, remove",
+                    );
+                }
+                None => {
+                    let x = ix + (tw0 + tg) * (i % cols) as f32;
+                    let yy = y + (th0 + tg) * (i / cols) as f32;
+                    let c = src_color(b.th, m.color as i32 % 8 + 1);
+                    b.push(
+                        R::new(x, yy, tw0, th0),
+                        Ctl::ModTile(m.id),
+                        Look::Tile {
+                            title: m.name.clone(),
+                            color: c,
+                            on: false,
+                            count: 0,
+                            shape: None,
+                            phase: None,
+                            sel: false,
+                            hl: v.hover == Ctl::ModTile(m.id),
+                        },
+                        "Not on this track yet · click: bring it here",
+                    );
+                }
+            }
+            i += 1;
+        }
+        // Un slot allume de la piste qui n'est a aucun modulateur (avant sa
+        // reprise) : montre comme avant.
+        for k in 0..8usize {
+            let slot = k as i32 + 1;
+            let s = d.bank.and_then(|bk| bk.slots.get(k)).unwrap_or(&idle);
+            if !s.on || d.mods.iter().any(|m| m.slot == Some(slot as u8)) {
+                continue;
+            }
+            tile(
+                b,
+                i,
+                y,
+                slot,
+                format!("{} {}", slot_type_name(s.shape), k + 1),
+                true,
+                Some((s.shape, s.curve)),
+                Some(s.pho),
+                "Click: edit · drag the dot onto a knob",
+            );
+            i += 1;
+        }
+        // Un modulateur neuf.
+        let x = ix + (tw0 + tg) * (i % cols) as f32;
+        let yy = y + (th0 + tg) * (i / cols) as f32;
+        b.button(
+            R::new(x, yy, tw0, th0),
+            Ctl::ModAdd,
+            "",
+            Some(Icon::Plus),
+            false,
+            "A new modulator (no limit in the project, 8 at once on a track)",
+        );
+        i += 1;
+        i = i.div_ceil(cols) * cols;
         // Les sources de la piste : enveloppes, sequenceur, notes.
         let sg_on = d.sg.is_some_and(|j| j.enabled);
         for n in 1..=4 {
@@ -2528,32 +2635,32 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
             );
             i += 1;
         }
-        // Les LFO commencent une rangee.
-        i = i.div_ceil(cols) * cols;
     }
     let bank = if global { d.gbank } else { d.bank };
     let base = if global { 100 } else { 0 };
-    let idle = idle_slot();
-    for k in 0..8usize {
-        let s = bank.and_then(|bk| bk.slots.get(k)).unwrap_or(&idle);
-        let slot = base + k as i32 + 1;
-        let ty = slot_type_name(s.shape);
-        tile(
-            b,
-            i,
-            y,
-            slot,
-            format!("{ty} {}", k + 1),
-            s.on,
-            Some((s.shape, s.curve)),
-            s.on.then_some(s.pho),
-            if s.on {
-                "Click: edit · drag the dot onto a knob"
-            } else {
-                "Off · click: edit · drag the dot onto a knob to start it"
-            },
-        );
-        i += 1;
+    // La banque globale d'avant : ses huit slots.
+    if global {
+        for k in 0..8usize {
+            let s = bank.and_then(|bk| bk.slots.get(k)).unwrap_or(&idle);
+            let slot = base + k as i32 + 1;
+            let ty = slot_type_name(s.shape);
+            tile(
+                b,
+                i,
+                y,
+                slot,
+                format!("{ty} {}", k + 1),
+                s.on,
+                Some((s.shape, s.curve)),
+                s.on.then_some(s.pho),
+                if s.on {
+                    "Click: edit · drag the dot onto a knob"
+                } else {
+                    "Off · click: edit · drag the dot onto a knob to start it"
+                },
+            );
+            i += 1;
+        }
     }
     y += (th0 + tg) * i.div_ceil(cols) as f32 - tg + cp;
     b.close(card, y);
@@ -2625,7 +2732,7 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
     );
     b.text(
         R::new(r.x + b.s(16.0), y, r.w - bh - b.s(20.0), bh),
-        &long_label(slot),
+        &label_of(d, slot),
         F::Bold,
         th.text,
         Align::Left,

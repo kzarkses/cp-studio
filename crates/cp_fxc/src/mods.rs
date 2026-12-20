@@ -67,16 +67,21 @@ pub struct Modulator {
 }
 
 impl Modulator {
-    /// Les reglages d'un LFO neuf (sinus, 1 Hz, allume) en normalises :
-    /// remplaces par ceux du slot a sa premiere copie.
+    /// Un LFO neuf : un sinus allume, cale sur la mesure (une mesure),
+    /// bipolaire, sans lissage ni courbe (les normalises des curseurs de
+    /// `CP_Mod LFO`). Cale sur la mesure, ses copies tournent ensemble.
     pub fn fresh(id: u32, name: &str, color: u8) -> Modulator {
-        let mut vals = [0.0; SETTINGS];
-        vals[0] = 1.0;
+        // La vitesse (1 Hz) d'un curseur `:log` 0,01..20 Hz.
+        let rate = (1.0f64 / 0.01).ln() / (20.0f64 / 0.01).ln();
+        // Les pas par defaut du JSFX (8255455 sur 2^24 - 1).
+        let st = 8_255_455.0 / 16_777_215.0;
         Modulator {
             id,
             name: name.to_string(),
             color,
-            vals,
+            vals: [
+                1.0, 0.0, rate, 0.5, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, st, st, st, st, 1.0,
+            ],
         }
     }
 }
@@ -290,6 +295,9 @@ mod tests {
         }
         assert_eq!(full.place(99, &[]), None);
         assert_eq!(slot_params(2)[0], bank::on(2));
+        let f = Modulator::fresh(3, "LFO", 0);
+        assert_eq!((f.vals[0], f.vals[3], f.vals[14]), (1.0, 0.5, 1.0));
+        assert!((f.vals[2] - 0.6058).abs() < 1e-3);
         assert_eq!(seed_param(8), 154);
     }
 }
