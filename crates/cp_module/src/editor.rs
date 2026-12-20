@@ -17,7 +17,7 @@ use cp_abi::{
 use cp_editview::cp_roll::expr::{self, Expr};
 use cp_editview::cp_roll::{NAMES, Roll, SCALES, Scale};
 use cp_editview::keys::{self, Bind, KeyMap};
-use cp_editview::{Act, Audio, Cell, Clip, Colors, Ed, GRIDS, Hit, Midi, Rows};
+use cp_editview::{Act, Audio, Cell, Clip, Colors, Ed, GRIDS, Hit, LiveNote, Midi, Rows};
 use cp_session::Kind;
 use cp_sys::audio::Audition;
 use cp_sys::items::{EdEv, EdNote, ItemInfo};
@@ -88,6 +88,23 @@ pub(crate) struct EPart {
     cell_redo: Vec<(String, Kind)>,
     /// La case telle qu'au dernier geste (cle, contenu).
     cell_last: Option<(String, Kind)>,
+    /// Une prise MIDI de la Session, suivie en direct.
+    pub(crate) live: Option<LiveRec>,
+}
+
+/// Une prise MIDI de la Session que l'editeur montre en direct : sa case,
+/// les notes jouees depuis son depart (lues sur les claviers, a l'image),
+/// celles encore tenues. La vraie prise, datee a l'echantillon par le
+/// moteur, remplace tout quand elle se pose.
+pub(crate) struct LiveRec {
+    guid: String,
+    scene: usize,
+    id: u32,
+    /// Un overdub : les notes du clip restent sous celles qu'on joue.
+    dub: bool,
+    notes: Vec<LiveNote>,
+    /// Les notes tenues : (hauteur, rang dans `notes`).
+    held: Vec<(i32, usize)>,
 }
 
 /// Le fichier d'une case audio ouverte, dans le moteur.
@@ -144,6 +161,7 @@ impl EPart {
             cell_undo: Vec::new(),
             cell_redo: Vec::new(),
             cell_last: None,
+            live: None,
         }
     }
 }
@@ -223,6 +241,13 @@ impl App {
     /// vivent dans le projet). Ce qui s'y ecrit revient a la case, et
     /// s'entend tout de suite si elle joue.
     pub(crate) fn ed_open_cell(&mut self, guid: &str, scene: usize, clip: &cp_session::Clip) {
+        self.ed_cell_view(guid, scene, clip, true);
+        self.queue(WinOp::EdOpen);
+    }
+
+    /// Montre une case MIDI dans la vue. `fresh` : une autre case (la vue
+    /// se recadre) ; sinon la meme relue (elle reste ou elle est).
+    fn ed_cell_view(&mut self, guid: &str, scene: usize, clip: &cp_session::Clip, fresh: bool) {
         let r = self.r;
         let qpb = self.ses.ses.qpb();
         let len = clip.len_beats(qpb);
@@ -257,6 +282,7 @@ impl App {
             clip.name.clone()
         };
         self.ed_row_names(guid);
+        let cur = self.ed.ed.edit_cursor;
         self.ed.ed.open_midi(
             Midi {
                 roll,
@@ -264,6 +290,42 @@ impl App {
                 item: cell_key(guid, scene),
                 qn0: 0.0,
                 qn1: len,
+                expr,
+                cell: true,
+            },
+            fresh,
+        );
+        if !fresh {
+            self.ed.ed.edit_cursor = cur;
+        }
+        self.ed.info = None;
+        self.ed.hash = None;
+        self.ed.pending = None;
+        self.ed.last_sel = r.selected_item_guid();
+        self.ses.editing = Some((guid.to_string(), scene));
+        self.ed.ed.mark();
+    }
+
+    /// Une case qui s'enregistre (pas un overdub) : la vue montre une case
+    /// vide de la longueur de la prise ; ce qu'on joue s'y dessine, puis la
+    /// prise posee la remplace.
+    fn ed_open_rec(&mut self, guid: &str, scene: usize, len: f64) {
+        let r = self.r;
+        self.ed.cell_probs.clear();
+        self.ed.ed.edit_cursor = None;
+        let (_, sig, bpm) = r.measure_at(r.cursor_position());
+        self.ed.ed.sig = sig;
+        self.ed.ed.bpm = bpm;
+        self.ed_row_names(guid);
+        let roll = Roll::new();
+        let expr = Expr::new(&roll.notes, &[]);
+        self.ed.ed.open_midi(
+            Midi {
+                roll,
+                name: format!("Take {}", scene + 1),
+                item: cell_key(guid, scene),
+                qn0: 0.0,
+                qn1: len.max(0.25),
                 expr,
                 cell: true,
             },
@@ -275,7 +337,185 @@ impl App {
         self.ed.last_sel = r.selected_item_guid();
         self.ses.editing = Some((guid.to_string(), scene));
         self.ed.ed.mark();
-        self.queue(WinOp::EdOpen);
+    }
+
+    /// La case est-elle celle que montre la vue ?
+    fn ed_shows_cell(&self, guid: &str, scene: usize) -> bool {
+        self.ses
+            .editing
+            .as_ref()
+            .is_some_and(|(g, s)| g == guid && *s == scene)
+            && self.ed.ed.item() == Some(cell_key(guid, scene).as_str())
+    }
+
+    /// LA PRISE EN DIRECT. Une prise MIDI de la Session (une case, ou
+    /// l'overdub du clip qui joue) s'ouvre dans l'editeur a son depart ; ce
+    /// qu'on joue y parait en rouge au fil du jeu ; posee, la case est
+    /// relue. Rend la tete de la prise si la vue la montre.
+    fn ed_live_tick(&mut self) -> Option<f64> {
+        let now = self.host.audio_now();
+        // La prise qui court : celle de la case ouverte d'abord.
+        let mut found: Option<(String, cp_session::RecLive)> = None;
+        for col in 0..self.ses.ses.cols.len() {
+            let Some(l) = self.ses.ses.rec_live(col, now) else {
+                continue;
+            };
+            let g = self.ses.ses.cols[col].track.guid.clone();
+            let here = self.ed_shows_cell(&g, l.scene);
+            if found.is_none() || here {
+                found = Some((g, l));
+            }
+            if here {
+                break;
+            }
+        }
+        let same = match (&found, &self.ed.live) {
+            (Some((g, l)), Some(p)) => p.guid == *g && p.scene == l.scene && p.id == l.id,
+            _ => false,
+        };
+        if !same && (found.is_some() || self.ed.live.is_some()) {
+            // La prise d'avant s'est posee (ou une autre la remplace) : sa
+            // case relue si la vue la montre.
+            if let Some(p) = self.ed.live.take() {
+                self.ed.ed.set_live(None);
+                if self.ed_shows_cell(&p.guid, p.scene) {
+                    let clip = self
+                        .ses
+                        .ses
+                        .col_of(&p.guid)
+                        .and_then(|c| self.ses.ses.clip(c, p.scene))
+                        .filter(|c| c.is_midi())
+                        .cloned();
+                    match clip {
+                        Some(c) => self.ed_cell_view(&p.guid, p.scene, &c, false),
+                        None => {
+                            // Rien de joue dans une case vide : rien a montrer.
+                            self.ses.editing = None;
+                            self.ed.ed.close();
+                        }
+                    }
+                }
+            }
+            if let Some((g, l)) = &found {
+                // La case de la prise s'ouvre (un overdub : le clip qui joue).
+                if !self.ed_shows_cell(g, l.scene) || !l.dub {
+                    let clip = self
+                        .ses
+                        .ses
+                        .col_of(g)
+                        .and_then(|c| self.ses.ses.clip(c, l.scene))
+                        .filter(|c| c.is_midi())
+                        .cloned();
+                    match (l.dub, clip) {
+                        (true, Some(c)) => self.ed_cell_view(g, l.scene, &c, true),
+                        _ => self.ed_open_rec(g, l.scene, l.len),
+                    }
+                }
+                self.ed.live = Some(LiveRec {
+                    guid: g.clone(),
+                    scene: l.scene,
+                    id: l.id,
+                    dub: l.dub,
+                    notes: Vec::new(),
+                    held: Vec::new(),
+                });
+            }
+            self.midi_listen_sync(false);
+        }
+        let (g, l) = found?;
+        if !self.ed_shows_cell(&g, l.scene) {
+            // La vue montre autre chose : rien de rouge.
+            self.ed.ed.set_live(None);
+            return None;
+        }
+        let ev = self.midi_ev.clone();
+        let live = self.ed.live.as_mut()?;
+        if let Some(pos) = l.pos {
+            for e in ev {
+                let (st, p, v) = (e & 0xFF, (e >> 8 & 0x7F) as i32, (e >> 16 & 0x7F) as i32);
+                let dev = (e >> 24) as i32;
+                // L'entree de la piste ; le canal 16 est celui des apercus.
+                if (l.dev >= 0 && dev != l.dev) || st & 0x0F == 15 {
+                    continue;
+                }
+                if st & 0xF0 == 0x90 && v > 0 {
+                    live.notes.push(LiveNote {
+                        qn0: pos,
+                        qn1: pos,
+                        pitch: p,
+                        vel: v,
+                    });
+                    live.held.retain(|h| h.0 != p);
+                    live.held.push((p, live.notes.len() - 1));
+                } else if let Some(k) = live.held.iter().position(|h| h.0 == p) {
+                    let (_, i) = live.held.swap_remove(k);
+                    let n = &mut live.notes[i];
+                    n.qn1 = if pos >= n.qn0 { pos } else { l.len };
+                }
+            }
+            // Les notes tenues s'allongent jusqu'a la tete (au-dela de la fin
+            // de la boucle d'un overdub : jusqu'a la fin).
+            for &(_, i) in &live.held {
+                let n = &mut live.notes[i];
+                n.qn1 = if pos >= n.qn0 { pos } else { l.len };
+            }
+        }
+        let notes = live.notes.clone();
+        self.ed.ed.set_live(Some(notes));
+        l.pos
+    }
+
+    /// La case ouverte, changee ailleurs (un overdub qui s'y fond, une prise
+    /// posee, sa longueur reglee dans la Session) : la vue la relit, sans
+    /// bouger. Ce que l'editeur y a ecrit lui-meme est deja dans
+    /// `cell_last`.
+    fn ed_cell_watch(&mut self) {
+        let Some((g, scene)) = self.ses.editing.clone() else {
+            return;
+        };
+        let Some(m) = self.ed.ed.midi() else {
+            return;
+        };
+        if self
+            .ed
+            .live
+            .as_ref()
+            .is_some_and(|l| !l.dub && l.guid == g && l.scene == scene)
+        {
+            return;
+        }
+        let Some(clip) = self
+            .ses
+            .ses
+            .col_of(&g)
+            .and_then(|c| self.ses.ses.clip(c, scene))
+            .filter(|c| c.is_midi())
+            .cloned()
+        else {
+            return;
+        };
+        let qpb = self.ses.ses.qpb();
+        let same_kind = self
+            .ed
+            .cell_last
+            .as_ref()
+            .is_some_and(|(k, kind)| *k == m.item && *kind == clip.kind);
+        let same_len = ((m.qn1 - m.qn0) - clip.len_beats(qpb)).abs() < 1e-6;
+        if !same_kind || !same_len {
+            self.ed_cell_view(&g, scene, &clip, false);
+            // Un overdub : la passe qui vient de se fondre est dans le clip ;
+            // seules les notes encore tenues restent rouges.
+            if let Some(l) = self
+                .ed
+                .live
+                .as_mut()
+                .filter(|l| l.dub && l.guid == g && l.scene == scene)
+            {
+                let held: Vec<LiveNote> = l.held.iter().map(|&(_, i)| l.notes[i]).collect();
+                l.held = held.iter().enumerate().map(|(i, n)| (n.pitch, i)).collect();
+                l.notes = held;
+            }
+        }
     }
 
     /// Ouvre une case audio de la Session : son fichier entier, la region
@@ -630,6 +870,16 @@ impl App {
         let r = self.r;
         let Some(m) = self.ed.ed.midi() else { return };
         if let Some((g, scene)) = parse_cell(&m.item) {
+            // Une case qui s'enregistre : la prise posee la remplacera.
+            if self
+                .ed
+                .live
+                .as_ref()
+                .is_some_and(|l| !l.dub && l.guid == g && l.scene == scene)
+            {
+                self.ed.ed.status = "Recording: the take will replace the clip".into();
+                return;
+            }
             let notes: Vec<cp_session::Note> = m
                 .roll
                 .notes
@@ -848,6 +1098,7 @@ impl App {
                 } => self.ed_audition(pitch, chan, vel, hold),
                 Act::AuditionOff => self.ed_audition_off(),
                 Act::GridMenu { x, y } => self.ed_grid_menu(x, y),
+                Act::LenMenu { x, y } => self.ed_len_menu(x, y),
                 Act::ScaleMenu { x, y } => self.ed_scale_menu(x, y),
                 Act::ViewMenu { x, y } => {
                     let e = self.ed_place_entries();
@@ -939,6 +1190,38 @@ impl App {
         }
     }
 
+    /// Une case MIDI : sa longueur en mesures, choisie dans un menu.
+    fn ed_len_menu(&mut self, x: f32, y: f32) {
+        let bq = self.ed.ed.bar_qn().max(1e-6);
+        let cur = self.ed.ed.midi().map_or(0.0, |m| (m.qn1 - m.qn0) / bq);
+        const BARS: [(&str, f64); 7] = [
+            ("1 bar", 1.0),
+            ("2 bars", 2.0),
+            ("4 bars", 4.0),
+            ("8 bars", 8.0),
+            ("16 bars", 16.0),
+            ("32 bars", 32.0),
+            ("64 bars", 64.0),
+        ];
+        let items: Vec<Option<MenuItem<'_>>> = BARS
+            .iter()
+            .enumerate()
+            .map(|(k, (name, b))| {
+                Some(MenuItem {
+                    id: k as u32 + 1,
+                    text: name,
+                    checked: (cur - b).abs() < 1e-6,
+                    enabled: true,
+                })
+            })
+            .collect();
+        let k = self.ed_menu(x, y, &items);
+        if k > 0 {
+            let acts = self.ed.ed.set_cell_len(BARS[(k - 1) as usize].1 * bq);
+            self.ed_act(acts);
+        }
+    }
+
     fn ed_scale_menu(&mut self, x: f32, y: f32) {
         let cur = self.ed.ed.scale_of();
         let root = cur.map_or(0, |s| s.root);
@@ -1003,6 +1286,8 @@ impl App {
         if self.ed.ed.pal_poll() {
             self.ed_kick();
         }
+        // La prise MIDI de la Session, en direct.
+        let live_pos = self.ed_live_tick();
         // La saisie pas a pas : les notes jouees sur les claviers MIDI.
         if self.ed.ed.step_input {
             let ev = self.midi_ev.clone();
@@ -1172,7 +1457,10 @@ impl App {
         // Une case : la tete est celle de sa lane.
         if let Some((g, scene)) = self.ses.editing.clone().filter(|_| cell) {
             self.ed_cell_sync();
-            let pos = self.ed_cell_head(&g, scene);
+            if self.ticks % 5 == 0 && !self.ed.ed.busy() {
+                self.ed_cell_watch();
+            }
+            let pos = live_pos.or_else(|| self.ed_cell_head(&g, scene));
             self.ed.ed.set_playhead(pos, pos.is_some());
             if pos.is_some() {
                 self.ed_want_frames(true);

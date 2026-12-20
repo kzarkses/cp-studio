@@ -156,6 +156,17 @@ pub struct Midi {
     pub cell: bool,
 }
 
+/// Une note d'une prise MIDI qui court (la Session) : montree en rouge
+/// par-dessus le clip tant que la prise court. Une note encore tenue finit
+/// a la tete de la prise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiveNote {
+    pub qn0: f64,
+    pub qn1: f64,
+    pub pitch: i32,
+    pub vel: i32,
+}
+
 /// Un clip audio ouvert. Les durees sont en noires du projet.
 #[derive(Clone, Debug, Default)]
 pub struct Audio {
@@ -252,6 +263,9 @@ pub enum Hit {
     LenChip,
     LenHalf,
     LenDouble,
+    /// Une case MIDI : la poignee de sa fin, sur la regle (tirer : sa
+    /// longueur).
+    CellEnd,
     /// La timeline de l'item seul (bouton de la barre).
     Isolate,
     // La palette du clic droit
@@ -310,6 +324,11 @@ pub enum Act {
     AudioCommit(&'static str),
     /// Une case MIDI : sa nouvelle longueur (noires).
     CellLen(f64),
+    /// Une case MIDI : le menu des longueurs, sous la puce.
+    LenMenu {
+        x: f32,
+        y: f32,
+    },
     AudioReverse,
     AudioNormalize,
     /// La saisie pas a pas : ecouter (ou plus) les claviers MIDI.
@@ -454,6 +473,13 @@ enum Drag {
         y0: f32,
         v0: f64,
     },
+    /// La fin d'une case MIDI, tiree sur la regle : sa fin au depart, et
+    /// l'ecart entre elle et la souris (en noires : le defilement au bord ne
+    /// fausse pas le geste).
+    CellLen {
+        off: f64,
+        v0: f64,
+    },
     /// La poignee de la vue, appuyee : un glisser au-dela de quelques
     /// pixels la passe a REAPER.
     Handle {
@@ -541,6 +567,11 @@ pub struct Ed {
     want_fit: bool,
     /// ... ou seulement ramener les notes a l'ecran si aucune n'y est.
     want_reveal: bool,
+    /// Une prise MIDI qui court sur la case ouverte : ce qu'elle a deja pris
+    /// (`Some` des son depart, meme vide : la regle passe au rouge).
+    pub live: Option<Vec<LiveNote>>,
+    /// Une note neuve de la prise : son rang a l'ecran.
+    want_live: bool,
     /// Les rangs montres, du haut vers le bas.
     pub(crate) rows: Vec<i32>,
     pub(crate) boxes: Vec<HBox>,
@@ -621,6 +652,8 @@ impl Ed {
             row_h: ROW_H,
             want_fit: true,
             want_reveal: false,
+            live: None,
+            want_live: false,
             rows: Vec::new(),
             boxes: Vec::new(),
             hover: Hit::None,
@@ -725,7 +758,14 @@ impl Ed {
             line(q, th.rp.m_edit_cursor);
         }
         if let (true, Some(q)) = (self.playing, self.playhead) {
-            line(q, th.playhead);
+            line(
+                q,
+                if self.live.is_some() {
+                    th.error
+                } else {
+                    th.playhead
+                },
+            );
         }
         out
     }
@@ -847,6 +887,7 @@ impl Ed {
                 Drag::Erase { .. } => return P::NoteErase,
                 Drag::Vel { .. } => return P::NoteVel,
                 Drag::Range { .. } => return P::TimeSelEdge,
+                Drag::CellLen { .. } => return P::TrimRight,
                 Drag::HScroll { .. } | Drag::VScroll { .. } => return P::Arrow,
                 Drag::Audio { what, .. } => return self.audio_pointer(*what),
                 Drag::Bend { peak, .. } => {
@@ -882,6 +923,7 @@ impl Ed {
             Hit::BendFoot(_) if m.alt => P::NoteErase,
             Hit::BendPeak(_) => P::NoteMoveV,
             Hit::DockHandle => P::ItemMove,
+            Hit::CellEnd => P::TrimRight,
             Hit::BendFoot(_) => P::NoteMoveH,
             h @ (Hit::Wave | Hit::EdgeL | Hit::EdgeR | Hit::FadeIn | Hit::FadeOut | Hit::Gain) => {
                 self.audio_pointer(h)
@@ -1030,6 +1072,48 @@ impl Ed {
         self.dirty = true;
     }
 
+    /// La prise MIDI qui court sur la case ouverte (rien : aucune).
+    pub fn set_live(&mut self, live: Option<Vec<LiveNote>>) {
+        if live == self.live {
+            return;
+        }
+        let before = self.live.as_ref().map_or(0, Vec::len);
+        let grew = live.as_ref().is_some_and(|l| l.len() > before);
+        self.live = live;
+        self.want_live |= grew;
+        self.dirty = true;
+    }
+
+    /// Une case MIDI : sa longueur (noires), choisie hors de la vue (le
+    /// menu de la puce).
+    pub fn set_cell_len(&mut self, len: f64) -> Vec<Act> {
+        let Some(m) = self.midi_mut().filter(|m| m.cell) else {
+            return Vec::new();
+        };
+        let len = len.clamp(0.25, 32.0 * 16.0);
+        m.qn1 = m.qn0 + len;
+        self.dirty = true;
+        vec![Act::CellLen(len)]
+    }
+
+    /// La longueur d'une case MIDI tiree a `q` (sa fin) : calee sur les
+    /// mesures, ou sur la grille avec Maj (au moins un pas).
+    fn cell_len_at(&self, q0: f64, q: f64, fine: bool) -> f64 {
+        let bq = self.bar_qn().max(1e-6);
+        let len = q - q0;
+        if fine {
+            let g = if self.grid > 0.0 {
+                self.grid
+            } else {
+                4.0 / self.sig.1.max(1) as f64
+            };
+            ((len / g).round() * g).max(g.max(0.25))
+        } else {
+            ((len / bq).round() * bq).max(bq)
+        }
+        .min(32.0 * 16.0)
+    }
+
     pub fn open_audio(&mut self, a: Audio, fresh: bool) {
         self.clip = Clip::Audio(a);
         if fresh {
@@ -1124,6 +1208,7 @@ impl Ed {
                 .notes
                 .iter()
                 .map(|n| n.pitch)
+                .chain(self.live.iter().flatten().map(|n| n.pitch))
                 .chain(self.row_names.iter().map(|r| r.0))
                 .filter(|p| (0..=127).contains(p))
                 .collect();
@@ -1193,6 +1278,17 @@ impl Ed {
             let (lo, hi) = self.note_span(false).unwrap_or((54, 66));
             self.frame_rows(lo, hi);
             return;
+        }
+        if std::mem::take(&mut self.want_live) {
+            let last = self.live.as_ref().and_then(|l| l.last()).map(|n| n.pitch);
+            if let Some(i) = last.and_then(|p| self.row_of(p)) {
+                let y = self.row_y(i);
+                let (gy, gh, rh) = (self.lay.gy, self.lay.gh, self.lay.rh.max(1.0));
+                if y < gy || y + rh > gy + gh {
+                    self.vscroll = (i as f32 * rh - gh * 0.5).clamp(0.0, self.max_vscroll());
+                    self.dirty = true;
+                }
+            }
         }
         if std::mem::take(&mut self.want_reveal) {
             let Some(m) = self.midi() else { return };
@@ -1419,7 +1515,16 @@ impl Ed {
             return Hit::HScroll;
         }
         if y < l.top + l.ruler_h {
-            return if x >= l.sx { Hit::Ruler } else { Hit::None };
+            if x < l.sx {
+                return Hit::None;
+            }
+            if let Some(m) = self.midi().filter(|m| m.cell) {
+                let xb = self.x_of(m.qn1);
+                if x >= xb - 9.0 * self.scale && x <= xb + 5.0 * self.scale {
+                    return Hit::CellEnd;
+                }
+            }
+            return Hit::Ruler;
         }
         match &self.clip {
             Clip::Midi(_) => {
@@ -1590,6 +1695,12 @@ impl Ed {
                 Hit::PalOp(_) | Hit::PalCat(_) | Hit::Palette => return Vec::new(),
                 _ => {}
             }
+        }
+        if dy != 0.0 && self.hit(x, y) == Hit::LenChip && self.midi().is_some_and(|m| m.cell) {
+            let bq = self.bar_qn().max(1e-6);
+            let len = self.midi().map_or(bq, |m| m.qn1 - m.qn0);
+            let bars = (len / bq).round().max(1.0) + if dy > 0.0 { 1.0 } else { -1.0 };
+            return self.set_cell_len(bars.max(1.0) * bq);
         }
         let l = self.lay;
         let _ = y;
@@ -1857,7 +1968,23 @@ impl Ed {
                 self.dirty = true;
                 vec![Act::CellLen(new)]
             }
+            Hit::LenChip if self.midi().is_some_and(|m| m.cell) => {
+                let (bx, by) = self
+                    .boxes
+                    .iter()
+                    .find(|b| b.4 == Hit::LenChip)
+                    .map_or((x, y), |b| (b.0, b.1 + b.3));
+                vec![Act::LenMenu { x: bx, y: by }]
+            }
             Hit::LenChip if self.midi().is_some() => Vec::new(),
+            Hit::CellEnd => {
+                let Some(m) = self.midi() else {
+                    return Vec::new();
+                };
+                let off = m.qn1 - self.qn_of(x);
+                self.drag = Some(Drag::CellLen { off, v0: m.qn1 });
+                Vec::new()
+            }
             Hit::LenChip | Hit::LenHalf | Hit::LenDouble => {
                 let Some(a) = self.audio_mut() else {
                     return Vec::new();
@@ -2508,6 +2635,17 @@ impl Ed {
                 self.range = Some((q0.min(q), q0.max(q)));
                 Vec::new()
             }
+            Drag::CellLen { off, .. } => {
+                let q = self.qn_of(x) + off;
+                let Some(q0) = self.midi().map(|m| m.qn0) else {
+                    return Vec::new();
+                };
+                let len = self.cell_len_at(q0, q, mods.shift);
+                if let Some(m) = self.midi_mut() {
+                    m.qn1 = m.qn0 + len;
+                }
+                Vec::new()
+            }
             Drag::Hand {
                 y0,
                 v0,
@@ -2571,8 +2709,11 @@ impl Ed {
                     | Drag::Erase { .. }
             )
         );
-        let horizontal =
-            vertical || matches!(self.drag, Some(Drag::Edge { .. } | Drag::Range { .. }));
+        let horizontal = vertical
+            || matches!(
+                self.drag,
+                Some(Drag::Edge { .. } | Drag::Range { .. } | Drag::CellLen { .. })
+            );
         if !horizontal || self.midi().is_none() {
             return Vec::new();
         }
@@ -2887,6 +3028,10 @@ impl Ed {
                 }
                 Vec::new()
             }
+            Drag::CellLen { v0, .. } => match self.midi() {
+                Some(m) if (m.qn1 - v0).abs() > 1e-9 => vec![Act::CellLen(m.qn1 - m.qn0)],
+                _ => Vec::new(),
+            },
             Drag::Audio { what, .. } => vec![Act::AudioCommit(match what {
                 Hit::EdgeL | Hit::EdgeR => "CP Editor: trim",
                 Hit::Wave => "CP Editor: move loop",
@@ -3871,6 +4016,10 @@ impl Ed {
                 "Drag: move the loop (Shift: no snap)".into()
             }
             Hit::LoopToggle => "Loop \u{00b7} off: once per pass".into(),
+            Hit::LenChip if self.midi().is_some() => {
+                "Clip length \u{00b7} click: choose \u{00b7} wheel: a bar more or less".into()
+            }
+            Hit::CellEnd => "Clip end \u{00b7} drag: its length in bars (Shift: on the grid)".into(),
             Hit::LenChip => "Loop length \u{00b7} double-click: the whole file".into(),
             Hit::LenHalf => "Half the length".into(),
             Hit::LenDouble => "Double the length".into(),

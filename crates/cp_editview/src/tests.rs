@@ -1459,6 +1459,125 @@ fn une_case_midi_regle_sa_longueur() {
 }
 
 #[test]
+fn la_fin_d_une_case_se_tire_sur_la_regle() {
+    let mut b = Bench::new(1280, 560);
+    let mut e = Ed::new();
+    e.open_midi(
+        Midi {
+            roll: Roll::from_notes([(0.0, 1.0, 60, 0, 100, false, false)]),
+            name: "Clip 1".into(),
+            item: "cell:{B}:0".into(),
+            qn0: 0.0,
+            qn1: 8.0,
+            cell: true,
+            ..Midi::default()
+        },
+        true,
+    );
+    b.draw(&mut e);
+    // La poignee de fin, sur la regle.
+    let ry = e.lay.top + e.lay.ruler_h * 0.5;
+    let xb = e.x_of(8.0);
+    assert_eq!(e.hit(xb - 2.0, ry), Hit::CellEnd);
+    assert_eq!(e.hit(e.x_of(4.0), ry), Hit::Ruler);
+    // Tiree d'une mesure et un peu : calee sur la mesure.
+    assert!(down(&mut e, xb - 2.0, ry, Button::Left, m0()).is_empty());
+    let bar = e.lay.ppq * 4.0;
+    mv(&mut e, xb - 2.0 + bar * 1.2, ry, m0());
+    assert!((e.midi().unwrap().qn1 - 12.0).abs() < 1e-9);
+    b.draw(&mut e);
+    b.shot(&mut e, "4e_case_fin_tiree");
+    let a = up(&mut e, xb - 2.0 + bar * 1.2, ry, Button::Left, m0());
+    assert_eq!(a, vec![Act::CellLen(12.0)]);
+    // Jamais moins d'une mesure.
+    b.draw(&mut e);
+    let xb = e.x_of(12.0);
+    let far = e.lay.sx - 50.0;
+    down(&mut e, xb - 2.0, ry, Button::Left, m0());
+    mv(&mut e, far, ry, m0());
+    assert_eq!(
+        up(&mut e, far, ry, Button::Left, m0()),
+        vec![Act::CellLen(4.0)]
+    );
+    // Maj : sur la grille.
+    b.draw(&mut e);
+    e.grid = 1.0;
+    let xb = e.x_of(4.0);
+    let sh = Mods {
+        shift: true,
+        ..m0()
+    };
+    let to = xb - 2.0 + e.lay.ppq * 1.1;
+    down(&mut e, xb - 2.0, ry, Button::Left, sh);
+    mv(&mut e, to, ry, sh);
+    assert_eq!(
+        up(&mut e, to, ry, Button::Left, sh),
+        vec![Act::CellLen(5.0)]
+    );
+    // La puce : un clic ouvre le menu, la molette ajoute une mesure.
+    b.draw(&mut e);
+    let (x, y) = find_hit(&e, Hit::LenChip, 1280, e.lay.gy as i32).expect("longueur");
+    assert!(matches!(
+        down(&mut e, x, y, Button::Left, m0())[..],
+        [Act::LenMenu { .. }]
+    ));
+    up(&mut e, x, y, Button::Left, m0());
+    let a = e.event(&Ev::Wheel {
+        x,
+        y,
+        dx: 0.0,
+        dy: 1.0,
+        mods: m0(),
+    });
+    assert_eq!(a, vec![Act::CellLen(8.0)]);
+    assert_eq!(e.set_cell_len(16.0), vec![Act::CellLen(16.0)]);
+}
+
+#[test]
+fn une_prise_se_voit_en_direct() {
+    let mut b = Bench::new(1280, 560);
+    let mut e = Ed::new();
+    e.rows_mode = Rows::Notes;
+    e.open_midi(
+        Midi {
+            roll: Roll::from_notes([(0.0, 1.0, 60, 0, 100, false, false)]),
+            name: "Clip 1".into(),
+            item: "cell:{B}:0".into(),
+            qn0: 0.0,
+            qn1: 8.0,
+            cell: true,
+            ..Midi::default()
+        },
+        true,
+    );
+    b.draw(&mut e);
+    assert!(!e.rows.contains(&72));
+    e.set_live(Some(vec![
+        LiveNote {
+            qn0: 1.0,
+            qn1: 1.5,
+            pitch: 72,
+            vel: 110,
+        },
+        LiveNote {
+            qn0: 2.0,
+            qn1: 3.25,
+            pitch: 64,
+            vel: 60,
+        },
+    ]));
+    e.set_playhead(Some(3.25), true);
+    b.draw(&mut e);
+    b.shot(&mut e, "4f_prise_en_direct");
+    // Les hauteurs jouees ont leur rang, meme en mode Notes.
+    assert!(e.rows.contains(&72) && e.rows.contains(&64));
+    // La prise finie : les rangs reviennent.
+    e.set_live(None);
+    b.draw(&mut e);
+    assert!(!e.rows.contains(&72));
+}
+
+#[test]
 fn un_kit_montre_ses_sons() {
     let mut b = Bench::new(1280, 760);
     let mut v = riff();

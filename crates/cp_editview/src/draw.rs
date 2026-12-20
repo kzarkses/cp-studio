@@ -148,6 +148,7 @@ impl Ed {
             Clip::Midi(_) => {
                 self.draw_rows(cv, text, th);
                 self.draw_notes(cv, text, th);
+                self.draw_live(cv, th);
                 self.draw_keys(cv, text, icons, th);
                 if self.lay.vel_h > 0.0 {
                     self.draw_vel(cv, icons, th);
@@ -664,6 +665,29 @@ impl Ed {
             let (xa, xb) = (self.x_of(a).round(), self.x_of(b).round());
             cv.fill_rect(xa, ry, xb - xa, l.ruler_h, rp.m_selbg.with_alpha(60));
         }
+        // Une case MIDI : sa longueur, une bande au pied de la regle, et la
+        // poignee de sa fin (rouge pendant une prise).
+        let cell_end = self.midi().filter(|m| m.cell).map(|m| (m.qn0, m.qn1));
+        if let Some((a, b)) = cell_end {
+            let (xa, xb) = (self.x_of(a).round(), self.x_of(b).round());
+            let hot = self.hover == Hit::CellEnd
+                || matches!(self.drag, Some(crate::Drag::CellLen { .. }));
+            let c = if self.live.is_some() {
+                th.error
+            } else {
+                th.accent
+            };
+            let bh = s(4.0);
+            cv.fill_rect(
+                xa,
+                ry + l.ruler_h - bh,
+                (xb - xa).max(1.0),
+                bh,
+                c.with_alpha(170),
+            );
+            let hw = s(if hot { 7.0 } else { 5.0 });
+            cv.fill_rect(xb - hw, ry + s(2.0), hw, l.ruler_h - s(2.0), c);
+        }
         let bq = self.bar_qn();
         let o = self.origin();
         let first = ((self.scroll - o) / bq).floor().max(0.0) as i64;
@@ -708,6 +732,20 @@ impl Ed {
                         rp.m_ruler_fg.fade(0.35),
                     );
                 }
+            }
+        }
+        // La longueur, pres de la poignee, pendant qu'on la survole ou la
+        // tire : a sa gauche, sur un fond (les numeros passent dessous).
+        if let Some((a, b)) = cell_end {
+            let hot = self.hover == Hit::CellEnd
+                || matches!(self.drag, Some(crate::Drag::CellLen { .. }));
+            if hot {
+                let lab = len_label(b - a, self.bar_qn());
+                let w = text.measure(fb, &lab);
+                let xb = self.x_of(b).round();
+                let x = (xb - s(11.0) - w).max(l.sx + s(2.0));
+                cv.fill_rect(x - s(4.0), ry + s(2.0), w + s(8.0), s(16.0), rp.m_ruler_bg);
+                text.draw(cv, fb, x, ry + s(14.0), &lab, th.text);
             }
         }
         cv.pop_clip();
@@ -801,6 +839,52 @@ impl Ed {
             };
             cv.fill_rect(x, l.gy, 1.0, l.gh, c);
             k += 1;
+        }
+        // Une case MIDI : sa fin, bien visible (elle se tire sur la regle).
+        if let Some(m) = self.midi().filter(|m| m.cell) {
+            let xb = self.x_of(m.qn1).round();
+            if xb >= l.sx && xb <= right {
+                let c = if self.live.is_some() {
+                    th.error
+                } else {
+                    th.accent
+                };
+                cv.fill_rect(xb - 1.0, l.gy, 2.0, l.gh, c.with_alpha(150));
+            }
+        }
+        cv.pop_clip();
+    }
+
+    /// Les notes d'une prise MIDI qui court : rouges, plus pleines quand
+    /// elles sont fortes.
+    fn draw_live(&self, cv: &mut Canvas<'_>, th: &Theme) {
+        let Some(live) = self.live.as_ref().filter(|l| !l.is_empty()) else {
+            return;
+        };
+        let l = self.lay;
+        if !cv.push_clip(l.sx, l.gy, l.sw, l.gh) {
+            cv.pop_clip();
+            return;
+        }
+        for n in live {
+            let Some(i) = self.row_of(n.pitch) else {
+                continue;
+            };
+            let (y, h) = (self.row_y(i), self.row_h(i));
+            if y + h < l.gy || y > l.gy + l.gh {
+                continue;
+            }
+            let x0 = self.x_of(n.qn0).round();
+            let x1 = self.x_of(n.qn1).round().max(x0 + 2.0);
+            let k = n.vel.clamp(1, 127) as f32 / 127.0;
+            cv.fill_rect(
+                x0,
+                y,
+                x1 - x0,
+                h,
+                th.error.with_alpha((110.0 + 120.0 * k) as u8),
+            );
+            cv.stroke_rect(x0, y, x1 - x0, h, 1.0, th.error);
         }
         cv.pop_clip();
     }

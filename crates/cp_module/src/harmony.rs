@@ -2098,7 +2098,7 @@ impl App {
     /// Le chargeur ecoute les claviers tant que l'editeur (saisie pas a
     /// pas) ou Harmony en a besoin ; `force` : les entrees ont change.
     pub(crate) fn midi_listen_sync(&mut self, force: bool) {
-        let want = self.ed.ed.step_input || self.hmy.listening();
+        let want = self.ed.ed.step_input || self.ed.live.is_some() || self.hmy.listening();
         if want != self.midi_on || (force && want) {
             self.host.midi_listen(want);
             self.midi_on = want;

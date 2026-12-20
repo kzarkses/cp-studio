@@ -271,6 +271,23 @@ pub struct Take {
     pub cut: bool,
 }
 
+/// Une prise MIDI qui court, vue de l'editeur ([`Session::rec_live`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RecLive {
+    pub scene: usize,
+    /// La prise (la premiere d'un overdub) : une autre prise, une autre vue.
+    pub id: u32,
+    /// La longueur de la case (noires du clip).
+    pub len: f64,
+    /// Ou en est la prise dans la case (noires du clip) ; rien avant son
+    /// depart (elle attend sa frontiere).
+    pub pos: Option<f64>,
+    /// Un overdub : les notes du clip restent.
+    pub dub: bool,
+    /// L'entree MIDI ecoutee (-1 : toutes).
+    pub dev: i32,
+}
+
 /// Un overdub : une prise par passe sur le clip MIDI qui joue.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Overdub {
@@ -2144,6 +2161,43 @@ impl Session {
         let pos = crate::clip_pos(p.span, p.len, p.from, u);
         let (a, b) = p.span;
         Some((((pos - a) / (b - a).max(1e-9)).clamp(0.0, 1.0), pos))
+    }
+
+    /// La prise MIDI qui court dans une colonne, telle que l'editeur la
+    /// montre en direct : une prise dans une case, ou l'overdub du clip qui
+    /// joue (ses notes restent, les neuves s'y ajoutent).
+    pub fn rec_live(&self, col: usize, now: i64) -> Option<RecLive> {
+        let c = self.cols.get(col)?;
+        let Input::Midi(dev) = c.track.input else {
+            return None;
+        };
+        let fpb = self.tl.fpb.max(1.0);
+        if let Some(t) = c.run.rec.as_ref().filter(|t| t.midi) {
+            let pos = (now >= t.start_f && now < t.end_f)
+                .then(|| ((now - t.start_f) as f64 / fpb).clamp(0.0, t.beats));
+            return Some(RecLive {
+                scene: t.scene,
+                id: t.id,
+                len: t.beats,
+                pos,
+                dub: false,
+                dev,
+            });
+        }
+        let d = c.run.dub.as_ref().filter(|d| !d.stopping)?;
+        let p = &d.clip;
+        let pos = (now >= p.start_f).then(|| {
+            let u = (now - p.start_f) as f64 / fpb;
+            crate::clip_pos(p.span, p.len, p.from, u)
+        });
+        Some(RecLive {
+            scene: p.scene,
+            id: d.takes.first().map_or(0, |t| t.0),
+            len: p.len,
+            pos,
+            dub: true,
+            dev,
+        })
     }
 
     // -----------------------------------------------------------------------

@@ -548,6 +548,43 @@ fn une_prise_midi_part_a_la_frontiere_dure_rec_mesures_et_tourne() {
 }
 
 #[test]
+fn l_editeur_voit_la_prise_et_l_overdub_en_direct() {
+    let (mut s, mut e) = setup();
+    s.rec_bars = 2;
+    e.now = 500;
+    assert!(s.record(&mut e, 0, 2));
+    let start = 500 + lat();
+    // Avant son depart : la case et sa longueur, pas encore de place.
+    let l = s.rec_live(0, e.now).expect("une prise");
+    assert_eq!(
+        (l.scene, l.len, l.pos, l.dub, l.dev),
+        (2, 8.0, None, false, -1)
+    );
+    // Une noire et demie apres : la tete de la prise.
+    e.now = start + (1.5 * FPB) as i64;
+    s.tick(&mut e);
+    let l = s.rec_live(0, e.now).unwrap();
+    assert!((l.pos.unwrap() - 1.5).abs() < 1e-9, "{l:?}");
+    // La colonne audio n'a pas de prise MIDI.
+    assert!(s.rec_live(1, e.now).is_none());
+    // La prise finie : plus rien en direct, la case tourne.
+    e.takes
+        .insert(l.id, vec![(0, [0x90, 60, 100]), (100, [0x80, 60, 0])]);
+    e.now = start + 2 * BAR + 10;
+    s.tick(&mut e);
+    assert!(s.rec_live(0, e.now).is_none());
+    // L'overdub du clip qui joue : la place dans sa boucle.
+    e.now += BAR / 4;
+    s.tick(&mut e);
+    assert_eq!(s.state(0, 2), CellState::Playing);
+    assert!(s.overdub(&mut e, 0));
+    let l = s.rec_live(0, e.now + lat()).unwrap();
+    assert!(l.dub && l.scene == 2 && l.len == 8.0, "{l:?}");
+    let p = l.pos.unwrap();
+    assert!((0.0..8.0).contains(&p), "{l:?}");
+}
+
+#[test]
 fn une_prise_dans_une_session_silencieuse_part_tout_de_suite() {
     let (mut s, mut e) = setup();
     s.rec_bars = 4;
