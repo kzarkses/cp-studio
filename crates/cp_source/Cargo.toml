@@ -1,0 +1,12 @@
+[package]
+name = "cp_source"
+description = "La Source de la WorkStation : le moteur sonore (oscillateurs, wavetable, sample, granulaire, filtre, enveloppe), pur, sans REAPER ni plugin"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

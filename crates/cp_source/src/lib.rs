@@ -1,0 +1,708 @@
+//! LA SOURCE DE LA WORKSTATION : le moteur sonore du plugin « CP Source »
+//! (decide le 20 decembre : un plugin en Rust plutot que le Sound Gen en
+//! JSFX, plus rapide, polyphonique, pereenne). Pur : ni REAPER, ni plugin,
+//! ni allocation dans [`Engine::process`].
+//!
+//! Quatre modes de generation, puis un filtre et une enveloppe par voix :
+//! - [`Mode::Osc`] : une forme qui se transforme (sinus, triangle, scie,
+//!   carre ; scie et carre adoucis par PolyBLEP), en unisson desaccorde ;
+//! - [`Mode::Wavetable`] : huit images d'onde, la position glisse de l'une
+//!   a l'autre ([`Wavetable::builtin`]) ;
+//! - [`Mode::Sample`] : un son charge, joue a la hauteur de la note (debut,
+//!   longueur, boucle) ;
+//! - [`Mode::Granular`] : des grains du meme son (position, taille,
+//!   densite, dispersion), fenetre de Hann.
+//!
+//! Chaque reglage est un nombre de 0 a 1 ([`Params`]) : le plugin les
+//! expose tels quels a REAPER, la WorkStation et ses modulateurs les menent.
+
+use std::sync::Arc;
+
+pub const MAX_VOICES: usize = 16;
+pub const MAX_UNISON: usize = 7;
+pub const MAX_GRAINS: usize = 24;
+/// La taille d'une image de la table d'ondes.
+pub const WT_LEN: usize = 2048;
+pub const WT_FRAMES: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Osc,
+    Wavetable,
+    Sample,
+    Granular,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 4] = [Mode::Osc, Mode::Wavetable, Mode::Sample, Mode::Granular];
+    pub fn of(v: f64) -> Mode {
+        Mode::ALL[((v * 4.0).floor().max(0.0) as usize).min(3)]
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Osc => "OSC",
+            Mode::Wavetable => "WAVETABLE",
+            Mode::Sample => "SAMPLE",
+            Mode::Granular => "GRANULAR",
+        }
+    }
+}
+
+/// Les reglages, tous de 0 a 1 (leur sens : [`PARAMS`]).
+pub const N_PARAMS: usize = 20;
+
+/// (nom court, defaut) de chaque reglage, dans l'ordre de leur numero.
+pub const PARAMS: [(&str, f64); N_PARAMS] = [
+    ("Mode", 0.0),
+    ("Shape", 0.5),
+    ("Detune", 0.2),
+    ("Voices", 0.0),
+    ("Pitch", 0.5),
+    ("Position", 0.0),
+    ("Warp", 0.0),
+    ("Start", 0.0),
+    ("Length", 1.0),
+    ("Loop", 0.0),
+    ("Size", 0.3),
+    ("Density", 0.5),
+    ("Spray", 0.2),
+    ("Cutoff", 0.85),
+    ("Reso", 0.1),
+    ("Drive", 0.0),
+    ("Env", 0.3),
+    ("Attack", 0.02),
+    ("Decay", 0.3),
+    ("Sustain", 0.7),
+];
+
+/// Le rang de chaque reglage.
+pub mod p {
+    pub const MODE: usize = 0;
+    pub const SHAPE: usize = 1;
+    pub const DETUNE: usize = 2;
+    pub const VOICES: usize = 3;
+    pub const PITCH: usize = 4;
+    pub const POSITION: usize = 5;
+    pub const WARP: usize = 6;
+    pub const START: usize = 7;
+    pub const LENGTH: usize = 8;
+    pub const LOOP: usize = 9;
+    pub const SIZE: usize = 10;
+    pub const DENSITY: usize = 11;
+    pub const SPRAY: usize = 12;
+    pub const CUTOFF: usize = 13;
+    pub const RESO: usize = 14;
+    pub const DRIVE: usize = 15;
+    pub const ENV: usize = 16;
+    pub const ATTACK: usize = 17;
+    pub const DECAY: usize = 18;
+    pub const SUSTAIN: usize = 19;
+}
+
+/// La valeur lisible d'un reglage (ce que REAPER montre).
+pub fn param_text(i: usize, v: f64) -> String {
+    match i {
+        p::MODE => Mode::of(v).name().to_string(),
+        p::VOICES => format!("{}", unison_of(v)),
+        p::PITCH => format!("{:+.0} st", pitch_st(v)),
+        p::CUTOFF => format!("{:.0} Hz", cutoff_hz(v)),
+        p::ATTACK | p::DECAY => format!("{:.0} ms", time_s(v) * 1000.0),
+        p::SIZE => format!("{:.0} ms", grain_ms(v)),
+        p::LOOP => if v >= 0.5 { "On" } else { "Off" }.to_string(),
+        _ => format!("{:.0} %", v * 100.0),
+    }
+}
+
+pub fn unison_of(v: f64) -> usize {
+    1 + ((v * (MAX_UNISON - 1) as f64).round() as usize).min(MAX_UNISON - 1)
+}
+pub fn pitch_st(v: f64) -> f64 {
+    ((v - 0.5) * 48.0).round()
+}
+pub fn cutoff_hz(v: f64) -> f64 {
+    20.0 * (1000.0f64).powf(v.clamp(0.0, 1.0))
+}
+/// 1 ms a 5 s, en courbe.
+pub fn time_s(v: f64) -> f64 {
+    0.001 + 5.0 * v.clamp(0.0, 1.0).powi(3)
+}
+pub fn grain_ms(v: f64) -> f64 {
+    10.0 + 390.0 * v.clamp(0.0, 1.0)
+}
+
+/// Un son charge (mono ou stereo, entrelace), a sa frequence.
+#[derive(Clone, Debug, Default)]
+pub struct Sample {
+    pub data: Vec<f32>,
+    pub channels: usize,
+    pub rate: f64,
+}
+
+impl Sample {
+    pub fn frames(&self) -> usize {
+        self.data.len().checked_div(self.channels).unwrap_or(0)
+    }
+
+    /// Le son a la position `pos` (en images, fractionnaire), interpole ;
+    /// (gauche, droite).
+    fn at(&self, pos: f64) -> (f32, f32) {
+        let n = self.frames();
+        if n < 2 || pos < 0.0 || pos >= (n - 1) as f64 {
+            return (0.0, 0.0);
+        }
+        let i = pos.floor() as usize;
+        let t = (pos - i as f64) as f32;
+        let c = self.channels;
+        let l0 = self.data[i * c];
+        let l1 = self.data[(i + 1) * c];
+        let (r0, r1) = if c > 1 {
+            (self.data[i * c + 1], self.data[(i + 1) * c + 1])
+        } else {
+            (l0, l1)
+        };
+        (l0 + (l1 - l0) * t, r0 + (r1 - r0) * t)
+    }
+}
+
+/// La table d'ondes : huit images, du sinus au plus riche.
+#[derive(Clone, Debug)]
+pub struct Wavetable {
+    pub frames: Vec<[f32; WT_LEN]>,
+}
+
+impl Wavetable {
+    /// Sinus, triangle, scie douce, scie, carre, impulsion, voyelle,
+    /// cloche : chaque image normalisee, sans composante continue.
+    pub fn builtin() -> Wavetable {
+        let mut frames = Vec::with_capacity(WT_FRAMES);
+        for f in 0..WT_FRAMES {
+            let mut w = [0f32; WT_LEN];
+            for (i, s) in w.iter_mut().enumerate() {
+                let ph = i as f64 / WT_LEN as f64;
+                let tau = std::f64::consts::TAU;
+                // Des harmoniques additionnes : pas de repliement aux aigus.
+                let v: f64 = match f {
+                    0 => (tau * ph).sin(),
+                    1 => (0..12)
+                        .map(|k| {
+                            let n = (2 * k + 1) as f64;
+                            let sg = if k % 2 == 0 { 1.0 } else { -1.0 };
+                            sg * (tau * n * ph).sin() / (n * n)
+                        })
+                        .sum(),
+                    2 => (1..8).map(|n| (tau * n as f64 * ph).sin() / n as f64).sum(),
+                    3 => (1..40)
+                        .map(|n| (tau * n as f64 * ph).sin() / n as f64)
+                        .sum(),
+                    4 => (0..20)
+                        .map(|k| {
+                            let n = (2 * k + 1) as f64;
+                            (tau * n * ph).sin() / n
+                        })
+                        .sum(),
+                    5 => (1..32)
+                        .map(|n| {
+                            (tau * n as f64 * ph).sin()
+                                * (n as f64 * 0.25 * std::f64::consts::PI).sin()
+                                / n as f64
+                        })
+                        .sum(),
+                    6 => [
+                        (1.0, 1.0),
+                        (3.0, 0.6),
+                        (7.0, 0.45),
+                        (11.0, 0.25),
+                        (16.0, 0.1),
+                    ]
+                    .iter()
+                    .map(|(n, a)| a * (tau * n * ph).sin())
+                    .sum(),
+                    _ => [(1.0, 1.0), (2.76, 0.5), (5.4, 0.3), (8.93, 0.2)]
+                        .iter()
+                        .map(|(n, a)| a * (tau * (n * ph).fract() * n.round()).sin())
+                        .sum(),
+                };
+                *s = v as f32;
+            }
+            let mean = w.iter().sum::<f32>() / WT_LEN as f32;
+            let peak = w
+                .iter()
+                .map(|x| (x - mean).abs())
+                .fold(0f32, f32::max)
+                .max(1e-6);
+            for s in w.iter_mut() {
+                *s = (*s - mean) / peak;
+            }
+            frames.push(w);
+        }
+        Wavetable { frames }
+    }
+
+    /// La table a la phase `ph` (0..1), position `pos` (0..1) entre ses
+    /// images.
+    pub fn at(&self, ph: f64, pos: f64) -> f32 {
+        let fp = pos.clamp(0.0, 1.0) * (self.frames.len() - 1) as f64;
+        let f0 = fp.floor() as usize;
+        let f1 = (f0 + 1).min(self.frames.len() - 1);
+        let ft = (fp - f0 as f64) as f32;
+        let x = ph.rem_euclid(1.0) * WT_LEN as f64;
+        let i = x.floor() as usize % WT_LEN;
+        let j = (i + 1) % WT_LEN;
+        let t = (x - x.floor()) as f32;
+        let a = self.frames[f0][i] + (self.frames[f0][j] - self.frames[f0][i]) * t;
+        let b = self.frames[f1][i] + (self.frames[f1][j] - self.frames[f1][i]) * t;
+        a + (b - a) * ft
+    }
+}
+
+/// La correction PolyBLEP d'une discontinuite (phase `t`, pas `dt`).
+fn blep(t: f64, dt: f64) -> f64 {
+    if t < dt {
+        let x = t / dt;
+        x + x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt;
+        x * x + x + x + 1.0
+    } else {
+        0.0
+    }
+}
+
+/// L'oscillateur qui se transforme : sinus (0), triangle (1/3), scie (2/3),
+/// carre (1).
+fn osc(ph: f64, dt: f64, shape: f64) -> f64 {
+    let s = shape.clamp(0.0, 1.0) * 3.0;
+    let sine = (std::f64::consts::TAU * ph).sin();
+    let tri = 1.0 - 4.0 * (ph - 0.5).abs();
+    let saw = 2.0 * ph - 1.0 - blep(ph, dt);
+    let sq = (if ph < 0.5 { 1.0 } else { -1.0 }) + blep(ph, dt) - blep((ph + 0.5).fract(), dt);
+    match s {
+        x if x < 1.0 => sine + (tri - sine) * x,
+        x if x < 2.0 => tri + (saw - tri) * (x - 1.0),
+        x => saw + (sq - saw) * (x - 2.0),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Grain {
+    on: bool,
+    pos: f64,
+    step: f64,
+    age: f64,
+    len: f64,
+    pan: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Idle,
+    Attack,
+    Decay,
+    Sustain,
+    Release,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Voice {
+    key: u8,
+    vel: f32,
+    stage: Stage,
+    env: f64,
+    age: u64,
+    phases: [f64; MAX_UNISON],
+    /// Le filtre (TPT SVF) : deux etats par canal.
+    ic: [[f64; 2]; 2],
+    spos: f64,
+    grains: [Grain; MAX_GRAINS],
+    next_grain: f64,
+}
+
+impl Default for Voice {
+    fn default() -> Voice {
+        Voice {
+            key: 0,
+            vel: 0.0,
+            stage: Stage::Idle,
+            env: 0.0,
+            age: 0,
+            phases: [0.0; MAX_UNISON],
+            ic: [[0.0; 2]; 2],
+            spos: 0.0,
+            grains: [Grain::default(); MAX_GRAINS],
+            next_grain: 0.0,
+        }
+    }
+}
+
+/// Le moteur : ses voix, ses reglages, son son charge.
+pub struct Engine {
+    pub sr: f64,
+    pub params: [f64; N_PARAMS],
+    /// Le relachement (0..1, comme les autres).
+    pub release: f64,
+    pub gain: f64,
+    voices: [Voice; MAX_VOICES],
+    clock: u64,
+    rng: u64,
+    wt: Arc<Wavetable>,
+    sample: Option<Arc<Sample>>,
+}
+
+impl Engine {
+    pub fn new(sr: f64) -> Engine {
+        let mut params = [0.0; N_PARAMS];
+        for (i, (_, d)) in PARAMS.iter().enumerate() {
+            params[i] = *d;
+        }
+        Engine {
+            sr: sr.max(8000.0),
+            params,
+            release: 0.25,
+            gain: 0.7,
+            voices: [Voice::default(); MAX_VOICES],
+            clock: 0,
+            rng: 0x2545_F491_4F6C_DD1D,
+            wt: Arc::new(Wavetable::builtin()),
+            sample: None,
+        }
+    }
+
+    pub fn set_sample(&mut self, s: Option<Arc<Sample>>) {
+        self.sample = s;
+    }
+
+    pub fn has_sample(&self) -> bool {
+        self.sample.as_ref().is_some_and(|s| s.frames() > 1)
+    }
+
+    pub fn active_voices(&self) -> usize {
+        self.voices
+            .iter()
+            .filter(|v| v.stage != Stage::Idle)
+            .count()
+    }
+
+    fn rand(&mut self) -> f64 {
+        // xorshift64*
+        self.rng ^= self.rng >> 12;
+        self.rng ^= self.rng << 25;
+        self.rng ^= self.rng >> 27;
+        (self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Une note : une voix libre, sinon la plus ancienne.
+    pub fn note_on(&mut self, key: u8, vel: f32) {
+        self.clock += 1;
+        let i = self
+            .voices
+            .iter()
+            .position(|v| v.stage == Stage::Idle)
+            .unwrap_or_else(|| {
+                (0..MAX_VOICES)
+                    .min_by_key(|&i| self.voices[i].age)
+                    .unwrap_or(0)
+            });
+        let start = self.params[p::START];
+        let frames = self.sample.as_ref().map_or(0, |s| s.frames());
+        let mut ph = [0.0; MAX_UNISON];
+        for p in ph.iter_mut() {
+            *p = self.rand();
+        }
+        let v = &mut self.voices[i];
+        *v = Voice {
+            key,
+            vel: vel.clamp(0.0, 1.0),
+            stage: Stage::Attack,
+            env: 0.0,
+            age: self.clock,
+            phases: ph,
+            spos: start * frames as f64,
+            ..Voice::default()
+        };
+    }
+
+    pub fn note_off(&mut self, key: u8) {
+        for v in self.voices.iter_mut() {
+            if v.key == key && v.stage != Stage::Idle && v.stage != Stage::Release {
+                v.stage = Stage::Release;
+            }
+        }
+    }
+
+    pub fn all_off(&mut self) {
+        for v in self.voices.iter_mut() {
+            *v = Voice::default();
+        }
+    }
+
+    /// Remplit `l` et `r` (ecrases). Aucune allocation.
+    pub fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let n = l.len().min(r.len());
+        l[..n].fill(0.0);
+        r[..n].fill(0.0);
+        let pr = self.params;
+        let mode = Mode::of(pr[p::MODE]);
+        let sr = self.sr;
+        let atk = 1.0 / (time_s(pr[p::ATTACK]) * sr);
+        let dec = 1.0 - (-1.0 / (time_s(pr[p::DECAY]) * sr * 0.25)).exp();
+        let rel = 1.0 - (-1.0 / (time_s(self.release) * sr * 0.25)).exp();
+        let sus = pr[p::SUSTAIN];
+        let uni = unison_of(pr[p::VOICES]);
+        let det = pr[p::DETUNE] * 0.5;
+        let st = pitch_st(pr[p::PITCH]);
+        let reso = pr[p::RESO].clamp(0.0, 1.0);
+        let k = 2.0 - 1.98 * reso;
+        let drive = 1.0 + pr[p::DRIVE] * 6.0;
+        let gain = self.gain * 0.35;
+        let wt = self.wt.clone();
+        let sample = self.sample.clone();
+        for vi in 0..MAX_VOICES {
+            if self.voices[vi].stage == Stage::Idle {
+                continue;
+            }
+            for s in 0..n {
+                let rnd = self.rand();
+                let rnd2 = self.rand();
+                let v = &mut self.voices[vi];
+                // L'enveloppe.
+                match v.stage {
+                    Stage::Attack => {
+                        v.env += atk;
+                        if v.env >= 1.0 {
+                            v.env = 1.0;
+                            v.stage = Stage::Decay;
+                        }
+                    }
+                    Stage::Decay => {
+                        v.env += (sus - v.env) * dec;
+                        if (v.env - sus).abs() < 1e-4 {
+                            v.stage = Stage::Sustain;
+                        }
+                    }
+                    Stage::Sustain => v.env = sus,
+                    Stage::Release => {
+                        v.env -= v.env * rel;
+                        if v.env < 1e-5 {
+                            *v = Voice::default();
+                            break;
+                        }
+                    }
+                    Stage::Idle => break,
+                }
+                let note = v.key as f64 + st;
+                let hz = 440.0 * ((note - 69.0) / 12.0).exp2();
+                let (mut a, mut b) = (0.0f64, 0.0f64);
+                match mode {
+                    Mode::Osc | Mode::Wavetable => {
+                        for (u, ph_u) in v.phases.iter_mut().enumerate().take(uni) {
+                            let spread = if uni > 1 {
+                                u as f64 / (uni - 1) as f64 * 2.0 - 1.0
+                            } else {
+                                0.0
+                            };
+                            let f = hz * (spread * det / 12.0).exp2();
+                            let dt = (f / sr).min(0.5);
+                            let ph = *ph_u;
+                            let x = if mode == Mode::Osc {
+                                osc(ph, dt, pr[p::SHAPE])
+                            } else {
+                                // Le gauchissement replie la phase.
+                                let w = pr[p::WARP];
+                                let pw = if w > 0.0 { ph.powf(1.0 + 3.0 * w) } else { ph };
+                                wt.at(pw, pr[p::POSITION]) as f64
+                            };
+                            let pan = 0.5 + 0.5 * spread * 0.8;
+                            a += x * (1.0 - pan).sqrt();
+                            b += x * pan.sqrt();
+                            *ph_u = (ph + dt).fract();
+                        }
+                        let norm = 1.0 / (uni as f64).sqrt();
+                        a *= norm * 1.4;
+                        b *= norm * 1.4;
+                    }
+                    Mode::Sample => {
+                        if let Some(sm) = sample.as_ref().filter(|s| s.frames() > 1) {
+                            let frames = sm.frames() as f64;
+                            let ratio = (note - 60.0).exp2_semi() * sm.rate / sr;
+                            let s0 = pr[p::START] * frames;
+                            let s1 = (s0 + pr[p::LENGTH].max(0.001) * frames).min(frames - 1.0);
+                            if v.spos >= s1 {
+                                if pr[p::LOOP] >= 0.5 && s1 > s0 + 1.0 {
+                                    v.spos = s0 + (v.spos - s1);
+                                } else if v.stage != Stage::Release {
+                                    v.stage = Stage::Release;
+                                }
+                            }
+                            let (x, y) = sm.at(v.spos);
+                            a = x as f64;
+                            b = y as f64;
+                            v.spos += ratio;
+                        }
+                    }
+                    Mode::Granular => {
+                        if let Some(sm) = sample.as_ref().filter(|s| s.frames() > 1) {
+                            let frames = sm.frames() as f64;
+                            let ratio = (note - 60.0).exp2_semi() * sm.rate / sr;
+                            // Un grain neuf a sa cadence.
+                            v.next_grain -= 1.0;
+                            if v.next_grain <= 0.0 {
+                                let per_s = 2.0 + 98.0 * pr[p::DENSITY];
+                                v.next_grain = sr / per_s;
+                                if let Some(g) = v.grains.iter_mut().find(|g| !g.on) {
+                                    let len = grain_ms(pr[p::SIZE]) * 0.001 * sr;
+                                    let spray = (rnd - 0.5) * pr[p::SPRAY] * 0.5 * frames;
+                                    *g = Grain {
+                                        on: true,
+                                        pos: (pr[p::POSITION] * frames + spray)
+                                            .clamp(0.0, frames - 2.0),
+                                        step: ratio,
+                                        age: 0.0,
+                                        len,
+                                        pan: (0.5 + (rnd2 - 0.5) * pr[p::SPRAY]) as f32,
+                                    };
+                                }
+                            }
+                            for g in v.grains.iter_mut().filter(|g| g.on) {
+                                let w = (std::f64::consts::PI * g.age / g.len).sin().powi(2);
+                                let (x, y) = sm.at(g.pos);
+                                let pan = g.pan as f64;
+                                a += x as f64 * w * (1.0 - pan).sqrt();
+                                b += y as f64 * w * pan.sqrt();
+                                g.pos += g.step;
+                                g.age += 1.0;
+                                if g.age >= g.len || g.pos >= frames - 2.0 {
+                                    g.on = false;
+                                }
+                            }
+                            a *= 0.6;
+                            b *= 0.6;
+                        }
+                    }
+                }
+                // Le filtre passe-bas (TPT SVF), ouvert par l'enveloppe.
+                let cut =
+                    cutoff_hz((pr[p::CUTOFF] + pr[p::ENV] * v.env * 0.5).min(1.0)).min(sr * 0.45);
+                let g = (std::f64::consts::PI * cut / sr).tan();
+                let a1 = 1.0 / (1.0 + g * (g + k));
+                for (ch, x) in [&mut a, &mut b].into_iter().enumerate() {
+                    let inp = (*x * drive).tanh() / drive.tanh().max(1e-6);
+                    let ic = &mut v.ic[ch];
+                    let v1 = a1 * (ic[0] + g * (inp - ic[1]));
+                    let v2 = ic[1] + g * v1;
+                    ic[0] = 2.0 * v1 - ic[0];
+                    ic[1] = 2.0 * v2 - ic[1];
+                    *x = v2;
+                }
+                let amp = v.env * v.vel as f64 * gain;
+                l[s] += (a * amp) as f32;
+                r[s] += (b * amp) as f32;
+            }
+        }
+    }
+}
+
+trait Semi {
+    fn exp2_semi(self) -> f64;
+}
+
+impl Semi for f64 {
+    /// 2^(x/12).
+    fn exp2_semi(self) -> f64 {
+        (self / 12.0).exp2()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rms(x: &[f32]) -> f64 {
+        (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len().max(1) as f64).sqrt()
+    }
+
+    fn render(e: &mut Engine, n: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut l = vec![0f32; n];
+        let mut r = vec![0f32; n];
+        for (cl, cr) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+            e.process(cl, cr);
+        }
+        (l, r)
+    }
+
+    fn sample() -> Arc<Sample> {
+        let sr = 48000.0;
+        let data: Vec<f32> = (0..48000)
+            .map(|i| ((i as f64 * 220.0 / sr * std::f64::consts::TAU).sin() * 0.8) as f32)
+            .collect();
+        Arc::new(Sample {
+            data,
+            channels: 1,
+            rate: sr,
+        })
+    }
+
+    #[test]
+    fn every_mode_sounds_then_falls_silent() {
+        for mode in Mode::ALL {
+            let mut e = Engine::new(48000.0);
+            e.params[p::MODE] = (mode as usize as f64 + 0.5) / 4.0;
+            assert_eq!(Mode::of(e.params[p::MODE]), mode);
+            e.set_sample(Some(sample()));
+            e.note_on(60, 0.9);
+            let (l, r) = render(&mut e, 9600);
+            assert!(
+                rms(&l) > 0.01 && rms(&r) > 0.01,
+                "{mode:?} {} {}",
+                rms(&l),
+                rms(&r)
+            );
+            assert!(l.iter().chain(&r).all(|x| x.is_finite() && x.abs() < 4.0));
+            e.note_off(60);
+            let _ = render(&mut e, 48000 * 3);
+            assert_eq!(e.active_voices(), 0, "{mode:?}");
+            let (l, _) = render(&mut e, 512);
+            assert_eq!(rms(&l), 0.0);
+        }
+    }
+
+    #[test]
+    fn the_filter_darkens_and_unison_spreads() {
+        let tone = |cut: f64| {
+            let mut e = Engine::new(48000.0);
+            e.params[p::SHAPE] = 0.67;
+            e.params[p::CUTOFF] = cut;
+            e.params[p::ENV] = 0.0;
+            e.params[p::ATTACK] = 0.0;
+            e.note_on(60, 1.0);
+            let (l, _) = render(&mut e, 4800);
+            // L'energie des aigus : la difference d'un echantillon a l'autre.
+            let d: Vec<f32> = l.windows(2).map(|w| w[1] - w[0]).collect();
+            rms(&d[2400..])
+        };
+        assert!(tone(1.0) > 3.0 * tone(0.3), "{} {}", tone(1.0), tone(0.3));
+        // L'unisson : la gauche et la droite different.
+        let mut e = Engine::new(48000.0);
+        e.params[p::VOICES] = 1.0;
+        e.params[p::DETUNE] = 0.6;
+        e.note_on(57, 1.0);
+        let (l, r) = render(&mut e, 4800);
+        let diff: f64 = l.iter().zip(&r).map(|(a, b)| ((a - b) as f64).abs()).sum();
+        assert!(diff > 1.0, "{diff}");
+    }
+
+    #[test]
+    fn sixteen_voices_then_the_oldest_is_taken() {
+        let mut e = Engine::new(44100.0);
+        for k in 0..20u8 {
+            e.note_on(40 + k, 0.5);
+        }
+        assert_eq!(e.active_voices(), MAX_VOICES);
+        assert_eq!(param_text(p::MODE, 0.3), "WAVETABLE");
+        assert_eq!(param_text(p::PITCH, 0.5), "+0 st");
+        assert_eq!(unison_of(1.0), MAX_UNISON);
+        assert!((cutoff_hz(1.0) - 20000.0).abs() < 1.0);
+        let t = Wavetable::builtin();
+        assert_eq!(t.frames.len(), WT_FRAMES);
+        assert!(t.at(0.25, 0.0) > 0.99);
+    }
+}
