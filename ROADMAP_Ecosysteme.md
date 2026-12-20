@@ -337,7 +337,19 @@ L'ordre :
    Classic (défaut) et Studio (la maquette).
 5. ✅ (20/12, a577392) Le navigateur général à catégories (Everything,
    Favorites, Effects, Instruments, Patches, Samples, MIDI, Recordings).
-6. ☐ La Source en plugin Rust.
+6. ✅ (20/12, b15471b, afe9464, d0c04c0) La Source en plugin Rust :
+   « CP Source », un instrument CLAP (16 voix ; oscillateur qui se
+   transforme, table de huit ondes, sample, granulaire ; filtre, enveloppe ;
+   22 réglages de 0 à 1). `cp_source` (le moteur, pur), `cp_sys::clap` (la
+   porte CLAP écrite à la main, son faux hôte `Bench`), `cp_source_clap`
+   (le plugin), `cargo xtask source` (l'installe). Dans la WorkStation :
+   l'onglet Source la mène (chaque bouton modulable), « + Source » la pose
+   et range le Sound Gen, un WAV déposé ou choisi dans le navigateur lui
+   arrive par une boîte aux lettres. Auto-test REAPER : posée, un WAV
+   reçu, son nom montré.
+   Reste : les autres formats que WAV (MP3, FLAC… à décoder par REAPER),
+   la forme d'onde du son dans l'onglet, ses propres tables d'ondes, le
+   VST3.
 
 Restent de l'ancien plan du hub : un panneau dans sa propre fenêtre (le
 standalone), remplacer ce que faisait gmem, enregistrer le clavier en item

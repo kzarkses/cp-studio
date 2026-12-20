@@ -122,13 +122,18 @@ impl App {
                 )
             }
             "src_check" => match (self.fxc.tk, self.fxc_source_fx()) {
-                (Some(t), Some(fx)) => format!(
-                    "src sample={} mode={} on={}",
-                    r.xc_format(t, fx, cp_source::mailbox::PARAM)
-                        .replace(' ', "_"),
-                    r.xc_format(t, fx, cp_source::p::MODE),
-                    r.xc_fx_enabled(t, fx) as u8
-                ),
+                (Some(t), Some(fx)) => {
+                    // Poser la Source montre son onglet : la suite du test
+                    // attend l'onglet des effets.
+                    self.fxc.view.show_panel("fx");
+                    format!(
+                        "src sample={} mode={} on={}",
+                        r.xc_format(t, fx, cp_source::mailbox::PARAM)
+                            .replace(' ', "_"),
+                        r.xc_format(t, fx, cp_source::p::MODE),
+                        r.xc_fx_enabled(t, fx) as u8
+                    )
+                }
                 _ => "src none".to_string(),
             },
             // Les popovers du transport (poses sur l'ecran).
