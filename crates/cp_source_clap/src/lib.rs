@@ -2,23 +2,35 @@
 //! `cp_source` (pur, teste a part) ; ici, seulement ce qui le relie a REAPER :
 //! les reglages (ceux du moteur, dont « Sample », « Sample B », « Sample C » :
 //! la boite aux lettres du son de chaque couche), les notes (CLAP ou MIDI, a
-//! l'echantillon pres), l'etat.
+//! l'echantillon pres), le transport, les sorties, l'etat.
 //!
 //! Les fils : REAPER appelle depuis son fil principal (reglages lus, etat,
 //! rappels) et depuis son fil audio (`process`). Les valeurs vivent dans des
-//! atomiques ; le moteur derriere un verrou que le fil audio ESSAIE
-//! seulement (jamais d'attente). Un son se charge sur le fil principal et
-//! passe au fil audio par une case essayee ; aucun son n'est libere sur le fil
-//! audio (le fil principal garde une copie de chacun, et ne lache que ceux
-//! que plus personne ne tient).
+//! atomiques : le fil principal n'ecrit QUE la, et le fil audio les recopie
+//! dans le moteur au debut de chaque bloc (un HOLD pose pendant que le plugin
+//! dormait n'est pas perdu) ; les evenements du bloc, eux, tombent a leur
+//! echantillon. Le moteur est derriere un verrou que le fil audio ESSAIE
+//! seulement (jamais d'attente) et que le fil principal ne prend qu'a
+//! l'activation. Un son se charge sur le fil principal (lu hors de tout
+//! verrou du moteur) et passe au fil audio par une case essayee ; aucun son
+//! n'est libere sur le fil audio (le fil principal garde une copie de chacun,
+//! et ne lache que ceux que plus personne ne tient).
+//!
+//! L'etat « CPSRC3 » : une ligne `nom=valeur` par reglage enregistre (ni les
+//! boites aux lettres, ni les sorties, ni HOLD), puis `slot<l>` et `path<l>`
+//! par couche. CPSRC1 et CPSRC2 se relisent : tout reglage absent reprend son
+//! defaut (un etat v0.2 sonne comme en v0.2).
 
 use std::ffi::CStr;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cp_source::{Engine, LAYERS, N_PARAMS, PARAMS, Sample, mailbox, param_text};
-use cp_sys::clap::{ClapPlugin, Event, Events, HostRef, Param};
+use cp_source::{
+    Engine, LAYERS, N_PARAMS, OUTPUTS, PARAMS, Sample, Transport as SrcTransport, is_output,
+    is_saved, mailbox, p, param_parse, param_text,
+};
+use cp_sys::clap::{ClapPlugin, Event, Events, HostRef, Param, Transport};
 
 const COUNT: usize = N_PARAMS;
 
@@ -27,6 +39,15 @@ const fn param_list() -> [Param; COUNT] {
     let mut i = 0;
     while i < N_PARAMS {
         out[i] = Param::unit(i as u32, PARAMS[i].0, PARAMS[i].1);
+        // Les sorties se lisent seulement ; HOLD est un geste : ni l'un ni
+        // l'autre ne s'automatise.
+        if i >= p::ENV_OUT && i <= p::VOICES_OUT {
+            out[i].readonly = true;
+            out[i].automatable = false;
+        }
+        if i == p::HOLD {
+            out[i].automatable = false;
+        }
         i += 1;
     }
     out
@@ -34,17 +55,17 @@ const fn param_list() -> [Param; COUNT] {
 
 static PARAM_LIST: [Param; COUNT] = param_list();
 
-/// L'amplitude de la roue de hauteur, en demi-tons.
-const BEND_RANGE: f64 = 2.0;
-
 type Layered<T> = [T; LAYERS];
+
+/// Un changement de son pour une couche : un nouveau, ou aucun.
+type SampleSwap = Option<Option<Arc<Sample>>>;
 
 pub struct Source {
     host: HostRef,
     values: [AtomicU64; COUNT],
     engine: Mutex<Option<Engine>>,
     /// Les sons prets pour le fil audio, par couche.
-    pending: Mutex<Layered<Option<Arc<Sample>>>>,
+    pending: Mutex<Layered<SampleSwap>>,
     /// Le son de chaque couche (fil principal).
     current: Mutex<Layered<Option<Arc<Sample>>>>,
     /// Tous les sons que le fil audio tient peut-etre encore : aucun n'est
@@ -54,6 +75,13 @@ pub struct Source {
     /// La boite demandee par le fil audio, et celle deja lue, par couche.
     want: Layered<AtomicU32>,
     loaded: Layered<AtomicU32>,
+    /// Un etat se relit : le fil audio ne recopie pas des reglages a moitie
+    /// poses.
+    loading: AtomicBool,
+    /// La valeur des sorties deja dite a l'hote.
+    sent: [AtomicU64; 3],
+    /// Les fichiers lus (un chemin inchange ne se relit pas).
+    reads: AtomicU32,
 }
 
 impl Source {
@@ -65,13 +93,25 @@ impl Source {
         self.values[i].store(v.to_bits(), Ordering::Relaxed);
     }
 
-    /// Un reglage qui arrive (bloc ou flush) : la valeur, le moteur, la boite.
-    fn set_param(&self, e: Option<&mut Engine>, id: u32, v: f64) {
+    /// Les reglages tels que les atomiques les tiennent.
+    fn snapshot(&self) -> [f64; COUNT] {
+        std::array::from_fn(|i| self.value(i))
+    }
+
+    /// Un reglage qui arrive (bloc ou flush) : la valeur, la boite, le moteur
+    /// s'il est la (a l'echantillon de l'evenement). Rend s'il a change. Une
+    /// sortie ne s'ecrit pas de dehors.
+    fn set_param(&self, e: Option<&mut Engine>, id: u32, v: f64) -> bool {
         let i = id as usize;
-        if i >= COUNT {
-            return;
+        if i >= COUNT || is_output(i) {
+            return false;
         }
-        let v = v.clamp(0.0, 1.0);
+        let v = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let changed = self.value(i) != v;
         self.store(i, v);
         if let Some(l) = mailbox::layer_of(i) {
             let n = mailbox::slot_of(v);
@@ -80,8 +120,9 @@ impl Source {
                 self.host.request_callback();
             }
         } else if let Some(e) = e {
-            e.params[i] = v;
+            e.set_param(i, v);
         }
+        changed
     }
 
     fn apply(&self, e: &mut Engine, ev: Event) {
@@ -96,46 +137,42 @@ impl Source {
                     e.note_off(key as u8)
                 }
             }
-            Event::Param { id, value, .. } => self.set_param(Some(e), id, value),
-            Event::Midi { data, .. } => {
-                let [st, d1, d2] = data;
-                match st & 0xF0 {
-                    0x90 if d2 > 0 => e.note_on(d1 & 0x7F, d2 as f32 / 127.0),
-                    0x80 | 0x90 => e.note_off(d1 & 0x7F),
-                    0xE0 => {
-                        let v = ((d2 as i32) << 7 | d1 as i32) - 8192;
-                        e.bend_st = v as f64 / 8192.0 * BEND_RANGE;
-                    }
-                    0xB0 if d1 == 120 => e.all_off(),
-                    0xB0 if d1 == 123 => e.release_all(),
-                    _ => {}
-                }
+            Event::Param { id, value, .. } => {
+                self.set_param(Some(e), id, value);
             }
+            Event::Midi { data, .. } => e.midi(data),
         }
     }
 
-    /// Charge le son d'une couche (fil principal) et le confie au fil audio.
+    /// Charge le son d'une couche (fil principal, hors de tout verrou du
+    /// moteur) et le confie au fil audio. Un chemin vide vide la couche ; un
+    /// fichier disparu garde son chemin, pour le dire, et vide la couche.
     fn load_path(&self, layer: usize, path: &str) -> bool {
         if let Ok(mut pth) = self.path.lock() {
             pth[layer] = path.to_string();
         }
-        let Some(s) = std::fs::read(Path::new(path))
-            .ok()
-            .and_then(|b| Sample::from_wav(&b))
-        else {
-            return false;
+        let s = if path.is_empty() {
+            None
+        } else {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            std::fs::read(Path::new(path))
+                .ok()
+                .and_then(|b| Sample::from_wav(&b))
+                .map(Arc::new)
         };
-        let s = Arc::new(s);
-        if let Ok(mut k) = self.keep.lock() {
+        let ok = s.is_some() || path.is_empty();
+        if let Some(s) = &s
+            && let Ok(mut k) = self.keep.lock()
+        {
             k.push(s.clone());
         }
         if let Ok(mut c) = self.current.lock() {
-            c[layer] = Some(s.clone());
+            c[layer] = s.clone();
         }
         if let Ok(mut g) = self.pending.lock() {
             g[layer] = Some(s);
         }
-        true
+        ok
     }
 
     /// Lache les sons que plus personne ne tient (ni une couche, ni le fil
@@ -157,15 +194,46 @@ impl Source {
             })
             .unwrap_or_default()
     }
+
+    /// Les sorties du moteur : dans les atomiques, et poussees vers l'hote
+    /// quand elles ont bouge (une fois par bloc au plus).
+    fn publish(&self, ev: &Events, time: u32, outs: [f64; 3]) {
+        for (k, (&i, v)) in OUTPUTS.iter().zip(outs).enumerate() {
+            self.store(i, v);
+            let sent = f64::from_bits(self.sent[k].load(Ordering::Relaxed));
+            let moved = (v - sent).abs() > 1e-4 || (v == 0.0 && sent != 0.0);
+            if moved && ev.push_param(time, i as u32, v) {
+                self.sent[k].store(v.to_bits(), Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Le transport de l'hote, dans les mots du moteur (120 BPM en 4/4 s'il ne
+/// dit rien).
+fn transport(t: Option<Transport>) -> SrcTransport {
+    let Some(t) = t else {
+        return SrcTransport::default();
+    };
+    SrcTransport {
+        tempo: if t.has_tempo() { t.tempo } else { 120.0 },
+        playing: t.playing(),
+        beats: t.has_beats().then_some(t.beats),
+        bar_start: t.has_beats().then_some(t.bar_start),
+        tsig: if t.has_time_signature() {
+            (t.tsig_num, t.tsig_denom)
+        } else {
+            (4, 4)
+        },
+    }
 }
 
 impl ClapPlugin for Source {
     const ID: &'static CStr = c"studio.cp.source";
     const NAME: &'static CStr = c"CP Source";
     const VENDOR: &'static CStr = c"CP Studio";
-    const VERSION: &'static CStr = c"0.2.0";
-    const DESCRIPTION: &'static CStr =
-        c"La Source de la WorkStation : trois couches (oscillateur, table d'ondes, sample, granulaire)";
+    const VERSION: &'static CStr = c"0.3.0";
+    const DESCRIPTION: &'static CStr = c"La Source de la WorkStation : trois couches (oscillateur, table d'ondes, sample, granulaire), notes, mono, bourdon";
 
     fn new(host: HostRef) -> Source {
         let values = std::array::from_fn(|i| AtomicU64::new(PARAM_LIST[i].default.to_bits()));
@@ -179,19 +247,20 @@ impl ClapPlugin for Source {
             path: Mutex::new(Default::default()),
             want: std::array::from_fn(|_| AtomicU32::new(0)),
             loaded: std::array::from_fn(|_| AtomicU32::new(0)),
+            loading: AtomicBool::new(false),
+            sent: std::array::from_fn(|_| AtomicU64::new(0)),
+            reads: AtomicU32::new(0),
         }
     }
 
     fn activate(&self, sample_rate: f64, _max_frames: u32) -> bool {
         let mut e = Engine::new(sample_rate);
-        for (i, v) in e.params.iter_mut().enumerate() {
-            *v = self.value(i);
-        }
         if let Ok(c) = self.current.lock() {
             for (l, s) in c.iter().enumerate() {
                 e.set_sample(l, s.clone());
             }
         }
+        e.init_params(&self.snapshot());
         if let Ok(mut g) = self.pending.lock() {
             *g = [None, None, None];
         }
@@ -214,7 +283,7 @@ impl ClapPlugin for Source {
         if let Ok(mut g) = self.engine.try_lock()
             && let Some(e) = g.as_mut()
         {
-            e.all_off();
+            e.kill();
         }
     }
 
@@ -232,9 +301,15 @@ impl ClapPlugin for Source {
         if let Ok(mut pd) = self.pending.try_lock() {
             for (layer, slot) in pd.iter_mut().enumerate() {
                 if let Some(s) = slot.take() {
-                    e.set_sample(layer, Some(s));
+                    e.set_sample(layer, s);
                 }
             }
+        }
+        // Le transport d'abord (un bourdon allume par ce qui suit se cale
+        // dessus), puis ce que le fil principal a pose depuis le bloc d'avant.
+        e.set_transport(transport(ev.transport()));
+        if !self.loading.load(Ordering::Acquire) {
+            e.sync(&self.snapshot());
         }
         let n = l.len().min(r.len());
         let mut at = 0;
@@ -250,7 +325,15 @@ impl ClapPlugin for Source {
         if at < n {
             e.process(&mut l[at..n], &mut r[at..n]);
         }
-        e.active_voices() > 0
+        let sounding = e.is_sounding();
+        let o = e.outputs();
+        let outs = if sounding {
+            [o.env, o.peak, o.voices]
+        } else {
+            [0.0; 3]
+        };
+        self.publish(ev, n.saturating_sub(1) as u32, outs);
+        sounding
     }
 
     fn on_main_thread(&self) {
@@ -286,20 +369,30 @@ impl ClapPlugin for Source {
         }
     }
 
+    fn param_parse(&self, id: u32, text: &str) -> Option<f64> {
+        param_parse(id as usize, text)
+    }
+
+    /// Les reglages arrives hors d'un `process` : dans les atomiques (le
+    /// prochain bloc les recopie), et l'hote est prie de rappeler `process`
+    /// (un HOLD, un bourdon allume pendant que le plugin dort doivent
+    /// s'entendre).
     fn flush(&self, ev: &Events) {
-        let mut g = self.engine.try_lock().ok();
+        let mut changed = false;
         for i in 0..ev.len() {
             if let Some(Event::Param { id, value, .. }) = ev.get(i) {
-                let e = g.as_mut().and_then(|g| g.as_mut());
-                self.set_param(e, id, value);
+                changed |= self.set_param(None, id, value);
             }
+        }
+        if changed {
+            self.host.request_process();
         }
     }
 
     fn save(&self) -> Vec<u8> {
-        let mut s = String::from("CPSRC2\n");
+        let mut s = String::from("CPSRC3\n");
         for (i, pm) in PARAM_LIST.iter().enumerate() {
-            if mailbox::layer_of(i).is_none() {
+            if is_saved(i) {
                 s.push_str(&format!("{}={}\n", pm.name, self.value(i)));
             }
         }
@@ -319,10 +412,20 @@ impl ClapPlugin for Source {
             return false;
         };
         let mut lines = text.lines();
-        if !matches!(lines.next(), Some("CPSRC1" | "CPSRC2")) {
+        if !matches!(
+            lines.next().map(str::trim),
+            Some("CPSRC1" | "CPSRC2" | "CPSRC3")
+        ) {
             return false;
         }
-        let mut g = self.engine.try_lock().ok();
+        // D'abord les defauts : un reglage absent de l'etat (un etat ancien)
+        // ne garde jamais la valeur d'avant.
+        self.loading.store(true, Ordering::Release);
+        for i in (0..COUNT).filter(|&i| is_saved(i)) {
+            self.store(i, PARAM_LIST[i].default);
+        }
+        let mut paths: Layered<String> = Default::default();
+        let mut slots = [0u32; LAYERS];
         for line in lines {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
@@ -337,25 +440,39 @@ impl ClapPlugin for Source {
                 }
             };
             if let Some(layer) = layer_key("path") {
-                if !v.is_empty() {
-                    // Un fichier disparu garde son chemin, pour le dire.
-                    self.load_path(layer, v);
-                }
+                paths[layer] = v.to_string();
             } else if let Some(layer) = layer_key("slot") {
-                let n = v.parse().unwrap_or(0);
-                self.loaded[layer].store(n, Ordering::Relaxed);
-                self.store(mailbox::PARAMS[layer], mailbox::value_of(n));
+                slots[layer] = v.trim().parse().unwrap_or(0);
             } else if let Some(i) = PARAM_LIST.iter().position(|pm| pm.name == k)
-                && mailbox::layer_of(i).is_none()
-                && let Ok(x) = v.parse::<f64>()
+                && is_saved(i)
+                && let Ok(x) = v.trim().parse::<f64>()
             {
-                let x = x.clamp(0.0, 1.0);
-                self.store(i, x);
-                if let Some(e) = g.as_mut().and_then(|g| g.as_mut()) {
-                    e.params[i] = x;
-                }
+                // Une cle inconnue (un etat plus recent) est ignoree.
+                self.store(
+                    i,
+                    if x.is_finite() {
+                        x.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    },
+                );
             }
         }
+        for (layer, &n) in slots.iter().enumerate() {
+            self.loaded[layer].store(n, Ordering::Relaxed);
+            self.store(mailbox::PARAMS[layer], mailbox::value_of(n));
+        }
+        self.loading.store(false, Ordering::Release);
+        // Les sons, hors de tout verrou du moteur : un chemin inchange ne se
+        // relit pas.
+        let cur = self.path.lock().map(|p| p.clone()).unwrap_or_default();
+        for (layer, path) in paths.iter().enumerate() {
+            if *path != cur[layer] {
+                self.load_path(layer, path);
+            }
+        }
+        self.sweep();
+        self.host.request_process();
         true
     }
 }
@@ -365,7 +482,7 @@ cp_sys::export_clap!(Source);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cp_source::p;
+    use cp_source::{bins, enum_names, enum_value, g, layer_param, layer_x, x};
     use cp_sys::clap::{Bench, BenchEvent};
 
     fn rms(x: &[f32]) -> f64 {
@@ -402,6 +519,14 @@ mod tests {
         p
     }
 
+    fn param(id: usize, value: f64) -> BenchEvent {
+        BenchEvent::Param {
+            time: 0,
+            id: id as u32,
+            value,
+        }
+    }
+
     #[test]
     fn the_plugin_plays_a_note_then_rests() {
         let b = Bench::<Source>::new(48000.0, 512).unwrap();
@@ -409,6 +534,7 @@ mod tests {
         assert_eq!(ps.len(), COUNT);
         assert_eq!(ps[p::CUTOFF].name, "Cutoff");
         assert_eq!(ps[mailbox::PARAM].name, "Sample");
+        assert_eq!(ps[p::TRIGGER].name, "Trigger");
         assert_eq!(b.text(p::MODE as u32, 0.6).as_deref(), Some("SAMPLE"));
         let (l, _, st) = b.process(512, &[]);
         assert_eq!((rms(&l), st), (0.0, 4));
@@ -426,7 +552,7 @@ mod tests {
         let (l, _, _) = b.process(512, &[]);
         assert!(rms(&l) > 0.01, "{}", rms(&l));
         let mut st = 1;
-        for k in 0..400 {
+        for k in 0..800 {
             let evs = if k == 0 {
                 vec![BenchEvent::NoteOff { time: 0, key: 57 }]
             } else {
@@ -447,19 +573,8 @@ mod tests {
         std::fs::create_dir_all(mailbox::dir()).unwrap();
         std::fs::write(mailbox::path(n), wav.to_string_lossy().as_bytes()).unwrap();
         let b = Bench::<Source>::new(48000.0, 512).unwrap();
-        b.flush(&[BenchEvent::Param {
-            time: 0,
-            id: p::MODE as u32,
-            value: 0.6,
-        }]);
-        let _ = b.process(
-            64,
-            &[BenchEvent::Param {
-                time: 0,
-                id: mailbox::PARAM as u32,
-                value: mailbox::value_of(n),
-            }],
-        );
+        b.flush(&[param(p::MODE, 0.6)]);
+        let _ = b.process(64, &[param(mailbox::PARAM, mailbox::value_of(n))]);
         assert_eq!(b.callbacks(), 1);
         b.main_thread();
         assert_eq!(
@@ -496,20 +611,12 @@ mod tests {
         );
         assert!(rms(&l) > 0.01);
         // La meme boite redonnee ne relit rien.
-        let _ = c.process(
-            16,
-            &[BenchEvent::Param {
-                time: 0,
-                id: mailbox::PARAM as u32,
-                value: mailbox::value_of(n),
-            }],
-        );
+        let _ = c.process(16, &[param(mailbox::PARAM, mailbox::value_of(n))]);
         assert_eq!(c.callbacks(), 0);
     }
 
     #[test]
     fn each_layer_has_its_own_sound() {
-        use cp_source::{g, layer_param};
         let wav = wav_file("layer_b.wav");
         let n = 3777;
         std::fs::create_dir_all(mailbox::dir()).unwrap();
@@ -517,30 +624,11 @@ mod tests {
         let b = Bench::<Source>::new(48000.0, 512).unwrap();
         // A muette, B allumee en sample.
         b.flush(&[
-            BenchEvent::Param {
-                time: 0,
-                id: p::A_LEVEL as u32,
-                value: 0.0,
-            },
-            BenchEvent::Param {
-                time: 0,
-                id: p::B_ON as u32,
-                value: 1.0,
-            },
-            BenchEvent::Param {
-                time: 0,
-                id: layer_param(1, g::MODE) as u32,
-                value: 0.6,
-            },
+            param(p::A_LEVEL, 0.0),
+            param(p::B_ON, 1.0),
+            param(layer_param(1, g::MODE), 0.6),
         ]);
-        let _ = b.process(
-            64,
-            &[BenchEvent::Param {
-                time: 0,
-                id: mailbox::PARAMS[1] as u32,
-                value: mailbox::value_of(n),
-            }],
-        );
+        let _ = b.process(64, &[param(mailbox::PARAMS[1], mailbox::value_of(n))]);
         b.main_thread();
         assert_eq!(
             b.text(mailbox::PARAMS[1] as u32, 0.0).as_deref(),
@@ -558,7 +646,7 @@ mod tests {
         assert!(rms(&l) > 0.01, "B joue son son : {}", rms(&l));
         let saved = String::from_utf8(b.save().unwrap()).unwrap();
         assert!(
-            saved.starts_with("CPSRC2")
+            saved.starts_with("CPSRC3")
                 && saved.contains("path1=")
                 && saved.contains("layer_b.wav"),
             "{saved}"
@@ -569,8 +657,181 @@ mod tests {
             c.text(mailbox::PARAMS[1] as u32, 0.0).as_deref(),
             Some("layer_b")
         );
-        // L'ancien etat (une couche) se relit encore.
+        // L'ancien etat (une couche) se relit encore, et vide B.
         assert!(c.load(b"CPSRC1\nMode=0.3\nslot=0\npath=\n"));
         assert_eq!(c.value(p::MODE as u32), Some(0.3));
+        assert_eq!(c.value(p::B_ON as u32), Some(0.0));
+        assert_eq!(c.text(mailbox::PARAMS[1] as u32, 0.0).as_deref(), Some("-"));
+    }
+
+    #[test]
+    fn cpsrc3_round_trips_and_old_states_load_with_defaults() {
+        let b = Bench::<Source>::new(48000.0, 256).unwrap();
+        let fine = layer_x(1, x::FINE);
+        b.flush(&[
+            param(p::TRIGGER, 0.75),
+            param(p::FILTER_TYPE, enum_value(p::FILTER_TYPE, 3).unwrap()),
+            param(fine, 0.1234),
+            param(p::HOLD, 1.0),
+            param(p::CUTOFF, 0.5),
+        ]);
+        let saved = String::from_utf8(b.save().unwrap()).unwrap();
+        assert!(saved.starts_with("CPSRC3\n"), "{saved}");
+        assert!(saved.contains("Trigger=0.75") && saved.contains("B Fine=0.1234"));
+        // Ni geste, ni sortie, ni boite aux lettres dans l'etat.
+        for k in ["Hold=", "Env Out=", "Peak Out=", "Voices Out=", "Sample="] {
+            assert!(!saved.contains(&format!("\n{k}")), "{k}");
+        }
+        assert!(saved.contains("\nAmp Hold="));
+        let c = Bench::<Source>::new(44100.0, 256).unwrap();
+        assert!(c.load(saved.as_bytes()));
+        for (i, (name, _)) in PARAMS.iter().enumerate() {
+            if is_saved(i) {
+                assert_eq!(c.value(i as u32), b.value(i as u32), "{name}");
+            }
+        }
+        assert_eq!(c.value(p::HOLD as u32), Some(0.0));
+        // Un etat v0.2 sur une instance reglee : tout ce qu'il ne dit pas
+        // reprend son defaut (la v0.3 sonne alors comme la v0.2).
+        assert!(c.load(b"CPSRC2\nCutoff=0.4\nslot0=0\npath0=\n"));
+        assert_eq!(c.value(p::CUTOFF as u32), Some(0.4));
+        for i in [p::TRIGGER, p::FILTER_TYPE, fine] {
+            assert_eq!(c.value(i as u32), Some(PARAMS[i].1), "{}", PARAMS[i].0);
+        }
+        // Une cle inconnue (un etat plus recent) ne gene pas.
+        assert!(c.load(b"CPSRC3\nFuture Knob=0.3\nShape=0.25\n"));
+        assert_eq!(c.value(p::SHAPE as u32), Some(0.25));
+        assert!(!c.load(b"CPSRC9\nShape=0.1\n"));
+    }
+
+    #[test]
+    fn a_state_with_the_same_sound_does_not_read_it_again() {
+        let wav = wav_file("same.wav");
+        let b = Bench::<Source>::new(48000.0, 256).unwrap();
+        let state = format!("CPSRC3\nMode=0.6\nslot0=0\npath0={}\n", wav.display());
+        assert!(b.load(state.as_bytes()));
+        assert_eq!(b.text(mailbox::PARAM as u32, 0.0).as_deref(), Some("same"));
+        // Le meme etat relu : le fichier n'est pas relu (il a disparu entre
+        // temps, et le son reste).
+        std::fs::remove_file(&wav).unwrap();
+        assert!(b.load(state.as_bytes()));
+        let (l, _, _) = b.process(
+            512,
+            &[BenchEvent::NoteOn {
+                time: 0,
+                key: 60,
+                velocity: 1.0,
+            }],
+        );
+        assert!(rms(&l) > 0.01, "le son charge joue toujours");
+        // Un autre chemin vide la couche.
+        assert!(b.load(b"CPSRC3\nMode=0.6\nslot0=0\npath0=\n"));
+        assert_eq!(b.text(mailbox::PARAM as u32, 0.0).as_deref(), Some("-"));
+    }
+
+    #[test]
+    fn every_list_decodes_at_the_centre_of_its_bins() {
+        let b = Bench::<Source>::new(48000.0, 256).unwrap();
+        for i in 0..COUNT {
+            let Some(n) = bins(i) else { continue };
+            let names = enum_names(i).unwrap();
+            for (k, name) in names.iter().enumerate() {
+                let v = (k as f64 + 0.5) / n as f64;
+                assert_eq!(b.text(i as u32, v).as_deref(), Some(*name));
+                assert_eq!(b.parse(i as u32, name), Some(v));
+            }
+        }
+        assert_eq!(b.parse(p::GATE as u32, "on"), Some(1.0));
+        assert_eq!(b.parse(p::CUTOFF as u32, "0.25"), Some(0.25));
+    }
+
+    #[test]
+    fn outputs_are_read_only_and_reach_the_host() {
+        let b = Bench::<Source>::new(48000.0, 512).unwrap();
+        let ps = b.params();
+        for (i, pm) in ps.iter().enumerate() {
+            let out = (p::ENV_OUT..=p::VOICES_OUT).contains(&i);
+            assert_eq!(pm.readonly(), out, "{}", pm.name);
+            assert_eq!(pm.automatable(), !out && i != p::HOLD, "{}", pm.name);
+        }
+        let _ = b.process(
+            512,
+            &[BenchEvent::NoteOn {
+                time: 0,
+                key: 60,
+                velocity: 1.0,
+            }],
+        );
+        let _ = b.process(512, &[]);
+        let out = b.take_out();
+        let env = out.iter().rev().find(|o| o.1 == p::ENV_OUT as u32).unwrap();
+        assert!(env.2 > 0.5 && env.0 == 511, "{out:?}");
+        let voices = out.iter().find(|o| o.1 == p::VOICES_OUT as u32).unwrap();
+        assert_eq!(voices.2, 1.0 / 16.0);
+        assert!(b.value(p::PEAK_OUT as u32).unwrap() > 0.0);
+        // L'hote n'ecrit pas une sortie.
+        b.flush(&[param(p::ENV_OUT, 0.0)]);
+        assert!(b.value(p::ENV_OUT as u32).unwrap() > 0.5);
+        // Rien ne bouge : rien n'est repousse.
+        let _ = b.process(512, &[]);
+        let again = b.take_out();
+        assert!(
+            again.iter().all(|o| o.1 != p::VOICES_OUT as u32),
+            "{again:?}"
+        );
+    }
+
+    #[test]
+    fn hold_through_flush_wakes_the_sleeping_plugin() {
+        let b = Bench::<Source>::new(48000.0, 512).unwrap();
+        let (_, _, st) = b.process(512, &[]);
+        assert_eq!(st, 4);
+        b.flush(&[param(p::HOLD, 1.0)]);
+        assert_eq!(b.process_requests(), 1);
+        let (l, _, st) = b.process(512, &[]);
+        assert_eq!(st, 1);
+        assert!(rms(&l) > 0.0, "HOLD joue au bloc suivant");
+        b.flush(&[param(p::HOLD, 0.0)]);
+        let mut st = 1;
+        for _ in 0..800 {
+            st = b.process(512, &[]).2;
+            if st == 4 {
+                break;
+            }
+        }
+        assert_eq!(st, 4);
+    }
+
+    #[test]
+    fn the_host_transport_drives_the_drone_gate() {
+        use cp_sys::clap::Transport;
+        let b = Bench::<Source>::new(48000.0, 512).unwrap();
+        b.flush(&[
+            param(p::TRIGGER, 0.75),
+            param(p::GATE, 1.0),
+            param(p::GATE_SYNC, enum_value(p::GATE_SYNC, 7).unwrap()),
+            param(p::ATTACK, 0.0),
+            param(p::RELEASE, 0.05),
+        ]);
+        // 120 BPM en lecture, a la moitie d'un temps : la porte est fermee
+        // jusqu'au temps suivant (12000 echantillons plus loin).
+        let mut out = Vec::new();
+        for k in 0..60 {
+            b.set_transport(Some(Transport {
+                flags: 1 | 2 | 8 | 16,
+                tempo: 120.0,
+                beats: 3.5 + (k * 512) as f64 / 24000.0,
+                seconds: 0.0,
+                bar_start: 0.0,
+                bar_number: 0,
+                tsig_num: 4,
+                tsig_denom: 4,
+            }));
+            let (l, _, st) = b.process(512, &[]);
+            assert_eq!(st, 1, "le bourdon ne dort jamais");
+            out.extend(l);
+        }
+        let first = out.iter().position(|x| x.abs() > 1e-4).unwrap();
+        assert!(first.abs_diff(12000) < 600, "{first}");
     }
 }
