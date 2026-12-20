@@ -102,7 +102,7 @@ struct Host {
 struct Process {
     steady_time: i64,
     frames_count: u32,
-    transport: *const c_void,
+    transport: *const TransportEvent,
     audio_inputs: *const AudioBuffer,
     audio_outputs: *mut AudioBuffer,
     audio_inputs_count: u32,
@@ -162,6 +162,37 @@ struct MidiEvent {
     data: [u8; 3],
 }
 
+/// `clap_event_transport_t` (CLAP 1.2, events.h) : le transport de l'hote
+/// pour le bloc. Les positions sont en virgule fixe (`2^31` par temps ou par
+/// seconde).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TransportEvent {
+    header: EventHeader,
+    flags: u32,
+    song_pos_beats: i64,
+    song_pos_seconds: i64,
+    tempo: f64,
+    tempo_inc: f64,
+    loop_start_beats: i64,
+    loop_end_beats: i64,
+    loop_start_seconds: i64,
+    loop_end_seconds: i64,
+    bar_start: i64,
+    bar_number: i32,
+    tsig_num: u16,
+    tsig_denom: u16,
+}
+
+/// `CLAP_BEATTIME_FACTOR` et `CLAP_SECTIME_FACTOR` : 2^31.
+const TIME_FACTOR: f64 = 2_147_483_648.0;
+
+const TRANSPORT_HAS_TEMPO: u32 = 1;
+const TRANSPORT_HAS_BEATS_TIMELINE: u32 = 1 << 1;
+const TRANSPORT_HAS_SECONDS_TIMELINE: u32 = 1 << 2;
+const TRANSPORT_HAS_TIME_SIGNATURE: u32 = 1 << 3;
+const TRANSPORT_IS_PLAYING: u32 = 1 << 4;
+
 #[repr(C)]
 struct InputEvents {
     ctx: *mut c_void,
@@ -179,6 +210,7 @@ const EV_NOTE_ON: u16 = 0;
 const EV_NOTE_OFF: u16 = 1;
 const EV_NOTE_CHOKE: u16 = 2;
 const EV_PARAM_VALUE: u16 = 5;
+const EV_TRANSPORT: u16 = 9;
 const EV_MIDI: u16 = 10;
 
 const PROCESS_ERROR: i32 = 0;
@@ -231,6 +263,7 @@ struct ParamInfo {
 }
 
 const PARAM_IS_STEPPED: u32 = 1;
+const PARAM_IS_READONLY: u32 = 1 << 3;
 const PARAM_IS_AUTOMATABLE: u32 = 1 << 5;
 
 #[repr(C)]
@@ -273,6 +306,93 @@ pub struct Param {
     pub max: f64,
     pub default: f64,
     pub stepped: bool,
+    /// Une SORTIE du plugin (un niveau, un compteur) : l'hote la lit, ne
+    /// l'ecrit jamais (`CLAP_PARAM_IS_READONLY`).
+    pub readonly: bool,
+    /// L'hote peut l'automatiser (`CLAP_PARAM_IS_AUTOMATABLE`). Faux pour un
+    /// geste (un bouton tenu) et pour une sortie : rien ne s'enregistre.
+    pub automatable: bool,
+}
+
+impl Param {
+    /// Un reglage ordinaire de 0 a 1 : automatisable, ni pas ni lecture seule.
+    pub const fn unit(id: u32, name: &'static str, default: f64) -> Param {
+        Param {
+            id,
+            name,
+            min: 0.0,
+            max: 1.0,
+            default,
+            stepped: false,
+            readonly: false,
+            automatable: true,
+        }
+    }
+
+    /// Les drapeaux CLAP de ce reglage.
+    pub const fn flags(&self) -> u32 {
+        let mut f = 0;
+        if self.stepped {
+            f |= PARAM_IS_STEPPED;
+        }
+        if self.readonly {
+            f |= PARAM_IS_READONLY;
+        }
+        if self.automatable {
+            f |= PARAM_IS_AUTOMATABLE;
+        }
+        f
+    }
+}
+
+/// Le transport de l'hote pour un bloc (`clap_event_transport`), decode :
+/// positions en temps (noires) et en secondes, tempo, mesure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transport {
+    /// Les drapeaux CLAP tels quels (`CLAP_TRANSPORT_*`).
+    pub flags: u32,
+    /// Le tempo, en noires par minute (valable si [`Transport::has_tempo`]).
+    pub tempo: f64,
+    /// La position du debut du bloc, en temps (noires).
+    pub beats: f64,
+    /// La position du debut du bloc, en secondes.
+    pub seconds: f64,
+    /// Le debut de la mesure courante, en temps.
+    pub bar_start: f64,
+    pub bar_number: i32,
+    pub tsig_num: u16,
+    pub tsig_denom: u16,
+}
+
+impl Transport {
+    pub const fn has_tempo(&self) -> bool {
+        self.flags & TRANSPORT_HAS_TEMPO != 0
+    }
+    pub const fn has_beats(&self) -> bool {
+        self.flags & TRANSPORT_HAS_BEATS_TIMELINE != 0
+    }
+    pub const fn has_seconds(&self) -> bool {
+        self.flags & TRANSPORT_HAS_SECONDS_TIMELINE != 0
+    }
+    pub const fn has_time_signature(&self) -> bool {
+        self.flags & TRANSPORT_HAS_TIME_SIGNATURE != 0
+    }
+    pub const fn playing(&self) -> bool {
+        self.flags & TRANSPORT_IS_PLAYING != 0
+    }
+
+    fn of(t: &TransportEvent) -> Transport {
+        Transport {
+            flags: t.flags,
+            tempo: t.tempo,
+            beats: t.song_pos_beats as f64 / TIME_FACTOR,
+            seconds: t.song_pos_seconds as f64 / TIME_FACTOR,
+            bar_start: t.bar_start as f64 / TIME_FACTOR,
+            bar_number: t.bar_number,
+            tsig_num: t.tsig_num,
+            tsig_denom: t.tsig_denom,
+        }
+    }
 }
 
 /// Un evenement d'entree, a son echantillon dans le bloc.
@@ -312,13 +432,60 @@ impl Event {
     }
 }
 
-/// La liste des evenements d'un bloc (triee par temps, norme CLAP).
+/// Ce que l'hote apporte a un bloc et ce qu'on lui rend : la liste des
+/// evenements (triee par temps, norme CLAP), le transport, et la file de
+/// sortie ou le plugin pousse la valeur de ses sorties.
 pub struct Events<'a> {
     raw: *const InputEvents,
+    transport: *const TransportEvent,
+    out: *const OutputEvents,
     _life: PhantomData<&'a ()>,
 }
 
 impl Events<'_> {
+    /// Le transport du bloc, si l'hote en donne un (jamais dans `flush`).
+    pub fn transport(&self) -> Option<Transport> {
+        if self.transport.is_null() {
+            return None;
+        }
+        // SAFETY: l'hote garantit le transport valide pendant l'appel qui nous
+        // l'a donne ; on le copie aussitot.
+        let t = unsafe { *self.transport };
+        Some(Transport::of(&t))
+    }
+
+    /// Pousse la valeur d'un reglage vers l'hote (`CLAP_EVENT_PARAM_VALUE`),
+    /// a l'echantillon `time` du bloc. Rend `false` si l'hote n'a pas de file
+    /// ou la refuse (pleine).
+    pub fn push_param(&self, time: u32, id: u32, value: f64) -> bool {
+        if self.out.is_null() {
+            return false;
+        }
+        // SAFETY: la file de sortie est valide pendant l'appel qui nous l'a
+        // donnee (comme la liste d'entree).
+        let o = unsafe { &*self.out };
+        let Some(push) = o.try_push else {
+            return false;
+        };
+        let e = ParamValueEvent {
+            header: EventHeader {
+                size: size_of::<ParamValueEvent>() as u32,
+                time,
+                space_id: 0,
+                kind: EV_PARAM_VALUE,
+                flags: 0,
+            },
+            param_id: id,
+            cookie: null_mut(),
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value,
+        };
+        push(self.out, &e.header)
+    }
+
     pub fn len(&self) -> u32 {
         if self.raw.is_null() {
             return 0;
@@ -415,6 +582,19 @@ impl HostRef {
         // valide tant que le plugin existe.
         let h = unsafe { &*self.raw };
         if let Some(f) = h.request_callback {
+            f(self.raw);
+        }
+    }
+
+    /// Demande a l'hote de rappeler `process` (le plugin dormait : un reglage
+    /// arrive par `flush` doit s'entendre).
+    pub fn request_process(&self) {
+        if self.raw.is_null() {
+            return;
+        }
+        // SAFETY: comme `request_callback`.
+        let h = unsafe { &*self.raw };
+        if let Some(f) = h.request_process {
             f(self.raw);
         }
     }
@@ -719,6 +899,8 @@ extern "C" fn p_process<P: ClapPlugin>(p: *const RawPlugin, pr: *const Process) 
         };
         let ev = Events {
             raw: pr.in_events,
+            transport: pr.transport,
+            out: pr.out_events,
             _life: PhantomData,
         };
         if i.plugin.process(&ev, l, r) {
@@ -826,7 +1008,7 @@ extern "C" fn pa_info<P: ClapPlugin>(p: *const RawPlugin, idx: u32, info: *mut P
         // SAFETY: l'hote passe une structure a remplir, valide pendant l'appel.
         let info = unsafe { &mut *info };
         info.id = pm.id;
-        info.flags = PARAM_IS_AUTOMATABLE | if pm.stepped { PARAM_IS_STEPPED } else { 0 };
+        info.flags = pm.flags();
         info.cookie = null_mut();
         put_str(&mut info.name, pm.name);
         put_str(&mut info.module, "");
@@ -902,12 +1084,14 @@ extern "C" fn pa_from_text<P: ClapPlugin>(
 extern "C" fn pa_flush<P: ClapPlugin>(
     p: *const RawPlugin,
     ev: *const InputEvents,
-    _out: *const OutputEvents,
+    out: *const OutputEvents,
 ) {
     let _ = guard(|| {
         if let Some(i) = inst::<P>(p) {
             i.plugin.flush(&Events {
                 raw: ev,
+                transport: null(),
+                out,
                 _life: PhantomData,
             });
         }
@@ -1049,17 +1233,38 @@ fn raw_event(e: BenchEvent) -> RawEvent {
     }
 }
 
-extern "C" fn bh_callback(h: *const Host) {
+/// Ce que le faux hote compte : les rappels demandes sur le fil principal,
+/// et les `process` demandes.
+#[derive(Default)]
+struct BenchHost {
+    callbacks: std::sync::atomic::AtomicU32,
+    processes: std::sync::atomic::AtomicU32,
+}
+
+/// Le compteur du banc derriere `host_data`.
+fn bench_host<'a>(h: *const Host) -> Option<&'a BenchHost> {
     if h.is_null() {
-        return;
+        return None;
     }
-    // SAFETY: `host_data` pointe vers le compteur du banc, qui vit plus
+    // SAFETY: `host_data` pointe vers les compteurs du banc, qui vivent plus
     // longtemps que le plugin (le banc detruit le plugin d'abord).
     unsafe {
-        let d = (*h).host_data as *const std::sync::atomic::AtomicU32;
-        if !d.is_null() {
-            (*d).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
+        let d = (*h).host_data as *const BenchHost;
+        (!d.is_null()).then(|| &*d)
+    }
+}
+
+extern "C" fn bh_callback(h: *const Host) {
+    if let Some(b) = bench_host(h) {
+        b.callbacks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+extern "C" fn bh_process(h: *const Host) {
+    if let Some(b) = bench_host(h) {
+        b.processes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1076,7 +1281,27 @@ extern "C" fn be_get(l: *const InputEvents, i: u32) -> *const EventHeader {
     }
 }
 
-extern "C" fn bo_push(_l: *const OutputEvents, _e: *const EventHeader) -> bool {
+/// Ce que le plugin a pousse vers l'hote : (echantillon, reglage, valeur).
+type OutLog = std::cell::RefCell<Vec<(u32, u32, f64)>>;
+
+extern "C" fn bo_push(l: *const OutputEvents, e: *const EventHeader) -> bool {
+    if l.is_null() || e.is_null() {
+        return false;
+    }
+    // SAFETY: `ctx` pointe vers le journal du banc (`Bench::out`), qui vit
+    // plus longtemps que l'appel ; `e` vers un evenement du plugin, valide
+    // pendant l'appel, dont la taille annoncee est verifiee avant la lecture.
+    unsafe {
+        let log = (*l).ctx as *const OutLog;
+        let h = *e;
+        if !log.is_null()
+            && h.kind == EV_PARAM_VALUE
+            && h.size as usize >= size_of::<ParamValueEvent>()
+        {
+            let p = *(e as *const ParamValueEvent);
+            (*log).borrow_mut().push((h.time, p.param_id, p.value));
+        }
+    }
     true
 }
 
@@ -1117,6 +1342,17 @@ pub struct BenchParam {
     pub min: f64,
     pub max: f64,
     pub default: f64,
+    /// Les drapeaux CLAP (`flags` de `clap_param_info`).
+    pub flags: u32,
+}
+
+impl BenchParam {
+    pub fn readonly(&self) -> bool {
+        self.flags & PARAM_IS_READONLY != 0
+    }
+    pub fn automatable(&self) -> bool {
+        self.flags & PARAM_IS_AUTOMATABLE != 0
+    }
 }
 
 /// Le faux hote : un plugin `P` mene par ses pointeurs C, comme REAPER le
@@ -1124,7 +1360,9 @@ pub struct BenchParam {
 pub struct Bench<P: ClapPlugin> {
     plugin: *const RawPlugin,
     host: Box<Host>,
-    calls: Box<std::sync::atomic::AtomicU32>,
+    counts: Box<BenchHost>,
+    transport: std::cell::Cell<Option<Transport>>,
+    out: Box<OutLog>,
     _p: PhantomData<P>,
 }
 
@@ -1148,17 +1386,17 @@ impl<P: ClapPlugin> Bench<P> {
         if d.is_null() || cstr(unsafe { (*d).id }) != Some(P::ID) {
             return None;
         }
-        let calls = Box::new(std::sync::atomic::AtomicU32::new(0));
+        let counts = Box::new(BenchHost::default());
         let host = Box::new(Host {
             clap_version: VERSION,
-            host_data: &*calls as *const std::sync::atomic::AtomicU32 as *mut c_void,
+            host_data: &*counts as *const BenchHost as *mut c_void,
             name: c"bench".as_ptr(),
             vendor: c"cp".as_ptr(),
             url: c"".as_ptr(),
             version: c"1".as_ptr(),
             get_extension: None,
             request_restart: None,
-            request_process: None,
+            request_process: Some(bh_process),
             request_callback: Some(bh_callback),
         });
         if !(fac.create_plugin)(f, &*host, c"not.this.one".as_ptr()).is_null() {
@@ -1171,7 +1409,9 @@ impl<P: ClapPlugin> Bench<P> {
         let b = Bench {
             plugin: p,
             host,
-            calls,
+            counts,
+            transport: std::cell::Cell::new(None),
+            out: Box::new(OutLog::default()),
             _p: PhantomData,
         };
         let r = b.raw();
@@ -1195,7 +1435,34 @@ impl<P: ClapPlugin> Bench<P> {
     /// Combien de fois le plugin a demande un rappel sur le fil principal.
     pub fn callbacks(&self) -> u32 {
         let _ = &self.host;
-        self.calls.load(std::sync::atomic::Ordering::Relaxed)
+        self.counts
+            .callbacks
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Combien de fois le plugin a demande un `process` (`request_process`).
+    pub fn process_requests(&self) -> u32 {
+        self.counts
+            .processes
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Le transport donne aux blocs suivants (`None` : l'hote n'en donne pas).
+    pub fn set_transport(&self, t: Option<Transport>) {
+        self.transport.set(t);
+    }
+
+    /// Ce que le plugin a pousse vers l'hote depuis le dernier appel :
+    /// (echantillon, reglage, valeur), dans l'ordre.
+    pub fn take_out(&self) -> Vec<(u32, u32, f64)> {
+        std::mem::take(&mut *self.out.borrow_mut())
+    }
+
+    fn out_events(&self) -> OutputEvents {
+        OutputEvents {
+            ctx: &*self.out as *const OutLog as *mut c_void,
+            try_push: Some(bo_push),
+        }
     }
 
     pub fn main_thread(&self) {
@@ -1224,15 +1491,34 @@ impl<P: ClapPlugin> Bench<P> {
             latency: 0,
             constant_mask: 0,
         };
-        let oe = OutputEvents {
-            ctx: null_mut(),
-            try_push: Some(bo_push),
-        };
+        let oe = self.out_events();
+        let tr = self.transport.get().map(|t| TransportEvent {
+            header: EventHeader {
+                size: size_of::<TransportEvent>() as u32,
+                time: 0,
+                space_id: 0,
+                kind: EV_TRANSPORT,
+                flags: 0,
+            },
+            flags: t.flags,
+            song_pos_beats: (t.beats * TIME_FACTOR).round() as i64,
+            song_pos_seconds: (t.seconds * TIME_FACTOR).round() as i64,
+            tempo: t.tempo,
+            tempo_inc: 0.0,
+            loop_start_beats: 0,
+            loop_end_beats: 0,
+            loop_start_seconds: 0,
+            loop_end_seconds: 0,
+            bar_start: (t.bar_start * TIME_FACTOR).round() as i64,
+            bar_number: t.bar_number,
+            tsig_num: t.tsig_num,
+            tsig_denom: t.tsig_denom,
+        });
         let st = Self::with_events(events, |ie| {
             let pr = Process {
                 steady_time: -1,
                 frames_count: frames,
-                transport: null(),
+                transport: tr.as_ref().map_or(null(), |t| t as *const TransportEvent),
                 audio_inputs: null(),
                 audio_outputs: &mut out,
                 audio_inputs_count: 0,
@@ -1269,6 +1555,7 @@ impl<P: ClapPlugin> Bench<P> {
                     min: info.min_value,
                     max: info.max_value,
                     default: info.default_value,
+                    flags: info.flags,
                 })
             })
             .collect()
@@ -1299,10 +1586,7 @@ impl<P: ClapPlugin> Bench<P> {
         let Some(e) = self.ext::<ExtParams>(c"clap.params") else {
             return;
         };
-        let oe = OutputEvents {
-            ctx: null_mut(),
-            try_push: Some(bo_push),
-        };
+        let oe = self.out_events();
         Self::with_events(events, |ie| (e.flush)(self.plugin, ie, &oe));
     }
 
@@ -1386,14 +1670,14 @@ mod tests {
         notes: Mutex<Vec<i16>>,
     }
 
-    static TINY_PARAMS: [Param; 1] = [Param {
-        id: 7,
-        name: "Level",
-        min: 0.0,
-        max: 1.0,
-        default: 0.5,
-        stepped: false,
-    }];
+    static TINY_PARAMS: [Param; 2] = [
+        Param::unit(7, "Level", 0.5),
+        Param {
+            readonly: true,
+            automatable: false,
+            ..Param::unit(8, "Tempo Out", 0.0)
+        },
+    ];
 
     impl ClapPlugin for Tiny {
         const ID: &'static CStr = c"cp.test.tiny";
@@ -1424,6 +1708,13 @@ mod tests {
                         self.host.request_callback();
                     }
                     _ => {}
+                }
+            }
+            // Le tempo du transport, rendu a l'hote comme une sortie.
+            if let Some(t) = ev.transport().filter(|t| t.has_tempo()) {
+                ev.push_param(l.len() as u32 - 1, 8, t.tempo / 1000.0);
+                if t.playing() {
+                    self.host.request_process();
                 }
             }
             let v = f64::from_bits(self.level.load(Ordering::Relaxed)) as f32;
@@ -1472,11 +1763,16 @@ mod tests {
         let b = Bench::<Tiny>::new(48000.0, 512).expect("plugin cree et active");
         assert_eq!(b.ports(), (1, 2, 1, DIALECT_MIDI));
         let ps = b.params();
-        assert_eq!(ps.len(), 1);
+        assert_eq!(ps.len(), 2);
         assert_eq!(
             (ps[0].id, ps[0].name.as_str(), ps[0].default),
             (7, "Level", 0.5)
         );
+        // Les drapeaux : un reglage ordinaire s'automatise, une sortie se lit.
+        assert!(ps[0].automatable() && !ps[0].readonly());
+        assert!(ps[1].readonly() && !ps[1].automatable());
+        assert_eq!(ps[0].flags, PARAM_IS_AUTOMATABLE);
+        assert_eq!(ps[1].flags, PARAM_IS_READONLY);
         assert_eq!(b.text(7, 0.25).as_deref(), Some("25 %"));
         assert_eq!(b.parse(7, " 0.3 "), Some(0.3));
         let (l, r, st) = b.process(
@@ -1521,5 +1817,64 @@ mod tests {
         assert_eq!(b.value(7), Some(0.123456789));
         assert!(!b.load(b"garbage"));
         assert_eq!(b.value(99), None);
+    }
+
+    #[test]
+    fn the_transport_reaches_the_plugin_and_outputs_come_back() {
+        let b = Bench::<Tiny>::new(44100.0, 256).unwrap();
+        // Sans transport : rien a rendre.
+        let _ = b.process(64, &[]);
+        assert!(b.take_out().is_empty());
+        // Un transport qui joue a 128 BPM, en 3/4, a la mesure 5.
+        let t = Transport {
+            flags: TRANSPORT_HAS_TEMPO
+                | TRANSPORT_HAS_BEATS_TIMELINE
+                | TRANSPORT_HAS_TIME_SIGNATURE
+                | TRANSPORT_IS_PLAYING,
+            tempo: 128.0,
+            beats: 12.75,
+            seconds: 0.0,
+            bar_start: 12.0,
+            bar_number: 4,
+            tsig_num: 3,
+            tsig_denom: 4,
+        };
+        assert!(t.playing() && t.has_beats() && t.has_time_signature());
+        assert!(!t.has_seconds());
+        b.set_transport(Some(t));
+        let _ = b.process(64, &[]);
+        assert_eq!(b.take_out(), vec![(63, 8, 0.128)]);
+        assert_eq!(b.process_requests(), 1);
+        // La position traverse la virgule fixe sans perte (2^31 par temps).
+        let tr = TransportEvent {
+            header: EventHeader {
+                size: size_of::<TransportEvent>() as u32,
+                time: 0,
+                space_id: 0,
+                kind: EV_TRANSPORT,
+                flags: 0,
+            },
+            flags: t.flags,
+            song_pos_beats: (12.75 * TIME_FACTOR) as i64,
+            song_pos_seconds: 0,
+            tempo: 128.0,
+            tempo_inc: 0.0,
+            loop_start_beats: 0,
+            loop_end_beats: 0,
+            loop_start_seconds: 0,
+            loop_end_seconds: 0,
+            bar_start: (12.0 * TIME_FACTOR) as i64,
+            bar_number: 4,
+            tsig_num: 3,
+            tsig_denom: 4,
+        };
+        assert_eq!(Transport::of(&tr), t);
+        // La disposition de la norme : 104 octets, le tempo a 40.
+        assert_eq!(size_of::<TransportEvent>(), 104);
+        assert_eq!(std::mem::offset_of!(TransportEvent, tempo), 40);
+        assert_eq!(std::mem::offset_of!(TransportEvent, tsig_denom), 102);
+        b.set_transport(None);
+        let _ = b.process(64, &[]);
+        assert!(b.take_out().is_empty());
     }
 }

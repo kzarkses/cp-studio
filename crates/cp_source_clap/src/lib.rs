@@ -23,19 +23,10 @@ use cp_sys::clap::{ClapPlugin, Event, Events, HostRef, Param};
 const COUNT: usize = N_PARAMS;
 
 const fn param_list() -> [Param; COUNT] {
-    let mut out = [Param {
-        id: 0,
-        name: "",
-        min: 0.0,
-        max: 1.0,
-        default: 0.0,
-        stepped: false,
-    }; COUNT];
+    let mut out = [Param::unit(0, "", 0.0); COUNT];
     let mut i = 0;
     while i < N_PARAMS {
-        out[i].id = i as u32;
-        out[i].name = PARAMS[i].0;
-        out[i].default = PARAMS[i].1;
+        out[i] = Param::unit(i as u32, PARAMS[i].0, PARAMS[i].1);
         i += 1;
     }
     out
