@@ -296,6 +296,8 @@ enum Hit {
     Remove(u32, usize),
     AddField(u32),
     AddBtn(u32),
+    /// Une pastille de couleur (son numero de choix).
+    Swatch(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -333,7 +335,18 @@ enum Kind {
         danger: bool,
     },
     Panel(Box<PanelState>),
+    /// Des pastilles de couleur, en grille : un clic choisit (`Pick` de son
+    /// rang + 1), « Default » rend [`SWATCH_DEFAULT`].
+    Swatches {
+        title: String,
+        colors: Vec<(u8, u8, u8)>,
+        cols: usize,
+        cur: Option<usize>,
+    },
 }
+
+/// Le choix « Default » d'une grille de couleurs.
+pub const SWATCH_DEFAULT: u32 = 1000;
 
 /// Un geste de curseur en cours.
 #[derive(Clone, Copy, Debug)]
@@ -390,6 +403,31 @@ impl Pop {
             last: (x, y),
             pending: None,
         }
+    }
+
+    /// Une grille de couleurs, son coin haut-gauche en (x, y) : un clic sur
+    /// une pastille la choisit (`Out::Pick(rang + 1)`), « Default » rend
+    /// [`SWATCH_DEFAULT`] ; Echap ou un clic dehors ferment.
+    pub fn swatches(
+        ctx: u32,
+        title: &str,
+        colors: Vec<(u8, u8, u8)>,
+        cols: usize,
+        cur: Option<usize>,
+        x: f32,
+        y: f32,
+    ) -> Pop {
+        Pop::new(
+            ctx,
+            Kind::Swatches {
+                title: title.to_string(),
+                colors,
+                cols: cols.max(1),
+                cur,
+            },
+            x,
+            y,
+        )
     }
 
     /// Un menu, son coin haut-gauche en (x, y) (il se recale dans la vue).
@@ -626,6 +664,34 @@ impl Pop {
                     let f = R::new(x + p, y + p + th.s(20.0), bw - 2.0 * p, th.s(30.0));
                     self.hits.push((f, Hit::Field));
                 }
+            }
+            Kind::Swatches { colors, cols, .. } => {
+                let (cell, gap, pad, head) = (th.s(22.0), th.s(4.0), th.s(10.0), th.s(24.0));
+                let rows = colors.len().div_ceil(*cols).max(1);
+                let gw = *cols as f32 * (cell + gap) - gap;
+                let bw = gw + 2.0 * pad;
+                let foot = th.s(30.0);
+                let bh = head + rows as f32 * (cell + gap) - gap + gap + foot + pad;
+                let (x, y) = place(bw, bh, self.at.0, self.at.1, w, h, m);
+                let r = R::new(x, y, bw, bh);
+                self.bodies.push(r);
+                for i in 0..colors.len() {
+                    let (cx, cy) = (i % *cols, i / *cols);
+                    let sr = R::new(
+                        x + pad + cx as f32 * (cell + gap),
+                        y + head + cy as f32 * (cell + gap),
+                        cell,
+                        cell,
+                    );
+                    self.hits.push((sr, Hit::Swatch(i as u32 + 1)));
+                }
+                let dr = R::new(
+                    x + pad,
+                    r.bottom() - pad - th.s(24.0),
+                    bw - 2.0 * pad,
+                    th.s(24.0),
+                );
+                self.hits.push((dr, Hit::Swatch(SWATCH_DEFAULT)));
             }
             Kind::Panel(st) => {
                 let bw = th.s(660.0).min(w - 2.0 * m).max(th.s(240.0).min(w));
@@ -886,6 +952,7 @@ impl Pop {
             }
         }
         match (&mut self.kind, h) {
+            (Kind::Swatches { .. }, Hit::Swatch(id)) => Some(Out::Pick(id)),
             (Kind::Ask { .. }, Hit::Field) => None,
             (Kind::Panel(st), _) => {
                 st.focus = match h {
@@ -996,7 +1063,7 @@ impl Pop {
                 Hit::Cancel => Some(Out::Closed),
                 _ => None,
             },
-            Kind::Panel(_) => None,
+            Kind::Panel(_) | Kind::Swatches { .. } => None,
         }
     }
 
@@ -1087,6 +1154,7 @@ impl Pop {
                 None
             }
             Kind::Confirm { .. } => (k == vk::RETURN).then_some(Out::Yes),
+            Kind::Swatches { .. } => None,
             Kind::Panel(st) => {
                 let id = st.focus?;
                 let f = st.adds.entry(id).or_default();
@@ -1177,6 +1245,64 @@ impl Pop {
                 self.buttons(cv, th, text, &p, ok, *danger);
             }
             Kind::Panel(st) => self.draw_panel(cv, th, text, icons, &p, st),
+            Kind::Swatches {
+                title, colors, cur, ..
+            } => {
+                let r = self.bodies[0];
+                body(cv, th, &p, r);
+                let pad = th.s(10.0);
+                text.draw_in(
+                    cv,
+                    th.font_small(),
+                    r.x + pad,
+                    r.y + th.s(4.0),
+                    r.w - 2.0 * pad,
+                    th.s(18.0),
+                    title,
+                    p.dim,
+                    Align::Left,
+                );
+                for (sr, h) in &self.hits {
+                    let Hit::Swatch(id) = *h else { continue };
+                    let hot = self.hover == *h;
+                    if id == SWATCH_DEFAULT {
+                        let bg = if hot { p.hover } else { p.raised };
+                        rrect(cv, sr.x, sr.y, sr.w, sr.h, th.s(6.0), bg);
+                        rline(cv, sr.x, sr.y, sr.w, sr.h, th.s(6.0), 1.0, p.line);
+                        text.draw_in(
+                            cv,
+                            th.font_small(),
+                            sr.x,
+                            sr.y,
+                            sr.w,
+                            sr.h,
+                            "Default",
+                            p.text,
+                            Align::Center,
+                        );
+                        continue;
+                    }
+                    let k = id as usize - 1;
+                    let Some(&(cr, cg, cb)) = colors.get(k) else {
+                        continue;
+                    };
+                    let c = cp_gfx::rgb(cr, cg, cb);
+                    let on = *cur == Some(k);
+                    if on || hot {
+                        let g = th.s(2.0);
+                        rrect(
+                            cv,
+                            sr.x - g,
+                            sr.y - g,
+                            sr.w + 2.0 * g,
+                            sr.h + 2.0 * g,
+                            th.s(6.0),
+                            if on { p.text } else { p.dim },
+                        );
+                    }
+                    rrect(cv, sr.x, sr.y, sr.w, sr.h, th.s(5.0), c);
+                }
+            }
         }
     }
 

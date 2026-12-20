@@ -254,6 +254,12 @@ pub enum Hit {
 /// Ce que le module doit faire.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
+    /// Le selecteur de couleur (la touche C), a la souris : les pistes
+    /// choisies, sinon les items choisis.
+    ColorPicker {
+        sx: i32,
+        sy: i32,
+    },
     Start,
     Stop,
     Play,

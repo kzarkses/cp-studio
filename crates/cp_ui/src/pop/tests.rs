@@ -423,3 +423,32 @@ fn a_submenu_waits_before_it_switches_and_a_return_cancels() {
     p.layout(&th, &mut t, 800.0, 600.0);
     assert_eq!(p.rects().len(), 1);
 }
+
+#[test]
+fn a_swatch_grid_picks_on_click_and_draws() {
+    let th = Theme::dark(1.0);
+    let mut t = text();
+    let colors = vec![(200, 40, 40), (40, 200, 40), (40, 40, 200), (90, 90, 90)];
+    let mut p = Pop::swatches(0, "Track color", colors, 2, Some(1), 40.0, 30.0);
+    p.layout(&th, &mut t, 400.0, 300.0);
+    // Deux par rangee : la quatrieme est sous la deuxieme.
+    let (a, d) = (rect(&p, Hit::Swatch(2)), rect(&p, Hit::Swatch(4)));
+    assert!((a.x - d.x).abs() < 0.5 && d.y > a.y);
+    let s = draw(&p, &th, &mut t, 400, 300);
+    let c = rect(&p, Hit::Swatch(1));
+    assert_ne!(
+        px(&s, (c.x + c.w * 0.5) as i32, (c.y + c.h * 0.5) as i32),
+        0
+    );
+    // Un clic choisit tout de suite ; « Default » a son numero.
+    assert_eq!(tap(&mut p, Hit::Swatch(3)), Some(Out::Pick(3)));
+    assert_eq!(
+        tap(&mut p, Hit::Swatch(SWATCH_DEFAULT)),
+        Some(Out::Pick(SWATCH_DEFAULT))
+    );
+    // Echap et un clic dehors ferment.
+    assert_eq!(p.event(&key(vk::ESCAPE)), Some(Out::Closed));
+    let mut q = Pop::swatches(0, "x", vec![(1, 2, 3)], 8, None, 40.0, 30.0);
+    q.layout(&th, &mut t, 400.0, 300.0);
+    assert_eq!(q.event(&down(390.0, 290.0)), Some(Out::Closed));
+}

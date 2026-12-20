@@ -80,9 +80,6 @@ impl App {
                 let cmd = r.named_command(&format!("_{id}"));
                 (cmd != 0).then_some((cmd, *l))
             })
-            // Le selecteur de couleur n'est pas encore refait : REAPER garde
-            // sa touche.
-            .filter(|(_, l)| *l != Legacy::ColorPicker)
             // Le chargeur ne passe au module que les actions qu'il prend.
             .filter(|&(cmd, _)| self.host.steal_action(cmd, true))
             .collect();
@@ -121,7 +118,7 @@ impl App {
             Legacy::DeleteUnderMouse => {
                 let _ = self.r.delete_under_mouse();
             }
-            Legacy::ColorPicker => return false,
+            Legacy::ColorPicker => self.color_open(),
         }
         true
     }

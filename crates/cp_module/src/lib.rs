@@ -38,6 +38,7 @@ use cp_ui::{Button, Ev, IconCache, Mods, Theme};
 mod ask;
 mod carry;
 mod clocksync;
+mod color;
 mod docking;
 mod editor;
 mod frame;

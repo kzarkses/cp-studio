@@ -1183,7 +1183,7 @@ impl App {
     // Les gestes
     // -----------------------------------------------------------------------
 
-    fn transport_act(&mut self, a: Act) {
+    pub(crate) fn transport_act(&mut self, a: Act) {
         // Le geste que rejouera une question (menu, saisie).
         let was_open = self.tp.sp.is_open();
         let top = self.tp.sp.ph.ask.begin(&a);
@@ -1203,6 +1203,7 @@ impl App {
     fn transport_act_one(&mut self, a: Act) {
         let r = self.r;
         match a {
+            Act::ColorPicker { sx, sy } => self.color_pick(sx, sy),
             Act::Start => r.main_on_command(cmd::GO_START),
             Act::Stop => r.main_on_command(cmd::STOP),
             Act::Play => r.main_on_command(cmd::PLAY),

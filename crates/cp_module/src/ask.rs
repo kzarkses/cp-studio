@@ -223,6 +223,43 @@ impl<A: Clone> PopHost<A> {
         }
     }
 
+    /// Une grille de couleurs : le choix du rejeu (rang + 1, ou
+    /// `cp_ui::pop::SWATCH_DEFAULT`), ou l'ouvrir (0).
+    pub fn swatches(
+        &mut self,
+        title: &str,
+        colors: &[(u8, u8, u8)],
+        cols: usize,
+        cur: Option<usize>,
+        x: f32,
+        y: f32,
+    ) -> u32 {
+        // Le rejeu se verifie sur ces lignes (une par pastille) : la meme
+        // grille, le meme choix.
+        let mut entries: Vec<MenuEntry> = colors
+            .iter()
+            .enumerate()
+            .map(|(i, (r, g, b))| MenuEntry::item(i as u32 + 1, format!("#{r:02X}{g:02X}{b:02X}")))
+            .collect();
+        entries.push(MenuEntry::item(cp_ui::pop::SWATCH_DEFAULT, "Default"));
+        match self.ask.pick(&entries) {
+            Ask::Ready(id) => id,
+            Ask::Open => {
+                self.pop = Some(cp_ui::pop::Pop::swatches(
+                    0,
+                    title,
+                    colors.to_vec(),
+                    cols,
+                    cur,
+                    x,
+                    y,
+                ));
+                0
+            }
+            Ask::Skip => 0,
+        }
+    }
+
     /// Un nom ou une valeur : celle du rejeu, ou ouvrir la saisie.
     pub fn text(&mut self, title: &str, cur: &str, x: f32, y: f32) -> Option<String> {
         match self.ask.text() {

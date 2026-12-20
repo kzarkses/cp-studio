@@ -107,6 +107,26 @@ impl<A: Clone> ScreenPop<A> {
         id
     }
 
+    /// Une grille de couleurs au point de l'ecran (`sx`, `sy`) : le choix du
+    /// rejeu, ou l'ouvrir (0). La vue `owner` tient la souris.
+    #[allow(clippy::too_many_arguments)]
+    pub fn swatches(
+        &mut self,
+        owner: Hwnd,
+        sx: i32,
+        sy: i32,
+        title: &str,
+        colors: &[(u8, u8, u8)],
+        cols: usize,
+        cur: Option<usize>,
+    ) -> u32 {
+        let (cx, cy) = ui::screen_to_client(owner, sx, sy);
+        let (lx, ly) = self.aim(owner, cx as f32, cy as f32);
+        let id = self.ph.swatches(title, colors, cols, cur, lx, ly);
+        self.opened();
+        id
+    }
+
     /// Une valeur a saisir : celle du rejeu, ou ouvrir la saisie.
     pub fn text(&mut self, owner: Hwnd, title: &str, cur: &str, x: f32, y: f32) -> Option<String> {
         let (lx, ly) = self.aim(owner, x, y);

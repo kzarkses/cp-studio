@@ -742,6 +742,38 @@ impl Reaper {
     // Les items et les prises
     // -----------------------------------------------------------------------
 
+    /// Une valeur d'un item (`GetMediaItemInfo_Value`).
+    pub fn item_value(&self, guid: &str, key: &str) -> Option<f64> {
+        let it = self.find_item(guid, None)?;
+        let f: GetVal = self.tf(c"GetMediaItemInfo_Value")?;
+        let c = CString::new(key).ok()?;
+        // SAFETY: item vivant, cle terminee par zero.
+        Some(unsafe { f(it, c.as_ptr()) })
+    }
+
+    /// Les GUID des pistes choisies, dans l'ordre du projet.
+    pub fn selected_track_guids(&self) -> Vec<String> {
+        type Count = unsafe extern "C" fn(P) -> i32;
+        type Sel = unsafe extern "C" fn(P, i32) -> P;
+        let (Some(c), Some(g)) = (
+            self.tf::<Count>(c"CountSelectedTracks"),
+            self.tf::<Sel>(c"GetSelectedTrack"),
+        ) else {
+            return Vec::new();
+        };
+        // SAFETY: projet nul = courant ; fil principal.
+        let n = unsafe { c(null_mut()) };
+        (0..n.max(0))
+            .filter_map(|k| {
+                // SAFETY: 0 <= k < n.
+                let t = unsafe { g(null_mut(), k) };
+                (!t.is_null())
+                    .then(|| self.tr_str(t, "GUID", None))
+                    .flatten()
+            })
+            .collect()
+    }
+
     pub fn set_item_value(&self, guid: &str, key: &str, v: f64) -> bool {
         let (Some(it), Some(f)) = (
             self.find_item(guid, None),
@@ -1073,6 +1105,22 @@ impl Reaper {
             s(it, true);
         }
         true
+    }
+
+    /// Redessine l'arrangement et la liste des pistes (une couleur posee).
+    pub fn update_arrange(&self) {
+        type Upd = unsafe extern "C" fn();
+        type Adj = unsafe extern "C" fn(bool);
+        // SAFETY: void UpdateArrange() ; void TrackList_AdjustWindows(bool) ;
+        // fil principal.
+        unsafe {
+            if let Some(f) = self.tf::<Upd>(c"UpdateArrange") {
+                f();
+            }
+            if let Some(f) = self.tf::<Adj>(c"TrackList_AdjustWindows") {
+                f(false);
+            }
+        }
     }
 
     /// Un bloc d'annulation (un seul pas pour plusieurs gestes).
