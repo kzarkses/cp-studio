@@ -582,6 +582,7 @@ impl Engine {
         e
     }
 
+    /// La frequence d'echantillonnage.
     pub fn sr(&self) -> f64 {
         self.sr
     }
@@ -710,6 +711,7 @@ impl Engine {
         self.restructure();
     }
 
+    /// La couche a-t-elle un son (arrive ou en route) ?
     pub fn has_sample(&self, layer: usize) -> bool {
         let s = match self.pending.get(layer) {
             Some(Some(s)) => s.as_ref(),
@@ -744,6 +746,7 @@ impl Engine {
         self.drone || self.voices.iter().any(|v| v.active) || self.out.peak > 1e-4
     }
 
+    /// Les sorties a la fin du dernier bloc (les reglages 125..127).
     pub fn outputs(&self) -> Outputs {
         self.out
     }

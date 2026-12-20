@@ -23,7 +23,7 @@
 
 use std::ffi::CStr;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex};
 
 use cp_source::{
@@ -75,13 +75,12 @@ pub struct Source {
     /// La boite demandee par le fil audio, et celle deja lue, par couche.
     want: Layered<AtomicU32>,
     loaded: Layered<AtomicU32>,
-    /// Un etat se relit : le fil audio ne recopie pas des reglages a moitie
-    /// poses.
-    loading: AtomicBool,
+    /// Le compte des relectures d'etat, impair pendant qu'un etat se pose :
+    /// le fil audio ne recopie jamais des reglages a moitie poses (un verrou
+    /// de sequence, sans attente).
+    generation: AtomicU32,
     /// La valeur des sorties deja dite a l'hote.
     sent: [AtomicU64; 3],
-    /// Les fichiers lus (un chemin inchange ne se relit pas).
-    reads: AtomicU32,
 }
 
 impl Source {
@@ -96,6 +95,18 @@ impl Source {
     /// Les reglages tels que les atomiques les tiennent.
     fn snapshot(&self) -> [f64; COUNT] {
         std::array::from_fn(|i| self.value(i))
+    }
+
+    /// Les reglages, s'ils ne sont pas en train d'etre poses par un etat
+    /// (`None` : ce bloc garde ceux qu'il a, le suivant les prendra).
+    fn consistent_snapshot(&self) -> Option<[f64; COUNT]> {
+        let g0 = self.generation.load(Ordering::Acquire);
+        if g0 % 2 == 1 {
+            return None;
+        }
+        let snap = self.snapshot();
+        fence(Ordering::Acquire);
+        (self.generation.load(Ordering::Relaxed) == g0).then_some(snap)
     }
 
     /// Un reglage qui arrive (bloc ou flush) : la valeur, la boite, le moteur
@@ -154,7 +165,6 @@ impl Source {
         let s = if path.is_empty() {
             None
         } else {
-            self.reads.fetch_add(1, Ordering::Relaxed);
             std::fs::read(Path::new(path))
                 .ok()
                 .and_then(|b| Sample::from_wav(&b))
@@ -247,9 +257,8 @@ impl ClapPlugin for Source {
             path: Mutex::new(Default::default()),
             want: std::array::from_fn(|_| AtomicU32::new(0)),
             loaded: std::array::from_fn(|_| AtomicU32::new(0)),
-            loading: AtomicBool::new(false),
+            generation: AtomicU32::new(0),
             sent: std::array::from_fn(|_| AtomicU64::new(0)),
-            reads: AtomicU32::new(0),
         }
     }
 
@@ -308,8 +317,8 @@ impl ClapPlugin for Source {
         // Le transport d'abord (un bourdon allume par ce qui suit se cale
         // dessus), puis ce que le fil principal a pose depuis le bloc d'avant.
         e.set_transport(transport(ev.transport()));
-        if !self.loading.load(Ordering::Acquire) {
-            e.sync(&self.snapshot());
+        if let Some(vals) = self.consistent_snapshot() {
+            e.sync(&vals);
         }
         let n = l.len().min(r.len());
         let mut at = 0;
@@ -419,8 +428,10 @@ impl ClapPlugin for Source {
             return false;
         }
         // D'abord les defauts : un reglage absent de l'etat (un etat ancien)
-        // ne garde jamais la valeur d'avant.
-        self.loading.store(true, Ordering::Release);
+        // ne garde jamais la valeur d'avant. Le compte passe impair le temps
+        // de tout poser.
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        fence(Ordering::Release);
         for i in (0..COUNT).filter(|&i| is_saved(i)) {
             self.store(i, PARAM_LIST[i].default);
         }
@@ -462,7 +473,7 @@ impl ClapPlugin for Source {
             self.loaded[layer].store(n, Ordering::Relaxed);
             self.store(mailbox::PARAMS[layer], mailbox::value_of(n));
         }
-        self.loading.store(false, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
         // Les sons, hors de tout verrou du moteur : un chemin inchange ne se
         // relit pas.
         let cur = self.path.lock().map(|p| p.clone()).unwrap_or_default();
