@@ -13,6 +13,7 @@
 
 pub mod handle;
 pub mod icons;
+pub mod layout;
 pub mod paint;
 pub mod pop;
 pub mod scroll;
