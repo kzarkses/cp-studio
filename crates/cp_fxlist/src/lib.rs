@@ -748,13 +748,15 @@ pub fn list(cat: &Catalog, st: &Store, src: &Src, query: &str) -> Vec<usize> {
 }
 
 /// Les effets du systeme de CP Studio (FX Constellation, ses sources, le
-/// synthe de Guitar Tab, le kit CP Sampler) : aucune liste a nous ne les
-/// montre (le catalogue, la chaine du navigateur, les tranches de la
-/// Session, FX Constellation), le de ne les tire jamais, remplacer la chaine
-/// les garde. Par nom, sans casse, `_` valant une espace (« JS: CP
-/// Sampler », son fichier `cp_sampler.jsfx`, ou le nom montre).
+/// synthe de Guitar Tab, le kit CP Sampler, CP Source, l'instrument de la
+/// WorkStation) : aucune liste a nous ne les montre (le catalogue, la chaine
+/// du navigateur, les tranches de la Session, FX Constellation), le de ne
+/// les tire jamais, remplacer la chaine les garde. Par nom, sans casse, `_`
+/// valant une espace (« JS: CP Sampler », son fichier `cp_sampler.jsfx`, ou
+/// le nom montre ; « CLAPi: CP Source (CP Studio) » ou son identifiant
+/// CLAP).
 pub fn is_internal(name: &str) -> bool {
-    const CORE: [&str; 9] = [
+    const CORE: [&str; 11] = [
         "fx constellation bridge",
         "fx constellation - ",
         "cp mod lfo",
@@ -764,6 +766,8 @@ pub fn is_internal(name: &str) -> bool {
         "cp kit choke",
         "cp kitsampler",
         "cp kit sampler",
+        "cp source",
+        "studio.cp.source",
     ];
     let l = name.to_lowercase().replace('_', " ");
     CORE.iter().any(|c| l.contains(c))

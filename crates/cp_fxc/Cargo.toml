@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 cp_fxlist = { path = "../cp_fxlist" }
+cp_source = { path = "../cp_source" }
 
 [lints]
 workspace = true

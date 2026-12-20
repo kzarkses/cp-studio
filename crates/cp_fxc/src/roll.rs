@@ -4,9 +4,32 @@
 //! bases, les contournements et l'ordre dans REAPER.
 //!
 //! Aucun axe ne touche un effet DETACHED (le module ne passe que les
-//! parametres et les effets du pool ROLL).
+//! parametres et les effets du pool ROLL, [`pool_fx`]), ni un effet du
+//! systeme (CP Source, le Sound Gen, le sequenceur...).
 
+use crate::links::Chain;
 use crate::model::{Track, split_pkey};
+use crate::slots::FxKind;
+
+/// Un effet du pool ROLL, ce qu'Init retire aussi : un effet de
+/// l'utilisateur, hors de DETACHED. Un effet du systeme n'en est jamais
+/// (CP Source, le Sound Gen, le sequenceur, le kit...) : ROLL ne tire pas
+/// ses reglages, ne le contourne pas (BY), ne le deplace pas (OR), et Init
+/// le garde.
+pub fn in_pool(kind: FxKind, guid: &str, detached: &[String]) -> bool {
+    kind == FxKind::User && !detached.iter().any(|d| d == guid)
+}
+
+/// Les effets du pool ROLL, dans l'ordre de la chaine ([`in_pool`]).
+pub fn pool_fx(chain: &Chain, detached: &[String]) -> Vec<String> {
+    chain
+        .fx
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| in_pool(chain.kind(*i), &f.guid, detached))
+        .map(|(_, f)| f.guid.clone())
+        .collect()
+}
 
 /// Un tirage pseudo-aleatoire (xorshift64*), reproductible pour les tests.
 #[derive(Clone, Debug)]

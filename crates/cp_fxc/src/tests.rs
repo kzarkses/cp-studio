@@ -1,8 +1,8 @@
 use crate::adopt::{ReadLink, adopt};
 use crate::links::{Chain, ChainFx, Ctx, LSrc, link_value, mod_window, plan};
-use crate::model::{PState, Pad, Src, Track, pkey};
+use crate::model::{Grain, PState, Pad, Src, Track, pkey};
 use crate::pad::{figure_point, granular_values, init_grains, pad_value};
-use crate::preset::{Preset, PresetFx, Snapshot, next_snapshot_name};
+use crate::preset::{Internals, Preset, PresetFx, Snapshot, next_snapshot_name};
 use crate::roll::{Rng, Settings};
 use crate::slots::{
     Band, FxKind, Pol, band_of, bank, bridge, fx_kind, mix, short_fx_name, slot_of,
@@ -33,6 +33,44 @@ fn chain_mix() -> Chain {
     let mut c = chain();
     c.fx.insert(0, fx("{M}", "JS: FX Constellation - Mod Mix", 240));
     c
+}
+
+/// Une piste de la WorkStation : le sequenceur, les notes, CP Source (2),
+/// un effet de l'utilisateur (3), le bridge (4), la banque (5).
+fn chain_ws() -> Chain {
+    Chain {
+        fx: vec![
+            fx("{Q}", "JS: FX Constellation - Sequencer", 230),
+            fx("{N}", "JS: FX Constellation - Notes", 46),
+            fx("{S}", "CLAPi: CP Source (CP Studio)", 59),
+            fx("{A}", "VST3: Pro-Q 3 (FabFilter)", 50),
+            fx("{B}", "JS: FX Constellation Bridge", 35),
+            fx("{L}", "JS: CP_Mod LFO", 147),
+        ],
+    }
+}
+
+/// Deux reglages de CP Source menes : l'un par l'LFO 2, l'autre par le pad
+/// sur X.
+fn source_led() -> (PState, PState) {
+    let mut lfo = PState {
+        sel: true,
+        base: 0.4,
+        range: 0.5,
+        x: false,
+        y: false,
+        ..PState::default()
+    };
+    lfo.add_source(2).unwrap();
+    let pad = PState {
+        sel: true,
+        base: 0.5,
+        range: 0.6,
+        x: true,
+        y: false,
+        ..PState::default()
+    };
+    (lfo, pad)
 }
 
 #[test]
@@ -90,6 +128,17 @@ fn fx_names_and_kinds() {
         "JS: CP_KitSampler",
     ] {
         assert_eq!(fx_kind(n), FxKind::Protected, "{n}");
+    }
+    // CP Source : cachee comme eux (`is_internal`), mais son propre genre,
+    // jamais protege (ses reglages se menent).
+    for n in [
+        "CLAPi: CP Source (CP Studio)",
+        "CLAPi:CP Source (CP Studio)",
+        "CLAP: CP Source (CP Studio)",
+        "CP Source",
+    ] {
+        assert_eq!(fx_kind(n), FxKind::Source, "{n}");
+        assert!(cp_fxlist::is_internal(n), "{n}");
     }
     assert_eq!(short_fx_name("VST3: Pro-Q 3 (FabFilter)"), "Pro-Q 3");
     assert_eq!(
@@ -612,6 +661,307 @@ fn a_track_adopts_its_links() {
     }
     // Le plan du modele adopte est le meme.
     assert_eq!(plan(&back, &c, &Ctx::default()).links, p.links);
+}
+
+#[test]
+fn cp_source_stays_a_destination_and_adoptable() {
+    let c = chain_ws();
+    let (lfo, pad) = source_led();
+    let mut t = Track::default();
+    t.params.insert(pkey("{S}", 5), lfo.clone());
+    t.params.insert(pkey("{S}", 26), pad.clone());
+    // Des boites aux lettres suivies (un reste du temps ou CP Source etait
+    // listee et tiree par ROLL) : jamais menees, une valeur menee chargerait
+    // un autre son.
+    let mut mb = PState {
+        sel: true,
+        ..PState::default()
+    };
+    t.params
+        .insert(pkey("{S}", cp_source::mailbox::PARAMS[0]), mb.clone());
+    mb.add_source(3).unwrap();
+    t.params
+        .insert(pkey("{S}", cp_source::mailbox::PARAMS[1]), mb);
+    let p = plan(&t, &c, &Ctx::default());
+    let on = |param: usize| p.links.iter().find(|l| l.fx == 2 && l.param == param);
+    assert_eq!(
+        on(5).map(|l| l.src),
+        Some(LSrc::Fx {
+            fx: 5,
+            param: bank::out(2)
+        })
+    );
+    assert_eq!(
+        on(26).map(|l| l.src),
+        Some(LSrc::Fx {
+            fx: 4,
+            param: bridge::X_OUT
+        })
+    );
+    for m in cp_source::mailbox::PARAMS {
+        assert!(on(m).is_none(), "boite aux lettres {m}");
+    }
+    assert_eq!(p.links.len(), 2);
+    // Relue de ses liens (une piste sans etat), elle revient telle quelle.
+    let reads = as_read(&p);
+    let raws = p.raws.clone();
+    let raw = move |fx: usize, param: usize| {
+        raws.iter()
+            .rev()
+            .find(|r| r.fx == fx && r.param == param)
+            .map_or(0.0, |r| r.value)
+    };
+    let mut back = Track::default();
+    assert_eq!(
+        adopt(&mut back, &c, &reads, &raw, &[false; 8], &[false; 8]),
+        2
+    );
+    for k in [pkey("{S}", 5), pkey("{S}", 26)] {
+        let (a, b) = (&t.params[&k], &back.params[&k]);
+        assert_eq!((a.sel, a.x, a.y, a.inv), (b.sel, b.x, b.y, b.inv), "{k}");
+        assert!((a.base - b.base).abs() < 1e-9 && (a.range - b.range).abs() < 1e-9);
+        let sa: Vec<i32> = a.srcs.iter().map(|s| s.slot).collect();
+        let sb: Vec<i32> = b.srcs.iter().map(|s| s.slot).collect();
+        assert_eq!(sa, sb, "{k}");
+    }
+    assert_eq!(plan(&back, &c, &Ctx::default()).links, p.links);
+    // Un lien trouve sur une boite aux lettres ne s'adopte pas.
+    let stray = ReadLink {
+        fx: 2,
+        param: cp_source::mailbox::PARAMS[2],
+        src: LSrc::Fx {
+            fx: 5,
+            param: bank::out(1),
+        },
+        offset: -0.5,
+        scale: 0.5,
+        baseline: 0.5,
+    };
+    let mut t3 = Track::default();
+    let none = |_: usize, _: usize| 0.0;
+    assert_eq!(
+        adopt(&mut t3, &c, &[stray], &none, &[false; 8], &[false; 8]),
+        0
+    );
+    assert!(t3.params.is_empty());
+}
+
+#[test]
+fn the_mailboxes_of_cp_source_calm_down() {
+    // Un reste du temps ou CP Source etait listee : ROLL suivait ses boites
+    // aux lettres (le pad, un LFO), le fondu A → B et un grain les gardaient.
+    let c = chain_ws();
+    let [mb_a, mb_b, _] = cp_source::mailbox::PARAMS;
+    let (lfo, pad) = source_led();
+    let mut t = Track::default();
+    t.params.insert(pkey("{S}", 5), lfo.clone());
+    let mut stale = pad.clone();
+    stale.add_source(1).unwrap();
+    t.params.insert(pkey("{S}", mb_a), stale);
+    t.params.insert(pkey("{S}", mb_b), pad.clone());
+    let both: std::collections::BTreeMap<String, f64> =
+        [(pkey("{S}", mb_a), 0.2), (pkey("{S}", 5), 0.4)]
+            .into_iter()
+            .collect();
+    t.morph_a = Some(both.clone());
+    t.morph_b = Some(both.clone());
+    t.grains = vec![Grain {
+        x: 0.5,
+        y: 0.5,
+        values: both,
+    }];
+    // Deux reglages quittent le suivi ; le fondu (A et B) et le grain les
+    // oublient.
+    assert_eq!(t.calm_source_mailboxes("{S}"), 5);
+    for m in [mb_a, mb_b] {
+        let ps = &t.params[&pkey("{S}", m)];
+        assert!(!ps.sel && ps.srcs.is_empty(), "{m}");
+    }
+    assert_eq!(t.params[&pkey("{S}", 5)], lfo);
+    let only = vec![pkey("{S}", 5)];
+    for m in [&t.morph_a, &t.morph_b] {
+        let keys: Vec<String> = m.as_ref().unwrap().keys().cloned().collect();
+        assert_eq!(keys, only);
+    }
+    let keys: Vec<String> = t.grains[0].values.keys().cloned().collect();
+    assert_eq!(keys, only);
+    // Une seconde fois : plus rien a calmer.
+    assert_eq!(t.calm_source_mailboxes("{S}"), 0);
+    // Le plan ne les mene pas, un snapshot ne les garde pas.
+    let p = plan(&t, &c, &Ctx::default());
+    assert!(p.links.iter().all(|l| l.fx != 2 || l.param == 5));
+    let here = Internals {
+        source: Some("{S}".into()),
+        ..Internals::default()
+    };
+    let int = preset::internal_capture(&t, &here);
+    assert_eq!(int.keys().map(|k| k.1).collect::<Vec<_>>(), vec![5]);
+}
+
+#[test]
+fn roll_and_init_leave_cp_source_alone() {
+    let c = chain_ws();
+    // Le pool : l'effet de l'utilisateur seul ; DETACHED le vide.
+    let fx = roll::pool_fx(&c, &[]);
+    assert_eq!(fx, vec!["{A}".to_string()]);
+    assert!(roll::pool_fx(&c, &["{A}".to_string()]).is_empty());
+    // Init retire le pool, rien d'autre : CP Source reste, comme le
+    // sequenceur, les notes, le bridge et la banque.
+    let kept: Vec<&str> =
+        c.fx.iter()
+            .enumerate()
+            .filter(|(i, f)| !roll::in_pool(c.kind(*i), &f.guid, &[]))
+            .map(|(_, f)| f.guid.as_str())
+            .collect();
+    assert_eq!(kept, vec!["{Q}", "{N}", "{S}", "{B}", "{L}"]);
+    // Un preset v1 retire les effets de l'utilisateur, jamais CP Source.
+    assert_ne!(c.kind(2), FxKind::User);
+    // Tous les axes, souvent : les reglages menes de CP Source ne bougent
+    // pas (seules les cles du pool sont tirees).
+    let (lfo, pad) = source_led();
+    let mut t = Track::default();
+    t.params.insert(pkey("{S}", 5), lfo);
+    t.params.insert(pkey("{S}", 26), pad);
+    let before = t.params.clone();
+    let keys: Vec<String> = fx
+        .iter()
+        .flat_map(|g| (0..50).map(move |i| pkey(g, i)))
+        .collect();
+    let s = Settings {
+        mod_prob: 1.0,
+        ..Settings::default()
+    };
+    let mut rng = Rng::new(3);
+    for _ in 0..50 {
+        roll::select(&mut t, &keys, &s, &mut rng);
+        roll::mods(&mut t, &keys, &s, &mut rng);
+        roll::xy(&mut t, &keys, false, &mut rng);
+        roll::invert(&mut t, &keys, &mut rng);
+        roll::bases(&mut t, &keys, &s, &mut rng);
+        roll::ranges(&mut t, &keys, &s, &mut rng);
+    }
+    for (k, p) in &before {
+        assert_eq!(&t.params[k], p, "{k}");
+    }
+    assert!(
+        t.tracked().any(|(k, _)| k.starts_with("{A}")),
+        "le pool, lui, est tire"
+    );
+    // BY et OR ne tirent que les places du pool : CP Source n'en a pas.
+    assert_eq!(roll::bypass(fx.len(), 1.0, &mut rng), vec![false]);
+    assert_eq!(roll::order(fx.len(), &mut rng), vec![0]);
+    // Ses liens tiennent apres ROLL.
+    let p = plan(&t, &c, &Ctx::default());
+    assert!(p.links.iter().any(|l| l.fx == 2 && l.param == 5));
+    assert!(p.links.iter().any(|l| l.fx == 2 && l.param == 26));
+}
+
+#[test]
+fn a_snapshot_keeps_the_links_of_cp_source() {
+    let (lfo, pad) = source_led();
+    let mut t = Track::default();
+    t.params.insert(pkey("{S}", 5), lfo.clone());
+    t.params.insert(pkey("{S}", 26), pad.clone());
+    // Un reglage du Sound Gen mene, et un reglage relache (ni source ni
+    // axe) qui ne se garde pas.
+    let mut sg = lfo.clone();
+    sg.srcs[0].slot = 3;
+    t.params.insert(pkey("{G}", 41), sg.clone());
+    t.params.insert(
+        pkey("{S}", 9),
+        PState {
+            sel: true,
+            x: false,
+            y: false,
+            ..PState::default()
+        },
+    );
+    // Un effet de l'utilisateur : le snapshot le range par son nom, pas ici.
+    t.params.insert(pkey("{A}", 1), pad.clone());
+    let here = Internals {
+        sg: Some("{G}".into()),
+        source: Some("{S}".into()),
+        bridge: Some("{B}".into()),
+        ..Internals::default()
+    };
+    let int = preset::internal_capture(&t, &here);
+    assert_eq!(int.len(), 3);
+    assert_eq!(int.get(&("source".to_string(), 5)), Some(&lfo));
+    assert_eq!(int.get(&("source".to_string(), 26)), Some(&pad));
+    assert_eq!(int.get(&("sg".to_string(), 41)), Some(&sg));
+    // Dans un preset, sur disque, et relu.
+    let mut p = Preset::default();
+    p.snapshots.insert(
+        "Snapshot1".into(),
+        Snapshot {
+            internal: int.clone(),
+            ..Snapshot::default()
+        },
+    );
+    let back = preset::decode(&preset::encode(&p)).unwrap();
+    let s = &back.snapshots["Snapshot1"];
+    assert_eq!(s.internal, int);
+    // Rappele sur une autre piste (d'autres GUID) : chaque reglage retrouve
+    // son effet par son genre ; ce que CP Source portait d'autre s'en va ;
+    // l'effet de l'utilisateur ne bouge pas.
+    let mut t2 = Track::default();
+    t2.params.insert(pkey("{S2}", 7), lfo.clone());
+    t2.params.insert(pkey("{A2}", 1), pad.clone());
+    let there = Internals {
+        sg: Some("{G2}".into()),
+        source: Some("{S2}".into()),
+        bridge: Some("{B2}".into()),
+        ..Internals::default()
+    };
+    preset::internal_restore(&mut t2, &there, &s.internal);
+    assert_eq!(t2.params.get(&pkey("{S2}", 5)), Some(&lfo));
+    assert_eq!(t2.params.get(&pkey("{S2}", 26)), Some(&pad));
+    assert_eq!(t2.params.get(&pkey("{G2}", 41)), Some(&sg));
+    assert!(!t2.params.contains_key(&pkey("{S2}", 7)));
+    assert_eq!(t2.params.get(&pkey("{A2}", 1)), Some(&pad));
+    // Sans CP Source sur la piste, ses reglages ne vont nulle part : jamais
+    // sur le bridge (ni un genre inconnu).
+    let mut weird = s.internal.clone();
+    weird.insert(("xyz".into(), 1), lfo.clone());
+    let mut t3 = Track::default();
+    let only_bridge = Internals {
+        bridge: Some("{B3}".into()),
+        ..Internals::default()
+    };
+    preset::internal_restore(&mut t3, &only_bridge, &weird);
+    assert!(t3.params.is_empty());
+}
+
+#[test]
+fn an_older_snapshot_finds_cp_source_by_name() {
+    // Avant le 2026-12-20, CP Source etait un effet de l'utilisateur : le
+    // snapshot la rangeait par son nom.
+    let (lfo, pad) = source_led();
+    let mut old = Snapshot::default();
+    let label = "CLAPi: CP Source (CP Studio)";
+    old.fx.push((label.into(), false));
+    old.fx.push(("VST3: Pro-Q 3 (FabFilter)".into(), false));
+    old.params.insert(format!("{label}||Shape"), lfo.clone());
+    old.params.insert(format!("{label}||B Shape"), pad.clone());
+    old.params
+        .insert("VST3: Pro-Q 3 (FabFilter)||Gain".into(), pad.clone());
+    // Sa boite aux lettres « Sample », que ROLL avait tiree : jamais reprise.
+    old.params.insert(format!("{label}||Sample"), pad.clone());
+    let mut names: Vec<String> = ["Mode", "Shape", "B Shape", "Gain"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let mb = cp_source::mailbox::PARAMS[0];
+    names.resize(mb, "-".into());
+    names.push("Sample".into());
+    let got = preset::legacy_source(&old, &names);
+    assert_eq!(got.len(), 2);
+    assert_eq!(got.get(&1), Some(&lfo));
+    assert_eq!(got.get(&2), Some(&pad));
+    assert!(!got.contains_key(&mb));
+    // Rangee par genre : rien a reprendre par le nom.
+    old.internal.insert(("source".into(), 1), lfo);
+    assert!(preset::legacy_source(&old, &names).is_empty());
 }
 
 fn pool(n: usize) -> Vec<String> {

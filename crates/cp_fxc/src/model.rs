@@ -416,4 +416,34 @@ impl Track {
         self.fx_random_max.retain(|g, _| alive(g));
         self.fx_tracked_only.retain(|g, _| alive(g));
     }
+
+    /// Les boites aux lettres de CP Source (`source` : son GUID) ne se menent
+    /// jamais : un reste du temps ou elle etait listee (ROLL a pu les suivre,
+    /// le fondu A → B et les grains les garder ; une valeur ecrite ferait
+    /// charger un autre son). Elles quittent le suivi, les fondus et les
+    /// grains ; la cle reste, pour que le lien deja pose se relache. Rend le
+    /// nombre de changements.
+    pub fn calm_source_mailboxes(&mut self, source: &str) -> usize {
+        let off = |k: &str| {
+            split_pkey(k).is_some_and(|(g, i)| g == source && !crate::slots::source_modulable(i))
+        };
+        let mut n = 0;
+        for (k, ps) in self.params.iter_mut() {
+            if off(k) && (ps.sel || !ps.srcs.is_empty()) {
+                ps.sel = false;
+                ps.srcs.clear();
+                n += 1;
+            }
+        }
+        let maps = [self.morph_a.as_mut(), self.morph_b.as_mut()]
+            .into_iter()
+            .flatten()
+            .chain(self.grains.iter_mut().map(|g| &mut g.values));
+        for m in maps {
+            let before = m.len();
+            m.retain(|k, _| !off(k));
+            n += before - m.len();
+        }
+        n
+    }
 }

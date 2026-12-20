@@ -19,7 +19,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{Track, split_pkey};
-use crate::slots::{Band, FxKind, band_of, bank, bridge, mix, notes, seq, sg, source_center};
+use crate::slots::{
+    Band, FxKind, band_of, bank, bridge, mix, notes, seq, sg, source_center, source_modulable,
+};
 
 /// Un effet de la chaine, tel que le module l'a lu.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -251,6 +253,9 @@ pub fn plan(t: &Track, chain: &Chain, ctx: &Ctx) -> Plan {
             let fx = chain.index_of(gd)?;
             let ok = match chain.kind(fx) {
                 FxKind::User | FxKind::SoundGen | FxKind::Seq | FxKind::Bank => true,
+                // CP Source, cachee mais menee : ses reglages, jamais ses
+                // boites aux lettres.
+                FxKind::Source => source_modulable(i),
                 // Le bridge : ses macros (leurs entrees), jamais x_pos / y_pos
                 // (les axes du pad ont leur propre lien).
                 FxKind::Bridge => (bridge::MACRO_IN..bridge::MACRO_IN + 8).contains(&i),

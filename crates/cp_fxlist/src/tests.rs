@@ -20,6 +20,9 @@ org.surge-synth-team.surge-xt-fx=0|Surge XT Effects (Surge Synth Team)
 [Surge XT.clap]
 _=00E3FA30507FD901BF6220434D98D901
 org.surge-synth-team.surge-xt=1|Surge XT (Surge Synth Team)
+[CP Source.clap]
+_=00A1B2C3D4E5F60700A1B2C3D4E5F607
+studio.cp.source=1|CP Source (CP Studio)
 ";
 
 const JSFX: &str = "NAME -------------------------------------------------- \"JS: --------------------------------------------------\"
@@ -90,6 +93,8 @@ fn installed() -> Vec<(String, String)> {
             "FX Constellation - Sound Generator.jsfx",
         ),
         ("JS: CP_Mod LFO", "CP_Mod LFO.jsfx"),
+        // L'instrument de la WorkStation : un plugin CLAP du systeme.
+        ("CLAPi: CP Source (CP Studio)", "studio.cp.source"),
     ]
     .iter()
     .map(|(a, b)| (a.to_string(), b.to_string()))
@@ -168,7 +173,7 @@ fn les_fichiers_se_comparent() {
 #[test]
 fn le_catalogue_reunit_liste_dossiers_et_etiquettes() {
     let c = catalog();
-    // 12 effets + 2 chaines ; les 3 effets du systeme de CP Studio n'entrent
+    // 12 effets + 2 chaines ; les 4 effets du systeme de CP Studio n'entrent
     // pas.
     assert_eq!(c.plugins.len(), 14);
     assert!(c.plugins.iter().all(|p| !is_internal(&p.name)));
@@ -344,6 +349,37 @@ fn le_de_tire_sans_remise_et_sans_instrument() {
     // Deux graines differentes ne tirent pas toujours la meme chose.
     let a: Vec<_> = (1..20).map(|s| dice(&c, &all, 2, s)).collect();
     assert!(a.windows(2).any(|w| w[0] != w[1]));
+}
+
+#[test]
+fn cp_source_est_un_instrument_du_systeme() {
+    // Tous ses noms : ceux que REAPER donne (l'ajout, la chaine), le nom
+    // court des tranches de la Session, son identifiant CLAP.
+    for n in [
+        "CLAPi: CP Source (CP Studio)",
+        "CLAPi:CP Source (CP Studio)",
+        "CLAP: CP Source (CP Studio)",
+        "CP Source",
+        "studio.cp.source",
+    ] {
+        assert!(is_internal(n), "{n}");
+    }
+    // Installee, elle n'entre ni au catalogue, ni parmi les instruments, ni
+    // sous le de.
+    let c = catalog();
+    let st = Store::default();
+    assert!(c.find("CLAPi: CP Source (CP Studio)").is_none());
+    assert!(c.find("CP Source").is_none());
+    assert!(list(&c, &st, &Src::All, "source").is_empty());
+    let inst = list(&c, &st, &Src::Instr, "");
+    assert!(!inst.is_empty(), "les autres instruments restent");
+    assert!(inst.iter().all(|&i| !is_internal(&c.plugins[i].name)));
+    for seed in 1..50u64 {
+        let d = dice(&c, &inst, 1, seed);
+        assert!(d.iter().all(|&i| !is_internal(&c.plugins[i].name)));
+    }
+    // Un effet au nom voisin reste a l'utilisateur.
+    assert!(!is_internal("VST3: Open Source Reverb (Someone)"));
 }
 
 #[test]

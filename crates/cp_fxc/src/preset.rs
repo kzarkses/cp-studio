@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::model::{PState, Pad};
+use crate::model::{PState, Pad, Track, pkey, split_pkey};
 use crate::store::{decode_pad, decode_param, encode_pad, encode_param};
 
 const HEADER: &str = "cps_fxc_preset 2";
@@ -72,8 +72,8 @@ pub struct Preset {
     pub bank: Option<Vec<f64>>,
     /// Les liens internes (`FXC_ROUTES`).
     pub routes: String,
-    /// Les reglages des effets internes menes par des sources : (« sg »,
-    /// « seq », « bank », « bridge », indice) → ce qu'ils portent.
+    /// Les reglages des effets internes menes par des sources : (genre,
+    /// indice) → ce qu'ils portent ([`Internals`]).
     pub internal: BTreeMap<(String, usize), PState>,
     pub snapshots: BTreeMap<String, Snapshot>,
     /// La chaine de la piste, ligne par ligne ([`crate::chain::chain_lines`]).
@@ -394,6 +394,100 @@ pub fn decode(s: &str) -> Option<Preset> {
         p.snapshots.insert(n, s);
     }
     Some(p)
+}
+
+/// Les effets internes d'une piste dont un snapshot (ou un preset v1) garde
+/// les reglages menes : le GUID de chacun (aucun : il n'y est pas). Les GUID
+/// changent d'une piste ou d'un rappel a l'autre ; le snapshot les range par
+/// genre (« sg », « seq », « source », « bank », « bridge »).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Internals {
+    pub sg: Option<String>,
+    pub seq: Option<String>,
+    /// CP Source, l'instrument de la WorkStation.
+    pub source: Option<String>,
+    pub bank: Option<String>,
+    pub bridge: Option<String>,
+}
+
+impl Internals {
+    /// (genre, GUID) de chaque effet interne.
+    fn kinds(&self) -> [(&'static str, Option<&str>); 5] {
+        [
+            ("sg", self.sg.as_deref()),
+            ("seq", self.seq.as_deref()),
+            ("source", self.source.as_deref()),
+            ("bank", self.bank.as_deref()),
+            ("bridge", self.bridge.as_deref()),
+        ]
+    }
+}
+
+/// Les reglages des effets internes menes (par une source, ou par un axe du
+/// pad), par genre d'effet.
+pub fn internal_capture(t: &Track, fx: &Internals) -> BTreeMap<(String, usize), PState> {
+    let kinds = fx.kinds();
+    let mut out = BTreeMap::new();
+    for (k, ps) in &t.params {
+        // Mene : une source, ou le pad seul sur un axe.
+        let led = (ps.sel && !ps.srcs.is_empty()) || ps.pad_drives();
+        if !led {
+            continue;
+        }
+        let Some((fg, i)) = split_pkey(k) else {
+            continue;
+        };
+        if let Some((kind, _)) = kinds.iter().find(|(_, g)| *g == Some(fg)) {
+            out.insert((kind.to_string(), i), ps.clone());
+        }
+    }
+    out
+}
+
+/// Rend a la piste ce qu'un snapshot dit des effets internes : ce qu'ils
+/// portaient s'en va, puis chaque reglage retrouve son effet par son genre.
+/// Un genre inconnu, ou un effet absent de la piste, ne se pose nulle part
+/// (jamais sur un autre effet).
+pub fn internal_restore(t: &mut Track, fx: &Internals, int: &BTreeMap<(String, usize), PState>) {
+    let kinds = fx.kinds();
+    let ours: Vec<&str> = kinds.iter().filter_map(|(_, g)| *g).collect();
+    t.params
+        .retain(|k, _| split_pkey(k).is_none_or(|(fg, _)| !ours.contains(&fg)));
+    for ((kind, i), ps) in int {
+        let g = kinds.iter().find(|(k, _)| k == kind).and_then(|(_, g)| *g);
+        if let Some(g) = g {
+            t.params.insert(pkey(g, *i), ps.clone());
+        }
+    }
+}
+
+/// Un snapshot d'avant le 2026-12-20 rangeait CP Source comme un effet de
+/// l'utilisateur, par son nom (« CLAPi: CP Source (CP Studio)||Shape ») :
+/// ses reglages menes, par indice, d'apres `names`, les noms des
+/// parametres de la CP Source de la piste (jamais ses boites aux lettres,
+/// que ROLL a pu tirer). Vide quand le snapshot la range par genre
+/// (« source »).
+pub fn legacy_source(s: &Snapshot, names: &[String]) -> BTreeMap<usize, PState> {
+    if s.internal.keys().any(|(k, _)| k == "source") {
+        return BTreeMap::new();
+    }
+    let Some(label) =
+        s.fx.iter()
+            .map(|f| f.0.as_str())
+            .find(|l| crate::slots::is_source(l))
+    else {
+        return BTreeMap::new();
+    };
+    names
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| crate::slots::source_modulable(*i))
+        .filter_map(|(i, nm)| {
+            s.params
+                .get(&format!("{label}||{nm}"))
+                .map(|ps| (i, ps.clone()))
+        })
+        .collect()
 }
 
 /// Le prochain nom libre « Snapshot<N> » (calcule au clic : « + » ne doit

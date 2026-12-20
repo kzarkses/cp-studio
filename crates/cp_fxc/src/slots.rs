@@ -435,8 +435,14 @@ pub enum FxKind {
     Notes,
     Seq,
     SoundGen,
-    /// Un effet protege (jamais liste ni deplace) : RS5K, et tout effet du
-    /// systeme (`cp_fxlist::is_internal` : le kit CP Sampler, le synthe de
+    /// « CP Source », l'instrument de la WorkStation (plugin CLAP) : un effet
+    /// du systeme, comme le Sound Gen. Jamais liste (ni EFFECTS, ni la
+    /// chaine du navigateur, ni la Session), jamais tire, contourne ni
+    /// deplace par ROLL, garde par Init et les presets v1 ; ses reglages se
+    /// menent (le plan, l'adoption), sauf ses boites aux lettres.
+    Source,
+    /// Un effet protege (jamais liste ni deplace) : RS5K, et tout autre effet
+    /// du systeme (`cp_fxlist::is_internal` : le kit CP Sampler, le synthe de
     /// Guitar Tab).
     Protected,
     /// Un effet de l'utilisateur.
@@ -458,6 +464,10 @@ pub fn fx_kind(name: &str) -> FxKind {
         FxKind::Seq
     } else if l.contains("sound generator") {
         FxKind::SoundGen
+    } else if is_source(name) {
+        // Avant les effets proteges : `is_internal` la compte parmi eux, mais
+        // ses reglages se menent.
+        FxKind::Source
     } else if l.contains("reasamplomatic") || cp_fxlist::is_internal(name) {
         FxKind::Protected
     } else {
@@ -465,10 +475,20 @@ pub fn fx_kind(name: &str) -> FxKind {
     }
 }
 
-/// « CP Source », la Source de la WorkStation en plugin CLAP (un effet de
-/// l'utilisateur : liste, modulable ; l'onglet Source le montre a part).
+/// « CP Source », la Source de la WorkStation en plugin CLAP : un instrument
+/// du systeme ([`FxKind::Source`]), que seul l'onglet Source montre. Lu
+/// comme `cp_fxlist::is_internal` le lit (sans casse, `_` valant une
+/// espace ; le nom montre ou l'identifiant CLAP).
 pub fn is_source(name: &str) -> bool {
-    name.to_lowercase().contains("cp source")
+    let l = name.to_lowercase().replace('_', " ");
+    l.contains("cp source") || l.contains("studio.cp.source")
+}
+
+/// Un reglage de CP Source qu'une source peut mener (le plan, l'adoption) :
+/// tous, sauf les boites aux lettres de ses sons (une valeur menee ferait
+/// charger un autre son ; l'onglet Source ne les montre pas).
+pub fn source_modulable(p: usize) -> bool {
+    cp_source::mailbox::layer_of(p).is_none()
 }
 
 /// Le nom court d'un effet : sans « VST3: », sans parentheses, 25 signes.

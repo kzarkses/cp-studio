@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::links::{Chain, LSrc};
 use crate::model::{PState, Src, Track, pkey};
-use crate::slots::{FxKind, Pol, bank, bridge, mix, sg, source_center};
+use crate::slots::{FxKind, Pol, bank, bridge, mix, sg, source_center, source_modulable};
 
 /// Un lien lu sur (`fx`, `param`).
 #[derive(Clone, Debug, PartialEq)]
@@ -122,11 +122,12 @@ pub fn adopt(
     let mut on_input: BTreeMap<(usize, usize), (String, usize)> = BTreeMap::new();
     for l in links {
         let kind = chain.kind(l.fx);
-        // Les destinations : les effets de l'utilisateur, le Sound Gen, et
-        // les reglages des effets internes (banque, macros du bridge,
-        // sequenceur).
+        // Les destinations : les effets de l'utilisateur, le Sound Gen, CP
+        // Source (sauf ses boites aux lettres), et les reglages des effets
+        // internes (banque, macros du bridge, sequenceur).
         let dest = match kind {
             FxKind::User | FxKind::SoundGen | FxKind::Seq => true,
+            FxKind::Source => source_modulable(l.param),
             FxKind::Bank => (1..=8).any(|i| {
                 [bank::rate(i), bank::phase(i), bank::curve(i), bank::slew(i)].contains(&l.param)
             }),
