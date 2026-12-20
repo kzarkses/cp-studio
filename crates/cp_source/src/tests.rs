@@ -1134,6 +1134,31 @@ fn a_loop_with_its_crossfade_has_no_seam_and_reverse_plays_backwards() {
     );
 }
 
+#[test]
+fn a_region_that_shrinks_under_the_read_fades_out() {
+    let mut e = engine(|v| {
+        v[p::MODE] = 0.6;
+        v[p::CUTOFF] = 1.0;
+        v[p::ENV] = 0.0;
+        v[p::SUSTAIN] = 1.0;
+    });
+    e.set_sample(0, Some(sine_sample(220.0, 2.0)));
+    e.note_on(60, 1.0);
+    let (steady, _) = render(&mut e, 24000);
+    // La lecture est a 0,5 s ; la plage tombe a 0,1 s (0,2 du son).
+    e.set_param(p::LENGTH, 0.1);
+    let (l, _) = render(&mut e, 4800);
+    assert!(max_step(&l) <= max_step(&steady) * 1.05, "{}", max_step(&l));
+    assert!(
+        rms(&l[..48]) > 0.01,
+        "elle s'eteint en fondu, pas d'un coup"
+    );
+    assert_eq!(rms(&l[480..]), 0.0);
+    // Le son fini relache la voix (son relachement s'acheve en silence).
+    let _ = render(&mut e, 24000);
+    assert_eq!(e.active_voices(), 0);
+}
+
 // ---------------------------------------------------------------------------
 // Les reglages, leurs noms, leurs cases.
 

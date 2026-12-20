@@ -154,6 +154,10 @@ struct LayerState {
     age: f64,
     opos: f64,
     og: f64,
+    /// Le gain de fin de plage, qui ne bouge pas plus vite que 2 ms d'un
+    /// bout a l'autre : une plage qui raccourcit sous la lecture s'eteint
+    /// en fondu au lieu de couper.
+    eg: f64,
     done: bool,
     sl: (usize, f64),
     grains: [Grain; MAX_GRAINS],
@@ -180,6 +184,7 @@ impl Default for LayerState {
             age: 0.0,
             opos: 0.0,
             og: 0.0,
+            eg: 1.0,
             done: false,
             sl: (0, 0.0),
             grains: [Grain::default(); MAX_GRAINS],
@@ -1162,6 +1167,7 @@ impl Engine {
             }
             ls.pos = geo[l].0;
             ls.age = 0.0;
+            ls.eg = 1.0;
             ls.done = false;
         }
     }
@@ -1392,6 +1398,7 @@ impl Engine {
                     ls.pos = geo[l].0;
                     ls.age = 0.0;
                     ls.og = 0.0;
+                    ls.eg = 1.0;
                     ls.done = false;
                     for gr in ls.grains.iter_mut() {
                         gr.on = false;
@@ -2249,8 +2256,21 @@ fn sample_layer(ls: &mut LayerState, lc: &LayCtl, c: &Ctx, sm: &Sample, pm: f64)
     let (mut l, mut r) = (0.0, 0.0);
     if !ls.done {
         let p = ls.pos;
-        let ended = !lc.looped && if lc.dir > 0.0 { p >= lc.b } else { p <= lc.a };
-        if ended {
+        // La fin de la plage (sans boucle) : la cible tombe a zero sur les
+        // 2 dernieres ms de lecture, le gain la suit sans jamais sauter.
+        let target = if lc.looped {
+            1.0
+        } else {
+            let left = if lc.dir > 0.0 { lc.b - p } else { p - lc.a };
+            (left / (rate.abs() * rc.end_fade).max(1e-9)).clamp(0.0, 1.0)
+        };
+        let step = 1.0 / rc.end_fade;
+        ls.eg = if target < ls.eg {
+            (ls.eg - step).max(target)
+        } else {
+            (ls.eg + step).min(target)
+        };
+        if ls.eg <= 0.0 && target <= 0.0 {
             ls.done = true;
         } else {
             l = smp_at(sm, lc, ls.sl, 0, p, pmf);
@@ -2259,17 +2279,10 @@ fn sample_layer(ls: &mut LayerState, lc: &LayCtl, c: &Ctx, sm: &Sample, pm: f64)
             } else {
                 l
             };
-            let mut g = 1.0;
+            let mut g = ls.eg;
             if ls.age < rc.fade_in {
-                g = ls.age / rc.fade_in;
+                g *= ls.age / rc.fade_in;
                 ls.age += 1.0;
-            }
-            if !lc.looped {
-                let left = if lc.dir > 0.0 { lc.b - p } else { p - lc.a };
-                let w = left / (rate.abs() * rc.end_fade).max(1e-9);
-                if w < 1.0 {
-                    g *= w.max(0.0);
-                }
             }
             l *= g;
             r *= g;
