@@ -1,31 +1,163 @@
-//! L'onglet Source quand la piste porte « CP Source » (le plugin CLAP) : le
-//! mode, la carte du generateur de ce mode, le filtre, l'enveloppe. Chaque
-//! bouton tient un reglage du plugin (0..1, `Ctl::Js(SRC, p)`), modulable
-//! comme tout reglage ; le son se depose sur l'onglet.
+//! L'onglet Source quand la piste porte « CP Source » (le plugin CLAP) :
+//! trois bandes empilees, GEN (le generateur du mode), FILTER, AMP. Chaque
+//! bande : son nom, son dessin (le seul qui s'etire), ses boutons serres a
+//! droite. La meme matiere se range selon la place (le design du 20/12) :
+//! - en bandes par defaut ;
+//! - en accordeon quand la hauteur manque (une bande ouverte, les autres en
+//!   une ligne qui resume) ;
+//! - empilee quand la zone est etroite (le dessin dessus, les boutons
+//!   dessous).
+//!
+//! Chaque bouton tient un reglage du plugin (0..1, `Ctl::Js(SRC, p)`),
+//! modulable comme tout reglage ; le son se depose sur l'onglet.
 
 use std::sync::OnceLock;
 
+use cp_gfx::text::Align;
 use cp_source::{Mode, Wavetable, cutoff_hz, p, param_text, time_s};
 
-use crate::build::{B, Look, Shade};
-use crate::panels::{SRC, card, knobs};
+use crate::build::{B, F, Look, Shade};
+use crate::panels::SRC;
 use crate::{Ctl, Data, Js, R, View};
 
 const MODES: [&str; 4] = ["OSC", "WAVE", "SAMPLE", "GRAIN"];
-
-/// Un bouton de la liste de `knobs` : le reglage, son nom, son texte.
-type K = (usize, &'static str, String, bool, bool);
-
-fn k(j: &Js, i: usize, label: &'static str, bipolar: bool) -> K {
-    (i, label, param_text(i, j.n(i)), true, bipolar)
-}
 
 fn table() -> &'static Wavetable {
     static T: OnceLock<Wavetable> = OnceLock::new();
     T.get_or_init(Wavetable::builtin)
 }
 
+/// Comment la Source se range dans sa zone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Arrange {
+    Bands,
+    Accordion,
+    Stack,
+}
+
+/// Une bande : son nom, ce qu'elle dit d'elle, son dessin, ses boutons.
+struct Band {
+    name: &'static str,
+    sub: String,
+    pts: Vec<(f32, f32)>,
+    knobs: Vec<(usize, &'static str, bool)>,
+    summary: String,
+}
+
+fn bands(j: &Js, mode: Mode) -> [Band; 3] {
+    let gen_knobs: Vec<(usize, &'static str, bool)> = match mode {
+        Mode::Osc => vec![
+            (p::SHAPE, "SHAPE", false),
+            (p::PITCH, "PITCH", true),
+            (p::DETUNE, "DETUNE", false),
+            (p::VOICES, "VOICES", false),
+        ],
+        Mode::Wavetable => vec![
+            (p::POSITION, "POS", false),
+            (p::WARP, "WARP", false),
+            (p::PITCH, "PITCH", true),
+            (p::DETUNE, "DETUNE", false),
+            (p::VOICES, "VOICES", false),
+        ],
+        Mode::Sample => vec![
+            (p::START, "START", false),
+            (p::LENGTH, "LENGTH", false),
+            (p::PITCH, "PITCH", true),
+        ],
+        Mode::Granular => vec![
+            (p::POSITION, "POS", false),
+            (p::SIZE, "SIZE", false),
+            (p::DENSITY, "DENSITY", false),
+            (p::SPRAY, "SPRAY", false),
+            (p::PITCH, "PITCH", true),
+        ],
+    };
+    let t = |i: usize| param_text(i, j.n(i));
+    let gen_sum = gen_knobs
+        .iter()
+        .take(2)
+        .map(|(i, n, _)| format!("{} {}", n.to_lowercase(), t(*i)))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    [
+        Band {
+            name: "GEN",
+            sub: match mode {
+                Mode::Osc => "oscillator",
+                Mode::Wavetable => "wavetable",
+                Mode::Sample => "sample",
+                Mode::Granular => "granular",
+            }
+            .into(),
+            pts: match mode {
+                Mode::Osc => osc_curve(j.n(p::SHAPE)),
+                Mode::Wavetable => wt_curve(j.n(p::POSITION), j.n(p::WARP)),
+                Mode::Sample => region_curve(j.n(p::START), j.n(p::LENGTH), j.n(p::LOOP) >= 0.5),
+                Mode::Granular => grain_curve(j.n(p::POSITION), j.n(p::SIZE), j.n(p::SPRAY)),
+            },
+            knobs: gen_knobs,
+            summary: gen_sum,
+        },
+        Band {
+            name: "FILTER",
+            sub: "low-pass".into(),
+            pts: lp_curve(j.n(p::CUTOFF), j.n(p::RESO)),
+            knobs: vec![
+                (p::CUTOFF, "CUTOFF", false),
+                (p::RESO, "RESO", false),
+                (p::DRIVE, "DRIVE", false),
+                (p::ENV, "ENV", false),
+            ],
+            summary: format!("{} · {}", t(p::CUTOFF), t(p::RESO)),
+        },
+        Band {
+            name: "AMP",
+            sub: "envelope".into(),
+            pts: adsr_curve(
+                time_s(j.n(p::ATTACK)),
+                time_s(j.n(p::DECAY)),
+                j.n(p::SUSTAIN),
+                time_s(j.n(p::RELEASE)),
+            ),
+            knobs: vec![
+                (p::ATTACK, "A", false),
+                (p::DECAY, "D", false),
+                (p::SUSTAIN, "S", false),
+                (p::RELEASE, "R", false),
+                (p::LEVEL, "LEVEL", false),
+            ],
+            summary: format!(
+                "{} · {} · {} · {}",
+                t(p::ATTACK),
+                t(p::DECAY),
+                t(p::SUSTAIN),
+                t(p::RELEASE)
+            ),
+        },
+    ]
+}
+
+/// La disposition qui tient dans `w` x `h` (pixels de la vue).
+pub(crate) fn arrange(th: &cp_ui::Theme, w: f32, h: f32) -> Arrange {
+    let top = th.s(28.0);
+    let row = th.s(58.0);
+    let bands_h = top + 3.0 * row + 2.0 * th.s(4.0);
+    let stack_h = top + 3.0 * (th.s(16.0) + row) + th.s(60.0) + 2.0 * th.s(40.0);
+    if w < th.s(460.0) {
+        if h >= stack_h {
+            Arrange::Stack
+        } else {
+            Arrange::Accordion
+        }
+    } else if h >= bands_h {
+        Arrange::Bands
+    } else {
+        Arrange::Accordion
+    }
+}
+
 pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
+    let th = b.th;
     let bh = b.s(22.0);
     b.push(r, Ctl::None, Look::Clip(3), "");
     b.clip = Some(3);
@@ -38,17 +170,17 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let mut y = r.y;
     let on = j.enabled;
     b.chip(
-        R::new(r.x, y, b.s(64.0), bh),
+        R::new(r.x, y, b.s(44.0), bh),
         Ctl::SourceOn,
-        if on { "● ON" } else { "○ OFF" },
+        if on { "ON" } else { "OFF" },
         on,
         true,
         "Turn CP Source on or off",
     );
     let mode = Mode::of(j.n(p::MODE));
     let mi = Mode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
-    let sx = r.x + b.s(70.0);
-    let sw = b.s(280.0).min(r.w - b.s(70.0)).max(b.s(120.0));
+    let sx = r.x + b.s(48.0);
+    let sw = b.s(232.0).min(r.w - b.s(48.0)).max(b.s(140.0));
     b.seg(
         R::new(sx, y, sw, bh),
         &MODES,
@@ -62,187 +194,205 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         ],
     );
     let nx = sx + sw + b.s(6.0);
-    if r.right() - nx > b.s(60.0) {
-        let has = !d.source_sample.is_empty();
-        let uses = matches!(mode, Mode::Sample | Mode::Granular);
+    let has = !d.source_sample.is_empty();
+    let uses = matches!(mode, Mode::Sample | Mode::Granular);
+    if (uses || has) && r.right() - nx > b.s(70.0) {
         b.chip(
-            R::new(nx, y, r.right() - nx, bh),
+            R::new(nx, y, (r.right() - nx).min(b.s(220.0)), bh),
             Ctl::SourceSample,
             if has { d.source_sample } else { "Drop a WAV" },
             has,
-            uses || has,
+            true,
             "Drop a WAV file on this tab (from the browser or the Explorer) · click: the file selected in the browser",
         );
     }
     y += bh + b.s(6.0);
-    let gap = b.s(6.0);
-    let card_min = b.s(200.0);
-    let cols = if r.w >= 3.0 * card_min + 2.0 * gap {
-        3
-    } else if r.w >= 2.0 * card_min + gap {
-        2
+    let how = arrange(th, r.w, r.h);
+
+    let kw = b.s(54.0);
+    let kh = b.s(52.0);
+    let gap = b.s(4.0);
+    // La place en trop va aux dessins (jamais entre les boutons).
+    let used = (y - r.y) + 3.0 * (kh + b.s(6.0)) + 2.0 * gap;
+    let extra = if how == Arrange::Bands {
+        ((r.h - used) / 3.0).clamp(0.0, b.s(60.0))
     } else {
-        1
+        0.0
     };
-    let cw = ((r.w - gap * (cols - 1) as f32) / cols as f32).floor();
-    let card_h = b.s(190.0);
-    for i in 0..3 {
-        let (c, row) = (i % cols, i / cols);
-        let cr = R::new(
-            r.x + (cw + gap) * c as f32,
-            y + (card_h + gap) * row as f32,
-            cw,
-            card_h,
-        );
-        match i {
-            0 => gen_card(b, j, mode, cr),
-            1 => filter_card(b, j, cr),
-            _ => amp_card(b, j, cr),
+    for (i, band) in bands(j, mode).into_iter().enumerate() {
+        let open = how != Arrange::Accordion || v.src_open as usize == i;
+        if !open {
+            // Une ligne qui resume : le nom, une petite courbe, les valeurs.
+            let lh = b.s(24.0);
+            let lr = R::new(r.x, y, r.w, lh);
+            b.push(
+                lr,
+                Ctl::SourceBand(i as u8),
+                Look::Panel(Shade::Card),
+                "Open this band",
+            );
+            b.text(
+                R::new(r.x + b.s(8.0), y, b.s(60.0), lh),
+                band.name,
+                F::Bold,
+                th.text,
+                Align::Left,
+            );
+            let cr = R::new(r.x + b.s(72.0), y + b.s(4.0), b.s(80.0), lh - b.s(8.0));
+            b.panel(cr, Shade::Sunk);
+            b.push(
+                cr,
+                Ctl::None,
+                Look::Curve {
+                    pts: band.pts,
+                    color: th.accent,
+                    level: None,
+                },
+                "",
+            );
+            b.text(
+                R::new(r.x + b.s(160.0), y, r.w - b.s(168.0), lh),
+                &band.summary,
+                F::Small,
+                th.text_dim,
+                Align::Right,
+            );
+            y += lh + gap;
+            continue;
+        }
+        let n = band.knobs.len() + usize::from(band.name == "GEN" && mode == Mode::Sample);
+        let knobs_w = kw * n as f32;
+        if how == Arrange::Stack {
+            // Le dessin sur toute la largeur, les boutons dessous.
+            let dh = if band.name == "GEN" {
+                b.s(60.0)
+            } else {
+                b.s(40.0)
+            };
+            let h = b.s(16.0) + dh + b.s(4.0) + kh + b.s(6.0);
+            b.panel(R::new(r.x, y, r.w, h), Shade::Card);
+            b.text(
+                R::new(r.x + b.s(8.0), y + b.s(1.0), r.w, b.s(14.0)),
+                &format!("{}  {}", band.name, band.sub),
+                F::Small,
+                th.text,
+                Align::Left,
+            );
+            let dr = R::new(r.x + b.s(6.0), y + b.s(16.0), r.w - b.s(12.0), dh);
+            curve(b, dr, band.pts);
+            let ky = y + b.s(16.0) + dh + b.s(4.0);
+            knob_row(
+                b,
+                j,
+                &band.knobs,
+                r.x + b.s(6.0),
+                ky,
+                r.w - b.s(12.0),
+                kw,
+                kh,
+            );
+            if band.name == "GEN" && mode == Mode::Sample {
+                loop_chip(
+                    b,
+                    j,
+                    r.x + b.s(6.0) + kw * band.knobs.len() as f32,
+                    ky + (kh - bh) / 2.0,
+                );
+            }
+            y += h + gap;
+        } else {
+            // Une ligne : le nom, le dessin qui s'etire, les boutons serres.
+            let h = kh + b.s(6.0) + extra;
+            b.panel(R::new(r.x, y, r.w, h), Shade::Card);
+            let hw = b.s(66.0);
+            b.text(
+                R::new(r.x + b.s(8.0), y + b.s(6.0), hw, b.s(14.0)),
+                band.name,
+                F::Bold,
+                th.text,
+                Align::Left,
+            );
+            b.text(
+                R::new(r.x + b.s(8.0), y + b.s(20.0), hw, b.s(14.0)),
+                &band.sub,
+                F::Small,
+                th.text_dim,
+                Align::Left,
+            );
+            let kx = r.right() - b.s(4.0) - knobs_w;
+            let dx = r.x + hw + b.s(8.0);
+            let dr = R::new(
+                dx,
+                y + b.s(5.0),
+                (kx - dx - b.s(6.0)).max(b.s(40.0)),
+                h - b.s(10.0),
+            );
+            curve(b, dr, band.pts);
+            knob_row(b, j, &band.knobs, kx, y + (h - kh) / 2.0, knobs_w, kw, kh);
+            if band.name == "GEN" && mode == Mode::Sample {
+                loop_chip(b, j, kx + kw * band.knobs.len() as f32, y + (h - bh) / 2.0);
+            }
+            y += h + gap;
         }
     }
-    y += (card_h + gap) * 3usize.div_ceil(cols) as f32;
     b.clip = None;
     b.dy = 0.0;
     y - r.y
 }
 
-/// La courbe d'une carte, dans son cadre creuse ; rend le bas.
-fn curve(b: &mut B, x: f32, y: f32, w: f32, pts: Vec<(f32, f32)>) -> f32 {
-    let gh = b.s(40.0);
-    b.panel(R::new(x, y, w, gh), Shade::Sunk);
-    let color = b.th.accent;
+/// Un dessin dans son cadre creuse.
+fn curve(b: &mut B, r: R, pts: Vec<(f32, f32)>) {
+    let th = b.th;
+    b.panel(r, Shade::Sunk);
     b.push(
-        R::new(x, y, w, gh),
+        r,
         Ctl::None,
         Look::Curve {
             pts,
-            color,
+            color: th.accent,
             level: None,
         },
         "",
     );
-    y + gh + b.s(4.0)
 }
 
-fn gen_card(b: &mut B, j: &Js, mode: Mode, r: R) {
-    let (title, caption) = match mode {
-        Mode::Osc | Mode::Wavetable => (
-            if mode == Mode::Osc {
-                "OSCILLATOR"
-            } else {
-                "WAVETABLE"
-            },
-            format!("{} voices", param_text(p::VOICES, j.n(p::VOICES))),
-        ),
-        Mode::Sample => ("SAMPLE", String::new()),
-        Mode::Granular => ("GRANULAR", String::new()),
-    };
-    let y = card(b, r, title, &caption);
-    let x = r.x + b.s(4.0);
-    let w = r.w - b.s(8.0);
-    let pts = match mode {
-        Mode::Osc => osc_curve(j.n(p::SHAPE)),
-        Mode::Wavetable => wt_curve(j.n(p::POSITION), j.n(p::WARP)),
-        Mode::Sample => region_curve(j.n(p::START), j.n(p::LENGTH), j.n(p::LOOP) >= 0.5),
-        Mode::Granular => grain_curve(j.n(p::POSITION), j.n(p::SIZE), j.n(p::SPRAY)),
-    };
-    let mut y = curve(b, x, y, w, pts);
-    let rows: Vec<Vec<K>> = match mode {
-        Mode::Osc => vec![vec![
-            k(j, p::SHAPE, "SHAPE", false),
-            k(j, p::PITCH, "PITCH", true),
-            k(j, p::DETUNE, "DETUNE", false),
-            k(j, p::VOICES, "VOICES", false),
-        ]],
-        Mode::Wavetable => vec![
-            vec![
-                k(j, p::POSITION, "POS", false),
-                k(j, p::WARP, "WARP", false),
-                k(j, p::PITCH, "PITCH", true),
-            ],
-            vec![
-                k(j, p::DETUNE, "DETUNE", false),
-                k(j, p::VOICES, "VOICES", false),
-            ],
-        ],
-        Mode::Sample => vec![vec![
-            k(j, p::START, "START", false),
-            k(j, p::LENGTH, "LENGTH", false),
-            k(j, p::PITCH, "PITCH", true),
-        ]],
-        Mode::Granular => vec![
-            vec![
-                k(j, p::POSITION, "POS", false),
-                k(j, p::SIZE, "SIZE", false),
-                k(j, p::DENSITY, "DENSITY", false),
-                k(j, p::SPRAY, "SPRAY", false),
-            ],
-            vec![k(j, p::PITCH, "PITCH", true)],
-        ],
-    };
-    for row in &rows {
-        y = knobs(b, SRC, j, x, y, w, row);
-    }
-    if mode == Mode::Sample {
-        let bh = b.s(20.0);
-        b.chip(
-            R::new(x, y + b.s(4.0), b.s(70.0), bh),
-            Ctl::JsToggle(SRC, p::LOOP),
-            "LOOP",
-            j.n(p::LOOP) >= 0.5,
+#[allow(clippy::too_many_arguments)]
+fn knob_row(
+    b: &mut B,
+    j: &Js,
+    list: &[(usize, &'static str, bool)],
+    x: f32,
+    y: f32,
+    w: f32,
+    kw: f32,
+    kh: f32,
+) {
+    let per = ((w / kw).floor() as usize).max(1);
+    for (i, (pi, name, bip)) in list.iter().enumerate() {
+        let (c, row) = (i % per, i / per);
+        b.knob(
+            R::new(x + kw * c as f32, y + kh * row as f32, kw, kh),
+            Ctl::Js(SRC, *pi),
+            j.n(*pi),
+            name,
+            &param_text(*pi, j.n(*pi)),
             true,
-            "Loop the region while the note is held",
+            *bip,
+            "Drop a source here to modulate it",
         );
     }
 }
 
-fn filter_card(b: &mut B, j: &Js, r: R) {
-    let y = card(b, r, "FILTER", "low-pass");
-    let x = r.x + b.s(4.0);
-    let w = r.w - b.s(8.0);
-    let y = curve(b, x, y, w, lp_curve(j.n(p::CUTOFF), j.n(p::RESO)));
-    knobs(
-        b,
-        SRC,
-        j,
-        x,
-        y,
-        w,
-        &[
-            k(j, p::CUTOFF, "CUTOFF", false),
-            k(j, p::RESO, "RESO", false),
-            k(j, p::DRIVE, "DRIVE", false),
-            k(j, p::ENV, "ENV", false),
-        ],
+fn loop_chip(b: &mut B, j: &Js, x: f32, y: f32) {
+    let bh = b.s(22.0);
+    b.chip(
+        R::new(x + b.s(4.0), y, b.s(46.0), bh),
+        Ctl::JsToggle(SRC, p::LOOP),
+        "LOOP",
+        j.n(p::LOOP) >= 0.5,
+        true,
+        "Loop the region while the note is held",
     );
-}
-
-fn amp_card(b: &mut B, j: &Js, r: R) {
-    let y = card(b, r, "ENVELOPE", "");
-    let x = r.x + b.s(4.0);
-    let w = r.w - b.s(8.0);
-    let pts = adsr_curve(
-        time_s(j.n(p::ATTACK)),
-        time_s(j.n(p::DECAY)),
-        j.n(p::SUSTAIN),
-        time_s(j.n(p::RELEASE)),
-    );
-    let y = curve(b, x, y, w, pts);
-    let y = knobs(
-        b,
-        SRC,
-        j,
-        x,
-        y,
-        w,
-        &[
-            k(j, p::ATTACK, "A", false),
-            k(j, p::DECAY, "D", false),
-            k(j, p::SUSTAIN, "S", false),
-            k(j, p::RELEASE, "R", false),
-        ],
-    );
-    knobs(b, SRC, j, x, y, w, &[k(j, p::LEVEL, "LEVEL", false)]);
 }
 
 /// Deux cycles de la forme qui se transforme (comme le moteur, sans

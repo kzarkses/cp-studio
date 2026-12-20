@@ -427,6 +427,8 @@ pub enum Ctl {
     SourceOn,
     /// Le son de CP Source : le fichier choisi dans le navigateur.
     SourceSample,
+    /// Ouvrir une bande de la Source (en accordeon).
+    SourceBand(u8),
     SeqAdd,
     SeqRemove,
     SeqPattern(u8),
@@ -681,6 +683,8 @@ pub struct View {
     pub drop_preview: Option<R>,
     pub show_values: bool,
     pub kb_open: bool,
+    /// La bande de la Source ouverte quand elle se range en accordeon.
+    pub src_open: u8,
     /// La recherche des parametres, et si elle a le clavier.
     pub search: cp_ui::TextField,
     pub search_focus: bool,
@@ -765,6 +769,7 @@ impl View {
             drop_preview: None,
             show_values: true,
             kb_open: false,
+            src_open: 0,
             search: cp_ui::TextField::default(),
             search_focus: false,
             show_hidden: false,

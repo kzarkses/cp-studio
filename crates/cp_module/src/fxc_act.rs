@@ -875,6 +875,10 @@ impl App {
                 self.fxc.view.kb_open = !self.fxc.view.kb_open;
                 self.fxc.prefs_dirty = true;
             }
+            Ctl::SourceBand(i) => {
+                self.fxc.view.src_open = i.min(2);
+                self.fxc.view.mark();
+            }
             Ctl::ShapePick(k) => {
                 self.fxc_slot_write(SlotW::Raw(SlotField::Shape, k.min(7) as f64));
             }

@@ -1065,7 +1065,12 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
             let key = crate::internal_key(&Ctl::Js(SRC, *k), &d2.guids, 0);
             assert_eq!(key, Some(pkey("{SRC}", *k)), "{name} {k}");
         }
-        assert!(v.items().iter().any(|i| i.ctl == Ctl::SourceSample));
+        // Le bouton du son : en SAMPLE et GRAIN (ou quand un son est la).
+        assert_eq!(
+            v.items().iter().any(|i| i.ctl == Ctl::SourceSample),
+            mode > 0.5,
+            "{name}"
+        );
     }
     // Sans le plugin, l'onglet garde le Sound Gen et offre de poser la Source.
     v.layout(&d, &th, 1500.0, 820.0);
@@ -1151,4 +1156,50 @@ fn each_size_has_its_layout_and_keeps_its_changes() {
     b.shot(&mut v, &d, "ws_1000");
     let mut b = Bench::new(1440, 820);
     b.shot(&mut v, &d, "ws_1440");
+}
+
+#[test]
+fn the_source_arranges_itself_by_the_room_it_has() {
+    use crate::source::{Arrange, arrange};
+    use cp_source::{PARAMS, p};
+    let w = world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let mut src = Js {
+        raw: PARAMS.iter().map(|(_, v)| *v).collect(),
+        norm: PARAMS.iter().map(|(_, v)| *v).collect(),
+        enabled: true,
+    };
+    src.raw.push(0.0);
+    src.norm.push(0.0);
+    src.norm[p::MODE] = 0.6;
+    let th = Theme::dark(1.0);
+    assert_eq!(arrange(&th, 830.0, 240.0), Arrange::Bands);
+    assert_eq!(arrange(&th, 830.0, 150.0), Arrange::Accordion);
+    assert_eq!(arrange(&th, 400.0, 600.0), Arrange::Stack);
+    assert_eq!(arrange(&th, 400.0, 200.0), Arrange::Accordion);
+    let d = Data {
+        source: Some(&src),
+        source_sample: "Kick 01",
+        ..data(&w, &p_)
+    };
+    let mut v = View::new();
+    // Moyenne (1000 x 560) : l'onglet Source au centre, en bandes.
+    v.layout(&d, &th, 1000.0, 560.0);
+    v.show_panel("source");
+    let mut b = Bench::new(1000, 560);
+    b.shot(&mut v, &d, "ws_source_1000");
+    let knobs = |v: &View| {
+        v.items()
+            .iter()
+            .filter(|i| matches!(i.ctl, Ctl::Js(SRC, _)))
+            .count()
+    };
+    assert!(knobs(&v) >= 12, "{}", knobs(&v));
+    // Petite (760 x 300) : l'accordeon, une bande ouverte, les autres en
+    // une ligne qu'un clic ouvre.
+    let mut b = Bench::new(760, 300);
+    v.layout(&d, &th, 760.0, 300.0);
+    v.show_panel("source");
+    b.shot(&mut v, &d, "ws_source_small");
+    assert!(v.items().iter().any(|i| i.ctl == Ctl::SourceBand(1)));
 }
