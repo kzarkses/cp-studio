@@ -311,10 +311,30 @@ L'ordre :
    Guitar Tab ; favoris et récents, tout le catalogue à la recherche, « All
    effects… » ouvre le navigateur entier.
 3. ☐ Le modèle de modulation unique : le socle. Les liens des projets
-   existants sont repris.
-4. ☐ Les panneaux qu'on place (le moteur de disposition prévu pour le hub :
-   `cp_ui::layout`, un arbre de découpes et de groupes d'onglets, sauvegardé
-   en texte) et le nom WorkStation.
+   existants sont repris. Le plan (relevé du 20/12 : aujourd'hui une banque
+   `CP_Mod LFO` de 8 slots par piste, et une banque globale `CP_Mod MIDI`
+   sur la piste cachée « CP MOD » qui atteint les autres pistes en CC 14
+   bits ; les liens sont des plinks, plusieurs sources par paramètre passent
+   par le bus Mod Mix) :
+   a. `CP_Mod LFO` déterministe : le hasard (Random, S&H) tiré d'un hachage
+      du numéro de cycle et d'une graine par slot (nouveaux curseurs en fin
+      de fichier) ; la phase libre repart déjà à chaque Play.
+   b. `cp_fxc::mods` : les modulateurs du projet (id, nom, couleur, les
+      réglages d'un slot), en ProjExtState ; sur chaque piste, la table
+      modulateur → slot local (`P_EXT:CPS_MODMAP`). Un modulateur n'a pas de
+      limite dans le projet ; une piste en porte 8 à la fois (une banque).
+   c. Le panneau Modulators : une liste unique (les modulateurs du projet,
+      puis les sources de la piste : ENV, SEQ, NOTE…, macros) ; « + » en
+      crée un ; le choisir le pose sur la piste ; un réglage changé passe à
+      toutes ses copies ; lier un bouton d'une autre piste = la suivre et
+      tirer le même modulateur.
+   d. Reprise : chaque slot local allumé devient un modulateur du projet ;
+      la banque globale est recopiée dans les pistes qui la lisent (les
+      liens MIDI remplacés par des plinks locaux), puis la piste CP MOD n'est
+      plus créée.
+4. ✅ (20/12, 96bffec) Les panneaux qu'on place (`cp_ui::layout`) et le nom
+   WorkStation : sept panneaux, onglets qu'on tire, coutures, dispositions
+   Classic (défaut) et Studio (la maquette).
 5. ☐ Le navigateur général à catégories.
 6. ☐ La Source en plugin Rust.
 
