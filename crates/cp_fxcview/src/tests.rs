@@ -218,6 +218,16 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
     }
 }
 
+/// Une vue en grande taille (les bancs font 1500 px), l'onglet des effets
+/// devant (en grand, la Source est devant par defaut).
+fn fx_view() -> View {
+    let mut v = View::new();
+    v.layout_class = 2;
+    v.layout = v.layouts[2].clone();
+    v.show_panel("fx");
+    v
+}
+
 fn none() -> Mods {
     Mods::default()
 }
@@ -250,7 +260,7 @@ fn the_three_tabs_draw() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let mut b = Bench::new(1500, 820);
-    let mut v = View::new();
+    let mut v = fx_view();
     b.shot(&mut v, &d, "params");
     v.show_panel("source");
     b.shot(&mut v, &d, "soundgen");
@@ -272,7 +282,7 @@ fn every_control_is_where_it_is_drawn() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let th = Theme::dark(1.0);
-    let mut v = View::new();
+    let mut v = fx_view();
     v.layout(&d, &th, 1500.0, 820.0);
     for it in v
         .items()
@@ -315,7 +325,7 @@ fn gestures_become_acts() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let th = Theme::dark(1.0);
-    let mut v = View::new();
+    let mut v = fx_view();
     v.layout(&d, &th, 1500.0, 820.0);
     // ROLL : un clic.
     let r = rect(&v, &Ctl::Roll);
@@ -398,7 +408,7 @@ fn painting_fills_skipped_steps_and_bool_lanes_toggle() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let th = Theme::dark(1.0);
-    let mut v = View::new();
+    let mut v = fx_view();
     v.show_panel("seq");
     v.layout(&d, &th, 1500.0, 820.0);
     // Une voie a interrupteurs : le premier pas touche pose son inverse,
@@ -438,7 +448,7 @@ fn the_seam_follows_the_mouse_at_any_scale() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let th = Theme::dark(1.5);
-    let mut v = View::new();
+    let mut v = fx_view();
     v.layout(&d, &th, 2200.0, 1200.0);
     // La premiere couture : entre la Constellation et le centre.
     let r = rect(&v, &Ctl::LSeam(0));
@@ -459,7 +469,7 @@ fn a_tab_dropped_on_a_side_splits_the_group() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let th = Theme::dark(1.0);
-    let mut v = View::new();
+    let mut v = fx_view();
     v.layout(&d, &th, 1500.0, 820.0);
     // Un clic sur l'onglet Source le montre.
     let src = Ctl::PanelTab(0);
@@ -482,7 +492,8 @@ fn a_tab_dropped_on_a_side_splits_the_group() {
     let t = v.layout.to_text();
     assert!(
         t.contains("row(0.5:tabs(mods),0.5:tabs(source))")
-            || t.contains("tabs(mods),0.13:tabs(source)"),
+            || t.contains("tabs(mods),0.13:tabs(source)")
+            || t.contains("tabs(mods),0.1:tabs(source)"),
         "{t}"
     );
     // La vue se dessine avec la nouvelle disposition.
@@ -496,7 +507,7 @@ fn a_lost_mouse_ends_the_gesture() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let th = Theme::dark(1.0);
-    let mut v = View::new();
+    let mut v = fx_view();
     v.layout(&d, &th, 1500.0, 820.0);
     let r = rect(&v, &Ctl::Pad);
     v.event(&down(r.cx(), r.cy(), Button::Left, none()));
@@ -528,7 +539,7 @@ fn habillee_du_vrai_theme() {
     let d = data(&w, &p);
     let mut b = Bench::new(1600, 860);
     b.th = Theme::reaper(1.0, &|k| theme.color(k));
-    let mut v = View::new();
+    let mut v = fx_view();
     v.sel_slot = 1;
     b.shot(&mut v, &d, "theme_params");
     v.tab = 1;
@@ -548,7 +559,7 @@ fn a_moving_pad_repaints_only_the_pad() {
     let mut w = world();
     let p = plan(&w.t, &chain(), &Ctx::default());
     let th = Theme::dark(1.0);
-    let mut v = View::new();
+    let mut v = fx_view();
     {
         let d = data(&w, &p);
         v.layout(&d, &th, 1500.0, 820.0);
@@ -575,7 +586,7 @@ fn a_full_frame_costs_little() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let mut b = Bench::new(1600, 860);
-    let mut v = View::new();
+    let mut v = fx_view();
     // Une premiere image (les glyphes et les icones se mettent en cache).
     b.shot(&mut v, &d, "perf");
     let t0 = std::time::Instant::now();
@@ -599,7 +610,7 @@ fn where_the_frame_time_goes() {
     let d = data(&w, &p);
     for (sw, sh) in [(1600, 860), (2560, 1300)] {
         let mut b = Bench::new(sw, sh);
-        let mut v = View::new();
+        let mut v = fx_view();
         b.shot(&mut v, &d, "perf");
         let n = 30;
         let t0 = std::time::Instant::now();
@@ -635,7 +646,7 @@ fn what_costs_in_a_frame() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let mut b = Bench::new(1600, 860);
-    let mut v = View::new();
+    let mut v = fx_view();
     b.shot(&mut v, &d, "perf");
     let mut cv = Canvas::new(&mut b.s, &mut b.k);
     let prof = v.draw_profile(&mut cv, &mut b.t, &mut b.icons, &b.th);
@@ -650,7 +661,7 @@ fn typing_in_the_search_repaints_it() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let th = Theme::dark(1.0);
-    let mut v = View::new();
+    let mut v = fx_view();
     v.layout(&d, &th, 1500.0, 820.0);
     let r = rect(&v, &Ctl::Search);
     v.event(&down(r.cx(), r.cy(), Button::Left, none()));
@@ -687,8 +698,12 @@ fn a_drop_from_another_view_finds_its_place() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let th = Theme::dark(1.0);
-    let mut v = View::new();
-    // Assez haute pour que la chaine tienne sans defiler.
+    let mut v = fx_view();
+    // Les effets en grand (la disposition d'avant : une colonne haute),
+    // pour que la chaine tienne sans defiler.
+    v.layout = cp_ui::layout::Layout::workstation();
+    v.layouts[2] = v.layout.clone();
+    v.show_panel("fx");
     v.layout(&d, &th, 1500.0, 1200.0);
     // Juste au-dessus de l'en-tete de « Valhalla Delay » (ROLL) : avant lui.
     let hb = v
@@ -727,7 +742,7 @@ fn a_popover_draws_over_the_view() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let mut b = Bench::new(1500, 820);
-    let mut v = View::new();
+    let mut v = fx_view();
     b.shot(&mut v, &d, "pop_none");
     let panel = Panel {
         title: "Settings".into(),
@@ -844,7 +859,7 @@ fn le_cout_d_une_image_de_sources() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     for (sw, sh) in [(1500, 820), (2560, 1300)] {
         let mut b = Bench::new(sw, sh);
-        let mut v = View::new();
+        let mut v = fx_view();
         for tab in [0u8, 1, 2] {
             v.tab = tab;
             let mut worst = 0.0f64;
@@ -899,7 +914,7 @@ fn the_pad_leaves_a_trail_and_flashes_when_it_leaps() {
     let mut w = world();
     let p = plan(&w.t, &chain(), &Ctx::default());
     let mut b = Bench::new(1500, 820);
-    let mut v = View::new();
+    let mut v = fx_view();
     // Un chemin a la main du pad (en douceur), puis un saut.
     for k in 0..24 {
         let a = k as f64 / 24.0 * std::f64::consts::PI;
@@ -934,7 +949,7 @@ fn shift_in_the_middle_of_a_gesture_does_not_jump() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let th = Theme::dark(1.0);
-    let mut v = View::new();
+    let mut v = fx_view();
     v.layout(&d, &th, 1500.0, 820.0);
     let k = Ctl::Knob(pkey("{A}", 1));
     let r = rect(&v, &k);
@@ -980,7 +995,7 @@ fn the_project_modulators_come_first() {
     let mut d = data(&w, &p);
     d.mods = &rows;
     let th = Theme::dark(1.0);
-    let mut v = View::new();
+    let mut v = fx_view();
     let mut b = Bench::new(1500, 820);
     b.shot(&mut v, &d, "modulators");
     v.layout(&d, &th, 1500.0, 820.0);
@@ -1018,7 +1033,7 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
     d.guids.source = Some("{SRC}".into());
     let th = Theme::dark(1.0);
     let mut b = Bench::new(1500, 820);
-    let mut v = View::new();
+    let mut v = fx_view();
     v.show_panel("source");
     for (mode, name) in [(0.1, "osc"), (0.3, "wave"), (0.6, "sample"), (0.9, "grain")] {
         src.norm[p::MODE] = mode;
@@ -1069,7 +1084,7 @@ fn in_map_mode_a_click_links_the_chosen_source() {
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let th = Theme::dark(1.0);
-    let mut v = View::new();
+    let mut v = fx_view();
     v.layout(&d, &th, 1500.0, 820.0);
     let k = Ctl::Knob(pkey("{A}", 1));
     let r = rect(&v, &k);
@@ -1094,4 +1109,46 @@ fn in_map_mode_a_click_links_the_chosen_source() {
     assert!(v.linkable(&Ctl::Macro(1)));
     assert!(!v.linkable(&Ctl::Roll));
     assert!(!v.linkable(&Ctl::Js(SRC, cp_source::N_PARAMS)));
+}
+
+#[test]
+fn each_size_has_its_layout_and_keeps_its_changes() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let th = Theme::dark(1.0);
+    let mut v = View::new();
+    // Moyenne : le pad, le centre en onglets (le sequenceur devant), les
+    // modulateurs.
+    v.layout(&d, &th, 1000.0, 560.0);
+    assert_eq!(v.layout_class, 1);
+    let s = v.solve_now();
+    assert!(s.content_of("constellation").is_some() && s.content_of("mods").is_some());
+    assert!(s.content_of("seq").is_some() && s.content_of("fx").is_none());
+    // Petite : le pad passe en onglet derriere les modulateurs.
+    v.layout(&d, &th, 760.0, 480.0);
+    assert_eq!(v.layout_class, 0);
+    let s = v.solve_now();
+    assert!(s.content_of("mods").is_some() && s.content_of("constellation").is_none());
+    // Large : le sequenceur seul en haut, la Source devant dessous, le
+    // clavier.
+    v.layout(&d, &th, 1440.0, 820.0);
+    assert_eq!(v.layout_class, 2);
+    let s = v.solve_now();
+    for name in ["constellation", "seq", "source", "mods", "keys"] {
+        assert!(s.content_of(name).is_some(), "{name}");
+    }
+    // Un changement en moyenne y reste, la grande garde la sienne.
+    v.layout(&d, &th, 1000.0, 560.0);
+    v.show_panel("fx");
+    v.layout(&d, &th, 1440.0, 820.0);
+    assert!(v.solve_now().content_of("source").is_some());
+    v.layout(&d, &th, 1000.0, 560.0);
+    assert!(v.solve_now().content_of("fx").is_some());
+    // Les planches.
+    let mut b = Bench::new(1000, 560);
+    v.show_panel("seq");
+    b.shot(&mut v, &d, "ws_1000");
+    let mut b = Bench::new(1440, 820);
+    b.shot(&mut v, &d, "ws_1440");
 }

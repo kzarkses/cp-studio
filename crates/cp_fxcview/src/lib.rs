@@ -670,8 +670,13 @@ pub struct View {
     /// Les defilements : 0 les effets, 1 les modulateurs, 2 la
     /// Constellation, 3 la Source, 4 le sequenceur, 5 les macros.
     pub scroll: [f32; 6],
-    /// La disposition des panneaux (la WorkStation).
+    /// La disposition des panneaux (la WorkStation) : celle de la classe de
+    /// taille courante. Chaque classe garde la sienne ([`View::layouts`]).
     pub layout: cp_ui::layout::Layout,
+    /// Les dispositions des trois classes de taille (petite, moyenne,
+    /// large) ; celle de la classe courante vit dans `layout`.
+    pub layouts: [cp_ui::layout::Layout; 3],
+    pub layout_class: usize,
     /// La ou tomberait l'onglet qu'on tire.
     pub drop_preview: Option<R>,
     pub show_values: bool,
@@ -754,7 +759,9 @@ impl View {
             left_w: 300.0,
             right_w: 280.0,
             scroll: [0.0; 6],
-            layout: cp_ui::layout::Layout::workstation(),
+            layout: cp_ui::layout::Layout::workstation_for(1),
+            layouts: [0, 1, 2].map(cp_ui::layout::Layout::workstation_for),
+            layout_class: 1,
             drop_preview: None,
             show_values: true,
             kb_open: false,
@@ -1000,6 +1007,14 @@ impl View {
         }
         self.scale = th.scale;
         self.size = (w, h);
+        // La classe de taille change : chacune garde sa disposition.
+        let class = cp_ui::layout::ws_class(w / th.scale.max(0.1));
+        if class != self.layout_class {
+            self.layouts[self.layout_class.min(2)] = self.layout.clone();
+            self.layout = self.layouts[class].clone();
+            self.layout_class = class;
+            self.full = true;
+        }
         self.pad_fx(d);
         let (items, content) = build::build(self, d, th, w, h);
         self.prev = std::mem::replace(&mut self.items, items);

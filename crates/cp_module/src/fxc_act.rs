@@ -83,9 +83,13 @@ pub(crate) fn decode_roll(t: &str) -> Option<Settings> {
 }
 
 pub(crate) fn encode_view(v: &View) -> String {
+    let mut ls = v.layouts.clone();
+    ls[v.layout_class.min(2)] = v.layout.clone();
     format!(
-        "layout={} tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={}",
-        v.layout.to_text(),
+        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={}",
+        ls[0].to_text(),
+        ls[1].to_text(),
+        ls[2].to_text(),
         v.tab,
         v.rack_tab,
         v.rack_fold as u8,
@@ -102,9 +106,12 @@ pub(crate) fn decode_view(t: &str, v: &mut View) {
     for (k, val) in t.split_whitespace().filter_map(|p| p.split_once('=')) {
         let n = val.parse::<f32>().unwrap_or(0.0);
         match k {
-            "layout" => {
+            // Une disposition par classe de taille (l'ancienne cle unique
+            // « layout » est d'avant le design : ignoree).
+            "layout0" | "layout1" | "layout2" => {
                 if let Some(l) = cp_ui::layout::Layout::from_text(val) {
-                    v.layout = l;
+                    let i = (k.as_bytes()[6] - b'0') as usize;
+                    v.layouts[i.min(2)] = l;
                 }
             }
             "tab" => v.tab = (n as u8).min(2),
@@ -119,6 +126,7 @@ pub(crate) fn decode_view(t: &str, v: &mut View) {
             _ => {}
         }
     }
+    v.layout = v.layouts[v.layout_class.min(2)].clone();
 }
 
 fn parse(s: Option<String>) -> Option<f64> {
@@ -1467,14 +1475,15 @@ impl App {
                     }
                 }
                 e.push(MenuEntry::Sep);
-                e.push(MenuEntry::item(2, "Classic layout"));
-                e.push(MenuEntry::item(3, "Studio layout (every panel)"));
+                e.push(MenuEntry::item(2, "Default layout for this size"));
                 match self.fxc_popup(x, y, &e) {
                     1 => {
                         self.fxc.view.layout.remove(me);
                     }
-                    2 => self.fxc.view.layout = cp_ui::layout::Layout::workstation(),
-                    3 => self.fxc.view.layout = cp_ui::layout::Layout::workstation_wide(),
+                    2 => {
+                        let c = self.fxc.view.layout_class;
+                        self.fxc.view.layout = cp_ui::layout::Layout::workstation_for(c);
+                    }
                     k if k >= 10 => {
                         let k = (k - 10) as usize;
                         if let Some(&p) = all.get(k) {

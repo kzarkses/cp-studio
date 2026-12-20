@@ -315,8 +315,42 @@ impl Rd<'_> {
     }
 }
 
+/// Les trois tailles de la WorkStation (design du 20 decembre), en pixels
+/// logiques : sous `WS_MID` petite, sous `WS_WIDE` moyenne, au-dela large.
+pub const WS_MID: f32 = 900.0;
+pub const WS_WIDE: f32 = 1300.0;
+
+/// La classe de taille d'une largeur logique : 0 petite, 1 moyenne, 2 large.
+pub fn ws_class(w: f32) -> usize {
+    if w >= WS_WIDE {
+        2
+    } else if w >= WS_MID {
+        1
+    } else {
+        0
+    }
+}
+
 impl Layout {
-    /// La disposition par defaut : celle d'avant la WorkStation (la
+    /// La disposition par defaut d'une classe de taille (le design du 20
+    /// decembre) : le pad et les modulateurs toujours visibles ; le
+    /// sequenceur, la Source, les effets et les macros partagent le centre
+    /// en onglets, sauf en grand ou le sequenceur a le haut du centre pour
+    /// lui. Petite : le pad passe en onglet avec les modulateurs.
+    pub fn workstation_for(class: usize) -> Layout {
+        let t = match class {
+            2 => {
+                "col(0.93:row(0.21:tabs(constellation),0.59:col(0.56:tabs(seq),0.44:tabs(source,fx,macros)),0.2:tabs(mods)),0.07:tabs(keys))"
+            }
+            1 => {
+                "row(0.235:tabs(constellation),0.525:tabs(seq,source,fx,macros,keys),0.24:tabs(mods))"
+            }
+            _ => "row(0.69:tabs(seq,source,fx,macros,keys),0.31:tabs(mods,constellation))",
+        };
+        Layout::from_text(t).unwrap_or_else(Layout::workstation)
+    }
+
+    /// La disposition d'avant le design : celle d'avant la WorkStation (la
     /// Constellation et les macros a gauche, les effets, la Source et le
     /// sequenceur en onglets au centre sur le clavier, les modulateurs a
     /// droite). Chaque panneau se deplace ensuite.
