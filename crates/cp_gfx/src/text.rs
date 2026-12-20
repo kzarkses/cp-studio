@@ -96,6 +96,12 @@ impl TextCache {
         s.chars().map(|c| self.advance(f, c)).sum()
     }
 
+    /// La largeur avec un espacement des lettres (`track` px entre deux).
+    pub fn measure_t(&mut self, f: Font, s: &str, track: f32) -> f32 {
+        let n = s.chars().count();
+        self.measure(f, s) + track * n.saturating_sub(1) as f32
+    }
+
     /// Le plus long debut de `s` qui tient dans `max_w`, avec « … » s'il a
     /// fallu couper.
     pub fn fit(&mut self, f: Font, s: &str, max_w: f32) -> String {
@@ -119,6 +125,21 @@ impl TextCache {
 
     /// Pose `s`, plume en (x, ligne de base y). Rend l'avance totale.
     pub fn draw(&mut self, cv: &mut Canvas<'_>, f: Font, x: f32, y: f32, s: &str, c: Color) -> f32 {
+        self.draw_t(cv, f, x, y, s, c, 0.0)
+    }
+
+    /// [`TextCache::draw`] avec un espacement des lettres (`track` px).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_t(
+        &mut self,
+        cv: &mut Canvas<'_>,
+        f: Font,
+        x: f32,
+        y: f32,
+        s: &str,
+        c: Color,
+        track: f32,
+    ) -> f32 {
         let (ox, oy) = cv.origin();
         let base = (y + oy).round() as i32;
         let mut pen = x + ox;
@@ -137,9 +158,9 @@ impl TextCache {
                     c,
                 );
             }
-            pen += g.advance;
+            pen += g.advance + track;
         }
-        pen - (x + ox)
+        pen - (x + ox) - if s.is_empty() { 0.0 } else { track }
     }
 
     /// Pose `s` dans la boite, centre verticalement, coupe avec « … » si trop
@@ -157,8 +178,30 @@ impl TextCache {
         c: Color,
         align: Align,
     ) {
-        let t = self.fit(f, s, w);
-        let tw = self.measure(f, &t);
+        self.draw_in_t(cv, f, x, y, w, h, s, c, align, 0.0);
+    }
+
+    /// [`TextCache::draw_in`] avec un espacement des lettres (`track` px).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_in_t(
+        &mut self,
+        cv: &mut Canvas<'_>,
+        f: Font,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        s: &str,
+        c: Color,
+        align: Align,
+        track: f32,
+    ) {
+        let t = if self.measure_t(f, s, track) <= w {
+            s.to_string()
+        } else {
+            self.fit(f, s, w - track * s.chars().count() as f32)
+        };
+        let tw = self.measure_t(f, &t, track);
         let m = self.metrics(f);
         let tx = match align {
             Align::Left => x,
@@ -166,7 +209,7 @@ impl TextCache {
             Align::Right => x + w - tw,
         };
         let base = y + (h - (m.ascent + m.descent)) * 0.5 + m.ascent;
-        self.draw(cv, f, tx, base, &t, c);
+        self.draw_t(cv, f, tx, base, &t, c, track);
     }
 
     /// Nombre de glyphes en cache (diagnostic).

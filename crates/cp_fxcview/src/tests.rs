@@ -1176,7 +1176,7 @@ fn the_source_arranges_itself_by_the_room_it_has() {
     // Trois bandes (A, FILTER, AMP) ; cinq quand B et C jouent.
     assert_eq!(arrange(&th, 830.0, 240.0, 3), Arrange::Bands);
     assert_eq!(arrange(&th, 830.0, 240.0, 5), Arrange::Accordion);
-    assert_eq!(arrange(&th, 830.0, 340.0, 5), Arrange::Bands);
+    assert_eq!(arrange(&th, 830.0, 360.0, 5), Arrange::Bands);
     assert_eq!(arrange(&th, 830.0, 150.0, 3), Arrange::Accordion);
     assert_eq!(arrange(&th, 400.0, 600.0, 3), Arrange::Stack);
     assert_eq!(arrange(&th, 400.0, 200.0, 3), Arrange::Accordion);
@@ -1231,19 +1231,87 @@ fn every_layer_has_its_band_its_mode_and_its_sound() {
     v.show_panel("source");
     let mut b = Bench::new(1000, 560);
     b.shot(&mut v, &d, "ws_source_layers");
-    let has = |c: Ctl| v.items().iter().any(|i| i.ctl == c);
-    // Chaque couche : son mode en menu ; B et C s'eteignent ; C a son son.
+    let has = |v: &View, c: Ctl| v.items().iter().any(|i| i.ctl == c);
+    // Chaque couche : sa bande (un clic la choisit), son niveau ; B et C
+    // s'eteignent.
     for l in 0..3 {
-        assert!(has(Ctl::JsMenu(SRC, layer_param(l, g::MODE))), "{l}");
-        assert!(has(Ctl::Js(SRC, layer_param(l, g::LEVEL))), "{l}");
+        assert!(has(&v, Ctl::SourceBand(l as u8)), "{l}");
+        assert!(has(&v, Ctl::Js(SRC, layer_param(l, g::LEVEL))), "{l}");
     }
-    assert!(has(Ctl::SourceLayerOff(1)) && has(Ctl::SourceLayerOff(2)));
-    assert!(!has(Ctl::SourceLayerOff(0)));
-    assert!(has(Ctl::SourceSample(2)) && !has(Ctl::SourceSample(1)));
+    assert!(has(&v, Ctl::SourceLayerOff(1)) && has(&v, Ctl::SourceLayerOff(2)));
+    assert!(!has(&v, Ctl::SourceLayerOff(0)));
+    // Le mode du haut est celui de la couche choisie (A, puis C).
+    assert!(
+        v.items()
+            .iter()
+            .any(|i| i.ctl == Ctl::JsSet(SRC, layer_param(0, g::MODE), 0))
+    );
+    assert!(!has(&v, Ctl::SourceSample(2)));
+    v.src_layer = 2;
+    v.layout(&d, &th, 1000.0, 560.0);
+    assert!(
+        v.items()
+            .iter()
+            .any(|i| i.ctl == Ctl::JsSet(SRC, layer_param(2, g::MODE), 0))
+    );
+    assert!(has(&v, Ctl::SourceSample(2)), "le son de C, en granulaire");
     // Trois couches : plus de « + Layer ».
-    assert!(!has(Ctl::SourceLayerAdd));
+    assert!(!has(&v, Ctl::SourceLayerAdd));
     // Les boites aux lettres ne sont pas des boutons a moduler.
     for m in mailbox::PARAMS {
         assert!(!v.linkable(&Ctl::Js(SRC, m)));
     }
+}
+
+/// Le theme de Cedric (releve sur sa capture du 20/12) : gris #323232,
+/// accent #1abc98.
+fn his_theme() -> Theme {
+    let mut th = Theme::dark(1.0);
+    let h = |x: u32| cp_gfx::rgb((x >> 16) as u8, (x >> 8) as u8, x as u8);
+    th.bg = h(0x323232);
+    th.bg_alt = h(0x343434);
+    th.panel = h(0x3d3d3d);
+    th.bar = h(0x373737);
+    th.seam = h(0x262626);
+    th.text = h(0xdcdcdc);
+    th.text_dim = h(0xa8a8a8);
+    th.text_faint = h(0x7c7c7c);
+    th.accent = h(0x1abc98);
+    th.field = h(0x2a2a2a);
+    th
+}
+
+#[test]
+fn the_workstation_as_on_the_mockup() {
+    use cp_source::{PARAMS, p};
+    let w = world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let mut src = Js {
+        raw: PARAMS.iter().map(|(_, v)| *v).collect(),
+        norm: PARAMS.iter().map(|(_, v)| *v).collect(),
+        enabled: true,
+    };
+    src.norm[p::MODE] = 0.1;
+    let d = Data {
+        source: Some(&src),
+        ..data(&w, &p_)
+    };
+    let mut b = Bench::new(1000, 560);
+    b.th = his_theme();
+    let mut v = View::new();
+    for tab in ["seq", "source", "fx", "macros"] {
+        v.show_panel(tab);
+        b.shot(&mut v, &d, &format!("mock_1000_{tab}"));
+    }
+    // Le Sound Gen d'une piste sans CP Source : les memes bandes.
+    let d_sg = data(&w, &p_);
+    v.show_panel("source");
+    b.shot(&mut v, &d_sg, "mock_1000_soundgen");
+    let mut b = Bench::new(1440, 820);
+    b.th = his_theme();
+    v.show_panel("source");
+    b.shot(&mut v, &d, "mock_1440");
+    let mut b = Bench::new(760, 480);
+    b.th = his_theme();
+    b.shot(&mut v, &d, "mock_760");
 }

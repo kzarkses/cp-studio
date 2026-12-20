@@ -106,29 +106,6 @@ pub fn midi_of(hz: f64) -> f64 {
     69.0 + 12.0 * (hz.max(1.0) / 440.0).log2()
 }
 
-pub(crate) fn card(b: &mut B, r: R, title: &str, caption: &str) -> f32 {
-    let th = b.th;
-    b.panel(r, Shade::Card);
-    let hh = b.s(20.0);
-    b.text(
-        R::new(r.x + b.s(6.0), r.y, r.w, hh),
-        title,
-        F::Bold,
-        th.text,
-        Align::Left,
-    );
-    if !caption.is_empty() {
-        b.text(
-            R::new(r.x, r.y, r.w - b.s(6.0), hh),
-            caption,
-            F::Small,
-            th.text_dim,
-            Align::Right,
-        );
-    }
-    r.y + hh
-}
-
 /// Une rangee de boutons tournes sur des curseurs du JSFX.
 #[allow(clippy::type_complexity)]
 pub(crate) fn knobs(
@@ -158,7 +135,7 @@ pub(crate) fn knobs(
     y + kh
 }
 
-fn wave_curve(wave: u8, color: f64) -> Vec<(f32, f32)> {
+pub(crate) fn wave_curve(wave: u8, color: f64) -> Vec<(f32, f32)> {
     (0..=128)
         .map(|i| {
             let t = i as f32 / 128.0;
@@ -195,261 +172,6 @@ fn wave_curve(wave: u8, color: f64) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// Le Sound Gen.
-pub(crate) fn sound_gen(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
-    let th = b.th;
-    let bh = b.s(22.0);
-    b.push(r, Ctl::None, Look::Clip(3), "");
-    b.clip = Some(3);
-    b.dy = v.scroll[3];
-    let mut y = r.y;
-    let on = d.sg.is_some_and(|j| j.enabled);
-    b.chip(
-        R::new(r.x, y, b.s(64.0), bh),
-        Ctl::SgOn,
-        if on { "● ON" } else { "○ OFF" },
-        on,
-        true,
-        "Turn the Sound Gen on or off (off, it leaves the chain and keeps its patch)",
-    );
-    let add_w = b.s(84.0);
-    b.chip(
-        R::new(r.right() - add_w, y, add_w, bh),
-        Ctl::SourceAdd,
-        "+ Source",
-        false,
-        true,
-        "Add CP Source: oscillator, wavetable, sample, granular",
-    );
-    let Some(j) = d.sg.filter(|j| j.enabled) else {
-        b.clip = None;
-        b.dy = 0.0;
-        return bh;
-    };
-    let trig = j.r(0) > 0.5;
-    b.seg(
-        R::new(r.x + b.s(70.0), y, b.s(180.0), bh),
-        &["Continuous", "Triggered"],
-        trig as usize,
-        |i| Ctl::JsSet(SG, 0, i as i32),
-        &[
-            "Continuous: a drone (or a rhythmic gate)",
-            "Triggered: notes (MIDI or the keyboard)",
-        ],
-    );
-    let n_on = OSC.iter().filter(|o| j.r(o.on) > 0.5).count();
-    b.text(
-        R::new(r.x, y, r.w - add_w - b.s(6.0), bh),
-        &format!("{n_on} osc"),
-        F::Small,
-        th.text_dim,
-        Align::Right,
-    );
-    y += bh + b.s(6.0);
-    let gap = b.s(6.0);
-    let card_min = b.s(200.0);
-    let cols = if r.w >= 3.0 * card_min + 2.0 * gap {
-        3
-    } else if r.w >= 2.0 * card_min + gap {
-        2
-    } else {
-        1
-    };
-    let cw = ((r.w - gap * (cols - 1) as f32) / cols as f32).floor();
-    let card_h = b.s(190.0);
-    type Card = Box<dyn Fn(&mut B, R)>;
-    let mut cards: Vec<Card> = Vec::new();
-    for (i, o) in OSC.iter().enumerate() {
-        let j = j.clone();
-        cards.push(Box::new(move |b: &mut B, r: R| osc_card(b, &j, i, o, r)));
-    }
-    {
-        let j = j.clone();
-        cards.push(Box::new(move |b: &mut B, r: R| env_card(b, &j, r)));
-    }
-    {
-        let j = j.clone();
-        cards.push(Box::new(move |b: &mut B, r: R| filter_card(b, &j, r)));
-    }
-    {
-        let j = j.clone();
-        cards.push(Box::new(move |b: &mut B, r: R| voice_card(b, &j, r)));
-    }
-    for (i, f) in cards.iter().enumerate() {
-        let (c, row) = if cols == 3 {
-            (i % 3, i / 3)
-        } else if cols == 2 {
-            (if i < 3 { 0 } else { 1 }, i % 3)
-        } else {
-            (0, i)
-        };
-        let cr = R::new(
-            r.x + (cw + gap) * c as f32,
-            y + (card_h + gap) * row as f32,
-            cw,
-            card_h,
-        );
-        f(b, cr);
-    }
-    let rows = if cols == 1 {
-        6
-    } else {
-        2 + (cols == 2) as usize
-    };
-    y += (card_h + gap) * rows as f32;
-    b.clip = None;
-    b.dy = 0.0;
-    y - r.y
-}
-
-fn osc_card(b: &mut B, j: &Js, i: usize, o: &Osc, r: R) {
-    let th = b.th;
-    let bh = b.s(20.0);
-    b.panel(r, Shade::Card);
-    let on = j.r(o.on) > 0.5;
-    let mut y = r.y + b.s(4.0);
-    let x = r.x + b.s(4.0);
-    let w = r.w - b.s(8.0);
-    b.chip(
-        R::new(x, y, bh, bh),
-        Ctl::JsToggle(SG, o.on),
-        &format!("{}", i + 1),
-        on,
-        true,
-        "Turn this oscillator on or off",
-    );
-    let wave = j.r(o.wave).round().clamp(0.0, 5.0) as u8;
-    b.chip(
-        R::new(x + bh + b.s(4.0), y, b.s(80.0), bh),
-        Ctl::JsMenu(SG, o.wave),
-        WAVES[wave as usize],
-        true,
-        true,
-        "Waveform",
-    );
-    let sc = j.r(o.scale).round().clamp(0.0, 16.0) as usize;
-    let scl = if sc == 0 {
-        "SCALE".to_string()
-    } else if sc == 1 {
-        "Chromatic".into()
-    } else {
-        format!(
-            "{} {}",
-            ROOTS[j.r(o.root).round().clamp(0.0, 11.0) as usize],
-            SCALES[sc]
-        )
-    };
-    let sx = x + bh + b.s(88.0);
-    b.chip(
-        R::new(sx, y, (w - (sx - x)).max(b.s(30.0)), bh),
-        Ctl::JsMenu(SG, o.scale),
-        &scl,
-        sc > 0,
-        wave < 4,
-        "Snap this oscillator to a scale",
-    );
-    y += bh + b.s(4.0);
-    let gh = b.s(40.0);
-    b.panel(R::new(x, y, w, gh), Shade::Sunk);
-    b.push(
-        R::new(x, y, w, gh),
-        Ctl::None,
-        Look::Curve {
-            pts: wave_curve(wave, j.r(o.color)),
-            color: if on { th.accent } else { th.text_faint },
-            level: None,
-        },
-        "",
-    );
-    y += gh + b.s(2.0);
-    let hz = j.r(o.freq);
-    let readout = match wave {
-        4 => format!("noise · color {:.2}", j.r(o.color)),
-        5 => "click".into(),
-        _ => {
-            let m = midi_of(hz);
-            let n = m.round();
-            let ct = (m - n) * 100.0;
-            format!(
-                "{}  ·  {:.1} Hz{}",
-                note_name(n.clamp(0.0, 127.0) as u8),
-                hz,
-                if ct.abs() >= 1.0 {
-                    format!("  {ct:+.0} ct")
-                } else {
-                    String::new()
-                }
-            )
-        }
-    };
-    b.text(
-        R::new(x, y, w, b.s(15.0)),
-        &readout,
-        F::Small,
-        th.text_dim,
-        Align::Center,
-    );
-    y += b.s(16.0);
-    let rel = o.rel.filter(|(rp, _, _)| j.r(*rp) > 0.5);
-    let mut list: Vec<(usize, &str, String, bool, bool)> = Vec::new();
-    match (rel, wave) {
-        (_, 4) => list.push((o.color, "COLOR", format!("{:.2}", j.r(o.color)), on, false)),
-        (_, 5) => list.push((o.freq, "PITCH", "—".into(), false, false)),
-        (Some((_, semi, _)), _) => {
-            list.push((semi, "PITCH", format!("{:+.0} st", j.r(semi)), on, true))
-        }
-        (None, _) => {
-            let m = midi_of(hz).round().clamp(0.0, 127.0) as u8;
-            list.push((o.freq, "PITCH", note_name(m), on, false))
-        }
-    }
-    match rel {
-        Some((_, _, cents)) => {
-            list.push((cents, "FINE", format!("{:+.1} ct", j.r(cents)), on, true))
-        }
-        None => list.push((
-            o.fine,
-            "FINE",
-            format!("{:+.1} ct", j.r(o.fine)),
-            on && wave < 4,
-            true,
-        )),
-    }
-    list.push((o.vol, "VOL", format!("{:.2}", j.r(o.vol)), on, false));
-    list.push((
-        o.pan,
-        "PAN",
-        format!("{:+.0}", j.r(o.pan) * 100.0),
-        on,
-        true,
-    ));
-    if i == 0 {
-        list.push((132, "FM", format!("{:.2}", j.r(132)), on, false));
-    }
-    y = knobs(b, SG, j, x, y, w, &list);
-    let ch = b.s(16.0);
-    if let Some((rp, _, _)) = o.rel {
-        b.chip(
-            R::new(x, y, b.s(48.0), ch),
-            Ctl::JsToggle(SG, rp),
-            if j.r(rp) > 0.5 { "REL" } else { "FREE" },
-            j.r(rp) > 0.5,
-            true,
-            "REL: tuned from OSC 1 · FREE: its own pitch",
-        );
-    }
-    b.push(
-        R::new(x + b.s(52.0), y + b.s(2.0), w - b.s(52.0), ch - b.s(4.0)),
-        Ctl::Js(SG, o.width),
-        Look::Fader {
-            v: j.n(o.width),
-            label: format!("WIDTH {:.0} ct", j.r(o.width)),
-            enabled: on,
-        },
-        "Stereo width (cents between left and right)",
-    );
-}
-
 /// Les curseurs d'une enveloppe du Sound Gen : (DLY, A, H, D, S, R, SYNC).
 pub fn env_params(n: u8) -> [usize; 7] {
     match n {
@@ -460,7 +182,7 @@ pub fn env_params(n: u8) -> [usize; 7] {
     }
 }
 
-fn env_curve(j: &Js) -> Vec<(f32, f32)> {
+pub(crate) fn env_curve(j: &Js) -> Vec<(f32, f32)> {
     env_curve_of(j, env_params(1))
 }
 
@@ -490,143 +212,6 @@ fn env_curve_of(j: &Js, e: [usize; 7]) -> Vec<(f32, f32)> {
     pts.push((x, 0.0));
     let k = 1.0 / x.max(0.01);
     pts.into_iter().map(|(a, b)| (a * k, b)).collect()
-}
-
-fn env_card(b: &mut B, j: &Js, r: R) {
-    let th = b.th;
-    let bh = b.s(18.0);
-    let trig = j.r(0) > 0.5;
-    let mut y = card(b, r, "ENVELOPE", "");
-    let x = r.x + b.s(4.0);
-    let w = r.w - b.s(8.0);
-    let gh = b.s(44.0);
-    b.panel(R::new(x, y, w, gh), Shade::Sunk);
-    let pts = if trig {
-        env_curve(j)
-    } else {
-        // La porte rythmique, quatre cycles.
-        let duty = j.r(8) as f32;
-        (0..=128)
-            .map(|i| {
-                let t = i as f32 / 128.0;
-                let ph = (t * 4.0).fract();
-                (
-                    t,
-                    if j.r(6) > 0.5 {
-                        if ph < duty { 0.95 } else { 0.05 }
-                    } else {
-                        0.95
-                    },
-                )
-            })
-            .collect()
-    };
-    b.push(
-        R::new(x, y, w, gh),
-        Ctl::None,
-        Look::Curve {
-            pts,
-            color: th.accent,
-            level: Some(j.r(31) as f32),
-        },
-        "",
-    );
-    y += gh + b.s(4.0);
-    if trig {
-        let sy = j.r(76).round().clamp(0.0, 7.0) as usize;
-        let t = |p: usize| {
-            if sy > 0 {
-                let max = if p == 14 { 5.0 } else { 2.0 };
-                format!(
-                    "{}x{}",
-                    (j.r(p) * 16.0 / max).round().clamp(0.0, 16.0),
-                    ENV_SYNCS[sy]
-                )
-            } else {
-                format!("{:.3} s", j.r(p))
-            }
-        };
-        let list = [
-            (74, "DLY", t(74), true, false),
-            (11, "A", t(11), true, false),
-            (75, "H", t(75), true, false),
-            (12, "D", t(12), true, false),
-            (13, "S", format!("{:.2}", j.r(13)), true, false),
-            (14, "R", t(14), true, false),
-        ];
-        y = knobs(b, SG, j, x, y, w, &list);
-        let cw = ((w - b.s(8.0)) / 4.0).floor();
-        b.chip(
-            R::new(x, y, cw, bh),
-            Ctl::JsToggle(SG, 10),
-            "ADSR",
-            j.r(10) > 0.5,
-            true,
-            "ADSR on, or a plain gate",
-        );
-        b.seg(
-            R::new(x + cw + b.s(4.0), y, cw * 2.0, bh),
-            &["Manual", "MIDI"],
-            (j.r(15) > 0.5) as usize,
-            |i| Ctl::JsSet(SG, 15, i as i32),
-            &[
-                "Manual: the HOLD button and the keyboard",
-                "MIDI: notes from the track",
-            ],
-        );
-        b.chip(
-            R::new(x + 3.0 * cw + b.s(8.0), y, cw, bh),
-            Ctl::JsMenu(SG, 76),
-            ENV_SYNCS[sy],
-            sy > 0,
-            true,
-            "Envelope timing: seconds or tempo divisions",
-        );
-        // HOLD : une note tant qu'on appuie (Manual seulement).
-        let manual = j.r(15) < 0.5;
-        b.push(
-            R::new(x, y + bh + b.s(4.0), w, bh),
-            Ctl::SgHold,
-            Look::Button {
-                label: "HOLD".into(),
-                icon: None,
-                on: false,
-                enabled: manual,
-                tone: crate::build::Tone::Normal,
-            },
-            "Press and hold: plays the Sound Gen (Manual trigger)",
-        );
-    } else {
-        let list = [
-            (7, "RATE", format!("{:.2} Hz", j.r(7)), j.r(6) > 0.5, false),
-            (
-                8,
-                "DUTY",
-                format!("{:.0} %", j.r(8) * 100.0),
-                j.r(6) > 0.5,
-                false,
-            ),
-            (9, "CURVE", format!("{:.2}", j.r(9)), j.r(6) > 0.5, false),
-        ];
-        y = knobs(b, SG, j, x, y, w, &list);
-        let cw = ((w - b.s(4.0)) / 2.0).floor();
-        b.chip(
-            R::new(x, y, cw, bh),
-            Ctl::JsToggle(SG, 6),
-            "RHYTHMIC",
-            j.r(6) > 0.5,
-            true,
-            "A rhythmic gate",
-        );
-        b.chip(
-            R::new(x + cw + b.s(4.0), y, cw, bh),
-            Ctl::JsToggle(SG, 58),
-            "NOTES",
-            j.r(58) > 0.5,
-            true,
-            "Follow the keyboard's latched note",
-        );
-    }
 }
 
 /// L'editeur d'une enveloppe (ENV 1..4) dans le rack : sa courbe, ses six
@@ -693,141 +278,6 @@ pub(crate) fn env_editor(b: &mut B, j: &Js, n: u8, r: R) -> f32 {
         "Envelope timing: seconds or tempo divisions",
     );
     y + b.s(24.0)
-}
-
-fn filter_card(b: &mut B, j: &Js, r: R) {
-    let th = b.th;
-    let ty = j.r(41).round().clamp(0.0, 4.0) as usize;
-    let mut y = card(b, r, "FILTER", &format!("{:.0} Hz", j.r(42)));
-    let x = r.x + b.s(4.0);
-    let w = r.w - b.s(8.0);
-    let gh = b.s(44.0);
-    b.panel(R::new(x, y, w, gh), Shade::Sunk);
-    let cut = ((j.r(42).max(20.0) / 20.0).ln() / 1000f64.ln()) as f32;
-    let res = j.r(43) as f32;
-    let pts: Vec<(f32, f32)> = (0..=96)
-        .map(|i| {
-            let t = i as f32 / 96.0;
-            let dx = (t - cut) * 10.0;
-            let v = match ty {
-                1 => {
-                    if dx < 0.0 {
-                        0.75 + res * 0.2 * (-(dx * dx)).exp()
-                    } else {
-                        (0.75 - dx * 0.25).max(0.05) + res * 0.2 * (-(dx * dx)).exp()
-                    }
-                }
-                3 => {
-                    if dx > 0.0 {
-                        0.75 + res * 0.2 * (-(dx * dx)).exp()
-                    } else {
-                        (0.75 + dx * 0.25).max(0.05) + res * 0.2 * (-(dx * dx)).exp()
-                    }
-                }
-                2 => (0.75 - dx.abs() * 0.25).max(0.05) + res * 0.2 * (-(dx * dx)).exp(),
-                4 => (0.75 - 0.6 * (-(dx * dx) * 2.0).exp()).max(0.05),
-                _ => 0.75,
-            };
-            (t, v.min(0.98))
-        })
-        .collect();
-    b.push(
-        R::new(x, y, w, gh),
-        Ctl::None,
-        Look::Curve {
-            pts,
-            color: if ty > 0 { th.accent } else { th.text_faint },
-            level: None,
-        },
-        "",
-    );
-    y += gh + b.s(4.0);
-    let on = ty > 0;
-    let list = [
-        (42, "CUT", format!("{:.0} Hz", j.r(42)), on, false),
-        (43, "RES", format!("{:.2}", j.r(43)), on, false),
-        (44, "ENV", format!("{:+.0} %", j.r(44) * 100.0), on, true),
-        (45, "KEY", format!("{:.0} %", j.r(45) * 100.0), on, false),
-        (46, "VEL", format!("{:+.0} %", j.r(46) * 100.0), on, true),
-    ];
-    y = knobs(b, SG, j, x, y, w, &list);
-    b.seg(
-        R::new(x, y, w, b.s(18.0)),
-        &["Off", "LP", "BP", "HP", "Notch"],
-        ty,
-        |i| Ctl::JsSet(SG, 41, i as i32),
-        &["No filter", "Low pass", "Band pass", "High pass", "Notch"],
-    );
-}
-
-fn voice_card(b: &mut B, j: &Js, r: R) {
-    let th = b.th;
-    let peak = j.r(52);
-    let db = if peak > 1e-6 {
-        format!("{:.1} dB", 20.0 * peak.log10())
-    } else {
-        "-inf".into()
-    };
-    let mut y = card(b, r, "VOICE", &db);
-    let x = r.x + b.s(4.0);
-    let w = r.w - b.s(8.0);
-    let gh = b.s(44.0);
-    b.panel(R::new(x, y, w, gh), Shade::Sunk);
-    let amt = j.r(48) as f32;
-    let pts: Vec<(f32, f32)> = (0..=64)
-        .map(|i| {
-            let v = i as f32 / 64.0;
-            (v, (1.0 - amt * (1.0 - v * v)) * 0.9)
-        })
-        .collect();
-    b.push(
-        R::new(x, y, w, gh),
-        Ctl::None,
-        Look::Curve {
-            pts,
-            color: th.accent,
-            level: Some(peak.min(1.0) as f32),
-        },
-        "",
-    );
-    y += gh + b.s(4.0);
-    let trig = j.r(0) > 0.5;
-    let list = [
-        (4, "AMP", format!("{:.2}", j.r(4)), true, false),
-        (54, "VOICES", format!("{:.0}", j.r(54)), trig, false),
-        (
-            47,
-            "GLIDE",
-            format!("{:.0} ms", j.r(47) * 1000.0),
-            trig,
-            false,
-        ),
-        (48, "VEL", format!("{:.0} %", j.r(48) * 100.0), trig, false),
-    ];
-    y = knobs(b, SG, j, x, y, w, &list);
-    let cw = ((w - b.s(12.0)) / 4.0).floor();
-    for (i, (p, l, tip)) in [
-        (53, "LEGATO", "Mono: a new note glides without a new attack"),
-        (49, "RETRIG", "Reset the phase at each note"),
-        (50, "AA", "Anti-aliased square and saw"),
-        (
-            51,
-            "AUTO",
-            "Auto gain: keeps the sum of the oscillators below 1",
-        ),
-    ]
-    .iter()
-    .enumerate()
-    {
-        b.chip(
-            R::new(x + (cw + b.s(4.0)) * i as f32, y, cw, b.s(18.0)),
-            Ctl::JsToggle(SG, *p),
-            l,
-            j.r(*p) > 0.5,
-            true,
-            tip,
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1051,8 +501,8 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         ),
     ];
     for (c, l, lit, tip) in chips {
-        let rr = fl.place(tw(th, &l) + b.s(6.0));
-        b.chip(rr, c, &l, lit, true, tip);
+        let rr = fl.place(tw(th, &l) + b.s(14.0));
+        b.menu(rr, c, &l, lit, true, tip);
     }
     // SWING et TRANSP : un petit bouton et son nom (la valeur en bulle).
     for (p, name, val, bip, tip) in [
@@ -1163,8 +613,8 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         } else {
             format!("Notes C{}", pn - 2)
         };
-        let rr = fl.place(tw(th, &notes) + b.s(4.0));
-        b.chip(
+        let rr = fl.place(tw(th, &notes) + b.s(12.0));
+        b.menu(
             rr,
             Ctl::JsMenu(SEQ, 223),
             &notes,
@@ -1173,8 +623,8 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             "The MIDI notes that switch the patterns",
         );
         let when = PAT_WHEN[(j.r(224).round() as usize).min(3)];
-        let rr = fl.place(tw(th, when) + b.s(4.0));
-        b.chip(
+        let rr = fl.place(tw(th, when) + b.s(12.0));
+        b.menu(
             rr,
             Ctl::JsMenu(SEQ, 224),
             when,
@@ -1241,7 +691,6 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     for (l, lane) in LANES.iter().enumerate() {
         let base = lane_base(l);
         let ly = y;
-        b.panel(R::new(r.x, ly, r.w, rh), Shade::Card);
         let name = if l == 1 && j.r(10).round() as i64 == 2 {
             "TONE"
         } else {
@@ -1267,12 +716,17 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 "Drag onto a knob: this lane modulates it",
             );
         }
-        b.chip(
-            R::new(r.x + b.s(4.0), ly + rh - b.s(14.0), b.s(40.0), b.s(12.0)),
+        // La vitesse de la voie (1x, 1/2x...) : un petit texte qu'un clic
+        // ouvre en menu.
+        b.push(
+            R::new(r.x + b.s(4.0), ly + rh - b.s(15.0), b.s(44.0), b.s(13.0)),
             Ctl::JsMenu(SEQ, base + 17),
-            SPEEDS[(j.r(base + 17).round() as usize).min(8)],
-            false,
-            true,
+            Look::Text {
+                s: SPEEDS[(j.r(base + 17).round() as usize).min(8)].to_string(),
+                font: F::Small,
+                color: th.text_dim,
+                align: Align::Left,
+            },
             "Lane speed (polyrhythm)",
         );
         let sx = r.x + lw;
@@ -1283,7 +737,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             Look::Fader {
                 v: (len as f64 - 1.0) / 15.0,
                 label: String::new(),
-                enabled: true,
+                enabled: len < 16,
             },
             &format!("Length: {len} steps"),
         );

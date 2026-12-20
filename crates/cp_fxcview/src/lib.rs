@@ -21,7 +21,13 @@ mod build;
 mod damage;
 mod draw;
 pub mod panels;
+mod sgbands;
 mod source;
+
+/// Les couches presentes de CP Source (A toujours, B et C allumees).
+pub fn source_layers(j: &Js) -> Vec<usize> {
+    source::layers_on(j)
+}
 
 /// La colonne et l'effet sous un point (voir [`View::drop_place`]) : la
 /// colonne sous le point, puis le premier en-tete d'effet de cette colonne
@@ -694,6 +700,9 @@ pub struct View {
     pub kb_open: bool,
     /// La bande de la Source ouverte quand elle se range en accordeon.
     pub src_open: u8,
+    /// La couche de la Source choisie (le mode et le son du haut sont les
+    /// siens).
+    pub src_layer: u8,
     /// La recherche des parametres, et si elle a le clavier.
     pub search: cp_ui::TextField,
     pub search_focus: bool,
@@ -779,6 +788,7 @@ impl View {
             show_values: true,
             kb_open: false,
             src_open: 0,
+            src_layer: 0,
             search: cp_ui::TextField::default(),
             search_focus: false,
             show_hidden: false,

@@ -34,6 +34,12 @@ pub enum F {
     Bold,
     Small,
     Mono,
+    /// Les titres de panneau et les onglets : 11 px, 600, espaces.
+    Head,
+    /// Les petits titres (noms de bande, colonnes) : 10 px, 700, espaces.
+    Tiny,
+    /// Le titre de la fenetre : 13 px, 700.
+    Title,
 }
 
 /// Les fonds.
@@ -55,6 +61,12 @@ pub enum Shade {
     Drop,
     /// Une teinte donnee (une case suivie, menee par la source survolee).
     Tint(Color),
+    /// Un fond commun de cases (la barre du haut) : 4 px, sans bord.
+    Group,
+    /// Une teinte plate, sans arrondi ni bord (une rangee).
+    Flat(Color),
+    /// Rien (une carte d'avant, dont le fond est celui du module).
+    Nothing,
 }
 
 /// Le ton d'un bouton.
@@ -69,6 +81,22 @@ pub enum Tone {
 /// L'aspect d'un element.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Look {
+    /// Le son d'une couche (la maquette : bord en tirets, une petite onde,
+    /// son nom).
+    Sample {
+        name: String,
+    },
+    /// Une puce qui ouvre un menu (la maquette : son nom et une fleche).
+    Menu {
+        label: String,
+        on: bool,
+        enabled: bool,
+    },
+    /// Un onglet d'un groupe de panneaux (la maquette).
+    Tab {
+        label: String,
+        active: bool,
+    },
     Panel(Shade),
     /// Une zone qui defile (son rectangle visible ; rien a dessiner).
     Clip(u8),
@@ -282,7 +310,7 @@ impl B<'_> {
     /// Une carte dont la hauteur se saura apres : son indice, pour
     /// [`B::close`].
     pub fn open_card(&mut self, x: f32, y: f32, w: f32) -> usize {
-        self.panel(R::new(x, y, w, 0.0), Shade::Card);
+        self.panel(R::new(x, y, w, 0.0), Shade::Nothing);
         self.items.len() - 1
     }
     /// La carte ouverte s'arrete a `bottom`.
@@ -343,6 +371,19 @@ impl B<'_> {
                 on,
                 enabled,
                 tone,
+            },
+            tip,
+        );
+    }
+    /// Une puce qui ouvre un menu (son nom et une fleche).
+    pub fn menu(&mut self, r: R, ctl: Ctl, label: &str, on: bool, enabled: bool, tip: &str) {
+        self.push(
+            r,
+            ctl,
+            Look::Menu {
+                label: label.to_string(),
+                on,
+                enabled,
             },
             tip,
         );
@@ -452,11 +493,6 @@ impl B<'_> {
             tip,
         );
     }
-    /// Une etiquette de section (petites capitales estompees).
-    pub fn label(&mut self, r: R, s: &str) {
-        let c = self.th.text_dim;
-        self.text(r, s, F::Small, c, Align::Left);
-    }
 }
 
 /// Une largeur de texte estimee (les mises en page n'ont pas les polices).
@@ -481,10 +517,10 @@ pub(crate) fn src_color(th: &Theme, slot: i32) -> Color {
 
 /// La marge des cartes, l'ecart entre elles.
 fn pad_of(b: &B) -> f32 {
-    b.s(10.0)
+    b.s(6.0)
 }
 fn gap_of(b: &B) -> f32 {
-    b.s(8.0)
+    b.s(6.0)
 }
 
 /// Le nom d'une source : celui de son modulateur si c'est une copie d'un
@@ -527,17 +563,29 @@ fn panel_min(name: &str) -> (f32, f32) {
 /// d'information).
 fn ws_body(v: &View, w: f32, h: f32) -> R {
     let s = |x: f32| (x * v.scale).round();
-    let row_h = s(40.0);
-    let two = w < s(780.0);
-    let bar_h = if two { 2.0 * row_h } else { row_h };
-    let info_h = s(28.0);
-    let gap = s(8.0);
+    let (bar_h, foot) = ws_bars(v, w, h);
+    let gap = s(6.0);
     R::new(
         gap,
         bar_h + gap,
         (w - 2.0 * gap).max(0.0),
-        (h - bar_h - info_h - 2.0 * gap).max(0.0),
+        (h - bar_h - foot - 2.0 * gap).max(0.0),
     )
+}
+
+/// La hauteur de la barre du haut (6 px de marge et 32 de barre, deux rangees
+/// si la fenetre est etroite) et celle du pied (les onglets du docker,
+/// seulement quand ils sont montres).
+fn ws_bars(v: &View, w: f32, h: f32) -> (f32, f32) {
+    let s = |x: f32| (x * v.scale).round();
+    let row = s(32.0);
+    let bar_h = s(6.0) + if w < s(780.0) { 2.0 * row } else { row };
+    let foot = if v.dock.shown {
+        v.dock.bounds(w, h, v.scale).3 + s(4.0)
+    } else {
+        0.0
+    };
+    (bar_h, foot)
 }
 
 /// La disposition des panneaux posee dans la vue.
@@ -551,8 +599,8 @@ pub(crate) fn ws_solve(v: &View, w: f32, h: f32) -> cp_ui::layout::Solved {
     v.layout.solve(
         cp_ui::pop::R::new(body.x, body.y, body.w, body.h),
         &min,
-        (30.0 * sc).round(),
-        (8.0 * sc).round(),
+        (28.0 * sc).round(),
+        (6.0 * sc).round(),
     )
 }
 
@@ -565,15 +613,11 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
     };
     let mut content = [0.0f32; 6];
     b.panel(R::new(0.0, 0.0, w, h), Shade::Zone);
-    // Etroite, la barre de commande passe sur deux rangees.
-    let row_h = b.s(40.0);
-    let two = w < b.s(780.0);
-    let bar_h = if two { 2.0 * row_h } else { row_h };
-    let info_h = b.s(28.0);
-    command_bar(&mut b, d, w, row_h, two);
-    info_bar(&mut b, v, d, w, h - info_h, info_h);
+    let (bar_h, foot) = ws_bars(v, w, h);
+    let (row, two) = (b.s(32.0), bar_h > b.s(40.0));
+    command_bar(&mut b, d, w, row, two);
     let Some(_) = d.track else {
-        let r = R::new(0.0, bar_h, w, h - bar_h - info_h);
+        let r = R::new(0.0, bar_h, w, h - bar_h - foot);
         b.text(
             R::new(r.x, r.cy() - b.s(14.0), r.w, b.s(20.0)),
             "No track selected",
@@ -581,6 +625,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
             th.text_dim,
             Align::Center,
         );
+        toast(&mut b, d, h - foot);
         return (b.items, content);
     };
     let solved = ws_solve(v, w, h);
@@ -594,25 +639,65 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
         );
     }
     for g in &solved.groups {
-        // La barre d'onglets du groupe.
-        let bar = R::new(g.bar.x, g.bar.y, g.bar.w, g.bar.h - b.s(4.0));
-        let n = g.panels.len().max(1) as f32;
-        let tw = (bar.w / n).min(b.s(150.0));
-        for (k, name) in g.panels.iter().enumerate() {
-            let Some(i) = PANELS.iter().position(|p| p.0 == name) else {
-                continue;
-            };
-            let (_, label, icon) = PANELS[i];
-            b.button(
-                R::new(bar.x + k as f32 * tw, bar.y, tw - b.s(2.0), bar.h),
+        // Un panneau seul : une carte et sa bande de titre (qu'on tire
+        // comme un onglet). Plusieurs : les onglets de la maquette sur la
+        // carte.
+        let single = g.panels.len() == 1;
+        let top = if single {
+            g.bar.y + b.s(1.0)
+        } else {
+            g.content.y
+        };
+        let card = R::new(g.content.x, top, g.content.w, g.content.bottom() - top);
+        b.panel(card, Shade::Card);
+        let mut c = R::new(
+            g.content.x + 1.0,
+            g.content.y,
+            g.content.w - 2.0,
+            g.content.h - 1.0,
+        );
+        if single && g.panels[0] != "keys" {
+            let name = g.panels[0].as_str();
+            let i = PANELS.iter().position(|p| p.0 == name).unwrap_or(0);
+            let hr = R::new(card.x + 1.0, card.y + 1.0, card.w - 2.0, b.s(24.0));
+            b.push(
+                hr,
                 Ctl::PanelTab(i as u8),
-                label,
-                Some(icon),
-                k == g.active,
-                "Click: show · drag: move it beside or into another group · right-click: panels",
+                Look::Panel(Shade::Head),
+                "Drag: move it beside or into another group · right-click: panels",
             );
+            b.text(
+                R::new(hr.x + b.s(8.0), hr.y, hr.w - b.s(16.0), hr.h),
+                tab_label(name),
+                F::Head,
+                crate::draw::pal(th).label,
+                Align::Left,
+            );
+            let cy = hr.bottom();
+            c = R::new(c.x, cy, c.w, (card.bottom() - 1.0 - cy).max(0.0));
+        } else {
+            let mut x = g.bar.x;
+            for (k, name) in g.panels.iter().enumerate() {
+                let Some(i) = PANELS.iter().position(|p| p.0 == name) else {
+                    continue;
+                };
+                let label = tab_label(name);
+                let tw0 = b.s(7.6 * label.chars().count() as f32 + 24.0);
+                if x + tw0 > g.bar.right() + b.s(1.0) {
+                    break;
+                }
+                b.push(
+                    R::new(x, g.bar.bottom() - b.s(27.0), tw0, b.s(27.0)),
+                    Ctl::PanelTab(i as u8),
+                    Look::Tab {
+                        label: label.to_string(),
+                        active: k == g.active,
+                    },
+                    "Click: show · drag: move it beside or into another group · right-click: panels",
+                );
+                x += tw0 + b.s(2.0);
+            }
         }
-        let c = R::new(g.content.x, g.content.y, g.content.w, g.content.h);
         let Some(active) = g.panels.get(g.active) else {
             continue;
         };
@@ -622,7 +707,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
             "constellation" => content[2] = left_zone(&mut b, v, d, c, 0),
             "macros" => content[5] = left_zone(&mut b, v, d, c, 1),
             "source" if d.source.is_some() => content[3] = crate::source::panel(&mut b, v, d, c),
-            "source" => content[3] = crate::panels::sound_gen(&mut b, v, d, c),
+            "source" => content[3] = crate::sgbands::sound_gen(&mut b, v, d, c),
             "seq" => content[4] = crate::panels::sequencer(&mut b, v, d, c),
             "keys" => keyboard(&mut b, v, d, c),
             _ => {}
@@ -630,6 +715,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
     }
     dress_internal(&mut b.items, v, d, th);
     scroll_bars(&mut b, v, &content);
+    toast(&mut b, d, h - foot);
     (b.items, content)
 }
 
@@ -669,27 +755,24 @@ fn scroll_bars(b: &mut B, v: &View, content: &[f32; 6]) {
 // La barre de commande
 // ---------------------------------------------------------------------------
 
-fn command_bar(b: &mut B, d: &Data, w: f32, bh: f32, two: bool) {
+fn command_bar(b: &mut B, d: &Data, w: f32, row: f32, two: bool) {
     let th = b.th;
+    let p = crate::draw::pal(th);
     b.panel(
-        R::new(0.0, 0.0, w, if two { 2.0 * bh } else { bh }),
+        R::new(0.0, 0.0, w, b.s(6.0) + if two { 2.0 * row } else { row }),
         Shade::Bar,
     );
-    let ch = b.s(28.0);
+    // La maquette : des cases de 24 px dans une barre de 32 (6 px de marge).
+    let ch = b.s(24.0);
     let sq = ch;
-    let mut y = (bh - ch) / 2.0;
-    let mut x = b.s(10.0);
+    let mut y = b.s(6.0) + (row - ch) / 2.0;
+    let mut x = b.s(8.0);
     let narrow = w < b.s(1000.0);
     if !narrow {
         let t = "WorkStation";
-        b.text(
-            R::new(x, 0.0, tw(th, t), bh),
-            t,
-            F::Bold,
-            th.text,
-            Align::Left,
-        );
-        x += tw(th, t) + b.s(4.0);
+        let tw0 = tw(th, t);
+        b.text(R::new(x, y, tw0, ch), t, F::Title, p.bright, Align::Left);
+        x += tw0 - b.s(4.0);
     }
     // La piste suivie, et le verrou.
     let name = d.track.map_or("—".to_string(), |t| {
@@ -699,44 +782,43 @@ fn command_bar(b: &mut B, d: &Data, w: f32, bh: f32, two: bool) {
             t.to_string()
         }
     });
-    let fw = (tw(th, &name) + sq).clamp(b.s(90.0), b.s(220.0));
-    b.push(
-        R::new(x, y, fw, ch),
-        Ctl::None,
-        Look::Field {
-            text: name.clone(),
-            // La maitre se suit des qu'on clique sa tranche seule : un point
-            // ambre le dit (tout s'y posait sans qu'on le voie).
-            modified: d.track == Some("MASTER"),
-            muted: d.track.is_none(),
+    let fw = (tw(th, &name) + b.s(6.0)).clamp(b.s(70.0), b.s(200.0));
+    b.panel(R::new(x, y, fw, ch), Shade::Group);
+    b.text(
+        R::new(x + b.s(8.0), y, fw - b.s(12.0), ch),
+        &name,
+        F::Normal,
+        if d.track.is_none() {
+            th.text_faint
+        } else if d.track == Some("MASTER") {
+            amber()
+        } else {
+            p.bright
         },
-        "",
+        Align::Left,
     );
+    x += fw + b.s(6.0);
     b.icon_btn(
-        R::new(
-            x + fw - sq + b.s(2.0),
-            y + b.s(2.0),
-            sq - b.s(4.0),
-            ch - b.s(4.0),
-        ),
+        R::new(x, y, sq, ch),
         Ctl::Lock,
         if d.locked { Icon::Lock } else { Icon::LockOpen },
         d.locked,
         "Lock: stay on this track whatever REAPER selects",
     );
-    x += fw + b.s(12.0);
-    // Le preset.
+    x += sq + b.s(10.0);
+    // Le preset : ‹ son nom › enregistrer, sur un fond commun.
+    let pw = b.s(150.0);
+    let gw = b.s(20.0) * 2.0 + pw + sq;
+    b.panel(R::new(x, y, gw, ch), Shade::Group);
     b.icon_btn(
-        R::new(x, y, sq, ch),
+        R::new(x, y, b.s(20.0), ch),
         Ctl::PresetPrev,
         Icon::ChevronLeft,
         false,
         "Previous preset",
     );
-    x += sq + b.s(2.0);
-    let pw = b.s(170.0);
     b.push(
-        R::new(x, y, pw, ch),
+        R::new(x + b.s(20.0), y, pw, ch),
         Ctl::PresetField,
         Look::Field {
             text: if d.preset.is_empty() {
@@ -757,37 +839,34 @@ fn command_bar(b: &mut B, d: &Data, w: f32, bh: f32, two: bool) {
             )
         },
     );
-    x += pw + b.s(2.0);
     b.icon_btn(
-        R::new(x, y, sq, ch),
+        R::new(x + b.s(20.0) + pw, y, b.s(20.0), ch),
         Ctl::PresetNext,
         Icon::ChevronRight,
         false,
         "Next preset",
     );
-    x += sq + b.s(2.0);
     b.icon_btn(
-        R::new(x, y, sq, ch),
+        R::new(x + b.s(40.0) + pw, y, sq, ch),
         Ctl::PresetSave,
         Icon::Save,
         false,
         "Save the preset",
     );
-    x += sq + b.s(12.0);
-    // Les snapshots du preset.
-    b.glyph(R::new(x, y, b.s(18.0), ch), Icon::Camera, th.text_dim);
-    x += b.s(22.0);
+    x += gw + b.s(6.0);
+    // Les instantanes du preset : ‹ son nom › capturer.
+    let sw = b.s(110.0);
+    let gw = b.s(20.0) * 2.0 + sw + sq;
+    b.panel(R::new(x, y, gw, ch), Shade::Group);
     b.icon_btn(
-        R::new(x, y, sq, ch),
+        R::new(x, y, b.s(20.0), ch),
         Ctl::SnapPrev,
         Icon::ChevronLeft,
         false,
         "Previous snapshot",
     );
-    x += sq + b.s(2.0);
-    let sw = b.s(120.0);
     b.push(
-        R::new(x, y, sw, ch),
+        R::new(x + b.s(20.0), y, sw, ch),
         Ctl::SnapField,
         Look::Field {
             text: d.snapshot_label.clone(),
@@ -796,28 +875,26 @@ fn command_bar(b: &mut B, d: &Data, w: f32, bh: f32, two: bool) {
         },
         "Snapshots: the mapping and the pad, inside the preset",
     );
-    x += sw + b.s(2.0);
     b.icon_btn(
-        R::new(x, y, sq, ch),
+        R::new(x + b.s(20.0) + sw, y, b.s(20.0), ch),
         Ctl::SnapNext,
         Icon::ChevronRight,
         false,
         "Next snapshot",
     );
-    x += sq + b.s(2.0);
     b.button_ex(
-        R::new(x, y, sq, ch),
+        R::new(x + b.s(40.0) + sw, y, sq, ch),
         Ctl::SnapAdd,
         "",
-        Some(Icon::Plus),
+        Some(Icon::Camera),
         false,
         d.has_preset,
         Tone::Normal,
         "Capture a new snapshot",
     );
-    x += sq + b.s(12.0);
+    x += gw + b.s(10.0);
     if let Some(m) = d.morph {
-        let mw = b.s(110.0);
+        let mw = b.s(100.0);
         b.push(
             R::new(x, y + b.s(8.0), mw, ch - b.s(16.0)),
             Ctl::Morph,
@@ -829,11 +906,11 @@ fn command_bar(b: &mut B, d: &Data, w: f32, bh: f32, two: bool) {
             "Morph between the A and B captures",
         );
     }
-    // A droite : les modes du pad, la capture, les reglages, l'aide.
+    // A droite : la capture, l'arret, les liens, les reglages, l'aide.
     if two {
-        y += bh;
+        y += row;
     }
-    let mut rx = w - b.s(10.0);
+    let mut rx = w - b.s(8.0);
     rx -= sq;
     b.icon_btn(R::new(rx, y, sq, ch), Ctl::Help, Icon::Help, false, "Help");
     rx -= sq + b.s(2.0);
@@ -844,9 +921,31 @@ fn command_bar(b: &mut B, d: &Data, w: f32, bh: f32, two: bool) {
         false,
         "Settings",
     );
-    rx -= b.s(12.0);
-    let cw = if d.capture > 0 { b.s(46.0) } else { sq };
-    rx -= cw;
+    rx -= sq + b.s(8.0);
+    b.icon_btn(
+        R::new(rx, y, sq, ch),
+        Ctl::ReleaseLinks,
+        Icon::Unlink,
+        false,
+        "Release every FX Constellation link of this track (values stay)",
+    );
+    rx -= sq + b.s(2.0);
+    b.button_ex(
+        R::new(rx, y, sq, ch),
+        Ctl::StopEngines,
+        "",
+        Some(Icon::Stop),
+        false,
+        true,
+        if d.engine_runs {
+            Tone::Danger
+        } else {
+            Tone::Normal
+        },
+        "Stop Walk and Figures on every track (links stay)",
+    );
+    let cw = if d.capture > 0 { b.s(40.0) } else { sq };
+    rx -= cw + b.s(2.0);
     b.button_ex(
         R::new(rx, y, cw, ch),
         Ctl::Capture,
@@ -871,55 +970,35 @@ fn command_bar(b: &mut B, d: &Data, w: f32, bh: f32, two: bool) {
 // La barre du bas
 // ---------------------------------------------------------------------------
 
-fn info_bar(b: &mut B, v: &View, d: &Data, w: f32, y: f32, ih: f32) {
-    let th = b.th;
-    b.panel(R::new(0.0, y, w, ih), Shade::Bar);
-    let (rw0, _) = v.dock.reserve(w, y + ih, th.scale);
-    let mut x = b.s(10.0) + rw0;
-    let isz = b.s(14.0);
-    if let Some(m) = d.msg {
-        b.text(
-            R::new(x, y, (w * 0.5).max(b.s(200.0)), ih),
-            m,
-            F::Small,
-            th.accent,
-            Align::Left,
-        );
-    } else {
-        for (ic, n) in [
-            (Icon::ListChecks, d.t.tracked_count()),
-            (Icon::Link, d.links),
-            (Icon::Activity, d.modulated),
-        ] {
-            b.glyph(R::new(x, y, isz, ih), ic, th.text_dim);
-            x += isz + b.s(5.0);
-            let t = n.to_string();
-            b.text(
-                R::new(x, y, tw(th, &t), ih),
-                &t,
-                F::Small,
-                th.text_dim,
-                Align::Left,
-            );
-            x += tw(th, &t) + b.s(6.0);
-        }
+/// Le titre d'un panneau, comme sur la maquette.
+pub(crate) fn tab_label(name: &str) -> &'static str {
+    match name {
+        "constellation" => "PAD",
+        "mods" => "MODULATORS",
+        "seq" => "SEQUENCER",
+        "source" => "SOURCE",
+        "fx" => "EFFECTS",
+        "macros" => "MACROS",
+        "keys" => "KEYBOARD",
+        _ => "",
     }
-    let bs = ih - b.s(4.0);
-    let mut rx = w - b.s(8.0) - bs;
-    b.icon_btn(
-        R::new(rx, y + b.s(2.0), bs, bs),
-        Ctl::StopEngines,
-        Icon::Stop,
-        false,
-        "Stop Walk and Figures on every track (links stay)",
-    );
-    rx -= bs + b.s(2.0);
-    b.icon_btn(
-        R::new(rx, y + b.s(2.0), bs, bs),
-        Ctl::ReleaseLinks,
-        Icon::Unlink,
-        false,
-        "Release every FX Constellation link of this track (values stay)",
+}
+
+/// Le message du moment (ce que faisait la ligne d'etat), en bulle en bas a
+/// gauche, par-dessus.
+fn toast(b: &mut B, d: &Data, bottom: f32) {
+    let Some(m) = d.msg else { return };
+    let th = b.th;
+    let w = tw(th, m) + b.s(12.0);
+    let h = b.s(24.0);
+    b.push(
+        R::new(b.s(12.0), bottom - h - b.s(12.0), w, h),
+        Ctl::None,
+        Look::Badge {
+            text: m.to_string(),
+            color: th.accent,
+        },
+        "",
     );
 }
 
@@ -943,7 +1022,7 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
     let p = &d.t.pad;
     if part == 0 {
         // Le pad : un carre, et ses deux axes.
-        let side = iw.min((r.h * 0.52).max(b.s(120.0))).max(b.s(80.0));
+        let side = iw.min(r.h - b.s(276.0)).max(b.s(110.0));
         let card = b.open_card(x, y, w);
         y += cp;
         // Les modes du pad, chez lui : Single / Granular, son sillage et
@@ -1134,15 +1213,8 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
         let card = b.open_card(x, y, w);
         y += cp;
         let hh = b.s(24.0);
-        let (nic, nname) = match p.nav {
-            Nav::Manual => (Icon::Hand, "MANUAL"),
-            Nav::Walk => (Icon::Footprints, "WALK"),
-            Nav::Figures => (Icon::Spline, "FIGURES"),
-        };
-        b.glyph(R::new(ix, y, b.s(16.0), hh), nic, th.accent);
-        b.label(R::new(ix + b.s(22.0), y, b.s(90.0), hh), nname);
         let kh = b.s(58.0);
-        let kw = (iw / 4.0).floor();
+        let kw = b.s(54.0).min((iw / 4.0).floor());
         let knob =
             |b: &mut B, i: usize, y: f32, f: PadF, v: f64, label: &str, val: String, tip: &str| {
                 b.knob(
@@ -1158,7 +1230,6 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
             };
         match p.nav {
             Nav::Manual => {
-                y += hh + b.s(4.0);
                 knob(
                     b,
                     0,
@@ -1306,12 +1377,12 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
         // ROLL.
         let card = b.open_card(x, y, w);
         y += cp;
-        let rollh = b.s(34.0);
+        let rollh = b.s(30.0);
         b.button_ex(
             R::new(ix, y, iw, rollh),
             Ctl::Roll,
             "ROLL",
-            Some(Icon::Dices),
+            None,
             true,
             true,
             Tone::Accent,
@@ -1321,21 +1392,11 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
             ),
         );
         y += rollh + b.s(6.0);
-        let ag = b.s(5.0);
+        let ag = b.s(3.0);
         let aw = ((iw - 3.0 * ag) / 4.0).floor();
-        let ah = b.s(26.0);
+        let ah = b.s(22.0);
         for (i, a) in AXES.iter().enumerate() {
-            let ic = match i {
-                0 => Icon::ListChecks,
-                1 => Icon::Gauge,
-                2 => Icon::MoveHorizontal,
-                3 => Icon::Move,
-                4 => Icon::FlipVertical,
-                5 => Icon::Power,
-                6 => Icon::ArrowDownUp,
-                _ => Icon::Activity,
-            };
-            b.icon_chip(
+            b.chip(
                 R::new(
                     ix + (aw + ag) * (i % 4) as f32,
                     y + (ah + ag) * (i / 4) as f32,
@@ -1343,8 +1404,9 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                     ah,
                 ),
                 Ctl::RollAxis(i as u8),
-                ic,
+                a.chip(),
                 d.roll.armed[i],
+                true,
                 &format!("{} — click to arm, right-click: roll it now, arm", a.tip()),
             );
         }
@@ -1356,7 +1418,7 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
         // Les macros.
         let card = b.open_card(x, y, w);
         y += cp;
-        let mw = (iw / 4.0).floor();
+        let mw = b.s(54.0).min((iw / 4.0).floor());
         let mh = b.s(60.0);
         for n in 1..=8u8 {
             let i = (n - 1) as usize;
@@ -1481,53 +1543,21 @@ fn fx_panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     params_tab(b, v, d, body)
 }
 
-fn keyboard(b: &mut B, v: &View, d: &Data, r: R) {
-    let th = b.th;
-    b.panel(r, Shade::Card);
-    let bh = b.s(30.0);
-    b.push(
-        R::new(r.x + b.s(4.0), r.y + b.s(3.0), b.s(54.0), bh - b.s(6.0)),
-        Ctl::KbFold,
-        Look::Button {
-            label: String::new(),
-            icon: Some(Icon::Piano),
-            on: v.kb_open,
-            enabled: true,
-            tone: Tone::Normal,
-        },
-        "Play the Sound Gen with the mouse",
-    );
-    b.glyph(
-        R::new(r.x + b.s(40.0), r.y, b.s(12.0), bh),
-        if v.kb_open {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronUp
-        },
-        th.text_dim,
-    );
-    if let Some(n) = d.kb_note {
-        b.text(
-            R::new(r.x + b.s(66.0), r.y, b.s(120.0), bh),
-            &note_name(n),
-            F::Bold,
-            th.accent,
-            Align::Left,
-        );
-    }
-    if !v.kb_open {
-        return;
-    }
-    // Trois octaves depuis C3, et le do du haut.
+fn keyboard(b: &mut B, _v: &View, d: &Data, r: R) {
+    // La maquette : une bande de touches, toujours ouverte, sur autant
+    // d'octaves que la largeur en tient (autour du do central).
     let inner = R::new(
         r.x + b.s(6.0),
-        r.y + bh,
+        r.y + b.s(4.0),
         r.w - b.s(12.0),
-        r.h - bh - b.s(6.0),
+        r.h - b.s(8.0),
     );
+    let octaves = ((inner.w / b.s(7.0 * 20.0)).floor() as u8).clamp(2, 7);
+    let lo = 60u8.saturating_sub(12 * (octaves / 2));
+    let hi = lo + 12 * octaves;
     let ky = inner.y;
     let kh = inner.h;
-    let whites: Vec<u8> = (48u8..=84).filter(|n| !is_black(*n)).collect();
+    let whites: Vec<u8> = (lo..=hi).filter(|n| !is_black(*n)).collect();
     let ww = (inner.w / whites.len() as f32).floor();
     for (i, n) in whites.iter().enumerate() {
         b.push(
@@ -1540,14 +1570,14 @@ fn keyboard(b: &mut B, v: &View, d: &Data, r: R) {
             "",
         );
     }
-    for n in 48u8..=84 {
+    for n in lo..=hi {
         if !is_black(n) {
             continue;
         }
         let below = whites.iter().position(|w| *w == n - 1).unwrap_or(0);
         let bx = inner.x + ww * (below + 1) as f32 - ww * 0.3;
         b.push(
-            R::new(bx, ky, ww * 0.6, kh * 0.6),
+            R::new(bx, ky, ww * 0.6, kh * 0.58),
             Ctl::Key(n),
             Look::Key {
                 black: true,
@@ -1707,13 +1737,13 @@ fn shown_rows<'a>(v: &View, d: &Data, f: &'a crate::FxRow) -> Vec<&'a crate::Par
 
 fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, list: R) -> f32 {
     let th = b.th;
-    let hh = b.s(36.0);
-    let cp = b.s(8.0);
+    let hh = b.s(26.0);
+    let cp = 0.0;
     let folded = v.folded.contains(&f.guid);
     let rows = shown_rows(v, d, f);
     let cols = if r.w >= b.s(2.0 * 250.0) { 2 } else { 1 };
-    let cg = b.s(6.0);
-    let cell_h = b.s(50.0);
+    let cg = 0.0;
+    let cell_h = b.s(30.0);
     let n_rows = rows.len().div_ceil(cols);
     let body_h = if folded {
         0.0
@@ -1723,11 +1753,11 @@ fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, list: R) -> f
         cp + (cell_h + cg) * n_rows as f32 - cg + cp
     };
     let mut y = r.y;
-    b.panel(R::new(r.x, y, r.w, hh + body_h), Shade::Card);
+    b.panel(R::new(r.x, y, r.w, hh + body_h), Shade::Well);
     b.push(
-        R::new(r.x, y, r.w, hh),
+        R::new(r.x + 1.0, y + 1.0, r.w - 2.0, hh - 1.0),
         Ctl::FxHead(f.guid.clone()),
-        Look::Panel(if folded { Shade::Card } else { Shade::Head }),
+        Look::Panel(if folded { Shade::Nothing } else { Shade::Head }),
         &format!(
             "{}\nClick: fold · drag to the other column: in or out of ROLL",
             f.name
@@ -1889,17 +1919,34 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R) {
         _ => v.carry.map(|c| c.0),
     };
     let driven_by_hover = hover_slot.is_some_and(|s| ps.sel && ps.srcs.iter().any(|x| x.slot == s));
-    let shade = if driven_by_hover {
-        Shade::Tint(src_color(th, hover_slot.unwrap_or(0)).fade(0.22))
+    // Une rangee plate (la maquette) : suivie, un fond un peu plus clair ;
+    // menee par la source survolee, sa teinte.
+    if driven_by_hover {
+        b.push(
+            r,
+            Ctl::None,
+            Look::Panel(Shade::Flat(
+                src_color(th, hover_slot.unwrap_or(0)).fade(0.22),
+            )),
+            "",
+        );
     } else if ps.sel {
-        Shade::Tint(th.accent.fade(0.10))
-    } else {
-        Shade::Well
-    };
-    b.panel(r, shade);
+        b.push(
+            r,
+            Ctl::None,
+            Look::Panel(Shade::Flat(th.text.fade(0.06))),
+            "",
+        );
+    }
+    b.push(
+        R::new(r.x, r.bottom() - 1.0, r.w, 1.0),
+        Ctl::None,
+        Look::Sep,
+        "",
+    );
     let k = p.key.clone();
-    let ks = b.s(38.0);
-    let kx = r.x + b.s(6.0);
+    let ks = b.s(24.0);
+    let kx = r.x + b.s(4.0);
     let rings = rings_of(d, th, &ps, standby);
     let hl = hover_slot
         .filter(|s| ps.srcs.iter().any(|x| x.slot == *s))
@@ -1929,9 +1976,9 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R) {
         &tip,
     );
     // Les axes du pad, a droite : X, Y, inverser.
-    let aw = b.s(22.0);
-    let ah = b.s(20.0);
-    let axes = r.w >= b.s(220.0);
+    let aw = b.s(18.0);
+    let ah = b.s(18.0);
+    let axes = r.w >= b.s(200.0);
     let ax0 = if axes {
         r.right() - b.s(6.0) - 3.0 * aw - 2.0 * b.s(2.0)
     } else {
@@ -1980,16 +2027,16 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R) {
         }
     }
     // Le nom (un clic : suivi), la valeur, les sources.
-    let nx = kx + ks + b.s(8.0);
+    let nx = kx + ks + b.s(6.0);
     let nw = (ax0 - nx - b.s(6.0)).max(b.s(20.0));
-    let line = b.s(18.0);
+    let line = b.s(13.0);
     let top = r.y + (r.h - 2.0 * line) / 2.0;
     b.push(
         R::new(nx, top, nw, line),
         Ctl::Sel(k.clone()),
         Look::Text {
             s: p.name.clone(),
-            font: F::Normal,
+            font: F::Small,
             color: if ps.sel {
                 th.text
             } else {
@@ -2369,11 +2416,7 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     if d.gbank.is_some() {
         b.seg_ic(
             R::new(r.x, r.y, r.w - 2.0 * sq - b.s(10.0), bh),
-            &[
-                (Some(Icon::Activity), "Mods"),
-                (Some(Icon::Globe), "Global"),
-                (Some(Icon::Link), "Links"),
-            ],
+            &[(None, "Mods"), (None, "Global"), (None, "Links")],
             v.rack_tab as usize,
             |i| Ctl::RackTab(i as u8),
             &[
@@ -2385,7 +2428,7 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     } else {
         b.seg_ic(
             R::new(r.x, r.y, r.w - 2.0 * sq - b.s(10.0), bh),
-            &[(Some(Icon::Activity), "Mods"), (Some(Icon::Link), "Links")],
+            &[(None, "Mods"), (None, "Links")],
             if v.rack_tab == 2 { 1 } else { 0 },
             |i| Ctl::RackTab(if i == 1 { 2 } else { 0 }),
             &[
@@ -2489,9 +2532,9 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
             },
             tip,
         );
-        let ds = b.s(8.0);
+        let ds = b.s(7.0);
         b.push(
-            R::new(x + b.s(5.0), yy + b.s(5.0), ds, ds),
+            R::new(x + b.s(4.0), yy + b.s(5.0), ds, ds),
             Ctl::TileDot(slot),
             Look::Dot {
                 color: c,

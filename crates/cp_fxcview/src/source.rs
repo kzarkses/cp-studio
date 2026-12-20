@@ -19,7 +19,7 @@ use cp_source::{
     LAYERS, Mode, Wavetable, cutoff_hz, g, layer_on, layer_param, p, param_text, time_s,
 };
 
-use crate::build::{B, F, Look, Shade};
+use crate::build::{B, F, Look, Shade, tw};
 use crate::panels::SRC;
 use crate::{Ctl, Data, Js, R, View};
 
@@ -55,37 +55,39 @@ pub(crate) fn layers_on(j: &Js) -> Vec<usize> {
         .collect()
 }
 
-fn gen_band(j: &Js, l: usize) -> Band {
+fn gen_band(j: &Js, l: usize, many: bool) -> Band {
     let q = |gi: usize| layer_param(l, gi);
     let mode = Mode::of(j.n(q(g::MODE)));
     let mut knobs: Vec<(usize, &'static str, bool)> = match mode {
         Mode::Osc => vec![
-            (q(g::SHAPE), "SHAPE", false),
-            (q(g::PITCH), "PITCH", true),
-            (q(g::DETUNE), "DETUNE", false),
-            (q(g::VOICES), "VOICES", false),
+            (q(g::SHAPE), "Shape", false),
+            (q(g::PITCH), "Pitch", true),
+            (q(g::DETUNE), "Detune", false),
+            (q(g::VOICES), "Voices", false),
         ],
         Mode::Wavetable => vec![
-            (q(g::POSITION), "POS", false),
-            (q(g::WARP), "WARP", false),
-            (q(g::PITCH), "PITCH", true),
-            (q(g::DETUNE), "DETUNE", false),
-            (q(g::VOICES), "VOICES", false),
+            (q(g::POSITION), "Pos", false),
+            (q(g::WARP), "Warp", false),
+            (q(g::PITCH), "Pitch", true),
+            (q(g::DETUNE), "Detune", false),
+            (q(g::VOICES), "Voices", false),
         ],
         Mode::Sample => vec![
-            (q(g::START), "START", false),
-            (q(g::LENGTH), "LENGTH", false),
-            (q(g::PITCH), "PITCH", true),
+            (q(g::START), "Start", false),
+            (q(g::LENGTH), "Length", false),
+            (q(g::PITCH), "Pitch", true),
         ],
         Mode::Granular => vec![
-            (q(g::POSITION), "POS", false),
-            (q(g::SIZE), "SIZE", false),
-            (q(g::DENSITY), "DENSITY", false),
-            (q(g::SPRAY), "SPRAY", false),
-            (q(g::PITCH), "PITCH", true),
+            (q(g::POSITION), "Pos", false),
+            (q(g::SIZE), "Size", false),
+            (q(g::DENSITY), "Density", false),
+            (q(g::SPRAY), "Spray", false),
+            (q(g::PITCH), "Pitch", true),
         ],
     };
-    knobs.push((q(g::LEVEL), "LEVEL", false));
+    if many {
+        knobs.push((q(g::LEVEL), "Level", false));
+    }
     let t = |i: usize| param_text(i, j.n(i));
     let summary = knobs
         .iter()
@@ -94,8 +96,18 @@ fn gen_band(j: &Js, l: usize) -> Band {
         .collect::<Vec<_>>()
         .join(" · ");
     Band {
-        name: ["A", "B", "C"][l].into(),
-        sub: mode.short().to_string(),
+        name: if many {
+            format!("GEN {}", ["A", "B", "C"][l])
+        } else {
+            "GEN".into()
+        },
+        sub: match mode {
+            Mode::Osc => "oscillator",
+            Mode::Wavetable => "wavetable",
+            Mode::Sample => "sample",
+            Mode::Granular => "granular",
+        }
+        .into(),
         layer: Some(l),
         mode,
         pts: match mode {
@@ -113,7 +125,9 @@ fn gen_band(j: &Js, l: usize) -> Band {
 
 fn bands(j: &Js) -> Vec<Band> {
     let t = |i: usize| param_text(i, j.n(i));
-    let mut out: Vec<Band> = layers_on(j).into_iter().map(|l| gen_band(j, l)).collect();
+    let on = layers_on(j);
+    let many = on.len() > 1;
+    let mut out: Vec<Band> = on.into_iter().map(|l| gen_band(j, l, many)).collect();
     out.push(Band {
         name: "FILTER".into(),
         sub: "low-pass".into(),
@@ -121,10 +135,10 @@ fn bands(j: &Js) -> Vec<Band> {
         mode: Mode::Osc,
         pts: lp_curve(j.n(p::CUTOFF), j.n(p::RESO)),
         knobs: vec![
-            (p::CUTOFF, "CUTOFF", false),
-            (p::RESO, "RESO", false),
-            (p::DRIVE, "DRIVE", false),
-            (p::ENV, "ENV", false),
+            (p::CUTOFF, "Cutoff", false),
+            (p::RESO, "Reso", false),
+            (p::DRIVE, "Drive", false),
+            (p::ENV, "Env", false),
         ],
         summary: format!("{} · {}", t(p::CUTOFF), t(p::RESO)),
     });
@@ -144,7 +158,7 @@ fn bands(j: &Js) -> Vec<Band> {
             (p::DECAY, "D", false),
             (p::SUSTAIN, "S", false),
             (p::RELEASE, "R", false),
-            (p::LEVEL, "LEVEL", false),
+            (p::LEVEL, "Level", false),
         ],
         summary: format!(
             "{} · {} · {} · {}",
@@ -162,7 +176,7 @@ fn bands(j: &Js) -> Vec<Band> {
 pub(crate) fn arrange(th: &cp_ui::Theme, w: f32, h: f32, n: usize) -> Arrange {
     let n = n.max(1) as f32;
     let top = th.s(28.0);
-    let row = th.s(58.0);
+    let row = th.s(62.0);
     let bands_h = top + n * row + (n - 1.0) * th.s(4.0);
     let stack_h = top + n * (th.s(16.0) + row) + n * th.s(48.0);
     if w < th.s(460.0) {
@@ -178,46 +192,40 @@ pub(crate) fn arrange(th: &cp_ui::Theme, w: f32, h: f32, n: usize) -> Arrange {
     }
 }
 
-/// L'en-tete d'une couche : sa lettre, son mode (un menu), son son, et
-/// pour B et C de quoi l'eteindre.
-fn layer_head(b: &mut B, d: &Data, band: &Band, x: f32, y: f32, w: f32) {
+/// L'en-tete d'une bande (la colonne de gauche de la maquette) : son nom en
+/// petites capitales, son sous-titre ; une couche B ou C s'eteint d'ici.
+fn band_head(b: &mut B, band: &Band, i: usize, x: f32, y: f32, w: f32, sel: bool) {
     let th = b.th;
-    let Some(l) = band.layer else { return };
-    let ch = b.s(20.0);
+    let p = crate::draw::pal(th);
+    b.push(
+        R::new(x - b.s(4.0), y, w, b.s(14.0)),
+        Ctl::SourceBand(i as u8),
+        Look::Text {
+            s: band.name.clone(),
+            font: F::Tiny,
+            color: if sel { th.accent } else { p.bright },
+            align: Align::Left,
+        },
+        if band.layer.is_some() {
+            "This layer: the mode above and the sound are its own"
+        } else {
+            ""
+        },
+    );
     b.text(
-        R::new(x, y, b.s(14.0), ch),
-        &band.name,
-        F::Bold,
-        th.text,
+        R::new(x - b.s(4.0), y + b.s(16.0), w, b.s(14.0)),
+        &band.sub,
+        F::Small,
+        p.label.mix(th.bg, 0.2),
         Align::Left,
     );
-    let mw = (w - b.s(16.0) - if l > 0 { ch + b.s(2.0) } else { 0.0 }).max(b.s(40.0));
-    b.chip(
-        R::new(x + b.s(16.0), y, mw, ch),
-        Ctl::JsMenu(SRC, layer_param(l, g::MODE)),
-        band.mode.short(),
-        true,
-        true,
-        "The mode of this layer: oscillator, wavetable, sample, granular",
-    );
-    if l > 0 {
+    if let Some(l) = band.layer.filter(|&l| l > 0) {
         b.icon_btn(
-            R::new(x + b.s(16.0) + mw + b.s(2.0), y, ch, ch),
+            R::new(x - b.s(6.0), y + b.s(34.0), b.s(20.0), b.s(18.0)),
             Ctl::SourceLayerOff(l as u8),
             cp_ui::Icon::X,
             false,
             "Switch this layer off",
-        );
-    }
-    let name = d.source_samples.get(l).copied().unwrap_or("");
-    if matches!(band.mode, Mode::Sample | Mode::Granular) || !name.is_empty() {
-        b.chip(
-            R::new(x, y + ch + b.s(4.0), w, b.s(18.0)),
-            Ctl::SourceSample(l as u8),
-            if name.is_empty() { "Drop a WAV" } else { name },
-            !name.is_empty(),
-            true,
-            "The sound of this layer: drop a WAV on the WorkStation, or click to take the file selected in the browser",
         );
     }
 }
@@ -233,19 +241,77 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         b.dy = 0.0;
         return 0.0;
     };
+    let r = R::new(
+        r.x + b.s(6.0),
+        r.y + b.s(6.0),
+        r.w - b.s(12.0),
+        r.h - b.s(12.0),
+    );
     let mut y = r.y;
-    let on = j.enabled;
+    let present = layers_on(j);
+    let sel = present
+        .iter()
+        .copied()
+        .find(|&l| l == v.src_layer as usize)
+        .unwrap_or(0);
+    // La rangee du haut (la maquette) : ON, le mode de la couche choisie, son
+    // son ; a droite, ajouter une couche, le nom du plugin.
     b.chip(
-        R::new(r.x, y, b.s(44.0), bh),
+        R::new(r.x, y, b.s(40.0), bh),
         Ctl::SourceOn,
-        if on { "ON" } else { "OFF" },
-        on,
+        "ON",
+        j.enabled,
         true,
         "Turn CP Source on or off",
     );
-    if layers_on(j).len() < LAYERS {
+    let mi = layer_param(sel, g::MODE);
+    let mode = Mode::of(j.n(mi));
+    let sx = r.x + b.s(44.0);
+    let sw = b.s(246.0).min(r.w - b.s(44.0));
+    b.seg(
+        R::new(sx, y, sw, bh),
+        &["OSC", "WAVE", "SAMPLE", "GRAIN"],
+        Mode::ALL.iter().position(|m| *m == mode).unwrap_or(0),
+        |i| Ctl::JsSet(SRC, mi, i as i32),
+        &[
+            "Oscillator: one shape that morphs (sine, triangle, saw, square)",
+            "Wavetable: eight waves, glide from one to the next",
+            "Sample: the sound played at the note's pitch",
+            "Granular: grains of the sound",
+        ],
+    );
+    let mut nx = sx + sw + b.s(6.0);
+    let name = d.source_samples.get(sel).copied().unwrap_or("");
+    if matches!(mode, Mode::Sample | Mode::Granular) || !name.is_empty() {
+        let cw = b.s(180.0).min(r.right() - nx - b.s(150.0)).max(b.s(80.0));
+        b.push(
+            R::new(nx, y, cw, bh),
+            Ctl::SourceSample(sel as u8),
+            Look::Sample {
+                name: if name.is_empty() {
+                    "Drop a WAV".into()
+                } else {
+                    name.to_string()
+                },
+            },
+            "The sound of this layer: drop a WAV on the WorkStation, or click to take the file selected in the browser",
+        );
+        nx += cw + b.s(6.0);
+    }
+    let _ = nx;
+    let tag = "CP Source";
+    let tagw = tw(th, tag);
+    b.text(
+        R::new(r.right() - tagw, y, tagw, bh),
+        tag,
+        F::Small,
+        crate::draw::pal(th).label.mix(th.bg, 0.2),
+        Align::Right,
+    );
+    if present.len() < LAYERS {
+        let lw = b.s(66.0);
         b.chip(
-            R::new(r.x + b.s(48.0), y, b.s(76.0), bh),
+            R::new(r.right() - tagw - lw - b.s(6.0), y, lw, bh),
             Ctl::SourceLayerAdd,
             "+ Layer",
             false,
@@ -253,15 +319,15 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             "Add a layer: up to three sounds on top of each other",
         );
     }
-    y += bh + b.s(6.0);
+    y += bh + b.s(4.0);
     let all = bands(j);
     let how = arrange(th, r.w, r.h, all.len());
     let kw = b.s(54.0);
-    let kh = b.s(52.0);
+    let kh = b.s(58.0);
     let gap = b.s(4.0);
     // La place en trop va aux dessins (jamais entre les boutons).
     let n = all.len() as f32;
-    let used = (y - r.y) + n * (kh + b.s(6.0)) + (n - 1.0) * gap;
+    let used = (y - r.y) + n * (kh + b.s(4.0)) + (n - 1.0) * gap;
     let extra = if how == Arrange::Bands {
         ((r.h - used) / n).clamp(0.0, b.s(60.0))
     } else {
@@ -269,11 +335,7 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     };
     let open_i = (v.src_open as usize).min(all.len() - 1);
     for (i, band) in all.into_iter().enumerate() {
-        let title = if band.layer.is_some() {
-            format!("{}  {}", band.name, band.sub)
-        } else {
-            band.name.clone()
-        };
+        let selected = band.layer == Some(sel) && present.len() > 1;
         let open = how != Arrange::Accordion || open_i == i;
         if !open {
             // Une ligne qui resume : le nom, une petite courbe, les valeurs.
@@ -282,30 +344,20 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             b.push(
                 lr,
                 Ctl::SourceBand(i as u8),
-                Look::Panel(Shade::Card),
+                Look::Panel(Shade::Well),
                 "Open this band",
             );
             b.text(
-                R::new(r.x + b.s(8.0), y, b.s(96.0), lh),
-                &title,
-                F::Bold,
-                th.text,
+                R::new(r.x + b.s(8.0), y, b.s(72.0), lh),
+                &band.name,
+                F::Tiny,
+                crate::draw::pal(th).bright,
                 Align::Left,
             );
-            let cr = R::new(r.x + b.s(108.0), y + b.s(4.0), b.s(80.0), lh - b.s(8.0));
-            b.panel(cr, Shade::Sunk);
-            b.push(
-                cr,
-                Ctl::None,
-                Look::Curve {
-                    pts: band.pts,
-                    color: th.accent,
-                    level: None,
-                },
-                "",
-            );
+            let cr = R::new(r.x + b.s(84.0), y + b.s(4.0), b.s(80.0), lh - b.s(8.0));
+            curve(b, cr, band.pts);
             b.text(
-                R::new(r.x + b.s(196.0), y, r.w - b.s(204.0), lh),
+                R::new(r.x + b.s(172.0), y, r.w - b.s(180.0), lh),
                 &band.summary,
                 F::Small,
                 th.text_dim,
@@ -315,41 +367,36 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             continue;
         }
         let looped = band.layer.filter(|_| band.mode == Mode::Sample);
-        let n = band.knobs.len() + usize::from(looped.is_some());
-        let knobs_w = kw * n as f32;
-        let hw = if band.layer.is_some() {
-            b.s(104.0)
-        } else {
-            b.s(66.0)
-        };
+        let nk = band.knobs.len() + usize::from(looped.is_some());
+        let knobs_w = kw * nk as f32;
+        let hw = b.s(64.0);
         if how == Arrange::Stack {
             // L'en-tete, le dessin sur toute la largeur, les boutons dessous.
-            let head = if band.layer.is_some() {
-                b.s(48.0)
-            } else {
-                b.s(16.0)
-            };
             let dh = if band.layer.is_some() {
                 b.s(56.0)
             } else {
                 b.s(40.0)
             };
-            let h = head + dh + b.s(4.0) + kh + b.s(6.0);
-            b.panel(R::new(r.x, y, r.w, h), Shade::Card);
-            if band.layer.is_some() {
-                layer_head(b, d, &band, r.x + b.s(6.0), y + b.s(3.0), hw);
-            } else {
-                b.text(
-                    R::new(r.x + b.s(8.0), y + b.s(1.0), r.w, b.s(14.0)),
-                    &format!("{}  {}", band.name, band.sub),
-                    F::Small,
-                    th.text,
-                    Align::Left,
-                );
-            }
-            let dr = R::new(r.x + b.s(6.0), y + head, r.w - b.s(12.0), dh);
+            let h = b.s(20.0) + dh + b.s(4.0) + kh + b.s(4.0);
+            b.panel(R::new(r.x, y, r.w, h), Shade::Well);
+            b.push(
+                R::new(r.x + b.s(8.0), y + b.s(2.0), r.w - b.s(16.0), b.s(16.0)),
+                Ctl::SourceBand(i as u8),
+                Look::Text {
+                    s: format!("{}  {}", band.name, band.sub),
+                    font: F::Tiny,
+                    color: if selected {
+                        th.accent
+                    } else {
+                        crate::draw::pal(th).bright
+                    },
+                    align: Align::Left,
+                },
+                "",
+            );
+            let dr = R::new(r.x + b.s(6.0), y + b.s(20.0), r.w - b.s(12.0), dh);
             curve(b, dr, band.pts);
-            let ky = y + head + dh + b.s(4.0);
+            let ky = y + b.s(20.0) + dh + b.s(4.0);
             knob_row(
                 b,
                 j,
@@ -372,34 +419,25 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             y += h + gap;
         } else {
             // Une ligne : l'en-tete, le dessin qui s'etire, les boutons
-            // serres.
-            let h = kh + b.s(6.0) + extra;
-            b.panel(R::new(r.x, y, r.w, h), Shade::Card);
-            if band.layer.is_some() {
-                layer_head(b, d, &band, r.x + b.s(6.0), y + b.s(6.0), hw - b.s(8.0));
-            } else {
-                b.text(
-                    R::new(r.x + b.s(8.0), y + b.s(6.0), hw, b.s(14.0)),
-                    &band.name,
-                    F::Bold,
-                    th.text,
-                    Align::Left,
-                );
-                b.text(
-                    R::new(r.x + b.s(8.0), y + b.s(20.0), hw, b.s(14.0)),
-                    &band.sub,
-                    F::Small,
-                    th.text_dim,
-                    Align::Left,
+            // serres a droite.
+            let h = kh + b.s(4.0) + extra;
+            b.panel(R::new(r.x, y, r.w, h), Shade::Well);
+            if selected {
+                b.push(
+                    R::new(r.x, y, b.s(3.0), h),
+                    Ctl::None,
+                    Look::Panel(Shade::Flat(th.accent)),
+                    "",
                 );
             }
+            band_head(b, &band, i, r.x + b.s(10.0), y + b.s(6.0), hw, selected);
             let kx = r.right() - b.s(4.0) - knobs_w;
-            let dx = r.x + hw + b.s(4.0);
+            let dx = r.x + hw + b.s(6.0);
             let dr = R::new(
                 dx,
-                y + b.s(5.0),
+                y + b.s(6.0),
                 (kx - dx - b.s(6.0)).max(b.s(40.0)),
-                h - b.s(10.0),
+                h - b.s(12.0),
             );
             curve(b, dr, band.pts);
             knob_row(b, j, &band.knobs, kx, y + (h - kh) / 2.0, knobs_w, kw, kh);
@@ -417,7 +455,7 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     }
     b.clip = None;
     b.dy = 0.0;
-    y - r.y
+    y - r.y + b.s(12.0)
 }
 
 /// Un dessin dans son cadre creuse.

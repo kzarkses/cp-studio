@@ -340,7 +340,7 @@ impl Layout {
     pub fn workstation_for(class: usize) -> Layout {
         let t = match class {
             2 => {
-                "col(0.93:row(0.21:tabs(constellation),0.59:col(0.56:tabs(seq),0.44:tabs(source,fx,macros)),0.2:tabs(mods)),0.07:tabs(keys))"
+                "col(0.93:row(0.21:tabs(constellation),0.59:col(0.6:tabs(seq),0.4:tabs(source,fx,macros)),0.2:tabs(mods)),0.07:tabs(keys))"
             }
             1 => {
                 "row(0.235:tabs(constellation),0.525:tabs(seq,source,fx,macros,keys),0.24:tabs(mods))"

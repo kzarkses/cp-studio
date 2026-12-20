@@ -878,7 +878,18 @@ impl App {
                 self.fxc.prefs_dirty = true;
             }
             Ctl::SourceBand(i) => {
-                self.fxc.view.src_open = i.min(2);
+                // Les premieres bandes sont les couches presentes : en
+                // choisir une choisit sa couche (le mode et le son du haut).
+                let layers = self
+                    .fxc
+                    .source
+                    .as_ref()
+                    .map(cp_fxcview::source_layers)
+                    .unwrap_or_default();
+                if let Some(&l) = layers.get(i as usize) {
+                    self.fxc.view.src_layer = l as u8;
+                }
+                self.fxc.view.src_open = i.min(4);
                 self.fxc.view.mark();
             }
             Ctl::ShapePick(k) => {
