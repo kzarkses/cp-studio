@@ -331,7 +331,12 @@ impl B<'_> {
         self.th.s(v)
     }
     pub fn push(&mut self, r: R, ctl: Ctl, look: Look, tip: &str) {
-        let r = R::new(r.x, r.y - self.dy, r.w, r.h);
+        // Pose sur des pixels entiers (la disposition est fractionnaire) :
+        // le fond et le bord d'un element tombent sur les memes pixels, un
+        // bord ne s'etale plus sur deux (flou).
+        let (x0, y0) = (r.x.round(), (r.y - self.dy).round());
+        let (x1, y1) = ((r.x + r.w).round(), (r.y - self.dy + r.h).round());
+        let r = R::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0));
         self.items.push(Item {
             r,
             ctl,
