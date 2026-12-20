@@ -1,28 +1,54 @@
 //! LA SOURCE DE LA WORKSTATION : le moteur sonore du plugin « CP Source »
 //! (decide le 20 decembre : un plugin en Rust plutot que le Sound Gen en
-//! JSFX, plus rapide, polyphonique, pereenne). Pur : ni REAPER, ni plugin,
+//! JSFX, plus rapide, polyphonique, perenne). Pur : ni REAPER, ni plugin,
 //! ni allocation dans [`Engine::process`].
 //!
-//! Quatre modes de generation, puis un filtre et une enveloppe par voix :
+//! v0.3 (le 20 decembre au soir) : un INSTRUMENT qu'on joue, qui remplace le
+//! Sound Gen. Trois couches (A, B, C) se superposent :
 //! - [`Mode::Osc`] : une forme qui se transforme (sinus, triangle, scie,
-//!   carre ; scie et carre adoucis par PolyBLEP), en unisson desaccorde ;
+//!   carre), en unisson desaccorde ;
 //! - [`Mode::Wavetable`] : huit images d'onde, la position glisse de l'une
 //!   a l'autre ([`Wavetable::builtin`]) ;
 //! - [`Mode::Sample`] : un son charge, joue a la hauteur de la note (debut,
-//!   longueur, boucle) ;
-//! - [`Mode::Granular`] : des grains du meme son (position, taille,
-//!   densite, dispersion), fenetre de Hann.
+//!   longueur, boucle et son fondu, a l'envers) ;
+//! - [`Mode::Granular`] : des grains du meme son.
 //!
-//! Trois couches (A, B, C) se superposent : chacune a son mode, son
-//! generateur, son niveau et son son ; le filtre et l'enveloppe sont
-//! partages. A joue toujours, B et C quand on les allume.
+//! Chaque couche a sa hauteur (suivre la touche ou non, fin, calage sur une
+//! gamme), son bruit, sa balance, sa FM (A <- B <- C, C sur elle-meme). Puis
+//! par voix : un clic d'attaque, une saturation, un filtre (LP, LP24, BP, HP,
+//! Notch), une enveloppe DAHDSR calable au tempo. Le jeu : notes (poly 1 a
+//! 16, mono avec legato, glide, priorite) ou bourdon (une voix qui tient,
+//! une porte rythmique calee sur le temps), HOLD.
 //!
-//! Chaque reglage est un nombre de 0 a 1 ([`PARAMS`]) : le plugin les
-//! expose tels quels a REAPER, la WorkStation et ses modulateurs les menent.
-//! Les rangs de A sont ceux d'avant les couches (0 a 22) : B et C viennent
-//! apres ([`layer_param`]).
+//! Chaque reglage est un nombre de 0 a 1 ([`PARAMS`]) : le plugin les expose
+//! tels quels a REAPER, la WorkStation et ses modulateurs les menent. Les
+//! rangs 0 a 55 sont ceux de la v0.2 (meme sens, meme nom : le nom est la cle
+//! de l'etat) ; la v0.3 ajoute 56 a 127 ([`p`], [`x`], [`layer_x`]).
+//! - Une liste se lit `floor(v * N)` (bornee) et s'ecrit au centre de sa case
+//!   `(i + 0.5) / N` ([`bins`], [`enum_value`]) ; un interrupteur est vrai a
+//!   partir de 0,5 ([`is_toggle`]).
+//! - 125 a 127 sont des SORTIES (lecture seule, jamais enregistrees) et 71
+//!   (Hold) un GESTE : [`is_output`], [`is_gesture`], [`is_saved`],
+//!   [`is_user`].
+//!
+//! Le calcul : tout ce qui coute (puissances, tangentes, racines) se fait au
+//! rythme de controle, tous les 32 echantillons ; dans le tick, les valeurs
+//! glissent en ligne droite. Rien ne claque : un vol de voix, une frappe
+//! mono, un CC 120, un changement de mode ou de filtre passent par un fondu.
 
-use std::sync::Arc;
+mod dsp;
+mod engine;
+mod sample;
+mod wavetable;
+
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod v02;
+
+pub use engine::{Engine, Outputs, Transport};
+pub use sample::Sample;
+pub use wavetable::Wavetable;
 
 pub const MAX_VOICES: usize = 16;
 pub const MAX_UNISON: usize = 7;
@@ -67,9 +93,16 @@ impl Mode {
 pub const LAYERS: usize = 3;
 
 /// Les reglages, tous de 0 a 1 (leur sens : [`PARAMS`]).
-pub const N_PARAMS: usize = 56;
+pub const N_PARAMS: usize = 128;
 
-/// (nom court, defaut) de chaque reglage, dans l'ordre de leur numero.
+/// La note MIDI 60 (do 4) en valeur de reglage : le defaut de « Drone Note »
+/// et de « Base ».
+const NOTE_60: f64 = 60.0 / 127.0;
+/// Le defaut de « Gate Rate » : 4 Hz (`0.1 * 200^v`).
+const GATE_4HZ: f64 = 0.6962360309717192;
+
+/// (nom court, defaut) de chaque reglage, dans l'ordre de leur numero. Le nom
+/// est la cle de l'etat du plugin : on n'en renomme jamais un.
 pub const PARAMS: [(&str, f64); N_PARAMS] = [
     ("Mode", 0.0),
     ("Shape", 0.5),
@@ -127,9 +160,88 @@ pub const PARAMS: [(&str, f64); N_PARAMS] = [
     ("C Spray", 0.2),
     ("C Level", 0.7),
     ("Sample C", 0.0),
+    // --- v0.3 : JOUER (56..71)
+    ("Trigger", 0.25),
+    ("Poly", 1.0),
+    ("Legato", 1.0),
+    ("Glide", 0.0),
+    ("Glide Mode", 0.25),
+    ("Priority", 1.0 / 6.0),
+    ("Phase", 1.0 / 6.0),
+    ("Bend Range", 2.0 / 24.0),
+    ("Vel Amp", 1.0),
+    ("Drone Note", NOTE_60),
+    ("Drone Pitch", 0.75),
+    ("Gate", 0.0),
+    ("Gate Rate", GATE_4HZ),
+    ("Gate Sync", 0.05),
+    ("Gate Duty", 0.5),
+    ("Hold", 0.0),
+    // --- le SON (72..76)
+    ("Anti-Alias", 0.5),
+    ("Auto Gain", 0.0),
+    ("Click", 0.0),
+    ("Scale", 0.5 / 17.0),
+    ("Scale Root", 0.5 / 12.0),
+    // --- l'AMPLI en plus (77..79)
+    ("Amp Delay", 0.0),
+    ("Amp Hold", 0.0),
+    ("Amp Sync", 0.0625),
+    // --- le FILTRE en plus (80..82)
+    ("Filter Type", 0.5 / 6.0),
+    ("Key Track", 0.0),
+    ("Vel Cutoff", 0.5),
+    // --- chaque COUCHE en plus (83..124) : `layer_x(l, k)`
+    ("A Fine", 0.5),
+    ("A Pitch Mod", 0.5),
+    ("A Pan", 0.5),
+    ("A Spread", 0.8),
+    ("A Noise", 0.0),
+    ("A Color", 0.5),
+    ("A FM", 0.0),
+    ("A Snap", 0.0),
+    ("A Follow", 1.0),
+    ("A Base", NOTE_60),
+    ("A Reverse", 0.0),
+    ("A Loop Start", 0.0),
+    ("A Loop End", 1.0),
+    ("A X-Fade", 0.0),
+    ("B Fine", 0.5),
+    ("B Pitch Mod", 0.5),
+    ("B Pan", 0.5),
+    ("B Spread", 0.8),
+    ("B Noise", 0.0),
+    ("B Color", 0.5),
+    ("B FM", 0.0),
+    ("B Snap", 0.0),
+    ("B Follow", 1.0),
+    ("B Base", NOTE_60),
+    ("B Reverse", 0.0),
+    ("B Loop Start", 0.0),
+    ("B Loop End", 1.0),
+    ("B X-Fade", 0.0),
+    ("C Fine", 0.5),
+    ("C Pitch Mod", 0.5),
+    ("C Pan", 0.5),
+    ("C Spread", 0.8),
+    ("C Noise", 0.0),
+    ("C Color", 0.5),
+    ("C FM", 0.0),
+    ("C Snap", 0.0),
+    ("C Follow", 1.0),
+    ("C Base", NOTE_60),
+    ("C Reverse", 0.0),
+    ("C Loop Start", 0.0),
+    ("C Loop End", 1.0),
+    ("C X-Fade", 0.0),
+    // --- les SORTIES (125..127), lecture seule
+    ("Env Out", 0.0),
+    ("Peak Out", 0.0),
+    ("Voices Out", 0.0),
 ];
 
-/// Le rang des reglages de la couche A et des reglages partages.
+/// Le rang des reglages de la couche A, des reglages partages et de ceux de
+/// la v0.3.
 pub mod p {
     pub const MODE: usize = 0;
     pub const SHAPE: usize = 1;
@@ -156,6 +268,77 @@ pub mod p {
     pub const A_LEVEL: usize = 23;
     pub const B_ON: usize = 24;
     pub const C_ON: usize = 40;
+
+    // JOUER
+    /// Notes, Drone (2 cases).
+    pub const TRIGGER: usize = 56;
+    /// `1 + round(15 v)` voix : 1 = mono.
+    pub const POLY: usize = 57;
+    /// En mono : une touche liee change la hauteur sans refrapper.
+    pub const LEGATO: usize = 58;
+    /// `2 v^2` s.
+    pub const GLIDE: usize = 59;
+    /// Legato (seulement quand une touche est deja tenue), Always.
+    pub const GLIDE_MODE: usize = 60;
+    /// Last, Low, High (mono).
+    pub const PRIORITY: usize = 61;
+    /// Random, Reset, Free : la phase des oscillateurs a la note.
+    pub const PHASE: usize = 62;
+    /// `round(24 v)` demi-tons.
+    pub const BEND_RANGE: usize = 63;
+    /// Gain de velocite `1 - v (1 - vel)`.
+    pub const VEL_AMP: usize = 64;
+    /// `round(127 v)` : la note du bourdon, et celle de HOLD.
+    pub const DRONE_NOTE: usize = 65;
+    /// Fixed (Drone Note), Keys (les touches tenues la deplacent).
+    pub const DRONE_PITCH: usize = 66;
+    /// La porte rythmique du bourdon.
+    pub const GATE: usize = 67;
+    /// `0.1 * 200^v` Hz.
+    pub const GATE_RATE: usize = 68;
+    /// Free, 1/32, 1/16T, 1/16, 1/8T, 1/8, 1/4T, 1/4, 1/2, 1 bar.
+    pub const GATE_SYNC: usize = 69;
+    /// `0.01 + 0.98 v`.
+    pub const GATE_DUTY: usize = 70;
+    /// Le bouton HOLD (un GESTE, jamais enregistre).
+    pub const HOLD: usize = 71;
+
+    // LE SON
+    /// Off, On, High (High : generateurs et saturation surechantillonnes x2).
+    pub const ANTI_ALIAS: usize = 72;
+    pub const AUTO_GAIN: usize = 73;
+    pub const CLICK: usize = 74;
+    /// Off et les 16 gammes du Sound Gen (17 cases).
+    pub const SCALE: usize = 75;
+    /// C..B (12 cases).
+    pub const SCALE_ROOT: usize = 76;
+
+    // L'AMPLI
+    /// `2 v^2` s.
+    pub const AMP_DELAY: usize = 77;
+    /// `2 v^2` s.
+    pub const AMP_HOLD: usize = 78;
+    /// Free, 1/32, 1/16, 1/8, 1/4, 1/2, 1 bar, 2 bars.
+    pub const AMP_SYNC: usize = 79;
+
+    // LE FILTRE
+    /// LP, LP24, BP, HP, Notch, Off.
+    pub const FILTER_TYPE: usize = 80;
+    /// `v` octave par octave, autour de la note 69.
+    pub const KEY_TRACK: usize = 81;
+    /// `(2 v - 1) (vel - 1) 4` octaves.
+    pub const VEL_CUTOFF: usize = 82;
+
+    /// Le premier reglage des couches en plus ([`super::layer_x`]).
+    pub const LAYER_X: usize = 83;
+
+    // LES SORTIES
+    /// L'enveloppe d'ampli, la plus haute des voix actives.
+    pub const ENV_OUT: usize = 125;
+    /// La crete de la sortie, qui retombe de 20 dB en 300 ms.
+    pub const PEAK_OUT: usize = 126;
+    /// Les voix actives / 16.
+    pub const VOICES_OUT: usize = 127;
 }
 
 /// Les reglages d'une couche (son generateur), par leur place dans son bloc.
@@ -177,6 +360,42 @@ pub mod g {
     pub const COUNT: usize = 14;
 }
 
+/// Les reglages de couche de la v0.3, par leur place dans le bloc de la
+/// couche ([`layer_x`]).
+pub mod x {
+    /// `(2 v - 1) 100` cents.
+    pub const FINE: usize = 0;
+    /// `(2 v - 1) 48` demi-tons, continu : la piste d'atterrissage d'une
+    /// modulation de hauteur (pas de bouton).
+    pub const PITCH_MOD: usize = 1;
+    /// Balance `2 v - 1` (unite au centre).
+    pub const PAN: usize = 2;
+    /// L'etalement stereo de l'unisson.
+    pub const SPREAD: usize = 3;
+    /// Le fondu du son vers le bruit.
+    pub const NOISE: usize = 4;
+    /// La couleur du bruit : 0 sombre, 0,5 blanc, 1 clair.
+    pub const COLOR: usize = 5;
+    /// A : modulee en phase par B ; B : par C ; C : par elle-meme. Index
+    /// `v^2 * 1.5` tours (C : `v^2 * 0.3`).
+    pub const FM: usize = 6;
+    /// Caler cette couche sur Scale / Scale Root.
+    pub const SNAP: usize = 7;
+    /// Suivre la touche (sinon : Base + Pitch).
+    pub const FOLLOW: usize = 8;
+    /// `round(127 v)` : la note d'origine du sample, ou la note fixe sans
+    /// Follow.
+    pub const BASE: usize = 9;
+    pub const REVERSE: usize = 10;
+    /// Fraction de la plage.
+    pub const LOOP_START: usize = 11;
+    /// Fraction de la plage.
+    pub const LOOP_END: usize = 12;
+    /// `500 v^2` ms.
+    pub const XFADE: usize = 13;
+    pub const COUNT: usize = 14;
+}
+
 /// Le rang d'un reglage `gi` ([`g`]) de la couche `layer` (0 A, 1 B, 2 C).
 pub const fn layer_param(layer: usize, gi: usize) -> usize {
     match layer {
@@ -190,6 +409,11 @@ pub const fn layer_param(layer: usize, gi: usize) -> usize {
         1 => p::B_ON + 1 + gi,
         _ => p::C_ON + 1 + gi,
     }
+}
+
+/// Le rang d'un reglage de couche de la v0.3 : `83 + 14 * layer + k` ([`x`]).
+pub const fn layer_x(layer: usize, k: usize) -> usize {
+    p::LAYER_X + x::COUNT * layer + k
 }
 
 /// Le reglage qui allume la couche (A joue toujours).
@@ -208,7 +432,320 @@ pub fn gen_of(i: usize) -> Option<(usize, usize)> {
         .find(|&(l, gi)| layer_param(l, gi) == i)
 }
 
-/// La valeur lisible d'un reglage (ce que REAPER montre).
+/// La couche et la place ([`x`]) d'un reglage de couche de la v0.3.
+pub fn x_of(i: usize) -> Option<(usize, usize)> {
+    let r = i.checked_sub(p::LAYER_X)?;
+    (r < LAYERS * x::COUNT).then_some((r / x::COUNT, r % x::COUNT))
+}
+
+/// Les reglages de l'enveloppe d'ampli, dans l'ordre du panneau d'enveloppe
+/// de la WorkStation : DLY, A, H, D, S, R, SYNC.
+pub const AMP_ENV: [usize; 7] = [
+    p::AMP_DELAY,
+    p::ATTACK,
+    p::AMP_HOLD,
+    p::DECAY,
+    p::SUSTAIN,
+    p::RELEASE,
+    p::AMP_SYNC,
+];
+
+/// Les sorties, dans l'ordre : enveloppe, crete, voix.
+pub const OUTPUTS: [usize; 3] = [p::ENV_OUT, p::PEAK_OUT, p::VOICES_OUT];
+
+// ---------------------------------------------------------------------------
+// Les listes.
+
+pub const MODE_NAMES: [&str; 4] = ["OSC", "WAVETABLE", "SAMPLE", "GRANULAR"];
+pub const TRIGGER_NAMES: [&str; 2] = ["Notes", "Drone"];
+pub const GLIDE_MODE_NAMES: [&str; 2] = ["Legato", "Always"];
+pub const PRIORITY_NAMES: [&str; 3] = ["Last", "Low", "High"];
+pub const PHASE_NAMES: [&str; 3] = ["Random", "Reset", "Free"];
+pub const DRONE_PITCH_NAMES: [&str; 2] = ["Fixed", "Keys"];
+pub const GATE_SYNC_NAMES: [&str; 10] = [
+    "Free", "1/32", "1/16T", "1/16", "1/8T", "1/8", "1/4T", "1/4", "1/2", "1 bar",
+];
+pub const ANTI_ALIAS_NAMES: [&str; 3] = ["Off", "On", "High"];
+/// Les gammes, dans l'ordre du Sound Gen (`oscN_scale`).
+pub const SCALE_NAMES: [&str; 17] = [
+    "Off",
+    "Chromatic",
+    "Major",
+    "Minor",
+    "Dorian",
+    "Phrygian",
+    "Lydian",
+    "Mixolydian",
+    "Locrian",
+    "Harmonic Minor",
+    "Melodic Minor",
+    "Major Pentatonic",
+    "Minor Pentatonic",
+    "Blues",
+    "Whole Tone",
+    "Fifths",
+    "Octaves",
+];
+pub const ROOT_NAMES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+pub const AMP_SYNC_NAMES: [&str; 8] = [
+    "Free", "1/32", "1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars",
+];
+pub const FILTER_TYPE_NAMES: [&str; 6] = ["LP", "LP24", "BP", "HP", "Notch", "Off"];
+const ON_OFF: [&str; 2] = ["Off", "On"];
+
+/// Le nom des cases d'un reglage a liste (`None` : pas une liste ; un
+/// interrupteur n'en est pas une, voir [`is_toggle`]).
+pub fn enum_names(i: usize) -> Option<&'static [&'static str]> {
+    if gen_of(i).is_some_and(|(_, gi)| gi == g::MODE) {
+        return Some(&MODE_NAMES);
+    }
+    Some(match i {
+        p::TRIGGER => &TRIGGER_NAMES,
+        p::GLIDE_MODE => &GLIDE_MODE_NAMES,
+        p::PRIORITY => &PRIORITY_NAMES,
+        p::PHASE => &PHASE_NAMES,
+        p::DRONE_PITCH => &DRONE_PITCH_NAMES,
+        p::GATE_SYNC => &GATE_SYNC_NAMES,
+        p::ANTI_ALIAS => &ANTI_ALIAS_NAMES,
+        p::SCALE => &SCALE_NAMES,
+        p::SCALE_ROOT => &ROOT_NAMES,
+        p::AMP_SYNC => &AMP_SYNC_NAMES,
+        p::FILTER_TYPE => &FILTER_TYPE_NAMES,
+        _ => return None,
+    })
+}
+
+/// Le nombre de cases d'un reglage a liste : il se lit `floor(v * N)` et
+/// s'ecrit `(i + 0.5) / N` ([`enum_value`]).
+pub fn bins(i: usize) -> Option<usize> {
+    enum_names(i).map(|n| n.len())
+}
+
+/// La case d'une valeur, pour un reglage a liste (`floor(v * N)`, bornee) ;
+/// pour un interrupteur, 0 ou 1. `None` pour un autre reglage.
+pub fn enum_index(i: usize, v: f64) -> Option<usize> {
+    if is_toggle(i) {
+        return Some(usize::from(v >= 0.5));
+    }
+    bins(i).map(|n| bin(v, n))
+}
+
+/// La valeur a ecrire pour choisir la case `k` : son centre `(k + 0.5) / N`
+/// (un interrupteur : 0 ou 1).
+pub fn enum_value(i: usize, k: usize) -> Option<f64> {
+    if is_toggle(i) {
+        return Some(if k > 0 { 1.0 } else { 0.0 });
+    }
+    bins(i).map(|n| (k.min(n - 1) as f64 + 0.5) / n as f64)
+}
+
+/// Un interrupteur : vrai a partir de 0,5.
+pub fn is_toggle(i: usize) -> bool {
+    if let Some((_, gi)) = gen_of(i) {
+        return gi == g::LOOP;
+    }
+    if let Some((_, k)) = x_of(i) {
+        return matches!(k, x::SNAP | x::FOLLOW | x::REVERSE);
+    }
+    matches!(
+        i,
+        p::B_ON | p::C_ON | p::LEGATO | p::GATE | p::HOLD | p::AUTO_GAIN
+    )
+}
+
+/// Le nombre de valeurs entieres d'un reglage arrondi (`round(v * (n - 1))`) :
+/// Voices, Pitch, Poly, Bend Range, Drone Note, Base. La valeur `k` s'ecrit
+/// `k / (n - 1)`.
+pub fn steps(i: usize) -> Option<usize> {
+    if let Some((_, gi)) = gen_of(i) {
+        return match gi {
+            g::VOICES => Some(MAX_UNISON),
+            g::PITCH => Some(49),
+            _ => None,
+        };
+    }
+    if let Some((_, k)) = x_of(i) {
+        return (k == x::BASE).then_some(128);
+    }
+    match i {
+        p::POLY => Some(MAX_VOICES),
+        p::BEND_RANGE => Some(25),
+        p::DRONE_NOTE => Some(128),
+        _ => None,
+    }
+}
+
+/// La boite aux lettres d'un son (« Sample », « Sample B », « Sample C »).
+pub fn is_mailbox(i: usize) -> bool {
+    mailbox::layer_of(i).is_some()
+}
+
+/// Une sortie du plugin (125..127) : lecture seule, jamais enregistree,
+/// tiree au sort ni fondue.
+pub fn is_output(i: usize) -> bool {
+    (p::ENV_OUT..=p::VOICES_OUT).contains(&i)
+}
+
+/// Un geste (HOLD) : ni automatise, ni enregistre, ni tire au sort ; la
+/// WorkStation l'ecrit pendant qu'on tient le bouton.
+pub fn is_gesture(i: usize) -> bool {
+    i == p::HOLD
+}
+
+/// Ce que l'etat du plugin garde : tout sauf les boites aux lettres (les
+/// chemins voyagent a part), les sorties et les gestes.
+pub fn is_saved(i: usize) -> bool {
+    i < N_PARAMS && !is_mailbox(i) && !is_output(i) && !is_gesture(i)
+}
+
+/// Un reglage de l'utilisateur : montre, enregistre, tire au sort (ROLL),
+/// fondu (morph) et garde dans les instantanes. Tout [`is_saved`] sauf
+/// « Pitch Mod », piste d'atterrissage des modulations de hauteur, qu'on ne
+/// tire jamais au sort.
+pub fn is_user(i: usize) -> bool {
+    is_saved(i) && x_of(i).is_none_or(|(_, k)| k != x::PITCH_MOD)
+}
+
+/// Un reglage qu'un lien de modulation (REAPER) peut mener : tout
+/// [`is_saved`]. Une modulation de PITCH se pose sur [`link_target`].
+pub fn is_modulable(i: usize) -> bool {
+    is_saved(i)
+}
+
+/// Ou atterrit une modulation posee sur ce reglage : PITCH (demi-tons
+/// entiers, un escalier) se module par le PITCH MOD de sa couche (continu,
+/// en demi-tons) ; tout autre reglage se module lui-meme.
+pub fn link_target(i: usize) -> usize {
+    match gen_of(i) {
+        Some((l, g::PITCH)) => layer_x(l, x::PITCH_MOD),
+        _ => i,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Les lois (0..1 vers l'unite du reglage).
+
+/// La case de `v` parmi `n` (`floor(v * n)`, bornee).
+pub(crate) fn bin(v: f64, n: usize) -> usize {
+    ((v * n as f64).floor().max(0.0) as usize).min(n - 1)
+}
+
+pub fn unison_of(v: f64) -> usize {
+    1 + ((v * (MAX_UNISON - 1) as f64).round() as usize).min(MAX_UNISON - 1)
+}
+pub fn pitch_st(v: f64) -> f64 {
+    ((v - 0.5) * 48.0).round()
+}
+pub fn cutoff_hz(v: f64) -> f64 {
+    20.0 * (1000.0f64).powf(v.clamp(0.0, 1.0))
+}
+/// 1 ms a 5 s, en courbe (attaque, chute, relachement).
+pub fn time_s(v: f64) -> f64 {
+    0.001 + 5.0 * v.clamp(0.0, 1.0).powi(3)
+}
+pub fn grain_ms(v: f64) -> f64 {
+    10.0 + 390.0 * v.clamp(0.0, 1.0)
+}
+/// 0 a 2 s, en courbe (retard, maintien, glide) : `2 v^2`.
+pub fn dh_s(v: f64) -> f64 {
+    2.0 * v.clamp(0.0, 1.0).powi(2)
+}
+/// Le nombre de voix : `1 + round(15 v)`.
+pub fn poly_of(v: f64) -> usize {
+    1 + ((v.clamp(0.0, 1.0) * 15.0).round() as usize).min(MAX_VOICES - 1)
+}
+/// L'amplitude de la roue de hauteur, en demi-tons : `round(24 v)`.
+pub fn bend_range_st(v: f64) -> f64 {
+    (v.clamp(0.0, 1.0) * 24.0).round()
+}
+/// Une note MIDI : `round(127 v)`.
+pub fn note_of(v: f64) -> u8 {
+    (v.clamp(0.0, 1.0) * 127.0).round() as u8
+}
+/// La cadence de la porte libre : `0.1 * 200^v` Hz.
+pub fn gate_hz(v: f64) -> f64 {
+    0.1 * 200f64.powf(v.clamp(0.0, 1.0))
+}
+/// La part ouverte de la porte : `0.01 + 0.98 v`.
+pub fn gate_duty(v: f64) -> f64 {
+    0.01 + 0.98 * v.clamp(0.0, 1.0)
+}
+/// L'accord fin : `(2 v - 1) 100` cents.
+pub fn fine_ct(v: f64) -> f64 {
+    (2.0 * v.clamp(0.0, 1.0) - 1.0) * 100.0
+}
+/// La piste d'atterrissage de hauteur : `(2 v - 1) 48` demi-tons.
+pub fn pitch_mod_st(v: f64) -> f64 {
+    (2.0 * v.clamp(0.0, 1.0) - 1.0) * 48.0
+}
+/// Le fondu de boucle : `500 v^2` ms.
+pub fn xfade_ms(v: f64) -> f64 {
+    500.0 * v.clamp(0.0, 1.0).powi(2)
+}
+/// L'index de FM d'une couche, en tours : `v^2 * 1.5` (C, sur elle-meme :
+/// `v^2 * 0.3`).
+pub fn fm_turns(layer: usize, v: f64) -> f64 {
+    let v = v.clamp(0.0, 1.0);
+    v * v * if layer == 2 { 0.3 } else { 1.5 }
+}
+/// Le suivi de velocite de la coupure, en octaves a velocite nulle :
+/// `(2 v - 1) (vel - 1) 4`.
+pub fn vel_cutoff_oct(v: f64, vel: f64) -> f64 {
+    (2.0 * v.clamp(0.0, 1.0) - 1.0) * (vel - 1.0) * 4.0
+}
+/// Le nombre de divisions d'un etage d'enveloppe cale au tempo : la course
+/// du bouton en seize pas (`max(lo, round(16 v))` ; `lo` vaut 1 pour
+/// l'attaque, la chute et le relachement, 0 pour le retard et le maintien).
+pub fn env_steps(v: f64, lo: usize) -> usize {
+    ((v.clamp(0.0, 1.0) * 16.0).round() as usize).max(lo)
+}
+/// La duree d'une case de « Amp Sync » en noires (0 : libre) ; une mesure
+/// fait `bar` noires.
+pub fn amp_sync_beats(k: usize, bar: f64) -> f64 {
+    match k {
+        1 => 0.125,
+        2 => 0.25,
+        3 => 0.5,
+        4 => 1.0,
+        5 => 2.0,
+        6 => bar,
+        7 => 2.0 * bar,
+        _ => 0.0,
+    }
+}
+/// La duree d'une case de « Gate Sync » en noires (0 : libre).
+pub fn gate_sync_beats(k: usize, bar: f64) -> f64 {
+    match k {
+        1 => 0.125,
+        2 => 1.0 / 6.0,
+        3 => 0.25,
+        4 => 1.0 / 3.0,
+        5 => 0.5,
+        6 => 2.0 / 3.0,
+        7 => 1.0,
+        8 => 2.0,
+        9 => bar,
+        _ => 0.0,
+    }
+}
+
+/// Le nom d'une note MIDI (60 = C4).
+pub fn note_name(n: u8) -> String {
+    format!("{}{}", ROOT_NAMES[n as usize % 12], n as i32 / 12 - 1)
+}
+
+fn ms_or_s(s: f64) -> String {
+    if s < 0.9995 {
+        format!("{:.0} ms", s * 1000.0)
+    } else {
+        format!("{s:.2} s")
+    }
+}
+
+/// La valeur lisible d'un reglage (ce que REAPER montre). 0..55 disent ce
+/// qu'ils disaient en v0.2.
 pub fn param_text(i: usize, v: f64) -> String {
     let on_off = |v: f64| if v >= 0.5 { "On" } else { "Off" }.to_string();
     if let Some((_, gi)) = gen_of(i) {
@@ -221,904 +758,85 @@ pub fn param_text(i: usize, v: f64) -> String {
             _ => format!("{:.0} %", v * 100.0),
         };
     }
+    if let Some((l, k)) = x_of(i) {
+        return match k {
+            x::FINE => format!("{:+.0} ct", fine_ct(v)),
+            x::PITCH_MOD => format!("{:+.2} st", pitch_mod_st(v)),
+            x::PAN => {
+                let b = ((2.0 * v - 1.0) * 100.0).round() as i32;
+                match b {
+                    0 => "C".to_string(),
+                    b if b < 0 => format!("L{}", -b),
+                    b => format!("R{b}"),
+                }
+            }
+            x::FM => format!("{:.2} t", fm_turns(l, v)),
+            x::SNAP | x::FOLLOW | x::REVERSE => on_off(v),
+            x::BASE => note_name(note_of(v)),
+            x::XFADE => format!("{:.0} ms", xfade_ms(v)),
+            _ => format!("{:.0} %", v * 100.0),
+        };
+    }
+    if let Some(names) = enum_names(i) {
+        return names[bin(v, names.len())].to_string();
+    }
     match i {
         p::CUTOFF => format!("{:.0} Hz", cutoff_hz(v)),
         p::ATTACK | p::DECAY | p::RELEASE => format!("{:.0} ms", time_s(v) * 1000.0),
-        p::B_ON | p::C_ON => on_off(v),
+        p::B_ON | p::C_ON | p::LEGATO | p::GATE | p::HOLD | p::AUTO_GAIN => on_off(v),
+        p::POLY => match poly_of(v) {
+            1 => "Mono".to_string(),
+            n => format!("{n}"),
+        },
+        p::GLIDE | p::AMP_DELAY | p::AMP_HOLD => {
+            let s = dh_s(v);
+            if s <= 0.0 {
+                "Off".to_string()
+            } else {
+                ms_or_s(s)
+            }
+        }
+        p::BEND_RANGE => format!("±{:.0} st", bend_range_st(v)),
+        p::DRONE_NOTE => note_name(note_of(v)),
+        p::GATE_RATE => format!("{:.2} Hz", gate_hz(v)),
+        p::GATE_DUTY => format!("{:.0} %", gate_duty(v) * 100.0),
+        p::KEY_TRACK => format!("{:.0} %", v * 100.0),
+        p::VEL_CUTOFF => format!("{:+.0} %", (2.0 * v - 1.0) * 100.0),
+        p::ENV_OUT => format!("{v:.2}"),
+        p::PEAK_OUT => {
+            if v <= 1e-5 {
+                "-inf dB".to_string()
+            } else {
+                format!("{:.1} dB", 20.0 * v.log10())
+            }
+        }
+        p::VOICES_OUT => format!("{}", (v * MAX_VOICES as f64).round() as usize),
         _ => format!("{:.0} %", v * 100.0),
     }
 }
 
-pub fn unison_of(v: f64) -> usize {
-    1 + ((v * (MAX_UNISON - 1) as f64).round() as usize).min(MAX_UNISON - 1)
-}
-pub fn pitch_st(v: f64) -> f64 {
-    ((v - 0.5) * 48.0).round()
-}
-pub fn cutoff_hz(v: f64) -> f64 {
-    20.0 * (1000.0f64).powf(v.clamp(0.0, 1.0))
-}
-/// 1 ms a 5 s, en courbe.
-pub fn time_s(v: f64) -> f64 {
-    0.001 + 5.0 * v.clamp(0.0, 1.0).powi(3)
-}
-pub fn grain_ms(v: f64) -> f64 {
-    10.0 + 390.0 * v.clamp(0.0, 1.0)
-}
-
-/// Un son charge (mono ou stereo, entrelace), a sa frequence.
-#[derive(Clone, Debug, Default)]
-pub struct Sample {
-    pub data: Vec<f32>,
-    pub channels: usize,
-    pub rate: f64,
-}
-
-impl Sample {
-    /// Lit un WAV (PCM 8/16/24/32 bits, flottant 32/64 bits, format
-    /// etendu compris). `None` si ce n'en est pas un.
-    pub fn from_wav(b: &[u8]) -> Option<Sample> {
-        let u16_at = |i: usize| Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?));
-        let u32_at = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
-        if b.get(0..4)? != b"RIFF" || b.get(8..12)? != b"WAVE" {
-            return None;
-        }
-        let (mut fmt, mut channels, mut rate, mut bits) = (0u16, 0usize, 0u32, 0u16);
-        let mut data: Option<&[u8]> = None;
-        let mut i = 12;
-        while i + 8 <= b.len() {
-            let id = &b[i..i + 4];
-            let len = u32_at(i + 4)? as usize;
-            let body = i + 8;
-            let end = (body + len).min(b.len());
-            if id == b"fmt " {
-                fmt = u16_at(body)?;
-                channels = u16_at(body + 2)? as usize;
-                rate = u32_at(body + 4)?;
-                bits = u16_at(body + 14)?;
-                if fmt == 0xFFFE {
-                    // WAVE_FORMAT_EXTENSIBLE : le vrai format est au debut du
-                    // sous-format.
-                    fmt = u16_at(body + 24)?;
-                }
-            } else if id == b"data" {
-                data = Some(&b[body..end]);
-            }
-            i = body + len + (len & 1);
-        }
-        let data = data?;
-        if channels == 0 || rate == 0 {
-            return None;
-        }
-        let out: Vec<f32> = match (fmt, bits) {
-            (1, 8) => data.iter().map(|&x| (x as f32 - 128.0) / 128.0).collect(),
-            (1, 16) => data
-                .chunks_exact(2)
-                .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
-                .collect(),
-            (1, 24) => data
-                .chunks_exact(3)
-                .map(|c| (i32::from_le_bytes([0, c[0], c[1], c[2]]) >> 8) as f32 / 8_388_608.0)
-                .collect(),
-            (1, 32) => data
-                .chunks_exact(4)
-                .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32 / 2_147_483_648.0)
-                .collect(),
-            (3, 32) => data
-                .chunks_exact(4)
-                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                .collect(),
-            (3, 64) => data
-                .chunks_exact(8)
-                .map(|c| f64::from_le_bytes(c.try_into().unwrap_or([0; 8])) as f32)
-                .collect(),
-            _ => return None,
-        };
-        let whole = out.len() / channels * channels;
-        let mut out = out;
-        out.truncate(whole);
-        Some(Sample {
-            data: out,
-            channels,
-            rate: rate as f64,
-        })
-    }
-
-    pub fn frames(&self) -> usize {
-        self.data.len().checked_div(self.channels).unwrap_or(0)
-    }
-
-    /// Le son a la position `pos` (en images, fractionnaire), interpole ;
-    /// (gauche, droite).
-    fn at(&self, pos: f64) -> (f32, f32) {
-        let n = self.frames();
-        if n < 2 || pos < 0.0 || pos >= (n - 1) as f64 {
-            return (0.0, 0.0);
-        }
-        let i = pos.floor() as usize;
-        let t = (pos - i as f64) as f32;
-        let c = self.channels;
-        let l0 = self.data[i * c];
-        let l1 = self.data[(i + 1) * c];
-        let (r0, r1) = if c > 1 {
-            (self.data[i * c + 1], self.data[(i + 1) * c + 1])
-        } else {
-            (l0, l1)
-        };
-        (l0 + (l1 - l0) * t, r0 + (r1 - r0) * t)
-    }
-}
-
-/// La table d'ondes : huit images, du sinus au plus riche.
-#[derive(Clone, Debug)]
-pub struct Wavetable {
-    pub frames: Vec<[f32; WT_LEN]>,
-}
-
-impl Wavetable {
-    /// Sinus, triangle, scie douce, scie, carre, impulsion, voyelle,
-    /// cloche : chaque image normalisee, sans composante continue.
-    pub fn builtin() -> Wavetable {
-        let mut frames = Vec::with_capacity(WT_FRAMES);
-        for f in 0..WT_FRAMES {
-            let mut w = [0f32; WT_LEN];
-            for (i, s) in w.iter_mut().enumerate() {
-                let ph = i as f64 / WT_LEN as f64;
-                let tau = std::f64::consts::TAU;
-                // Des harmoniques additionnes : pas de repliement aux aigus.
-                let v: f64 = match f {
-                    0 => (tau * ph).sin(),
-                    1 => (0..12)
-                        .map(|k| {
-                            let n = (2 * k + 1) as f64;
-                            let sg = if k % 2 == 0 { 1.0 } else { -1.0 };
-                            sg * (tau * n * ph).sin() / (n * n)
-                        })
-                        .sum(),
-                    2 => (1..8).map(|n| (tau * n as f64 * ph).sin() / n as f64).sum(),
-                    3 => (1..40)
-                        .map(|n| (tau * n as f64 * ph).sin() / n as f64)
-                        .sum(),
-                    4 => (0..20)
-                        .map(|k| {
-                            let n = (2 * k + 1) as f64;
-                            (tau * n * ph).sin() / n
-                        })
-                        .sum(),
-                    5 => (1..32)
-                        .map(|n| {
-                            (tau * n as f64 * ph).sin()
-                                * (n as f64 * 0.25 * std::f64::consts::PI).sin()
-                                / n as f64
-                        })
-                        .sum(),
-                    6 => [
-                        (1.0, 1.0),
-                        (3.0, 0.6),
-                        (7.0, 0.45),
-                        (11.0, 0.25),
-                        (16.0, 0.1),
-                    ]
-                    .iter()
-                    .map(|(n, a)| a * (tau * n * ph).sin())
-                    .sum(),
-                    _ => [(1.0, 1.0), (2.76, 0.5), (5.4, 0.3), (8.93, 0.2)]
-                        .iter()
-                        .map(|(n, a)| a * (tau * (n * ph).fract() * n.round()).sin())
-                        .sum(),
-                };
-                *s = v as f32;
-            }
-            let mean = w.iter().sum::<f32>() / WT_LEN as f32;
-            let peak = w
-                .iter()
-                .map(|x| (x - mean).abs())
-                .fold(0f32, f32::max)
-                .max(1e-6);
-            for s in w.iter_mut() {
-                *s = (*s - mean) / peak;
-            }
-            frames.push(w);
-        }
-        Wavetable { frames }
-    }
-
-    /// La table a la phase `ph` (0..1), position `pos` (0..1) entre ses
-    /// images.
-    pub fn at(&self, ph: f64, pos: f64) -> f32 {
-        let fp = pos.clamp(0.0, 1.0) * (self.frames.len() - 1) as f64;
-        let f0 = fp.floor() as usize;
-        let f1 = (f0 + 1).min(self.frames.len() - 1);
-        let ft = (fp - f0 as f64) as f32;
-        let x = ph.rem_euclid(1.0) * WT_LEN as f64;
-        let i = x.floor() as usize % WT_LEN;
-        let j = (i + 1) % WT_LEN;
-        let t = (x - x.floor()) as f32;
-        let a = self.frames[f0][i] + (self.frames[f0][j] - self.frames[f0][i]) * t;
-        let b = self.frames[f1][i] + (self.frames[f1][j] - self.frames[f1][i]) * t;
-        a + (b - a) * ft
-    }
-}
-
-/// La correction PolyBLEP d'une discontinuite (phase `t`, pas `dt`).
-fn blep(t: f64, dt: f64) -> f64 {
-    if t < dt {
-        let x = t / dt;
-        x + x - x * x - 1.0
-    } else if t > 1.0 - dt {
-        let x = (t - 1.0) / dt;
-        x * x + x + x + 1.0
-    } else {
-        0.0
-    }
-}
-
-/// L'oscillateur qui se transforme : sinus (0), triangle (1/3), scie (2/3),
-/// carre (1).
-fn osc(ph: f64, dt: f64, shape: f64) -> f64 {
-    let s = shape.clamp(0.0, 1.0) * 3.0;
-    let sine = (std::f64::consts::TAU * ph).sin();
-    let tri = 1.0 - 4.0 * (ph - 0.5).abs();
-    let saw = 2.0 * ph - 1.0 - blep(ph, dt);
-    let sq = (if ph < 0.5 { 1.0 } else { -1.0 }) + blep(ph, dt) - blep((ph + 0.5).fract(), dt);
-    match s {
-        x if x < 1.0 => sine + (tri - sine) * x,
-        x if x < 2.0 => tri + (saw - tri) * (x - 1.0),
-        x => saw + (sq - saw) * (x - 2.0),
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct Grain {
-    on: bool,
-    pos: f64,
-    step: f64,
-    age: f64,
-    len: f64,
-    pan: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
-    Idle,
-    Attack,
-    Decay,
-    Sustain,
-    Release,
-}
-
-/// Ce qu'une couche garde dans une voix.
-#[derive(Clone, Copy, Debug)]
-struct LayerState {
-    phases: [f64; MAX_UNISON],
-    spos: f64,
-    grains: [Grain; MAX_GRAINS],
-    next_grain: f64,
-    /// Un son joue une fois et fini (apres son court fondu).
-    done: bool,
-}
-
-impl Default for LayerState {
-    fn default() -> LayerState {
-        LayerState {
-            phases: [0.0; MAX_UNISON],
-            spos: 0.0,
-            grains: [Grain::default(); MAX_GRAINS],
-            next_grain: 0.0,
-            done: false,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Voice {
-    key: u8,
-    vel: f32,
-    stage: Stage,
-    env: f64,
-    age: u64,
-    /// Le filtre (TPT SVF) : deux etats par canal.
-    ic: [[f64; 2]; 2],
-    lay: [LayerState; LAYERS],
-}
-
-impl Default for Voice {
-    fn default() -> Voice {
-        Voice {
-            key: 0,
-            vel: 0.0,
-            stage: Stage::Idle,
-            env: 0.0,
-            age: 0,
-            ic: [[0.0; 2]; 2],
-            lay: [LayerState::default(); LAYERS],
-        }
-    }
-}
-
-/// Les reglages d'une couche, lus une fois par bloc.
-#[derive(Clone, Copy, Debug)]
-struct Lay {
-    on: bool,
-    mode: Mode,
-    uni: usize,
-    det: f64,
-    st: f64,
-    shape: f64,
-    warp: f64,
-    pos: f64,
-    start: f64,
-    len: f64,
-    looped: bool,
-    size: f64,
-    dens: f64,
-    spray: f64,
-    level: f64,
-}
-
-impl Lay {
-    fn of(pr: &[f64; N_PARAMS], li: usize, bend: f64) -> Lay {
-        let q = |gi: usize| pr[layer_param(li, gi)];
-        Lay {
-            on: layer_on(li).is_none_or(|i| pr[i] >= 0.5) && q(g::LEVEL) > 0.0,
-            mode: Mode::of(q(g::MODE)),
-            uni: unison_of(q(g::VOICES)),
-            det: q(g::DETUNE) * 0.5,
-            st: pitch_st(q(g::PITCH)) + bend,
-            shape: q(g::SHAPE),
-            warp: q(g::WARP),
-            pos: q(g::POSITION),
-            start: q(g::START),
-            len: q(g::LENGTH),
-            looped: q(g::LOOP) >= 0.5,
-            size: q(g::SIZE),
-            dens: q(g::DENSITY),
-            spray: q(g::SPRAY),
-            level: q(g::LEVEL),
-        }
-    }
-}
-
-/// Le fondu d'un son joue une fois qui arrive au bout de sa plage.
-const END_FADE: f64 = 64.0;
-
-/// Un echantillon d'une couche (stereo), avant le filtre.
-#[allow(clippy::too_many_arguments)]
-fn layer_sample(
-    ly: &Lay,
-    st: &mut LayerState,
-    key: u8,
-    sr: f64,
-    wt: &Wavetable,
-    sample: Option<&Sample>,
-    rnd: f64,
-    rnd2: f64,
-) -> (f64, f64) {
-    let note = key as f64 + ly.st;
-    let (mut a, mut b) = (0.0f64, 0.0f64);
-    match ly.mode {
-        Mode::Osc | Mode::Wavetable => {
-            let hz = 440.0 * ((note - 69.0) / 12.0).exp2();
-            let uni = ly.uni;
-            for (u, ph_u) in st.phases.iter_mut().enumerate().take(uni) {
-                let spread = if uni > 1 {
-                    u as f64 / (uni - 1) as f64 * 2.0 - 1.0
-                } else {
-                    0.0
-                };
-                let f = hz * (spread * ly.det / 12.0).exp2();
-                let dt = (f / sr).min(0.5);
-                let ph = *ph_u;
-                let x = if ly.mode == Mode::Osc {
-                    osc(ph, dt, ly.shape)
-                } else {
-                    // Le gauchissement replie la phase.
-                    let pw = if ly.warp > 0.0 {
-                        ph.powf(1.0 + 3.0 * ly.warp)
-                    } else {
-                        ph
-                    };
-                    wt.at(pw, ly.pos) as f64
-                };
-                let pan = 0.5 + 0.5 * spread * 0.8;
-                a += x * (1.0 - pan).sqrt();
-                b += x * pan.sqrt();
-                *ph_u = (ph + dt).fract();
-            }
-            let norm = 1.0 / (uni as f64).sqrt();
-            a *= norm * 1.4;
-            b *= norm * 1.4;
-        }
-        Mode::Sample => {
-            if let Some(sm) = sample.filter(|s| s.frames() > 1) {
-                let frames = sm.frames() as f64;
-                let ratio = (note - 60.0).exp2_semi() * sm.rate / sr;
-                let s0 = ly.start * frames;
-                let s1 = (s0 + ly.len.max(0.001) * frames).min(frames - 1.0);
-                let mut fade = 1.0;
-                if st.spos >= s1 {
-                    if ly.looped && s1 > s0 + 1.0 {
-                        st.spos = s0 + (st.spos - s1);
-                    } else {
-                        fade = 1.0 - (st.spos - s1) / (END_FADE * ratio.max(1e-6));
-                        if fade <= 0.0 {
-                            st.done = true;
-                            return (0.0, 0.0);
-                        }
-                    }
-                }
-                let (x, y) = sm.at(st.spos);
-                a = x as f64 * fade;
-                b = y as f64 * fade;
-                st.spos += ratio;
-            }
-        }
-        Mode::Granular => {
-            if let Some(sm) = sample.filter(|s| s.frames() > 1) {
-                let frames = sm.frames() as f64;
-                let ratio = (note - 60.0).exp2_semi() * sm.rate / sr;
-                // Un grain neuf a sa cadence.
-                st.next_grain -= 1.0;
-                if st.next_grain <= 0.0 {
-                    let per_s = 2.0 + 98.0 * ly.dens;
-                    st.next_grain = sr / per_s;
-                    if let Some(gr) = st.grains.iter_mut().find(|g| !g.on) {
-                        let len = grain_ms(ly.size) * 0.001 * sr;
-                        let spray = (rnd - 0.5) * ly.spray * 0.5 * frames;
-                        *gr = Grain {
-                            on: true,
-                            pos: (ly.pos * frames + spray).clamp(0.0, frames - 2.0),
-                            step: ratio,
-                            age: 0.0,
-                            len,
-                            pan: (0.5 + (rnd2 - 0.5) * ly.spray) as f32,
-                        };
-                    }
-                }
-                for gr in st.grains.iter_mut().filter(|g| g.on) {
-                    let w = (std::f64::consts::PI * gr.age / gr.len).sin().powi(2);
-                    let (x, y) = sm.at(gr.pos);
-                    let pan = gr.pan as f64;
-                    a += x as f64 * w * (1.0 - pan).sqrt();
-                    b += y as f64 * w * pan.sqrt();
-                    gr.pos += gr.step;
-                    gr.age += 1.0;
-                    if gr.age >= gr.len || gr.pos >= frames - 2.0 {
-                        gr.on = false;
-                    }
-                }
-                a *= 0.6;
-                b *= 0.6;
+/// Le texte tape pour un reglage : un nom de case (« LP24 », « drone »,
+/// « On »), sinon un nombre de 0 a 1.
+pub fn param_parse(i: usize, text: &str) -> Option<f64> {
+    let t = text.trim();
+    if is_toggle(i) {
+        for (k, n) in ON_OFF.iter().enumerate() {
+            if t.eq_ignore_ascii_case(n) {
+                return Some(k as f64);
             }
         }
     }
-    (a, b)
+    if let Some(names) = enum_names(i)
+        && let Some(k) = names.iter().position(|n| n.eq_ignore_ascii_case(t))
+    {
+        return enum_value(i, k);
+    }
+    t.parse::<f64>().ok().map(|v| v.clamp(0.0, 1.0))
 }
 
-/// Le moteur : ses voix, ses reglages, son son charge.
-pub struct Engine {
-    pub sr: f64,
-    pub params: [f64; N_PARAMS],
-    /// La roue de hauteur, en demi-tons (le plugin la lit du MIDI).
-    pub bend_st: f64,
-    voices: [Voice; MAX_VOICES],
-    clock: u64,
-    rng: u64,
-    wt: Arc<Wavetable>,
-    samples: [Option<Arc<Sample>>; LAYERS],
-}
-
-impl Engine {
-    pub fn new(sr: f64) -> Engine {
-        let mut params = [0.0; N_PARAMS];
-        for (i, (_, d)) in PARAMS.iter().enumerate() {
-            params[i] = *d;
-        }
-        Engine {
-            sr: sr.max(8000.0),
-            params,
-            bend_st: 0.0,
-            voices: [Voice::default(); MAX_VOICES],
-            clock: 0,
-            rng: 0x2545_F491_4F6C_DD1D,
-            wt: Arc::new(Wavetable::builtin()),
-            samples: [None, None, None],
-        }
-    }
-
-    /// Le son d'une couche (0 A, 1 B, 2 C).
-    pub fn set_sample(&mut self, layer: usize, s: Option<Arc<Sample>>) {
-        if let Some(x) = self.samples.get_mut(layer) {
-            *x = s;
-        }
-    }
-
-    pub fn has_sample(&self, layer: usize) -> bool {
-        self.samples
-            .get(layer)
-            .and_then(|s| s.as_ref())
-            .is_some_and(|s| s.frames() > 1)
-    }
-
-    pub fn active_voices(&self) -> usize {
-        self.voices
-            .iter()
-            .filter(|v| v.stage != Stage::Idle)
-            .count()
-    }
-
-    fn rand(&mut self) -> f64 {
-        // xorshift64*
-        self.rng ^= self.rng >> 12;
-        self.rng ^= self.rng << 25;
-        self.rng ^= self.rng >> 27;
-        (self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    /// Une note : une voix libre, sinon la plus ancienne.
-    pub fn note_on(&mut self, key: u8, vel: f32) {
-        self.clock += 1;
-        let i = self
-            .voices
-            .iter()
-            .position(|v| v.stage == Stage::Idle)
-            .unwrap_or_else(|| {
-                (0..MAX_VOICES)
-                    .min_by_key(|&i| self.voices[i].age)
-                    .unwrap_or(0)
-            });
-        let mut lay = [LayerState::default(); LAYERS];
-        for (li, st) in lay.iter_mut().enumerate() {
-            let start = self.params[layer_param(li, g::START)];
-            let frames = self.samples[li].as_ref().map_or(0, |s| s.frames());
-            st.spos = start * frames as f64;
-            for ph in st.phases.iter_mut() {
-                *ph = self.rand();
-            }
-        }
-        let v = &mut self.voices[i];
-        *v = Voice {
-            key,
-            vel: vel.clamp(0.0, 1.0),
-            stage: Stage::Attack,
-            env: 0.0,
-            age: self.clock,
-            lay,
-            ..Voice::default()
-        };
-    }
-
-    pub fn note_off(&mut self, key: u8) {
-        for v in self.voices.iter_mut() {
-            if v.key == key && v.stage != Stage::Idle && v.stage != Stage::Release {
-                v.stage = Stage::Release;
-            }
-        }
-    }
-
-    /// Relache toutes les notes (CC 123).
-    pub fn release_all(&mut self) {
-        for v in self.voices.iter_mut() {
-            if v.stage != Stage::Idle {
-                v.stage = Stage::Release;
-            }
-        }
-    }
-
-    pub fn all_off(&mut self) {
-        for v in self.voices.iter_mut() {
-            *v = Voice::default();
-        }
-    }
-
-    /// Remplit `l` et `r` (ecrases). Aucune allocation.
-    pub fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
-        let n = l.len().min(r.len());
-        l[..n].fill(0.0);
-        r[..n].fill(0.0);
-        let pr = self.params;
-        let sr = self.sr;
-        let atk = 1.0 / (time_s(pr[p::ATTACK]) * sr);
-        let dec = 1.0 - (-1.0 / (time_s(pr[p::DECAY]) * sr * 0.25)).exp();
-        let rel = 1.0 - (-1.0 / (time_s(pr[p::RELEASE]) * sr * 0.25)).exp();
-        let sus = pr[p::SUSTAIN];
-        let reso = pr[p::RESO].clamp(0.0, 1.0);
-        let k = 2.0 - 1.98 * reso;
-        let drive = 1.0 + pr[p::DRIVE] * 6.0;
-        let gain = pr[p::LEVEL] * 0.5;
-        let lays: [Lay; LAYERS] = std::array::from_fn(|li| Lay::of(&pr, li, self.bend_st));
-        let wt = self.wt.clone();
-        let samples = self.samples.clone();
-        for vi in 0..MAX_VOICES {
-            if self.voices[vi].stage == Stage::Idle {
-                continue;
-            }
-            for s in 0..n {
-                let rnd = self.rand();
-                let rnd2 = self.rand();
-                let v = &mut self.voices[vi];
-                // L'enveloppe.
-                match v.stage {
-                    Stage::Attack => {
-                        v.env += atk;
-                        if v.env >= 1.0 {
-                            v.env = 1.0;
-                            v.stage = Stage::Decay;
-                        }
-                    }
-                    Stage::Decay => {
-                        v.env += (sus - v.env) * dec;
-                        if (v.env - sus).abs() < 1e-4 {
-                            v.stage = Stage::Sustain;
-                        }
-                    }
-                    Stage::Sustain => v.env = sus,
-                    Stage::Release => {
-                        v.env -= v.env * rel;
-                        if v.env < 1e-5 {
-                            *v = Voice::default();
-                            break;
-                        }
-                    }
-                    Stage::Idle => break,
-                }
-                // Les couches, additionnees.
-                let (mut a, mut b) = (0.0f64, 0.0f64);
-                let mut sounding = false;
-                for (li, ly) in lays.iter().enumerate() {
-                    if !ly.on || v.lay[li].done {
-                        continue;
-                    }
-                    let (x, y) = layer_sample(
-                        ly,
-                        &mut v.lay[li],
-                        v.key,
-                        sr,
-                        &wt,
-                        samples[li].as_deref(),
-                        rnd,
-                        rnd2,
-                    );
-                    a += x * ly.level;
-                    b += y * ly.level;
-                    sounding |= !v.lay[li].done;
-                }
-                // Tout ce qui jouait une fois a fini : la voix se relache.
-                if !sounding && v.stage != Stage::Release {
-                    v.stage = Stage::Release;
-                }
-                // Le filtre passe-bas (TPT SVF), ouvert par l'enveloppe.
-                let cut =
-                    cutoff_hz((pr[p::CUTOFF] + pr[p::ENV] * v.env * 0.5).min(1.0)).min(sr * 0.45);
-                let g = (std::f64::consts::PI * cut / sr).tan();
-                let a1 = 1.0 / (1.0 + g * (g + k));
-                for (ch, x) in [&mut a, &mut b].into_iter().enumerate() {
-                    // Une saturation douce, neutre aux petits niveaux.
-                    let inp = (*x * drive).tanh() / drive;
-                    let ic = &mut v.ic[ch];
-                    let v1 = a1 * (ic[0] + g * (inp - ic[1]));
-                    let v2 = ic[1] + g * v1;
-                    ic[0] = 2.0 * v1 - ic[0];
-                    ic[1] = 2.0 * v2 - ic[1];
-                    *x = v2;
-                }
-                let amp = v.env * v.vel as f64 * gain;
-                l[s] += (a * amp) as f32;
-                r[s] += (b * amp) as f32;
-            }
-        }
-    }
-}
-
-trait Semi {
-    fn exp2_semi(self) -> f64;
-}
-
-impl Semi for f64 {
-    /// 2^(x/12).
-    fn exp2_semi(self) -> f64 {
-        (self / 12.0).exp2()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rms(x: &[f32]) -> f64 {
-        (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len().max(1) as f64).sqrt()
-    }
-
-    fn render(e: &mut Engine, n: usize) -> (Vec<f32>, Vec<f32>) {
-        let mut l = vec![0f32; n];
-        let mut r = vec![0f32; n];
-        for (cl, cr) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
-            e.process(cl, cr);
-        }
-        (l, r)
-    }
-
-    fn sample() -> Arc<Sample> {
-        let sr = 48000.0;
-        let data: Vec<f32> = (0..48000)
-            .map(|i| ((i as f64 * 220.0 / sr * std::f64::consts::TAU).sin() * 0.8) as f32)
-            .collect();
-        Arc::new(Sample {
-            data,
-            channels: 1,
-            rate: sr,
-        })
-    }
-
-    #[test]
-    fn every_mode_sounds_then_falls_silent() {
-        for mode in Mode::ALL {
-            let mut e = Engine::new(48000.0);
-            e.params[p::MODE] = (mode as usize as f64 + 0.5) / 4.0;
-            assert_eq!(Mode::of(e.params[p::MODE]), mode);
-            e.set_sample(0, Some(sample()));
-            e.note_on(60, 0.9);
-            let (l, r) = render(&mut e, 9600);
-            assert!(
-                rms(&l) > 0.01 && rms(&r) > 0.01,
-                "{mode:?} {} {}",
-                rms(&l),
-                rms(&r)
-            );
-            assert!(l.iter().chain(&r).all(|x| x.is_finite() && x.abs() < 4.0));
-            e.note_off(60);
-            let _ = render(&mut e, 48000 * 3);
-            assert_eq!(e.active_voices(), 0, "{mode:?}");
-            let (l, _) = render(&mut e, 512);
-            assert_eq!(rms(&l), 0.0);
-        }
-    }
-
-    #[test]
-    fn the_filter_darkens_and_unison_spreads() {
-        let tone = |cut: f64| {
-            let mut e = Engine::new(48000.0);
-            e.params[p::SHAPE] = 0.67;
-            e.params[p::CUTOFF] = cut;
-            e.params[p::ENV] = 0.0;
-            e.params[p::ATTACK] = 0.0;
-            e.note_on(60, 1.0);
-            let (l, _) = render(&mut e, 4800);
-            // L'energie des aigus : la difference d'un echantillon a l'autre.
-            let d: Vec<f32> = l.windows(2).map(|w| w[1] - w[0]).collect();
-            rms(&d[2400..])
-        };
-        assert!(tone(1.0) > 3.0 * tone(0.3), "{} {}", tone(1.0), tone(0.3));
-        // L'unisson : la gauche et la droite different.
-        let mut e = Engine::new(48000.0);
-        e.params[p::VOICES] = 1.0;
-        e.params[p::DETUNE] = 0.6;
-        e.note_on(57, 1.0);
-        let (l, r) = render(&mut e, 4800);
-        let diff: f64 = l.iter().zip(&r).map(|(a, b)| ((a - b) as f64).abs()).sum();
-        assert!(diff > 1.0, "{diff}");
-    }
-
-    #[test]
-    fn a_wav_is_read_whatever_its_format() {
-        let wav = |fmt: u16, bits: u16, ch: u16, body: &[u8]| {
-            let mut b = Vec::new();
-            b.extend(b"RIFF");
-            b.extend(((36 + body.len()) as u32).to_le_bytes());
-            b.extend(b"WAVEfmt ");
-            b.extend(16u32.to_le_bytes());
-            b.extend(fmt.to_le_bytes());
-            b.extend(ch.to_le_bytes());
-            b.extend(44100u32.to_le_bytes());
-            b.extend((44100 * (bits / 8) as u32 * ch as u32).to_le_bytes());
-            b.extend(((bits / 8) * ch).to_le_bytes());
-            b.extend(bits.to_le_bytes());
-            b.extend(b"data");
-            b.extend((body.len() as u32).to_le_bytes());
-            b.extend(body);
-            b
-        };
-        let s = Sample::from_wav(&wav(1, 16, 2, &[0, 0x40, 0, 0xC0])).unwrap();
-        assert_eq!((s.channels, s.frames(), s.rate), (2, 1, 44100.0));
-        assert_eq!(s.data, vec![0.5, -0.5]);
-        let s = Sample::from_wav(&wav(1, 24, 1, &[0, 0, 0x40])).unwrap();
-        assert_eq!(s.data, vec![0.5]);
-        let s = Sample::from_wav(&wav(3, 32, 1, &0.25f32.to_le_bytes())).unwrap();
-        assert_eq!(s.data, vec![0.25]);
-        assert!(Sample::from_wav(b"RIFF....WAVEjunk").is_none());
-        assert!(Sample::from_wav(b"not a wav").is_none());
-    }
-
-    #[test]
-    fn three_layers_add_up_and_b_c_wait_to_be_switched_on() {
-        let tone = |f: &dyn Fn(&mut Engine)| {
-            let mut e = Engine::new(48000.0);
-            e.params[p::ATTACK] = 0.0;
-            f(&mut e);
-            e.note_on(60, 1.0);
-            let (l, _) = render(&mut e, 4800);
-            rms(&l[2400..])
-        };
-        let a = tone(&|_| {});
-        // B eteinte par defaut : rien ne change ; allumee (une quinte) : plus.
-        assert_eq!(tone(&|e| e.params[layer_param(1, g::PITCH)] = 0.65), a);
-        let ab = tone(&|e| {
-            e.params[p::B_ON] = 1.0;
-            e.params[layer_param(1, g::PITCH)] = 0.5 + 7.0 / 48.0;
-        });
-        assert!(ab > a * 1.08, "{ab} {a}");
-        // A muette, C seule en sample avec son propre son.
-        let c = tone(&|e| {
-            e.params[p::A_LEVEL] = 0.0;
-            e.params[p::C_ON] = 1.0;
-            e.params[layer_param(2, g::MODE)] = 0.6;
-            e.set_sample(2, Some(sample()));
-        });
-        assert!(c > 0.01, "{c}");
-        // Le son de C n'est pas celui de A.
-        let none = tone(&|e| {
-            e.params[p::A_LEVEL] = 0.0;
-            e.params[p::C_ON] = 1.0;
-            e.params[layer_param(2, g::MODE)] = 0.6;
-            e.set_sample(0, Some(sample()));
-        });
-        assert_eq!(none, 0.0);
-        // Les rangs : A comme avant, B et C apres, une boite par couche.
-        assert_eq!(layer_param(0, g::MODE), p::MODE);
-        assert_eq!(layer_param(0, g::LEVEL), p::A_LEVEL);
-        assert_eq!(gen_of(layer_param(1, g::SPRAY)), Some((1, g::SPRAY)));
-        assert_eq!(param_text(layer_param(2, g::MODE), 0.6), "SAMPLE");
-        assert_eq!(param_text(p::B_ON, 1.0), "On");
-        for (l, &m) in mailbox::PARAMS.iter().enumerate() {
-            assert_eq!(mailbox::layer_of(m), Some(l));
-            assert!(PARAMS[m].0.starts_with("Sample"));
-            assert!(gen_of(m).is_none());
-        }
-        let mut names: Vec<&str> = PARAMS.iter().map(|x| x.0).collect();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), N_PARAMS);
-    }
-
-    #[test]
-    fn a_one_shot_layer_ends_with_a_short_fade_and_frees_the_voice() {
-        let mut e = Engine::new(48000.0);
-        e.params[p::MODE] = 0.6;
-        e.params[p::LENGTH] = 0.05;
-        e.params[p::ATTACK] = 0.0;
-        e.params[p::RELEASE] = 0.0;
-        e.set_sample(0, Some(sample()));
-        e.note_on(60, 1.0);
-        let (l, _) = render(&mut e, 48000);
-        assert!(rms(&l[..2000]) > 0.01);
-        assert_eq!(
-            e.active_voices(),
-            0,
-            "la note tenue, le son fini : la voix est rendue"
-        );
-        // Pas de saut : le dernier pas avant le silence reste petit.
-        let jump = l
-            .windows(2)
-            .map(|w| (w[1] - w[0]).abs())
-            .fold(0f32, f32::max);
-        assert!(jump < 0.2, "{jump}");
-    }
-
-    #[test]
-    fn sixteen_voices_then_the_oldest_is_taken() {
-        let mut e = Engine::new(44100.0);
-        for k in 0..20u8 {
-            e.note_on(40 + k, 0.5);
-        }
-        assert_eq!(e.active_voices(), MAX_VOICES);
-        assert_eq!(param_text(p::MODE, 0.3), "WAVETABLE");
-        assert_eq!(param_text(p::PITCH, 0.5), "+0 st");
-        assert_eq!(unison_of(1.0), MAX_UNISON);
-        assert!((cutoff_hz(1.0) - 20000.0).abs() < 1.0);
-        let t = Wavetable::builtin();
-        assert_eq!(t.frames.len(), WT_FRAMES);
-        assert!(t.at(0.25, 0.0) > 0.99);
-    }
+/// Les defauts de chaque reglage, en tableau.
+pub fn defaults() -> [f64; N_PARAMS] {
+    std::array::from_fn(|i| PARAMS[i].1)
 }
 
 /// La boite aux lettres d'un son : le module ecrit le chemin du fichier dans
