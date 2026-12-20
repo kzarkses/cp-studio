@@ -310,7 +310,7 @@ L'ordre :
    de la WorkStation, la ligne d'effet vide de la Session, le bouton FX de
    Guitar Tab ; favoris et récents, tout le catalogue à la recherche, « All
    effects… » ouvre le navigateur entier.
-3. ☐ Le modèle de modulation unique : le socle. Les liens des projets
+3. ✅ (20/12, c342457, d4041ed, 96dafdf) Le modèle de modulation unique : le socle. Les liens des projets
    existants sont repris. Le plan (relevé du 20/12 : aujourd'hui une banque
    `CP_Mod LFO` de 8 slots par piste, et une banque globale `CP_Mod MIDI`
    sur la piste cachée « CP MOD » qui atteint les autres pistes en CC 14
