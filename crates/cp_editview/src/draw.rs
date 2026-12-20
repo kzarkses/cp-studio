@@ -678,15 +678,32 @@ impl Ed {
                 th.accent
             };
             let bh = s(4.0);
+            // Avant la boucle (la premiere passe seule) : plus pale.
+            let (la, lb) = self.midi().map_or((0.0, b - a), |m| m.loop_span());
+            let (xla, xlb) = (self.x_of(a + la).round(), self.x_of(a + lb).round());
             cv.fill_rect(
                 xa,
                 ry + l.ruler_h - bh,
                 (xb - xa).max(1.0),
                 bh,
-                c.with_alpha(170),
+                c.with_alpha(70),
+            );
+            cv.fill_rect(
+                xla,
+                ry + l.ruler_h - bh,
+                (xlb - xla).max(1.0),
+                bh,
+                c.with_alpha(190),
             );
             let hw = s(if hot { 7.0 } else { 5.0 });
             cv.fill_rect(xb - hw, ry + s(2.0), hw, l.ruler_h - s(2.0), c);
+            // Le debut de la boucle : un crochet au pied de la regle.
+            let lhot = self.hover == Hit::CellLoop
+                || matches!(self.drag, Some(crate::Drag::CellLoop { .. }));
+            let lw = s(if lhot { 7.0 } else { 5.0 });
+            let lh = (l.ruler_h * 0.5).round();
+            let la_c = c.with_alpha(if lhot { 255 } else { 210 });
+            cv.fill_rect(xla, ry + l.ruler_h - lh, lw, lh, la_c);
         }
         let bq = self.bar_qn();
         let o = self.origin();
@@ -925,6 +942,11 @@ impl Ed {
                 let mut c = self.note_color(n);
                 if n.mute {
                     c = th.rp.m_note_mute;
+                } else if m.cell {
+                    let p = m.prob(n);
+                    if p < 100 {
+                        c = c.mix(th.bg, 0.55 * (1.0 - p as f32 / 100.0) + 0.15);
+                    }
                 }
                 let mut border = if n.sel {
                     th.rp.m_note_sel
@@ -1217,13 +1239,19 @@ impl Ed {
         cv.fill_rect(0.0, l.vel_y - 3.0, l.w, 3.0, th.seam);
         cv.fill_rect(0.0, l.vel_y, l.sx - 1.0, l.vel_h, th.panel);
         let isz = s(14.0) as u16;
+        let chance = self.chance_lane();
+        let hot = self.hover == Hit::LaneMode;
         icons.draw(
             cv,
-            Icon::Bars,
+            if chance { Icon::Dices } else { Icon::Bars },
             ((l.sx - isz as f32) * 0.5).round(),
             (l.vel_y + (l.vel_h - isz as f32) * 0.5).round(),
             isz,
-            th.text_faint,
+            if chance || hot {
+                th.accent
+            } else {
+                th.text_faint
+            },
             false,
         );
         cv.fill_rect(l.sx, l.vel_y, l.sw, l.vel_h, th.bg.mix(Color::BLACK, 0.12));
@@ -1233,9 +1261,14 @@ impl Ed {
         }
         let bottom = l.vel_y + l.vel_h - s(4.0);
         let span = l.vel_h - s(10.0);
-        // Les reperes 64 et 127.
-        for v in [64, 127] {
-            let y = bottom - v as f32 / 127.0 * span;
+        // Les reperes : 64 et 127, ou 50 % et 100 %.
+        for k in [0.5f32, 1.0] {
+            let k = if chance {
+                k
+            } else {
+                (k * 127.0).floor() / 127.0
+            };
+            let y = bottom - k * span;
             cv.fill_rect(l.sx, y.round(), l.sw, 1.0, th.seam.mix(th.bg, 0.3));
         }
         let (q0, q1) = (self.scroll, self.scroll + self.view_qn());
@@ -1245,7 +1278,11 @@ impl Ed {
                     continue;
                 }
                 let x = self.x_of(n.qn0);
-                let h = n.vel as f32 / 127.0 * span;
+                let h = if chance {
+                    m.prob(n) as f32 / 100.0 * span
+                } else {
+                    n.vel as f32 / 127.0 * span
+                };
                 let w = if n.sel { s(4.0) } else { s(2.5) };
                 let c = self.note_color(n);
                 cv.fill_rect(x, bottom - h, w, h, if n.sel { c } else { c.fade(0.75) });

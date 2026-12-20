@@ -1534,6 +1534,83 @@ fn la_fin_d_une_case_se_tire_sur_la_regle() {
 }
 
 #[test]
+fn la_chance_des_notes_et_le_debut_de_la_boucle() {
+    let mut b = Bench::new(1280, 560);
+    let mut e = Ed::new();
+    let mut probs = std::collections::HashMap::new();
+    probs.insert(2u64, 40u8);
+    e.open_midi(
+        Midi {
+            roll: Roll::from_notes([
+                (0.0, 1.0, 60, 0, 100, false, false),
+                (1.0, 1.0, 64, 0, 100, false, false),
+            ]),
+            name: "Clip 1".into(),
+            item: "cell:{B}:0".into(),
+            qn0: 0.0,
+            qn1: 8.0,
+            cell: true,
+            probs,
+            ..Midi::default()
+        },
+        true,
+    );
+    b.draw(&mut e);
+    // La lane du bas passe en probabilite par son icone.
+    let (lx, ly) = (e.lay.sx * 0.5, e.lay.vel_y + e.lay.vel_h * 0.5);
+    assert_eq!(e.hit(lx, ly), Hit::LaneMode);
+    down(&mut e, lx, ly, Button::Left, m0());
+    up(&mut e, lx, ly, Button::Left, m0());
+    assert!(e.chance_lane());
+    b.draw(&mut e);
+    b.shot(&mut e, "4g_chance_et_boucle");
+    let id2 = e.midi().unwrap().roll.notes[1].id;
+    assert_eq!(e.label(Hit::Vel(id2)).as_deref(), Some("Chance 40 %"));
+    // Tirer la barre de la premiere note vers le bas : la chance baisse ;
+    // relachee, la case s'ecrit.
+    let x = e.x_of(0.0) + 1.0;
+    let top = e.lay.vel_y + 6.0 * e.scale;
+    let id1 = e.midi().unwrap().roll.notes[0].id;
+    assert_eq!(e.hit(x, top), Hit::Vel(id1));
+    down(&mut e, x, top, Button::Left, m0());
+    let mid = e.lay.vel_y + e.lay.vel_h * 0.5;
+    mv(&mut e, x, mid, m0());
+    let a = up(&mut e, x, mid, Button::Left, m0());
+    assert_eq!(a, vec![Act::Commit("CP Editor: chance")]);
+    let m = e.midi().unwrap();
+    let p = m.prob(&m.roll.notes[0]);
+    assert!((40..=60).contains(&p), "{p}");
+    // La seconde n'a pas bouge (elle n'etait pas choisie).
+    assert_eq!(m.prob(&m.roll.notes[1]), 40);
+    // Le debut de la boucle : la poignee au pied de la regle, tiree d'une
+    // mesure.
+    let ry = e.lay.top + e.lay.ruler_h - 3.0;
+    let x0 = e.x_of(0.0) + 2.0;
+    assert_eq!(e.hit(x0, ry), Hit::CellLoop);
+    down(&mut e, x0, ry, Button::Left, m0());
+    let x1 = x0 + e.lay.ppq * 4.2;
+    mv(&mut e, x1, ry, m0());
+    assert_eq!(
+        up(&mut e, x1, ry, Button::Left, m0()),
+        vec![Act::CellLoop(4.0)]
+    );
+    assert_eq!(e.midi().unwrap().loop_span(), (4.0, 8.0));
+    b.draw(&mut e);
+    // Double-clic : tout le clip boucle.
+    let xa = e.x_of(4.0) + 2.0;
+    assert_eq!(e.hit(xa, ry), Hit::CellLoop);
+    let a = e.event(&Ev::Down {
+        x: xa,
+        y: ry,
+        b: Button::Left,
+        dbl: true,
+        mods: m0(),
+    });
+    assert_eq!(a, vec![Act::CellLoop(0.0)]);
+    assert_eq!(e.midi().unwrap().loop_span(), (0.0, 8.0));
+}
+
+#[test]
 fn une_prise_se_voit_en_direct() {
     let mut b = Bench::new(1280, 560);
     let mut e = Ed::new();

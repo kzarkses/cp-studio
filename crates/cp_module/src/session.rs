@@ -1603,14 +1603,51 @@ impl App {
     }
 
     /// L'editeur a change la longueur d'une case MIDI (noires) : sa passe,
-    /// entendue tout de suite si elle joue.
+    /// entendue tout de suite si elle joue. Une boucle qui finissait avec le
+    /// clip finit avec lui.
     pub(crate) fn ses_cell_len(&mut self, guid: &str, scene: usize, beats: f64) {
         let Some(col) = self.ses.ses.col_of(guid) else {
             return;
         };
         let qpb = self.ses.ses.tl.qpb;
         match self.ses.ses.clip_mut(col, scene) {
-            Some(c) => c.bars = (beats / c.qpb(qpb)).max(1.0 / 16.0),
+            Some(c) => {
+                let old = c.len_beats(qpb);
+                c.bars = (beats / c.qpb(qpb)).max(1.0 / 16.0);
+                let len = c.len_beats(qpb);
+                if c.loop_b > c.loop_a + 1e-9 && c.loop_b >= old - 1e-9 {
+                    c.loop_b = len;
+                }
+                if c.loop_a >= len - 1e-9 {
+                    c.loop_a = 0.0;
+                    c.loop_b = 0.0;
+                }
+            }
+            None => return,
+        }
+        self.ses_with(|s, e| s.clip_changed(e, col, scene));
+        self.ses.view.mark();
+    }
+
+    /// L'editeur a pose le debut de la boucle d'une case MIDI (noires ; 0 :
+    /// tout le clip boucle) : la premiere passe joue depuis le debut, puis la
+    /// boucle tourne jusqu'a la fin du clip. Entendu des la passe suivante.
+    pub(crate) fn ses_cell_loop(&mut self, guid: &str, scene: usize, a: f64) {
+        let Some(col) = self.ses.ses.col_of(guid) else {
+            return;
+        };
+        let qpb = self.ses.ses.tl.qpb;
+        match self.ses.ses.clip_mut(col, scene) {
+            Some(c) => {
+                let len = c.len_beats(qpb);
+                if a > 1e-9 && a < len - 1e-9 {
+                    c.loop_a = a;
+                    c.loop_b = len;
+                } else {
+                    c.loop_a = 0.0;
+                    c.loop_b = 0.0;
+                }
+            }
             None => return,
         }
         self.ses_with(|s, e| s.clip_changed(e, col, scene));

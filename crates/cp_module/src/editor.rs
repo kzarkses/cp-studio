@@ -79,9 +79,6 @@ pub(crate) struct EPart {
     /// Une case audio ouverte : son fichier dans le moteur (rien tant qu'il
     /// se charge).
     cell_src: Option<CellSrc>,
-    /// Une case MIDI ouverte : la probabilite de chaque note lue, par son
-    /// numero dans la vue (une copie garde celle de sa note d'origine).
-    cell_probs: HashMap<u64, u8>,
     /// L'annulation d'une case (elle vit dans la Session, pas dans celle de
     /// REAPER) : ce que la case etait avant chaque geste, et le refaire.
     cell_undo: Vec<(String, Kind)>,
@@ -157,7 +154,6 @@ impl EPart {
             key_down: None,
             missing: std::collections::HashSet::new(),
             cell_src: None,
-            cell_probs: HashMap::new(),
             cell_undo: Vec::new(),
             cell_redo: Vec::new(),
             cell_last: None,
@@ -264,10 +260,11 @@ impl App {
         }));
         // Les numeros de la vue suivent l'ordre lu (1, 2, ...) : la
         // probabilite de chaque note y est rangee.
-        self.ed.cell_probs = clip
+        let probs: HashMap<u64, u8> = clip
             .notes()
             .iter()
             .enumerate()
+            .filter(|(_, n)| n.prob < 100)
             .map(|(i, n)| (i as u64 + 1, n.prob))
             .collect();
         self.ed_cell_undo_open(&cell_key(guid, scene), &clip.kind);
@@ -292,6 +289,9 @@ impl App {
                 qn1: len,
                 expr,
                 cell: true,
+                probs,
+                loop_a: clip.loop_a,
+                loop_b: clip.loop_b,
             },
             fresh,
         );
@@ -311,7 +311,6 @@ impl App {
     /// prise posee la remplace.
     fn ed_open_rec(&mut self, guid: &str, scene: usize, len: f64) {
         let r = self.r;
-        self.ed.cell_probs.clear();
         self.ed.ed.edit_cursor = None;
         let (_, sig, bpm) = r.measure_at(r.cursor_position());
         self.ed.ed.sig = sig;
@@ -328,6 +327,7 @@ impl App {
                 qn1: len.max(0.25),
                 expr,
                 cell: true,
+                ..Midi::default()
             },
             true,
         );
@@ -819,6 +819,7 @@ impl App {
                     qn1,
                     expr,
                     cell: false,
+                    ..Midi::default()
                 },
                 fresh,
             );
@@ -890,15 +891,9 @@ impl App {
                     pitch: n.pitch.clamp(0, 127) as u8,
                     vel: n.vel.clamp(1, 127) as u8,
                     chan: n.chan.clamp(0, 15) as u8,
-                    // La probabilite lue (une copie : celle de son
-                    // origine) ; une note neuve : toujours.
-                    prob: self
-                        .ed
-                        .cell_probs
-                        .get(&n.id)
-                        .or_else(|| self.ed.cell_probs.get(&n.src))
-                        .copied()
-                        .unwrap_or(100),
+                    // La probabilite lue ou reglee (une copie : celle de
+                    // son origine) ; une note neuve : toujours.
+                    prob: m.prob(n),
                     mute: n.mute,
                 })
                 .collect();
@@ -1120,6 +1115,11 @@ impl App {
                     }
                 }
                 Act::AudioLive => self.ed_audio_apply(),
+                Act::CellLoop(a) => {
+                    if let Some((g, scene)) = self.ed.ed.item().and_then(parse_cell) {
+                        self.ses_cell_loop(&g, scene, a);
+                    }
+                }
                 Act::CellLen(beats) => {
                     if let Some((g, scene)) = self.ed.ed.item().and_then(parse_cell) {
                         self.ses_cell_len(&g, scene, beats);

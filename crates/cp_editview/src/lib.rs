@@ -154,6 +154,33 @@ pub struct Midi {
     /// Une case de la Session (pas un item) : sa longueur se regle ici
     /// (÷2, ×2).
     pub cell: bool,
+    /// Une case : la probabilite des notes (%), par numero de note ; une
+    /// copie prend celle de sa note d'origine (`src`) ; absente : 100.
+    pub probs: std::collections::HashMap<u64, u8>,
+    /// Une case : l'accolade (noires). `loop_b <= loop_a` : le clip entier
+    /// boucle ; sinon la premiere passe joue depuis le debut, puis
+    /// `loop_a..loop_b` tourne.
+    pub loop_a: f64,
+    pub loop_b: f64,
+}
+
+impl Midi {
+    /// La probabilite d'une note (%).
+    pub fn prob(&self, n: &Note) -> u8 {
+        self.probs
+            .get(&n.id)
+            .or_else(|| self.probs.get(&n.src))
+            .copied()
+            .unwrap_or(100)
+    }
+
+    /// La boucle d'une case : (debut, fin) en noires.
+    pub fn loop_span(&self) -> (f64, f64) {
+        let len = self.qn1 - self.qn0;
+        let a = self.loop_a.max(0.0);
+        let b = self.loop_b.min(len);
+        if b > a + 1e-9 { (a, b) } else { (0.0, len) }
+    }
 }
 
 /// Une note d'une prise MIDI qui court (la Session) : montree en rouge
@@ -266,6 +293,10 @@ pub enum Hit {
     /// Une case MIDI : la poignee de sa fin, sur la regle (tirer : sa
     /// longueur).
     CellEnd,
+    /// Une case MIDI : le debut de sa boucle, sur la regle.
+    CellLoop,
+    /// La lane du bas : velocite ou probabilite (une case).
+    LaneMode,
     /// La timeline de l'item seul (bouton de la barre).
     Isolate,
     // La palette du clic droit
@@ -324,6 +355,8 @@ pub enum Act {
     AudioCommit(&'static str),
     /// Une case MIDI : sa nouvelle longueur (noires).
     CellLen(f64),
+    /// Une case MIDI : le debut de sa boucle (noires ; 0 : tout le clip).
+    CellLoop(f64),
     /// Une case MIDI : le menu des longueurs, sous la puce.
     LenMenu {
         x: f32,
@@ -480,6 +513,17 @@ enum Drag {
         off: f64,
         v0: f64,
     },
+    /// Le debut de la boucle d'une case, tire sur la regle.
+    CellLoop {
+        off: f64,
+        v0: f64,
+    },
+    /// La probabilite des notes choisies, tiree dans la lane du bas : celles
+    /// d'avant le geste.
+    Chance {
+        base: std::collections::HashMap<u64, u8>,
+        p0: u8,
+    },
     /// La poignee de la vue, appuyee : un glisser au-dela de quelques
     /// pixels la passe a REAPER.
     Handle {
@@ -572,6 +616,9 @@ pub struct Ed {
     pub live: Option<Vec<LiveNote>>,
     /// Une note neuve de la prise : son rang a l'ecran.
     want_live: bool,
+    /// La lane du bas montre la probabilite des notes (une case) au lieu de
+    /// leur velocite.
+    pub lane_chance: bool,
     /// Les rangs montres, du haut vers le bas.
     pub(crate) rows: Vec<i32>,
     pub(crate) boxes: Vec<HBox>,
@@ -654,6 +701,7 @@ impl Ed {
             want_reveal: false,
             live: None,
             want_live: false,
+            lane_chance: false,
             rows: Vec::new(),
             boxes: Vec::new(),
             hover: Hit::None,
@@ -888,6 +936,8 @@ impl Ed {
                 Drag::Vel { .. } => return P::NoteVel,
                 Drag::Range { .. } => return P::TimeSelEdge,
                 Drag::CellLen { .. } => return P::TrimRight,
+                Drag::CellLoop { .. } => return P::TrimLeft,
+                Drag::Chance { .. } => return P::NoteVel,
                 Drag::HScroll { .. } | Drag::VScroll { .. } => return P::Arrow,
                 Drag::Audio { what, .. } => return self.audio_pointer(*what),
                 Drag::Bend { peak, .. } => {
@@ -924,6 +974,7 @@ impl Ed {
             Hit::BendPeak(_) => P::NoteMoveV,
             Hit::DockHandle => P::ItemMove,
             Hit::CellEnd => P::TrimRight,
+            Hit::CellLoop => P::TrimLeft,
             Hit::BendFoot(_) => P::NoteMoveH,
             h @ (Hit::Wave | Hit::EdgeL | Hit::EdgeR | Hit::FadeIn | Hit::FadeOut | Hit::Gain) => {
                 self.audio_pointer(h)
@@ -1094,6 +1145,56 @@ impl Ed {
         m.qn1 = m.qn0 + len;
         self.dirty = true;
         vec![Act::CellLen(len)]
+    }
+
+    /// La lane du bas montre-t-elle la probabilite ?
+    pub fn chance_lane(&self) -> bool {
+        self.lane_chance && self.midi().is_some_and(|m| m.cell)
+    }
+
+    /// Le debut de la boucle d'une case tire a `q` (noires depuis son
+    /// debut) : cale sur les mesures (Maj : la grille), avant sa fin.
+    fn cell_loop_at(&self, q: f64, len: f64, fine: bool) -> f64 {
+        let bq = self.bar_qn().max(1e-6);
+        let step = if fine {
+            if self.grid > 0.0 {
+                self.grid
+            } else {
+                4.0 / self.sig.1.max(1) as f64
+            }
+        } else {
+            bq
+        };
+        let a = (q / step).round() * step;
+        let max = ((len - step) / step).floor() * step;
+        a.clamp(0.0, max.max(0.0))
+    }
+
+    /// La probabilite sous la souris, posee sur les notes choisies (les
+    /// ecarts du groupe gardes).
+    fn chance_drag(&mut self, y: f32) {
+        let l = self.lay;
+        let v = (((l.vel_y + l.vel_h - 4.0 * self.scale - y)
+            / (l.vel_h - 10.0 * self.scale).max(1.0))
+            * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as i32;
+        let Some(Drag::Chance { base, p0, .. }) = self.drag.clone() else {
+            return;
+        };
+        let d = v - p0 as i32;
+        let Some(md) = self.midi_mut() else { return };
+        let sel: Vec<u64> = md
+            .roll
+            .notes
+            .iter()
+            .filter(|n| n.sel)
+            .map(|n| n.id)
+            .collect();
+        for id in sel {
+            let b = base.get(&id).copied().unwrap_or(100) as i32;
+            md.probs.insert(id, (b + d).clamp(0, 100) as u8);
+        }
     }
 
     /// La longueur d'une case MIDI tiree a `q` (sa fin) : calee sur les
@@ -1523,6 +1624,14 @@ impl Ed {
                 if x >= xb - 9.0 * self.scale && x <= xb + 5.0 * self.scale {
                     return Hit::CellEnd;
                 }
+                // Le debut de la boucle : une poignee dans le bas de la regle.
+                let xa = self.x_of(m.qn0 + m.loop_span().0);
+                if y >= l.top + l.ruler_h * 0.5
+                    && x >= xa - 4.0 * self.scale
+                    && x <= xa + 9.0 * self.scale
+                {
+                    return Hit::CellLoop;
+                }
             }
             return Hit::Ruler;
         }
@@ -1544,6 +1653,14 @@ impl Ed {
                         Some((id, part)) => Hit::Note { id, part },
                         None => Hit::Grid,
                     };
+                }
+                if l.vel_h > 0.0
+                    && y >= l.vel_y
+                    && y < l.vel_y + l.vel_h
+                    && x < l.sx
+                    && self.midi().is_some_and(|m| m.cell)
+                {
+                    return Hit::LaneMode;
                 }
                 if l.vel_h > 0.0 && y >= l.vel_y && y < l.vel_y + l.vel_h && x >= l.sx {
                     return match self.vel_at(x) {
@@ -1821,6 +1938,24 @@ impl Ed {
                 }
                 self.audition(p, true)
             }
+            Hit::Vel(id) if self.chance_lane() => {
+                let Some(md) = self.midi_mut() else {
+                    return Vec::new();
+                };
+                if !md.roll.get(id).is_some_and(|n| n.sel) {
+                    md.roll.select_only(id);
+                }
+                let base = md
+                    .roll
+                    .notes
+                    .iter()
+                    .map(|n| (n.id, md.prob(n)))
+                    .collect::<std::collections::HashMap<_, _>>();
+                let p0 = base.get(&id).copied().unwrap_or(100);
+                self.drag = Some(Drag::Chance { base, p0 });
+                self.chance_drag(y);
+                Vec::new()
+            }
             Hit::Vel(id) => {
                 let Some(md) = self.midi_mut() else {
                     return Vec::new();
@@ -1831,6 +1966,28 @@ impl Ed {
                 let base = md.roll.notes.clone();
                 self.drag = Some(Drag::Vel { base, id });
                 self.vel_drag(y);
+                Vec::new()
+            }
+            Hit::LaneMode => {
+                self.lane_chance = !self.lane_chance;
+                self.dirty = true;
+                Vec::new()
+            }
+            Hit::CellLoop => {
+                let Some(m) = self.midi() else {
+                    return Vec::new();
+                };
+                let v0 = m.qn0 + m.loop_span().0;
+                if dbl {
+                    // Double-clic : plus de boucle a part, tout le clip.
+                    if let Some(m) = self.midi_mut() {
+                        m.loop_a = 0.0;
+                        m.loop_b = 0.0;
+                    }
+                    return vec![Act::CellLoop(0.0)];
+                }
+                let off = v0 - self.qn_of(x);
+                self.drag = Some(Drag::CellLoop { off, v0 });
                 Vec::new()
             }
             Hit::Ruler => {
@@ -2630,6 +2787,22 @@ impl Ed {
                 self.vel_drag(y);
                 Vec::new()
             }
+            Drag::Chance { .. } => {
+                self.chance_drag(y);
+                Vec::new()
+            }
+            Drag::CellLoop { off, .. } => {
+                let q = self.qn_of(x) + off;
+                let Some((q0, len)) = self.midi().map(|m| (m.qn0, m.qn1 - m.qn0)) else {
+                    return Vec::new();
+                };
+                let a = self.cell_loop_at(q - q0, len, mods.shift);
+                if let Some(m) = self.midi_mut() {
+                    m.loop_a = a;
+                    m.loop_b = if a > 1e-9 { len } else { 0.0 };
+                }
+                Vec::new()
+            }
             Drag::Range { q0 } => {
                 let q = self.snap_q(self.qn_of(x), !mods.ctrl).max(0.0);
                 self.range = Some((q0.min(q), q0.max(q)));
@@ -3028,6 +3201,13 @@ impl Ed {
                 }
                 Vec::new()
             }
+            Drag::Chance { .. } => vec![Act::Commit("CP Editor: chance")],
+            Drag::CellLoop { v0, .. } => match self.midi() {
+                Some(m) if (m.qn0 + m.loop_span().0 - v0).abs() > 1e-9 => {
+                    vec![Act::CellLoop(m.loop_span().0)]
+                }
+                _ => Vec::new(),
+            },
             Drag::CellLen { v0, .. } => match self.midi() {
                 Some(m) if (m.qn1 - v0).abs() > 1e-9 => vec![Act::CellLen(m.qn1 - m.qn0)],
                 _ => Vec::new(),
@@ -3959,10 +4139,22 @@ impl Ed {
                     if out { " \u{00b7} out of scale" } else { "" }
                 )
             }
+            Hit::Vel(id) if self.chance_lane() => {
+                let m = self.midi()?;
+                let n = m.roll.get(id)?;
+                format!("Chance {} %", m.prob(n))
+            }
             Hit::Vel(id) => {
                 let n = self.midi()?.roll.get(id)?;
                 format!("Velocity {}", n.vel)
             }
+            Hit::LaneMode => if self.chance_lane() {
+                "Chance: how often each note plays (click: velocity)"
+            } else {
+                "Velocity (click: chance, how often each note plays)"
+            }
+            .into(),
+            Hit::CellLoop => "Loop start \u{00b7} drag: the first pass plays the whole clip, then the loop repeats from here (Shift: on the grid) \u{00b7} double-click: the whole clip".into(),
             Hit::Hear => format!("Hear the notes ({})", if self.hear { "on" } else { "off" }),
             Hit::Snap => format!("Snap to grid ({})", if self.snap { "on" } else { "off" }),
             Hit::GridMenu => "Grid".into(),
