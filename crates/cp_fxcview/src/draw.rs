@@ -1026,14 +1026,14 @@ impl View {
                 rrect(cv, r.x, r.y, r.w, r.h, rr, p.well);
                 rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
                 rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, line);
-                let tx = r.x + th.s(21.0);
+                let tx = r.x + th.s(16.0);
                 text.draw_in(
                     cv,
                     th.font_small(),
                     tx,
-                    r.y + th.s(2.0),
-                    r.right() - tx - th.s(14.0),
-                    th.s(20.0),
+                    r.y + th.s(1.0),
+                    r.right() - tx - th.s(12.0),
+                    th.s(16.0),
                     title,
                     if *on { th.text } else { th.text_dim },
                     Align::Left,
@@ -1048,19 +1048,19 @@ impl View {
                         cv,
                         th.font_small(),
                         r.x,
-                        r.y + th.s(2.0),
-                        r.w - th.s(6.0),
-                        th.s(20.0),
+                        r.y + th.s(1.0),
+                        r.w - th.s(4.0),
+                        th.s(16.0),
                         &t,
                         color.mix(th.text, 0.3),
                         Align::Right,
                     );
                 }
                 let vr = R::new(
-                    r.x + th.s(8.0),
-                    r.y + th.s(24.0),
-                    r.w - th.s(16.0),
-                    r.h - th.s(30.0),
+                    r.x + th.s(6.0),
+                    r.y + th.s(18.0),
+                    r.w - th.s(12.0),
+                    (r.h - th.s(22.0)).max(th.s(6.0)),
                 );
                 let c = if *on {
                     color.fade(0.9)

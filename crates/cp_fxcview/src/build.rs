@@ -528,7 +528,7 @@ fn panel_min(name: &str) -> (f32, f32) {
 fn ws_body(v: &View, w: f32, h: f32) -> R {
     let s = |x: f32| (x * v.scale).round();
     let row_h = s(40.0);
-    let two = w < s(1240.0);
+    let two = w < s(780.0);
     let bar_h = if two { 2.0 * row_h } else { row_h };
     let info_h = s(28.0);
     let gap = s(8.0);
@@ -567,10 +567,10 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
     b.panel(R::new(0.0, 0.0, w, h), Shade::Zone);
     // Etroite, la barre de commande passe sur deux rangees.
     let row_h = b.s(40.0);
-    let two = w < b.s(1240.0);
+    let two = w < b.s(780.0);
     let bar_h = if two { 2.0 * row_h } else { row_h };
     let info_h = b.s(28.0);
-    command_bar(&mut b, v, d, w, row_h, two);
+    command_bar(&mut b, d, w, row_h, two);
     info_bar(&mut b, v, d, w, h - info_h, info_h);
     let Some(_) = d.track else {
         let r = R::new(0.0, bar_h, w, h - bar_h - info_h);
@@ -669,7 +669,7 @@ fn scroll_bars(b: &mut B, v: &View, content: &[f32; 6]) {
 // La barre de commande
 // ---------------------------------------------------------------------------
 
-fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, bh: f32, two: bool) {
+fn command_bar(b: &mut B, d: &Data, w: f32, bh: f32, two: bool) {
     let th = b.th;
     b.panel(
         R::new(0.0, 0.0, w, if two { 2.0 * bh } else { bh }),
@@ -865,52 +865,6 @@ fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, bh: f32, two: bool) {
         },
         "Capture to envelopes: the armed pad axes and macros are written while REAPER plays",
     );
-    rx -= b.s(12.0);
-    let segw = b.s(36.0);
-    rx -= 3.0 * segw;
-    b.seg_ic(
-        R::new(rx, y, 3.0 * segw, ch),
-        &[
-            (Some(Icon::Hand), ""),
-            (Some(Icon::Footprints), ""),
-            (Some(Icon::Spline), ""),
-        ],
-        d.t.pad.nav as usize,
-        |i| Ctl::Nav(i as u8),
-        &[
-            "Manual: the mouse moves the pad",
-            "Walk: the pad wanders on its own (click again to restart it)",
-            "Figures: the pad draws a figure (click again to restart it)",
-        ],
-    );
-    rx -= b.s(8.0) + 2.0 * segw;
-    b.seg_ic(
-        R::new(rx, y, 2.0 * segw, ch),
-        &[(Some(Icon::Crosshair), ""), (Some(Icon::Grid), "")],
-        d.t.pad.granular as usize,
-        |i| Ctl::Granular(i == 1),
-        &[
-            "Single: the pad moves each param from its base",
-            "Granular: the pad blends random grain points",
-        ],
-    );
-    // Ce que le pad montre de ses mouvements.
-    rx -= b.s(8.0) + ch;
-    b.icon_chip(
-        R::new(rx, y, ch, ch),
-        Ctl::PadJumps,
-        Icon::Zap,
-        v.pad_jumps,
-        "Pad leaps: a flash when it jumps (random position, preset)",
-    );
-    rx -= b.s(4.0) + ch;
-    b.icon_chip(
-        R::new(rx, y, ch, ch),
-        Ctl::PadTrail,
-        Icon::Activity,
-        v.pad_trail,
-        "Pad trail: the path it leaves, whatever moves it",
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -992,6 +946,54 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
         let side = iw.min((r.h * 0.52).max(b.s(120.0))).max(b.s(80.0));
         let card = b.open_card(x, y, w);
         y += cp;
+        // Les modes du pad, chez lui : Single / Granular, son sillage et
+        // ses sauts, Manual / Walk / Figures.
+        let mh = b.s(24.0);
+        let segw = b.s(30.0);
+        b.seg_ic(
+            R::new(ix, y, 2.0 * segw, mh),
+            &[(Some(Icon::Crosshair), ""), (Some(Icon::Grid), "")],
+            p.granular as usize,
+            |i| Ctl::Granular(i == 1),
+            &[
+                "Single: the pad moves each param from its base",
+                "Granular: the pad blends random grain points",
+            ],
+        );
+        let nx = ix + iw - 3.0 * segw;
+        b.seg_ic(
+            R::new(nx, y, 3.0 * segw, mh),
+            &[
+                (Some(Icon::Hand), ""),
+                (Some(Icon::Footprints), ""),
+                (Some(Icon::Spline), ""),
+            ],
+            p.nav as usize,
+            |i| Ctl::Nav(i as u8),
+            &[
+                "Manual: the mouse moves the pad",
+                "Walk: the pad wanders on its own (click again to restart it)",
+                "Figures: the pad draws a figure (click again to restart it)",
+            ],
+        );
+        let mid = ix + 2.0 * segw + b.s(6.0);
+        if nx - mid >= 2.0 * mh + b.s(10.0) {
+            b.icon_chip(
+                R::new(mid, y, mh, mh),
+                Ctl::PadTrail,
+                Icon::Activity,
+                v.pad_trail,
+                "Pad trail: the path it leaves, whatever moves it",
+            );
+            b.icon_chip(
+                R::new(mid + mh + b.s(4.0), y, mh, mh),
+                Ctl::PadJumps,
+                Icon::Zap,
+                v.pad_jumps,
+                "Pad leaps: a flash when it jumps (random position, preset)",
+            );
+        }
+        y += mh + b.s(6.0);
         let pr = R::new(ix + (iw - side) / 2.0, y, side, side);
         let grains = if p.granular {
             d.t.grains.iter().map(|g| (g.x, g.y)).collect()
@@ -2456,9 +2458,10 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
     let iw = r.w - 2.0 * cp;
     let ix = r.x + cp;
     let tg = b.s(5.0);
-    let cols = (((iw + tg) / (b.s(70.0) + tg)).floor() as usize).clamp(2, 4);
+    // Des tuiles compactes (le design) : quatre de front des 220 px.
+    let cols = (((iw + tg) / (b.s(50.0) + tg)).floor() as usize).clamp(2, 4);
     let tw0 = ((iw - tg * (cols - 1) as f32) / cols as f32).floor();
-    let th0 = b.s(46.0);
+    let th0 = b.s(36.0);
     let tile = |b: &mut B,
                 i: usize,
                 y0: f32,
@@ -2486,9 +2489,9 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
             },
             tip,
         );
-        let ds = b.s(10.0);
+        let ds = b.s(8.0);
         b.push(
-            R::new(x + b.s(6.0), yy + b.s(7.0), ds, ds),
+            R::new(x + b.s(5.0), yy + b.s(5.0), ds, ds),
             Ctl::TileDot(slot),
             Look::Dot {
                 color: c,
