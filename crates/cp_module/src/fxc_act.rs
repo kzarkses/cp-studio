@@ -212,7 +212,7 @@ impl App {
     }
 
     /// Une confirmation, en popover (meme rejeu) : vrai une fois confirmee.
-    fn fxc_confirm(&mut self, question: &str, ok: &str, danger: bool) -> bool {
+    pub(crate) fn fxc_confirm(&mut self, question: &str, ok: &str, danger: bool) -> bool {
         match self.fxc.ask.yes() {
             Ask::Ready(()) => true,
             Ask::Open => {
@@ -868,6 +868,7 @@ impl App {
             Ctl::SourceSample(l) => self.fxc_source_from_browser(l as usize),
             Ctl::SourceLayerAdd => self.fxc_source_layer(None),
             Ctl::SourceLayerOff(l) => self.fxc_source_layer(Some(l as usize)),
+            Ctl::SourceRemove => self.fxc_source_remove(),
             Ctl::SeqAdd => self.fxc_seq_add(),
             Ctl::SeqRemove => self.fxc_seq_remove(),
             Ctl::SeqPattern(k) => self.fxc_seq_request(1, k as u32),
@@ -1263,10 +1264,13 @@ impl App {
         let ps = self.fxc.t.params.get(key).cloned().unwrap_or_default();
         let g = self.fxc.t.pad.gesture_range;
         let mut e = Vec::new();
+        // Le nom : une rangee de EFFECTS, sinon un effet interne cache (CP
+        // Source...).
         let name = self
             .fxc
             .rows
             .iter()
+            .chain(self.fxc.inner_rows.iter())
             .flat_map(|r| r.params.iter())
             .find(|p| p.key == key)
             .map_or("Parameter".to_string(), |p| p.name.clone());
@@ -2086,15 +2090,25 @@ impl App {
     // ROLL
     // -----------------------------------------------------------------------
 
-    /// Les parametres et les effets du pool ROLL.
+    /// Les parametres et les effets du pool ROLL ([`roll::pool_fx`] : jamais
+    /// un effet du systeme, CP Source comprise).
     fn fxc_pool(&self) -> (Vec<String>, Vec<String>) {
-        let rows: Vec<_> = self.fxc.rows.iter().filter(|r| !r.detached).collect();
-        let keys = rows
+        let detached: Vec<String> = self
+            .fxc
+            .rows
             .iter()
+            .filter(|r| r.detached)
+            .map(|r| r.guid.clone())
+            .collect();
+        let fx = roll::pool_fx(&self.fxc.chain, &detached);
+        let keys = self
+            .fxc
+            .rows
+            .iter()
+            .filter(|r| fx.contains(&r.guid))
             .flat_map(|r| r.params.iter().map(|p| p.key.clone()))
             .filter(|k| !self.fxc.unlinkable.contains(k))
             .collect();
-        let fx = rows.iter().map(|r| r.guid.clone()).collect();
         (keys, fx)
     }
 
@@ -3175,7 +3189,10 @@ impl App {
         };
         let r = self.r;
         let src_guid = self.fxc.guid.clone();
-        let has_sg = self.fxc.chain.find(FxKind::SoundGen).is_some();
+        // Un instrument du systeme (le Sound Gen, CP Source) : la piste neuve
+        // ecoute le MIDI.
+        let instrument = self.fxc.chain.find(FxKind::SoundGen).is_some()
+            || self.fxc.chain.find(FxKind::Source).is_some();
         let name = if self.fxc.t.preset.is_empty() {
             "WorkStation".to_string()
         } else {
@@ -3184,7 +3201,7 @@ impl App {
         r.xc_undo_begin();
         self.fxc.dirty_at = None;
         let after = (src_guid != "MASTER").then_some(src_guid.as_str());
-        let Some(dst_guid) = r.fx_new_track(&name, after, has_sg) else {
+        let Some(dst_guid) = r.fx_new_track(&name, after, instrument) else {
             r.xc_undo_end("Move FX Constellation to a new track");
             self.fxc_say("No new track");
             return;
@@ -3509,10 +3526,21 @@ impl App {
         let r = self.r;
         let known: Vec<String> = s.fx.iter().map(|f| f.0.clone()).collect();
         let labels = self.fxc_fx_labels();
+        let source = self
+            .fxc
+            .chain
+            .find(FxKind::Source)
+            .and_then(|i| self.fxc.chain.fx.get(i))
+            .cloned();
         let mut missing = Vec::new();
         for (n, by) in &s.fx {
             match labels.iter().position(|l| l.as_deref() == Some(n.as_str())) {
                 Some(i) => r.xc_fx_set_enabled(t, i, !by),
+                // Un snapshot d'avant rangeait CP Source avec les effets de
+                // l'utilisateur : elle n'y manque pas (ses liens reviennent
+                // plus bas ; son contournement, comme celui du Sound Gen,
+                // n'est plus celui d'un snapshot).
+                None if source.is_some() && cp_fxc::slots::is_source(n) => {}
                 None => missing.push(n.clone()),
             }
         }
@@ -3550,6 +3578,19 @@ impl App {
         self.fxc.pad_target = None;
         self.fxc.t.macro_names = s.macro_names.clone();
         self.fxc_internal_restore(&s.internal);
+        // Un snapshot d'avant : les reglages menes de CP Source, par leur
+        // nom.
+        if let Some(f) = &source {
+            let names: Vec<String> = self
+                .fxc
+                .names
+                .get(&(f.guid.clone(), f.nparams))
+                .map(|v| v.iter().map(|n| n.0.clone()).collect())
+                .unwrap_or_default();
+            for (i, ps) in cp_fxc::preset::legacy_source(&s, &names) {
+                self.fxc.t.params.insert(pkey(&f.guid, i), ps);
+            }
+        }
         if let Some(b) = self.fxc.chain.find(FxKind::Bridge) {
             for (n, v) in s.macros.iter().enumerate() {
                 r.xc_set_raw(t, b, bridge::MACRO_IN + n, *v);
@@ -3754,61 +3795,26 @@ impl App {
         }
     }
 
-    /// Les reglages des effets internes menes par des sources, par genre
-    /// d'effet (les GUID changent d'une piste ou d'un rappel a l'autre).
+    /// Les reglages des effets internes menes (CP Source, le Sound Gen, le
+    /// sequenceur, la banque, les macros), par genre d'effet (les GUID
+    /// changent d'une piste ou d'un rappel a l'autre).
     fn fxc_internal_capture(&self) -> BTreeMap<(String, usize), PState> {
-        let g = self.fxc_guids();
-        let kinds = [
-            ("sg", g.sg),
-            ("seq", g.seq),
-            ("bank", g.bank),
-            ("bridge", g.bridge),
-        ];
-        let mut out = BTreeMap::new();
-        for (k, ps) in &self.fxc.t.params {
-            if !ps.sel || ps.srcs.is_empty() {
-                continue;
-            }
-            let Some((fg, i)) = split_pkey(k) else {
-                continue;
-            };
-            if let Some((name, _)) = kinds.iter().find(|(_, x)| x.as_deref() == Some(fg)) {
-                out.insert((name.to_string(), i), ps.clone());
-            }
-        }
-        out
+        cp_fxc::preset::internal_capture(&self.fxc.t, &self.fxc_internals())
     }
 
     fn fxc_internal_restore(&mut self, int: &BTreeMap<(String, usize), PState>) {
-        // Ce que les effets internes portaient s'en va, puis ce que le preset
-        // dit.
-        let g = self.fxc_guids();
-        let ours: Vec<String> = [&g.sg, &g.seq, &g.bank, &g.bridge]
-            .iter()
-            .filter_map(|x| (*x).clone())
-            .collect();
-        self.fxc
-            .t
-            .params
-            .retain(|k, _| split_pkey(k).is_none_or(|(fg, _)| !ours.iter().any(|o| o == fg)));
-        for ((kind, i), ps) in int {
-            if kind == "bridge" && self.fxc.chain.find(FxKind::Bridge).is_none() {
-                self.fxc_ensure_bridge();
-            }
-            if kind == "bank" && self.fxc.chain.find(FxKind::Bank).is_none() {
-                self.fxc_ensure_bank();
-            }
-            let g = self.fxc_guids();
-            let fg = match kind.as_str() {
-                "sg" => g.sg,
-                "seq" => g.seq,
-                "bank" => g.bank,
-                _ => g.bridge,
-            };
-            if let Some(fg) = fg {
-                self.fxc.t.params.insert(pkey(&fg, *i), ps.clone());
-            }
+        // La banque et le bridge se posent si un reglage les demande ; puis
+        // ce que les effets internes portaient s'en va, et chaque reglage
+        // retrouve son effet par son genre (jamais un autre effet).
+        let wants = |kind: &str| int.keys().any(|(k, _)| k == kind);
+        if wants("bank") && self.fxc.chain.find(FxKind::Bank).is_none() {
+            self.fxc_ensure_bank();
         }
+        if wants("bridge") && self.fxc.chain.find(FxKind::Bridge).is_none() {
+            self.fxc_ensure_bridge();
+        }
+        let fx = self.fxc_internals();
+        cp_fxc::preset::internal_restore(&mut self.fxc.t, &fx, int);
     }
 
     /// Init : la chaine de ROLL vide, les liens relaches, le pad et les
@@ -3840,9 +3846,11 @@ impl App {
             .map(|x| x.guid.clone())
             .collect();
         let snap = self.fxc_snapshot_links(t);
+        // Le pool de ROLL part ; les effets du systeme (CP Source, le Sound
+        // Gen...) et DETACHED restent.
         for i in (0..r.xc_fx_count(t)).rev() {
             let g = r.xc_fx_guid(t, i).unwrap_or_default();
-            if fx_kind_at(&r, t, i) == FxKind::User && !detached.contains(&g) {
+            if roll::in_pool(fx_kind_at(&r, t, i), &g, &detached) {
                 r.xc_fx_delete(t, i);
             }
         }

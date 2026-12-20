@@ -194,6 +194,10 @@ pub struct Data<'a> {
     pub locked: bool,
     pub t: &'a Track,
     pub fx: &'a [FxRow],
+    /// Les effets internes dont les reglages se menent (CP Source, le Sound
+    /// Gen, le sequenceur, la banque, les macros) : jamais montres comme des
+    /// rangees, ils nomment leurs reglages ([`Data::named_rows`]).
+    pub inner: &'a [FxRow],
     pub plan: &'a Plan,
     /// Le bridge est sur la piste (le pad passe par des liens natifs).
     pub bridge: bool,
@@ -228,6 +232,15 @@ pub struct Data<'a> {
     pub capture: usize,
     /// Les modulateurs du projet (un seul modele : ni piste, ni global).
     pub mods: &'a [ModRow],
+}
+
+impl Data<'_> {
+    /// Les rangees qui nomment un parametre (cle du modele) : celles de
+    /// EFFECTS, puis les effets internes qu'aucune liste ne montre (l'onglet
+    /// Links, ce qu'un slot mene).
+    pub fn named_rows(&self) -> impl Iterator<Item = &FxRow> {
+        self.fx.iter().chain(self.inner.iter())
+    }
 }
 
 /// Un modulateur du projet, tel que la vue le montre : son slot sur la
@@ -444,6 +457,9 @@ pub enum Ctl {
     SourceLayerOff(u8),
     /// Ouvrir une bande de la Source (en accordeon).
     SourceBand(u8),
+    /// Retirer CP Source de la piste (elle n'a plus de rangee dans EFFECTS ;
+    /// Ctrl+Z la rend entiere).
+    SourceRemove,
     SeqAdd,
     SeqRemove,
     SeqPattern(u8),

@@ -2271,14 +2271,14 @@ fn links_tab(b: &mut B, _v: &View, d: &Data, r: R) -> f32 {
     let th = b.th;
     let mut y = r.y;
     let lh = b.s(22.0);
-    let names: std::collections::BTreeMap<&str, (&str, &str)> =
-        d.fx.iter()
-            .flat_map(|f| {
-                f.params
-                    .iter()
-                    .map(move |p| (p.key.as_str(), (p.name.as_str(), f.name.as_str())))
-            })
-            .collect();
+    let names: std::collections::BTreeMap<&str, (&str, &str)> = d
+        .named_rows()
+        .flat_map(|f| {
+            f.params
+                .iter()
+                .map(move |p| (p.key.as_str(), (p.name.as_str(), f.name.as_str())))
+        })
+        .collect();
     let mut n = 0;
     for (k, ps) in
         d.t.params
@@ -3006,10 +3006,10 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
     }
     y += kh + gap;
     // Ce que ce slot mene, et de combien.
-    let names: std::collections::BTreeMap<&str, &str> =
-        d.fx.iter()
-            .flat_map(|f| f.params.iter().map(|p| (p.key.as_str(), p.name.as_str())))
-            .collect();
+    let names: std::collections::BTreeMap<&str, &str> = d
+        .named_rows()
+        .flat_map(|f| f.params.iter().map(|p| (p.key.as_str(), p.name.as_str())))
+        .collect();
     let lh = b.s(24.0);
     for (k, ps) in d.t.params.iter().filter(|(_, p)| p.sel) {
         let Some(i) = ps.index_of(slot) else {

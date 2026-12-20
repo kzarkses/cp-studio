@@ -62,6 +62,10 @@ pub(crate) struct CPart {
     /// La signature de la chaine (noms et nombres de parametres).
     pub(crate) sig: String,
     pub(crate) rows: Vec<FxRow>,
+    /// Les effets internes dont les reglages se menent (CP Source, le Sound
+    /// Gen, le sequenceur, la banque, le bridge) : jamais des rangees, ils
+    /// nomment leurs reglages (l'onglet Links, un slot, l'en-tete d'un menu).
+    pub(crate) inner_rows: Vec<FxRow>,
     pub(crate) plan: Plan,
     pub(crate) bank: Option<Bank>,
     pub(crate) gbank: Option<Bank>,
@@ -216,6 +220,7 @@ impl CPart {
             chain: Chain::default(),
             sig: String::new(),
             rows: Vec::new(),
+            inner_rows: Vec::new(),
             plan: Plan::default(),
             bank: None,
             gbank: None,
@@ -444,6 +449,7 @@ impl App {
         self.fxc.view.scroll[0] = 0.0;
         self.fxc.pad_target = None;
         self.fxc.rows.clear();
+        self.fxc.inner_rows.clear();
         self.fxc.plan = Plan::default();
         self.fxc_flush_unsaved();
         let Some(t) = tk else {
@@ -472,6 +478,9 @@ impl App {
                 }
             }
         }
+        // Le modele de cette piste est la : ce que CP Source ne laisse pas
+        // mener.
+        self.fxc_calm_mailboxes();
         self.fxc_read_preset();
         let _ = t;
         self.fxc.links_dirty = true;
@@ -710,6 +719,7 @@ impl App {
             locked: p.locked,
             t: &p.t,
             fx: &p.rows,
+            inner: &p.inner_rows,
             plan: &p.plan,
             bridge: p.chain.find(cp_fxc::slots::FxKind::Bridge).is_some(),
             engine_runs: p.t.pad.nav_on && p.t.pad.nav != cp_fxc::model::Nav::Manual,
@@ -1174,12 +1184,21 @@ impl App {
         cp_fxcview::Guids {
             sg: g(FxKind::SoundGen),
             seq: g(FxKind::Seq),
-            source: self
-                .fxc_source_fx()
-                .and_then(|i| c.fx.get(i))
-                .map(|f| f.guid.clone()),
+            source: g(FxKind::Source),
             bank: g(FxKind::Bank),
             bridge: g(FxKind::Bridge),
+        }
+    }
+
+    /// Les effets internes dont un snapshot garde les reglages menes.
+    pub(crate) fn fxc_internals(&self) -> cp_fxc::preset::Internals {
+        let g = self.fxc_guids();
+        cp_fxc::preset::Internals {
+            sg: g.sg,
+            seq: g.seq,
+            source: g.source,
+            bank: g.bank,
+            bridge: g.bridge,
         }
     }
 

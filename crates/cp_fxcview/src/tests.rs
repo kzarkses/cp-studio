@@ -191,6 +191,7 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
         locked: true,
         t: &w.t,
         fx: &w.fx,
+        inner: &[],
         plan: p,
         bridge: true,
         engine_runs: false,
@@ -1081,6 +1082,78 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
         crate::internal_key(&Ctl::Js(SRC, cp_source::N_PARAMS), &d.guids, 0),
         None
     );
+}
+
+#[test]
+fn a_hidden_source_still_names_its_links() {
+    // CP Source n'a pas de rangee dans EFFECTS ; un de ses reglages, mene par
+    // l'LFO 2, se nomme quand meme (l'onglet Links, ce que le slot mene).
+    let mut w = world();
+    let mut ps = PState {
+        sel: true,
+        base: 0.4,
+        range: 0.5,
+        x: false,
+        y: false,
+        ..PState::default()
+    };
+    ps.add_source(2).unwrap();
+    w.t.params.insert(pkey("{SRC}", 5), ps);
+    let inner = vec![FxRow {
+        guid: "{SRC}".into(),
+        name: "Source".into(),
+        enabled: true,
+        detached: false,
+        params: vec![ParamRow {
+            key: pkey("{SRC}", 5),
+            index: 5,
+            name: "Shape".into(),
+            live: 0.0,
+            text: String::new(),
+            steps: 0,
+        }],
+        hidden: 0,
+    }];
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        inner: &inner,
+        ..data(&w, &p)
+    };
+    let th = Theme::dark(1.0);
+    let texts = |v: &View| -> Vec<String> {
+        v.items()
+            .iter()
+            .filter_map(|i| match &i.look {
+                Look::Text { s, .. } => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut v = fx_view();
+    v.show_panel("mods");
+    v.layout(&d, &th, 1500.0, 820.0);
+    // Aucune rangee ni bouton d'effet pour elle.
+    assert!(
+        !v.items()
+            .iter()
+            .any(|i| i.ctl == Ctl::FxHead("{SRC}".into()))
+    );
+    assert!(
+        !v.items()
+            .iter()
+            .any(|i| i.ctl == Ctl::Knob(pkey("{SRC}", 5)))
+    );
+    v.rack_tab = 2;
+    v.layout(&d, &th, 1500.0, 820.0);
+    let t = texts(&v);
+    assert!(t.iter().any(|s| s == "Shape · Source"), "{t:?}");
+    assert!(!t.iter().any(|s| s.starts_with("? ")), "{t:?}");
+    v.rack_tab = 0;
+    v.sel_slot = 2;
+    v.layout(&d, &th, 1500.0, 820.0);
+    let t = texts(&v);
+    assert!(t.iter().any(|s| s == "Shape"), "{t:?}");
+    assert!(!t.iter().any(|s| s == "?"), "{t:?}");
 }
 
 #[test]

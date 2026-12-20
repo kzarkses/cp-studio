@@ -1,9 +1,13 @@
 //! « CP Source » sur la piste de la WorkStation : la poser, l'allumer, lui
 //! donner un son (deposer un WAV sur la fenetre, ou le fichier choisi dans le
-//! navigateur). Ses reglages passent par l'onglet Source (`Ctl::Js(SRC, p)`,
-//! lus avec les autres dans `fxc_read_values`) ; ce sont des reglages d'effet
-//! comme les autres, donc modulables.
+//! navigateur), la retirer. C'est un instrument du systeme
+//! (`FxKind::Source`), comme le Sound Gen : aucune liste d'effets ne la
+//! montre, ROLL ne la touche pas, Init la garde. Ses reglages passent par
+//! l'onglet Source (`Ctl::Js(SRC, p)`, lus avec les autres dans
+//! `fxc_read_values`) et restent modulables (le plan, l'adoption, les
+//! snapshots par genre).
 
+use cp_fxc::model::split_pkey;
 use cp_fxc::slots::{FxKind, is_source};
 use cp_source::{LAYERS, Mode, g, layer_on, layer_param, mailbox};
 use cp_sys::fxc::Tk;
@@ -24,7 +28,7 @@ impl App {
 
     /// Le rang de CP Source dans la chaine de la piste montree.
     pub(crate) fn fxc_source_fx(&self) -> Option<usize> {
-        self.fxc.chain.fx.iter().position(|f| is_source(&f.name))
+        self.fxc.chain.find(FxKind::Source)
     }
 
     /// Pose CP Source (apres le sequenceur et les notes, la ou se pose le
@@ -62,6 +66,70 @@ impl App {
         }
         self.fxc_say("CP Source not found: restart REAPER so it scans the new plug-in");
         None
+    }
+
+    /// Retire CP Source de la piste (EFFECTS ne la montre plus : c'est ici
+    /// qu'elle part). Un seul pas d'annulation : Ctrl+Z la rend entiere,
+    /// reglages, sons et liens. Ses liens a nous partent avec elle ; une
+    /// automation, ou un lien qui n'est pas a nous, la garde.
+    pub(crate) fn fxc_source_remove(&mut self) {
+        let (Some(_), Some(fx)) = (self.src_t(), self.fxc_source_fx()) else {
+            return;
+        };
+        let guid = self.fxc.chain.fx[fx].guid.clone();
+        let mine = |k: &str| split_pkey(k).is_some_and(|(g, _)| g == guid);
+        let links = self
+            .fxc
+            .t
+            .params
+            .iter()
+            .filter(|(k, ps)| mine(k) && ((ps.sel && !ps.srcs.is_empty()) || ps.pad_drives()))
+            .count();
+        let sounds = self
+            .fxc
+            .source_samples
+            .iter()
+            .filter(|s| !s.is_empty())
+            .count();
+        if links + sounds > 0
+            && !crate::gtab::selftest()
+            && !self.fxc_confirm(
+                "Remove CP Source, its sounds and links? (Undo restores them)",
+                "Remove",
+                true,
+            )
+        {
+            return;
+        }
+        self.r.xc_undo_begin();
+        // Ses liens d'abord : un effet module ne se retire pas.
+        let kept = self.fxc.t.params.clone();
+        self.fxc.t.params.retain(|k, _| !mine(k));
+        self.fxc_apply();
+        let gone = match self.fxc_source_fx() {
+            Some(fx) => self.fxc_retire(fx),
+            None => Ok(()),
+        };
+        match gone {
+            Ok(()) => {
+                self.fxc_count("source_remove");
+                self.fxc_say("CP Source removed (Ctrl+Z brings it back)");
+            }
+            Err(e) => {
+                // Elle reste : ses liens reviennent.
+                self.fxc.t.params = kept;
+                self.fxc_say(format!("CP Source stays: {e}"));
+            }
+        }
+        self.fxc_changed();
+        self.fxc_apply();
+        if self.fxc_restructure() {
+            self.fxc_apply();
+        }
+        self.fxc_read_values(true);
+        // L'etat dans le meme pas d'annulation.
+        self.fxc_save_now();
+        self.r.xc_undo_end("WorkStation: remove CP Source");
     }
 
     pub(crate) fn fxc_source_toggle(&mut self) {
@@ -174,5 +242,49 @@ impl App {
             Some(p) => self.fxc_source_load_into(layer, &p.to_string_lossy()),
             None => self.fxc_say("select a WAV in the browser, or drop one here"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cp_fxc::slots::{FxKind, fx_kind, is_source};
+
+    #[test]
+    fn cp_source_is_a_hidden_system_instrument() {
+        // Les noms sous lesquels on la pose, ceux que REAPER rend, et le nom
+        // court des tranches de la Session.
+        let shown = [
+            "CLAPi: CP Source (CP Studio)",
+            "CLAP: CP Source (CP Studio)",
+            "CP Source",
+        ];
+        let short = cp_sys::sess::short_fx("CLAPi: CP Source (CP Studio)");
+        for n in super::NAMES
+            .iter()
+            .chain(shown.iter())
+            .copied()
+            .chain([short.as_str()])
+        {
+            // Aucune liste a nous (le catalogue, la chaine du navigateur,
+            // Guitar Tab, la Session), le de ne la tire ni ne la retire.
+            assert!(cp_fxlist::is_internal(n), "{n}");
+            assert!(crate::fxb::is_core(n), "{n}");
+            // Son genre : cachee, mais modulable (jamais « protegee »).
+            assert_eq!(fx_kind(n), FxKind::Source, "{n}");
+            assert!(is_source(n), "{n}");
+        }
+        // La liste d'une chaine (le navigateur, Guitar Tab, la Session) la
+        // saute et garde la vraie place des autres.
+        let chain: Vec<(String, bool)> = [
+            "JS: FX Constellation - Sequencer",
+            "CLAPi: CP Source (CP Studio)",
+            "VST3: Pro-Q 3 (FabFilter)",
+        ]
+        .iter()
+        .map(|n| (n.to_string(), true))
+        .collect();
+        let (list, at) = crate::fxb::shown_fx(&chain);
+        assert_eq!(list, vec![("VST3: Pro-Q 3 (FabFilter)".to_string(), true)]);
+        assert_eq!(at, vec![2]);
     }
 }

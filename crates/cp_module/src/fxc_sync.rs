@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use cp_fxc::adopt::{ReadLink, adopt};
 use cp_fxc::links::{Chain, ChainFx, Ctx, LSrc, Link, plan};
 use cp_fxc::model::{Nav, pkey, split_pkey};
-use cp_fxc::slots::{FxKind, bank, bridge, fx_kind, keys, mix, notes, seq, sg, short_fx_name};
+use cp_fxc::slots::{
+    FxKind, bank, bridge, fx_kind, keys, mix, notes, seq, sg, short_fx_name, source_modulable,
+};
 use cp_fxcview::{Bank, FxRow, Js, ParamRow, Slot};
 use cp_sys::fxc::Tk;
 use cp_sys::reaper::Reaper;
@@ -102,6 +104,20 @@ fn parse(s: Option<String>) -> Option<f64> {
     s.and_then(|v| v.trim().parse::<f64>().ok())
 }
 
+/// Le nom d'un effet interne dont les reglages se menent, tel que l'onglet
+/// Links le dit (« Shape · Source ») ; aucun : ce n'est pas une destination
+/// cachee (un effet de l'utilisateur a sa rangee).
+fn inner_name(k: FxKind) -> Option<&'static str> {
+    match k {
+        FxKind::Source => Some("Source"),
+        FxKind::SoundGen => Some("Sound Gen"),
+        FxKind::Seq => Some("Sequencer"),
+        FxKind::Bank => Some("Modulators"),
+        FxKind::Bridge => Some("Macros"),
+        FxKind::Mix | FxKind::Notes | FxKind::Protected | FxKind::User => None,
+    }
+}
+
 /// Un lien tel qu'il est dans REAPER.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Cur {
@@ -142,6 +158,7 @@ impl App {
         let Some(t) = self.fxc_tk() else {
             self.fxc.chain = Chain::default();
             self.fxc.rows.clear();
+            self.fxc.inner_rows.clear();
             return;
         };
         let r = self.r;
@@ -188,16 +205,7 @@ impl App {
             if f.kind != Some(FxKind::User) {
                 continue;
             }
-            let key = (f.guid.clone(), f.nparams);
-            if !self.fxc.names.contains_key(&key) {
-                let mut v = Vec::with_capacity(f.nparams);
-                for k in 0..f.nparams {
-                    let name = r.xc_param_name(t, i, k);
-                    let steps = if r.xc_is_toggle(t, i, k) { 2 } else { 0 };
-                    v.push((name, steps));
-                }
-                self.fxc.names.insert(key.clone(), v);
-            }
+            let key = self.fxc_param_names(t, i, f);
             let names = &self.fxc.names[&key];
             let tail = f.nparams.saturating_sub(3);
             let words = &self.fxc.hide_words;
@@ -246,11 +254,79 @@ impl App {
             });
         }
         self.fxc.rows = rows;
+        // Les effets internes dont les reglages se menent (CP Source...) :
+        // aucune liste ne les montre, mais leurs reglages se nomment
+        // (l'onglet Links, ce qu'un slot mene, l'en-tete d'un menu).
+        let mut inner = Vec::new();
+        for (i, f) in self.fxc.chain.fx.clone().iter().enumerate() {
+            let Some(name) = f.kind.and_then(inner_name) else {
+                continue;
+            };
+            let key = self.fxc_param_names(t, i, f);
+            let params = self.fxc.names[&key]
+                .iter()
+                .enumerate()
+                .map(|(k, (nm, steps))| ParamRow {
+                    key: pkey(&f.guid, k),
+                    index: k,
+                    name: nm.clone(),
+                    live: 0.0,
+                    text: String::new(),
+                    steps: *steps,
+                })
+                .collect();
+            inner.push(FxRow {
+                guid: f.guid.clone(),
+                name: name.to_string(),
+                enabled: r.xc_fx_enabled(t, i),
+                detached: false,
+                params,
+                hidden: 0,
+            });
+        }
+        self.fxc.inner_rows = inner;
         // Le modele oublie les effets partis.
         let alive: Vec<String> = self.fxc.chain.fx.iter().map(|f| f.guid.clone()).collect();
         self.fxc.t.prune(&|g| alive.iter().any(|a| a == g));
+        self.fxc_calm_mailboxes();
         self.fxc_read_values(true);
         self.fxc.view.mark();
+    }
+
+    /// Les boites aux lettres de CP Source ne se suivent jamais (un reste du
+    /// temps ou elle etait listee et tiree par ROLL) : calmees dans le
+    /// modele, leur lien se relache a la passe suivante.
+    pub(crate) fn fxc_calm_mailboxes(&mut self) {
+        let Some(g) = self
+            .fxc
+            .chain
+            .find(FxKind::Source)
+            .and_then(|i| self.fxc.chain.fx.get(i))
+            .map(|f| f.guid.clone())
+        else {
+            return;
+        };
+        if self.fxc.t.calm_source_mailboxes(&g) > 0 {
+            self.fxc.dirty_at = Some(std::time::Instant::now());
+            self.fxc.links_dirty = true;
+        }
+    }
+
+    /// Les noms des parametres de l'effet `i` (et s'ils sont des
+    /// interrupteurs), lus une fois par effet : la cle de `fxc.names`.
+    fn fxc_param_names(&mut self, t: Tk, i: usize, f: &ChainFx) -> (String, usize) {
+        let key = (f.guid.clone(), f.nparams);
+        if !self.fxc.names.contains_key(&key) {
+            let r = self.r;
+            let v = (0..f.nparams)
+                .map(|k| {
+                    let steps = if r.xc_is_toggle(t, i, k) { 2 } else { 0 };
+                    (r.xc_param_name(t, i, k), steps)
+                })
+                .collect();
+            self.fxc.names.insert(key.clone(), v);
+        }
+        key
     }
 
     // -----------------------------------------------------------------------
@@ -399,10 +475,7 @@ impl App {
             self.fxc_read_js(t, fx, false, f, prev.as_ref(), &SEQ_OUTS)
         });
         // CP Source : ses reglages (0..1) et le nom de son son.
-        let sfx = chain
-            .fx
-            .iter()
-            .position(|f| cp_fxc::slots::is_source(&f.name));
+        let sfx = chain.find(FxKind::Source);
         self.fxc.source = sfx.map(|fx| {
             let prev = self.fxc.source.take();
             self.fxc_read_js(t, fx, false, true, prev.as_ref(), &[])
@@ -1112,6 +1185,9 @@ impl App {
             let k = f.kind.unwrap_or(FxKind::User);
             let range: Vec<usize> = match k {
                 FxKind::User | FxKind::SoundGen | FxKind::Seq => (0..f.nparams).collect(),
+                // CP Source, cachee mais menee : ses reglages, jamais ses
+                // boites aux lettres.
+                FxKind::Source => (0..f.nparams).filter(|&p| source_modulable(p)).collect(),
                 FxKind::Mix => (16..80)
                     .chain(mix::dm_in(1)..=mix::dm_in(mix::VOICES))
                     .collect(),
