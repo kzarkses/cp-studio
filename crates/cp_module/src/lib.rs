@@ -54,6 +54,7 @@ mod gtab;
 mod harmony;
 mod house;
 mod items;
+mod legacy;
 mod native;
 mod popwatch;
 mod sampler;
@@ -466,6 +467,8 @@ pub(crate) struct App {
     cmd_session_test: i32,
     /// Les actions de la Session (lancer, scenes, arreter...).
     ses_cmds: Vec<(i32, session::SesCmd)>,
+    /// Les actions mortes de l'ancienne suite que CP Studio reprend.
+    legacy: Vec<(i32, legacy::Legacy)>,
     cmd_fxb: i32,
     cmd_fxb_test: i32,
     cmd_fxc: i32,
@@ -1789,6 +1792,7 @@ impl Module for App {
             cmd_session,
             cmd_session_test,
             ses_cmds,
+            legacy: Vec::new(),
             cmd_fxb,
             cmd_fxb_test,
             fxb: fxb::FPart::new(&r),
@@ -1904,6 +1908,7 @@ impl Module for App {
             app.gtab_adopt(h);
         }
         app.gt.pending = app.ext("gtab_take");
+        app.legacy_scan();
         // L'editeur : sa fenetre reprise, et son item.
         let eh = app
             .ext("ed_hwnd")
@@ -2003,6 +2008,7 @@ impl Module for App {
         self.fxc_shutdown();
         self.smp_shutdown();
         self.hmy_shutdown();
+        self.legacy_release();
         self.host.midi_listen(false);
         // Les fenetres restent au chargeur : le module suivant les reprend.
         // Elles ne recevront plus d'images d'ici la.
@@ -2091,6 +2097,10 @@ impl Module for App {
         // Les actions de REAPER que le navigateur d'effets remplace.
         if let Some(took) = self.fxb_on_action(cmd) {
             return took;
+        }
+        // Les touches de l'ancienne suite (scripts effaces).
+        if self.legacy_action(cmd) {
+            return true;
         }
         if cmd == self.cmd_fxb {
             self.fxb_toggle();
