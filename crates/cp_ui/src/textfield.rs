@@ -227,8 +227,10 @@ impl TextField {
     }
 
     /// Comme [`TextField::draw`], le texte s'arretant `right` px avant le
-    /// bord droit (une icone y loge). L'aspect des jetons : un creux de 4 px
-    /// borde, un bord d'accent quand il a le clavier, le texte en 12 px.
+    /// bord droit (une icone y loge). L'aspect des jetons : un creux de 4 px,
+    /// un bord d'accent quand il a le clavier, le texte en 12 px. Sans
+    /// clavier, pas de bord : les vues qui posent le champ dans leur propre
+    /// cadre (le navigateur) le gardent seul.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_ex(
         &mut self,
@@ -246,16 +248,9 @@ impl TextField {
         let tk = Tokens::of(th);
         let r = tk.r.ctl;
         crate::paint::rrect(cv, x, y, w, h, r, tk.c.field);
-        crate::paint::rline(
-            cv,
-            x,
-            y,
-            w,
-            h,
-            r,
-            1.0,
-            if focused { tk.c.accent } else { tk.c.seam },
-        );
+        if focused {
+            crate::paint::rline(cv, x, y, w, h, r, 1.0, tk.c.accent);
+        }
         // 6 px : les vues qui placent le curseur au clic comptent avec.
         let pad = th.s(6.0);
         self.draw_bare(

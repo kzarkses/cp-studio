@@ -1465,6 +1465,41 @@ fn his_arrangement_at_his_size() {
     // Les macros derriere la Source.
     v.show_panel("macros");
     b.shot(&mut v, &d, "his_1786_macros");
+    // Un menu, ses sous-menus et une infobulle dans son theme : la meme
+    // langue que la WorkStation.
+    use cp_ui::pop::{Entry, Pop};
+    let menu = vec![
+        Entry::head("Effect"),
+        Entry::item(1, "Open")
+            .icon(Icon::Maximize)
+            .hint("Double-click"),
+        Entry::check(2, "Detached", true),
+        Entry::sub(
+            "After insert",
+            vec![
+                Entry::check(10, "None", false),
+                Entry::check(11, "All", true),
+            ],
+        ),
+        Entry::item(3, "Off").enabled(false),
+        Entry::Sep,
+        Entry::item(4, "Delete").icon(Icon::Trash).danger(),
+    ];
+    let k = rect(&v, &Ctl::Js(panels::SEQ, panels::lane_base(2) + 18));
+    v.open_pop(Pop::menu(1, menu, k.x, k.bottom()));
+    b.shot(&mut v, &d, "his_1786_menu");
+    let mut cv = Canvas::new(&mut b.s, &mut b.k);
+    let tip = "MUT · 25 %\nMutation: at each loop, every step has this chance to be re-rolled (0 %: the loop never changes)";
+    cp_ui::pop::draw_tip(
+        &mut cv,
+        &b.th,
+        &mut b.t,
+        tip,
+        k.x + 12.0,
+        k.bottom() + 220.0,
+    );
+    let path = std::env::temp_dir().join("cp_fxc_his_1786_tip.png");
+    std::fs::write(&path, png::encode(&b.s)).unwrap();
 }
 
 /// L'image entiere de l'etat courant, dessinee a neuf sur une autre surface.
