@@ -350,6 +350,15 @@ L'ordre :
    Reste : les autres formats que WAV (MP3, FLAC… à décoder par REAPER),
    la forme d'onde du son dans l'onglet, ses propres tables d'ondes, le
    VST3.
+7. ✅ (20/12, canevas MTShfrNUSZWNH2ccnNMJFW validé) Le design de la
+   WorkStation : le bouton à une ligne (le nom, la valeur au geste ; une
+   bulle pour les petits), lier d'un clic en mode Map (2538ccf) ; une
+   disposition par taille (sous 900, sous 1300, au-delà ; 2d0db1e) ; le
+   séquenceur compact (ee5c548) ; la Source en bandes, accordéon ou
+   empilée selon la place (44ecc2c) ; la barre sur une ligne, les modes
+   du pad chez lui, des tuiles compactes (329b0bc).
+8. ✅ (20/12, a5ecf05) CP Source : trois sons superposés (A, B, C, chacun
+   son mode et son son ; filtre et enveloppe partagés ; « + Layer »).
 
 Restent de l'ancien plan du hub : un panneau dans sa propre fenêtre (le
 standalone), remplacer ce que faisait gmem, enregistrer le clavier en item
