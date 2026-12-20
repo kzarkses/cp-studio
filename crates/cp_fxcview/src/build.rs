@@ -579,7 +579,7 @@ fn ws_body(v: &View, w: f32, h: f32) -> R {
 fn ws_bars(v: &View, w: f32, h: f32) -> (f32, f32) {
     let s = |x: f32| (x * v.scale).round();
     let row = s(32.0);
-    let bar_h = s(6.0) + if w < s(780.0) { 2.0 * row } else { row };
+    let bar_h = s(6.0) + if w < s(640.0) { 2.0 * row } else { row };
     let foot = if v.dock.shown {
         v.dock.bounds(w, h, v.scale).3 + s(4.0)
     } else {
@@ -682,7 +682,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
                     continue;
                 };
                 let label = tab_label(name);
-                let tw0 = b.s(7.6 * label.chars().count() as f32 + 24.0);
+                let tw0 = b.s(8.4 * label.chars().count() as f32 + 22.0);
                 if x + tw0 > g.bar.right() + b.s(1.0) {
                     break;
                 }
@@ -807,7 +807,7 @@ fn command_bar(b: &mut B, d: &Data, w: f32, row: f32, two: bool) {
     );
     x += sq + b.s(10.0);
     // Le preset : ‹ son nom › enregistrer, sur un fond commun.
-    let pw = b.s(150.0);
+    let pw = if narrow { b.s(110.0) } else { b.s(150.0) };
     let gw = b.s(20.0) * 2.0 + pw + sq;
     b.panel(R::new(x, y, gw, ch), Shade::Group);
     b.icon_btn(
@@ -855,7 +855,7 @@ fn command_bar(b: &mut B, d: &Data, w: f32, row: f32, two: bool) {
     );
     x += gw + b.s(6.0);
     // Les instantanes du preset : ‹ son nom › capturer.
-    let sw = b.s(110.0);
+    let sw = if narrow { b.s(86.0) } else { b.s(110.0) };
     let gw = b.s(20.0) * 2.0 + sw + sq;
     b.panel(R::new(x, y, gw, ch), Shade::Group);
     b.icon_btn(
