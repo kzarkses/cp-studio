@@ -198,12 +198,80 @@ impl App {
         self.fxc_changed();
     }
 
+    /// LA REPRISE DE LA BANQUE GLOBALE D'AVANT (la piste cachee CP MOD) :
+    /// chaque slot global que la piste montree lit devient un modulateur du
+    /// projet (le meme pour toutes les pistes : la table `global` du
+    /// projet), recopie dans la banque de la piste ; ses liens lisent la
+    /// copie (des liens natifs, plus le MIDI). Une piste a la fois, quand
+    /// elle est montree.
+    fn mods_adopt_global(&mut self) {
+        let globals = self.fxc.t.global_slots();
+        if globals.is_empty() {
+            return;
+        }
+        let Some((gt, gfx)) = self.fxc.gbank_at else {
+            return;
+        };
+        let table = self
+            .r
+            .xc_proj_ext(mods::SECTION, "global")
+            .unwrap_or_default();
+        let mut pairs: Vec<(i32, u32)> = table
+            .split(',')
+            .filter_map(|p| {
+                let (a, b) = p.split_once(':')?;
+                Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+            })
+            .filter(|(_, id)| self.fxc.mods.get(*id).is_some())
+            .collect();
+        let mut moved = 0;
+        for g in globals {
+            let gi = (g - 100) as u8;
+            let id = match pairs.iter().find(|p| p.0 == g) {
+                Some(&(_, id)) => id,
+                None => {
+                    let shape = (self
+                        .r
+                        .xc_get_raw(gt, gfx, bank::shape(gi as usize))
+                        .0
+                        .round() as usize)
+                        .min(bank::SHAPES.len() - 1);
+                    let name = self.fxc.mods.unique_name(bank::SHAPES[shape]);
+                    let id = self.fxc.mods.add(&name);
+                    let mut v = [0.0; SETTINGS];
+                    for (k, p) in slot_params(gi as usize).iter().enumerate() {
+                        v[k] = self.r.xc_get(gt, gfx, *p);
+                    }
+                    if let Some(m) = self.fxc.mods.get_mut(id) {
+                        m.vals = v;
+                    }
+                    pairs.push((g, id));
+                    self.mods_save();
+                    id
+                }
+            };
+            let Some(s) = self.mods_place(id) else {
+                self.fxc_say("Eight modulators already on this track: a global LFO stays global");
+                continue;
+            };
+            moved += self.fxc.t.retarget_slot(g, s as i32);
+        }
+        let txt: Vec<String> = pairs.iter().map(|(g, id)| format!("{g}:{id}")).collect();
+        self.r
+            .xc_set_proj_ext(mods::SECTION, "global", &txt.join(","));
+        if moved > 0 {
+            self.fxc_changed();
+            self.mods_refresh_rows();
+        }
+    }
+
     /// LE BATTEMENT DES COPIES (lent, hors geste) : la liste relue, la
     /// reprise des slots de la piste montree, puis un reglage change sur
     /// une copie passe au modulateur et a toutes ses autres copies.
     pub(crate) fn mods_tick(&mut self) {
         self.mods_load();
         self.mods_refresh_rows();
+        self.mods_adopt_global();
         let Some(t) = self.fxc.tk else { return };
         let Some(fx) = self.mods_bank_of(t) else {
             return;

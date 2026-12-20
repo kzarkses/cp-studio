@@ -806,3 +806,22 @@ fn a_preset_file_on_disk_reads() {
         p.exts.len()
     );
 }
+
+#[test]
+fn a_global_source_is_retargeted_everywhere() {
+    use crate::model::{PState, Src, Track};
+    let mut t = Track::default();
+    let mut ps = PState::default();
+    let mut s = Src::new(103, 0.5);
+    s.dmods.push(Src::new(103, 0.2));
+    ps.srcs.push(s);
+    ps.srcs.push(Src::new(2, 0.3));
+    t.params.insert("k".into(), ps);
+    t.pad.src_y = 105;
+    assert_eq!(t.global_slots(), vec![103, 105]);
+    assert_eq!(t.retarget_slot(103, 4), 2);
+    assert_eq!(t.retarget_slot(105, 6), 1);
+    assert!(t.global_slots().is_empty());
+    assert_eq!(t.params["k"].srcs[0].dmods[0].slot, 4);
+    assert_eq!(t.pad.src_y, 6);
+}

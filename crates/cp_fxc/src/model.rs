@@ -326,6 +326,64 @@ impl Track {
         self.params.values().filter(|p| p.sel).count()
     }
 
+    /// Les sources de la banque globale d'avant (101..108) que la piste
+    /// lit : ses liens, leurs liens sur liens, les axes du pad.
+    pub fn global_slots(&self) -> Vec<i32> {
+        fn walk(s: &Src, out: &mut Vec<i32>) {
+            if (101..=108).contains(&s.slot) && !out.contains(&s.slot) {
+                out.push(s.slot);
+            }
+            for d in &s.dmods {
+                walk(d, out);
+            }
+        }
+        let mut out = Vec::new();
+        for p in self.params.values() {
+            for s in &p.srcs {
+                walk(s, &mut out);
+            }
+        }
+        for s in [self.pad.src_x, self.pad.src_y] {
+            if (101..=108).contains(&s) && !out.contains(&s) {
+                out.push(s);
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Une source remplacee par une autre partout ou la piste la lit (les
+    /// liens, les liens sur liens, les axes du pad). Rend le nombre de
+    /// places changees.
+    pub fn retarget_slot(&mut self, from: i32, to: i32) -> usize {
+        fn walk(s: &mut Src, from: i32, to: i32) -> usize {
+            let mut n = 0;
+            if s.slot == from {
+                s.slot = to;
+                n += 1;
+            }
+            for d in &mut s.dmods {
+                n += walk(d, from, to);
+            }
+            n
+        }
+        let mut n = 0;
+        for p in self.params.values_mut() {
+            for s in &mut p.srcs {
+                n += walk(s, from, to);
+            }
+        }
+        if self.pad.src_x == from {
+            self.pad.src_x = to;
+            n += 1;
+        }
+        if self.pad.src_y == from {
+            self.pad.src_y = to;
+            n += 1;
+        }
+        n
+    }
+
     /// Les parametres menes par une source (pour les tuiles du rack).
     pub fn dest_count(&self, slot: i32) -> usize {
         let mut n = self
