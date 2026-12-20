@@ -45,12 +45,14 @@ preuves : `reference/bilan_2026-12-19.md`.
 | `cp_samplerview` | la vue du Sampler, sans Windows : la grille 4 x 4, le pad choisi (forme d'onde et sa plage, boutons) ; chaque geste rend une `Act` (planches `%TEMP%\cp_sampler_*.png`) |
 | `cp_harmony` | CP Harmony, le cerveau, pur : accords et tonalites (couleurs), ce qu'un accord peut etre et ou il peut aller (propositions, chemins, cycles), doigtes de guitare, une melodie sous six humeurs, idees et morceau (`ROADMAP_Harmony.md`) ; il rend exactement ce que rendait la maquette approuvee ; l'oreille (`listen` : l'accord gratte compare aux doigtes connus, la note jouee), la voix de l'outil (`pluck` : corde, passe-bas, salle ; le rendu d'une suite) |
 | `cp_harmonyview` | la vue de CP Harmony, sans Windows : Orbit, Circle, Tonnetz, le panneau (l'accord joue, ses lectures, son doigte, les suivants, les chemins), Played / Ideas / Song et le glisser-deposer, le mode Melody (la carte des routes des humeurs, la saisie) ; chaque geste rend une `Act` (planches `%TEMP%\cp_harmony_*.png`) |
+| `cp_source` | la Source de la WorkStation, pure : le moteur sonore (16 voix ; oscillateur, table d'ondes, sample, granulaire ; filtre, enveloppe), ses 22 reglages de 0 a 1, la lecture des WAV, la boite aux lettres d'un son |
+| `cp_source_clap` | « CP Source.clap » : `cp_source` en plugin CLAP (instrument stereo) par la porte `cp_sys::clap` ; teste par le faux hote `Bench`, installe par `cargo xtask source` |
 | `cp_theme` | Le theme de REAPER lu tel quel, sans Windows : zip, DEFLATE, PNG (identique a WIC sur 3473 icones), images a bord rose (`Nine`), vignettes d'etats (`Frames`), images par echelle (`150/`, `200/`) |
 | `cp_hot` | le rechargement a chaud : surveiller, copier, charger, passer l'etat |
 | `cp_loader` | `reaper_cp_studio.dll`, la petite DLL FIXE que REAPER charge au demarrage |
 | `cp_module` | `cp_module.dll`, tout le code de CP Studio, recharge a chaud |
 | `cp_fixture` | un module minuscule pour tester le rechargement |
-| `xtask` | `cargo xtask check / module / install` |
+| `xtask` | `cargo xtask check / module / install / source / reaper-test` |
 
 Le chargeur tient TOUT ce que REAPER et Windows connaissent (battement,
 actions, classe de fenetre, fenetres) et le transmet au module courant. Les
@@ -74,8 +76,9 @@ refuse. Changer le moteur = reinstaller le chargeur, REAPER ferme.
 ## 3. Les regles non negociables
 
 1. **`unsafe` n'existe que dans `cp_sys`.** Les autres crates le refusent a la
-   compilation. Seules exceptions : les deux points d'entree exportes, generes
-   par `export_reaper_plugin!` et `export_module!`, et `cp_oracle`, qui pilote
+   compilation. Seules exceptions : les trois points d'entree exportes, generes
+   par `export_reaper_plugin!`, `export_module!` et `export_clap!` (le plugin
+   « CP Source »), et `cp_oracle`, qui pilote
    une DLL C++ et n'est jamais livre. Chaque bloc `unsafe` porte un commentaire
    `SAFETY:` (clippy le verifie).
 2. **Aucune panique ne traverse une frontiere `extern "C"`.** Elle ferait
@@ -109,6 +112,11 @@ refuse. Changer le moteur = reinstaller le chargeur, REAPER ferme.
   ferme (la commande le dit s'il ne l'est pas). Ecrit aussi
   `UserPlugins\reaper_cp_studio.module`, qui pointe sur le module de
   developpement (`target\debug\cp_module.dll`).
+- `cargo xtask source` : construit le plugin CLAP « CP Source » et le copie en
+  `%LOCALAPPDATA%\Programs\Common\CLAP\CP Source.clap` (`install` le fait
+  aussi). Un plugin ne se recharge pas a chaud : si REAPER le tient, le nouveau
+  prend effet a son prochain demarrage. REAPER le voit apres un examen des
+  plugins (au demarrage, ou F5 dans sa liste d'effets).
 - Dans REAPER : actions `CP Studio: Show status`, `CP Studio: Reload module
   now`. Journal : `%APPDATA%\REAPER\cp_studio.log` (la session precedente dans
   `cp_studio.prev.log`).

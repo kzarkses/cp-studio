@@ -4,7 +4,11 @@
 //! - `module`  : reconstruit le module (REAPER le recharge seul) et dit combien
 //!   de temps ca a pris.
 //! - `install` : construit et installe le chargeur dans UserPlugins (REAPER
-//!   doit etre ferme), et lui dit ou trouver le module de developpement.
+//!   doit etre ferme), et lui dit ou trouver le module de developpement ; puis
+//!   la Source (comme `source`).
+//! - `source`  : construit le plugin CLAP « CP Source » et le place dans le
+//!   dossier CLAP de l'utilisateur (`%LOCALAPPDATA%\Programs\Common\CLAP`),
+//!   ou REAPER le trouve a son prochain examen des plugins.
 //! - `reaper-test` : lance le VRAI REAPER avec l'auto-test du chargeur
 //!   (`CP_STUDIO_SELFTEST=quit`, tout a gain 0), lit le verdict, puis arrete
 //!   REAPER (voir plus bas pourquoi il ne quitte pas lui-meme). Refuse si
@@ -148,7 +152,76 @@ fn install() -> ExitCode {
         println!("REAPER est ouvert : le nouveau chargeur prendra effet a son prochain demarrage");
     }
     println!("module de developpement : {}", module.display());
-    ExitCode::SUCCESS
+    source()
+}
+
+/// Place `built` en `dst` ; si REAPER tient `dst` (une DLL chargee),
+/// l'ancienne est mise de cote et la nouvelle prend effet au prochain
+/// demarrage. Rend `Some(true)` si c'est le cas, `None` en cas d'echec.
+fn place(built: &Path, dst: &Path) -> Option<bool> {
+    let dir = dst.parent()?;
+    let name = dst.file_name()?.to_string_lossy().to_string();
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with(&format!("{name}.old")) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+    let tmp = dir.join(format!("{name}.new"));
+    fs::copy(built, &tmp).ok()?;
+    if fs::rename(&tmp, dst).is_ok() {
+        return Some(false);
+    }
+    let aside = (0..100)
+        .map(|k| dir.join(format!("{name}.old{k}")))
+        .find(|p| !p.exists())?;
+    if fs::rename(dst, &aside).is_ok() {
+        if fs::rename(&tmp, dst).is_ok() {
+            return Some(true);
+        }
+        let _ = fs::rename(&aside, dst);
+    }
+    let _ = fs::remove_file(&tmp);
+    None
+}
+
+fn source() -> ExitCode {
+    let Some(dir) = env::var_os("LOCALAPPDATA").map(|a| {
+        PathBuf::from(a)
+            .join("Programs")
+            .join("Common")
+            .join("CLAP")
+    }) else {
+        eprintln!("LOCALAPPDATA introuvable");
+        return ExitCode::FAILURE;
+    };
+    if !cargo(&["build", "-q", "--release", "-p", "cp_source_clap"]) {
+        return ExitCode::FAILURE;
+    }
+    if let Err(e) = fs::create_dir_all(&dir) {
+        eprintln!("{} : {e}", dir.display());
+        return ExitCode::FAILURE;
+    }
+    let built = root()
+        .join("target")
+        .join("release")
+        .join("cp_source_clap.dll");
+    let dst = dir.join("CP Source.clap");
+    match place(&built, &dst) {
+        Some(staged) => {
+            println!("Source installee : {}", dst.display());
+            if staged {
+                println!("REAPER la tient : la nouvelle prendra effet a son prochain demarrage");
+            }
+            ExitCode::SUCCESS
+        }
+        None => {
+            eprintln!("impossible de placer {}", dst.display());
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn reaper_running() -> bool {
@@ -349,6 +422,7 @@ fn main() -> ExitCode {
         Some("check") => check(),
         Some("module") => module(),
         Some("install") => install(),
+        Some("source") => source(),
         Some("reaper-test") => reaper_test(),
         _ => {
             eprintln!("usage : cargo xtask <check | module | install | reaper-test>");

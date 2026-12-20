@@ -199,6 +199,14 @@ name = "cp_source"
 version = "0.1.0"
 
 [[package]]
+name = "cp_source_clap"
+version = "0.1.0"
+dependencies = [
+ "cp_source",
+ "cp_sys",
+]
+
+[[package]]
 name = "cp_sys"
 version = "0.1.0"
 dependencies = [

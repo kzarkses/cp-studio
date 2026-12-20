@@ -49,7 +49,7 @@ impl Mode {
 }
 
 /// Les reglages, tous de 0 a 1 (leur sens : [`PARAMS`]).
-pub const N_PARAMS: usize = 20;
+pub const N_PARAMS: usize = 22;
 
 /// (nom court, defaut) de chaque reglage, dans l'ordre de leur numero.
 pub const PARAMS: [(&str, f64); N_PARAMS] = [
@@ -73,6 +73,8 @@ pub const PARAMS: [(&str, f64); N_PARAMS] = [
     ("Attack", 0.02),
     ("Decay", 0.3),
     ("Sustain", 0.7),
+    ("Release", 0.25),
+    ("Level", 0.7),
 ];
 
 /// Le rang de chaque reglage.
@@ -97,6 +99,8 @@ pub mod p {
     pub const ATTACK: usize = 17;
     pub const DECAY: usize = 18;
     pub const SUSTAIN: usize = 19;
+    pub const RELEASE: usize = 20;
+    pub const LEVEL: usize = 21;
 }
 
 /// La valeur lisible d'un reglage (ce que REAPER montre).
@@ -106,7 +110,7 @@ pub fn param_text(i: usize, v: f64) -> String {
         p::VOICES => format!("{}", unison_of(v)),
         p::PITCH => format!("{:+.0} st", pitch_st(v)),
         p::CUTOFF => format!("{:.0} Hz", cutoff_hz(v)),
-        p::ATTACK | p::DECAY => format!("{:.0} ms", time_s(v) * 1000.0),
+        p::ATTACK | p::DECAY | p::RELEASE => format!("{:.0} ms", time_s(v) * 1000.0),
         p::SIZE => format!("{:.0} ms", grain_ms(v)),
         p::LOOP => if v >= 0.5 { "On" } else { "Off" }.to_string(),
         _ => format!("{:.0} %", v * 100.0),
@@ -139,6 +143,75 @@ pub struct Sample {
 }
 
 impl Sample {
+    /// Lit un WAV (PCM 8/16/24/32 bits, flottant 32/64 bits, format
+    /// etendu compris). `None` si ce n'en est pas un.
+    pub fn from_wav(b: &[u8]) -> Option<Sample> {
+        let u16_at = |i: usize| Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?));
+        let u32_at = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
+        if b.get(0..4)? != b"RIFF" || b.get(8..12)? != b"WAVE" {
+            return None;
+        }
+        let (mut fmt, mut channels, mut rate, mut bits) = (0u16, 0usize, 0u32, 0u16);
+        let mut data: Option<&[u8]> = None;
+        let mut i = 12;
+        while i + 8 <= b.len() {
+            let id = &b[i..i + 4];
+            let len = u32_at(i + 4)? as usize;
+            let body = i + 8;
+            let end = (body + len).min(b.len());
+            if id == b"fmt " {
+                fmt = u16_at(body)?;
+                channels = u16_at(body + 2)? as usize;
+                rate = u32_at(body + 4)?;
+                bits = u16_at(body + 14)?;
+                if fmt == 0xFFFE {
+                    // WAVE_FORMAT_EXTENSIBLE : le vrai format est au debut du
+                    // sous-format.
+                    fmt = u16_at(body + 24)?;
+                }
+            } else if id == b"data" {
+                data = Some(&b[body..end]);
+            }
+            i = body + len + (len & 1);
+        }
+        let data = data?;
+        if channels == 0 || rate == 0 {
+            return None;
+        }
+        let out: Vec<f32> = match (fmt, bits) {
+            (1, 8) => data.iter().map(|&x| (x as f32 - 128.0) / 128.0).collect(),
+            (1, 16) => data
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+                .collect(),
+            (1, 24) => data
+                .chunks_exact(3)
+                .map(|c| (i32::from_le_bytes([0, c[0], c[1], c[2]]) >> 8) as f32 / 8_388_608.0)
+                .collect(),
+            (1, 32) => data
+                .chunks_exact(4)
+                .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32 / 2_147_483_648.0)
+                .collect(),
+            (3, 32) => data
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect(),
+            (3, 64) => data
+                .chunks_exact(8)
+                .map(|c| f64::from_le_bytes(c.try_into().unwrap_or([0; 8])) as f32)
+                .collect(),
+            _ => return None,
+        };
+        let whole = out.len() / channels * channels;
+        let mut out = out;
+        out.truncate(whole);
+        Some(Sample {
+            data: out,
+            channels,
+            rate: rate as f64,
+        })
+    }
+
     pub fn frames(&self) -> usize {
         self.data.len().checked_div(self.channels).unwrap_or(0)
     }
@@ -338,9 +411,8 @@ impl Default for Voice {
 pub struct Engine {
     pub sr: f64,
     pub params: [f64; N_PARAMS],
-    /// Le relachement (0..1, comme les autres).
-    pub release: f64,
-    pub gain: f64,
+    /// La roue de hauteur, en demi-tons (le plugin la lit du MIDI).
+    pub bend_st: f64,
     voices: [Voice; MAX_VOICES],
     clock: u64,
     rng: u64,
@@ -357,8 +429,7 @@ impl Engine {
         Engine {
             sr: sr.max(8000.0),
             params,
-            release: 0.25,
-            gain: 0.7,
+            bend_st: 0.0,
             voices: [Voice::default(); MAX_VOICES],
             clock: 0,
             rng: 0x2545_F491_4F6C_DD1D,
@@ -429,6 +500,15 @@ impl Engine {
         }
     }
 
+    /// Relache toutes les notes (CC 123).
+    pub fn release_all(&mut self) {
+        for v in self.voices.iter_mut() {
+            if v.stage != Stage::Idle {
+                v.stage = Stage::Release;
+            }
+        }
+    }
+
     pub fn all_off(&mut self) {
         for v in self.voices.iter_mut() {
             *v = Voice::default();
@@ -445,15 +525,15 @@ impl Engine {
         let sr = self.sr;
         let atk = 1.0 / (time_s(pr[p::ATTACK]) * sr);
         let dec = 1.0 - (-1.0 / (time_s(pr[p::DECAY]) * sr * 0.25)).exp();
-        let rel = 1.0 - (-1.0 / (time_s(self.release) * sr * 0.25)).exp();
+        let rel = 1.0 - (-1.0 / (time_s(pr[p::RELEASE]) * sr * 0.25)).exp();
         let sus = pr[p::SUSTAIN];
         let uni = unison_of(pr[p::VOICES]);
         let det = pr[p::DETUNE] * 0.5;
-        let st = pitch_st(pr[p::PITCH]);
+        let st = pitch_st(pr[p::PITCH]) + self.bend_st;
         let reso = pr[p::RESO].clamp(0.0, 1.0);
         let k = 2.0 - 1.98 * reso;
         let drive = 1.0 + pr[p::DRIVE] * 6.0;
-        let gain = self.gain * 0.35;
+        let gain = pr[p::LEVEL] * 0.5;
         let wt = self.wt.clone();
         let sample = self.sample.clone();
         for vi in 0..MAX_VOICES {
@@ -691,6 +771,36 @@ mod tests {
     }
 
     #[test]
+    fn a_wav_is_read_whatever_its_format() {
+        let wav = |fmt: u16, bits: u16, ch: u16, body: &[u8]| {
+            let mut b = Vec::new();
+            b.extend(b"RIFF");
+            b.extend(((36 + body.len()) as u32).to_le_bytes());
+            b.extend(b"WAVEfmt ");
+            b.extend(16u32.to_le_bytes());
+            b.extend(fmt.to_le_bytes());
+            b.extend(ch.to_le_bytes());
+            b.extend(44100u32.to_le_bytes());
+            b.extend((44100 * (bits / 8) as u32 * ch as u32).to_le_bytes());
+            b.extend(((bits / 8) * ch).to_le_bytes());
+            b.extend(bits.to_le_bytes());
+            b.extend(b"data");
+            b.extend((body.len() as u32).to_le_bytes());
+            b.extend(body);
+            b
+        };
+        let s = Sample::from_wav(&wav(1, 16, 2, &[0, 0x40, 0, 0xC0])).unwrap();
+        assert_eq!((s.channels, s.frames(), s.rate), (2, 1, 44100.0));
+        assert_eq!(s.data, vec![0.5, -0.5]);
+        let s = Sample::from_wav(&wav(1, 24, 1, &[0, 0, 0x40])).unwrap();
+        assert_eq!(s.data, vec![0.5]);
+        let s = Sample::from_wav(&wav(3, 32, 1, &0.25f32.to_le_bytes())).unwrap();
+        assert_eq!(s.data, vec![0.25]);
+        assert!(Sample::from_wav(b"RIFF....WAVEjunk").is_none());
+        assert!(Sample::from_wav(b"not a wav").is_none());
+    }
+
+    #[test]
     fn sixteen_voices_then_the_oldest_is_taken() {
         let mut e = Engine::new(44100.0);
         for k in 0..20u8 {
@@ -704,5 +814,52 @@ mod tests {
         let t = Wavetable::builtin();
         assert_eq!(t.frames.len(), WT_FRAMES);
         assert!(t.at(0.25, 0.0) > 0.99);
+    }
+}
+
+/// La boite aux lettres d'un son : le module ecrit le chemin du fichier dans
+/// `slot_<n>.txt` puis donne au reglage « Sample » la valeur
+/// [`mailbox::value_of`]`(n)` ; le plugin lit la boite sur son fil principal
+/// et garde le chemin dans son etat (le projet rouvert le retrouve sans
+/// boite). Le dossier temporaire : le plugin et le module vivent dans le meme
+/// processus REAPER.
+pub mod mailbox {
+    use std::path::PathBuf;
+
+    /// Le reglage « Sample » (apres les reglages du moteur).
+    pub const PARAM: usize = super::N_PARAMS;
+    pub const SLOTS: u32 = 4096;
+
+    pub fn dir() -> PathBuf {
+        std::env::temp_dir().join("cp_studio_source")
+    }
+
+    pub fn path(n: u32) -> PathBuf {
+        dir().join(format!("slot_{n}.txt"))
+    }
+
+    /// La boite designee par une valeur du reglage (0 : aucune).
+    pub fn slot_of(v: f64) -> u32 {
+        ((v.clamp(0.0, 1.0) * SLOTS as f64).round() as u32).min(SLOTS - 1)
+    }
+
+    pub fn value_of(n: u32) -> f64 {
+        (n % SLOTS) as f64 / SLOTS as f64
+    }
+
+    /// La boite suivante, jamais 0 ni la courante.
+    pub fn next(current: u32) -> u32 {
+        let n = (current + 1) % SLOTS;
+        if n == 0 { 1 } else { n }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_slot_survives_the_round_trip() {
+        for n in [1, 2, 77, SLOTS - 1] {
+            assert_eq!(slot_of(value_of(n)), n);
+        }
+        assert_eq!(next(SLOTS - 1), 1);
+        assert_eq!(slot_of(0.0), 0);
     }
 }

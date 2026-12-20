@@ -1,0 +1,18 @@
+[package]
+name = "cp_source_clap"
+description = "« CP Source » : la Source de la WorkStation en plugin CLAP (le moteur cp_source derriere la porte CLAP de cp_sys)"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# xtask le copie en « CP Source.clap » dans le dossier CLAP de l'utilisateur.
+crate-type = ["cdylib"]
+
+[dependencies]
+cp_source = { path = "../cp_source" }
+cp_sys = { path = "../cp_sys" }
+
+[lints]
+workspace = true
