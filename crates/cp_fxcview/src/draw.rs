@@ -810,21 +810,22 @@ impl View {
                 dim,
                 ..
             } => {
-                let ks = size
-                    .min(r.w)
-                    .min(if label.is_empty() {
-                        r.h
-                    } else {
-                        // Le nom et la valeur tiennent dans le rectangle.
-                        r.h - th.s(25.0)
-                    })
-                    .max(th.s(12.0));
+                // Une seule ligne sous le bouton (le nom, la valeur au
+                // geste) : le cercle garde sa taille, la cellule ne
+                // s'etire pas autour de lui.
+                let ks = if label.is_empty() {
+                    size.min(r.w).min(r.h)
+                } else {
+                    size.min(r.w).min(r.h - th.s(14.0)).min(th.s(36.0))
+                }
+                .max(th.s(12.0));
                 let cx = r.cx();
                 let cy = if label.is_empty() {
                     r.cy()
                 } else {
-                    r.y + ks / 2.0 + th.s(1.0)
+                    r.y + ks / 2.0 + th.s(2.0)
                 };
+                let live_txt = hov || self.gesture_on(&it.ctl);
                 let rr = ks / 2.0 - 1.0;
                 let tw0 = (rr * 0.17).clamp(2.0 * s.min(1.5), 3.5 * s);
                 let rv = rr - th.s(3.0) - tw0 / 2.0;
@@ -891,28 +892,50 @@ impl View {
                 if hov && self.carry.is_some() {
                     cv.stroke_circle(cx, cy, rr + th.s(2.5), 2.0 * s, th.accent);
                 }
+                // Le mode Map : chaque bouton qu'on peut lier porte un fin
+                // anneau de la couleur de la source choisie.
+                if self.map && *enabled && self.linkable(&it.ctl) {
+                    let c = crate::build::src_color(th, self.sel_slot);
+                    cv.stroke_circle(cx, cy, rr + th.s(2.5), 1.2 * s, c.fade(0.7));
+                }
                 if !label.is_empty() {
+                    // Le nom ; la valeur a sa place au survol et pendant le
+                    // geste (une ligne, rien ne bouge).
                     let ty = cy + ks / 2.0 + th.s(1.0);
+                    let (t, c) = if live_txt && !value.is_empty() {
+                        (value, th.accent.mix(th.text, 0.35))
+                    } else if *enabled {
+                        (label, th.text_dim)
+                    } else {
+                        (label, th.text_faint)
+                    };
                     text.draw_in(
                         cv,
                         th.font_small(),
-                        r.x,
+                        r.x - th.s(8.0),
                         ty,
-                        r.w,
+                        r.w + th.s(16.0),
                         th.s(12.0),
-                        label,
-                        th.text_dim,
+                        t,
+                        c,
                         Align::Center,
                     );
+                } else if live_txt && !value.is_empty() {
+                    // Un petit bouton sans nom : la valeur en bulle au-dessus.
+                    let f = th.font_small();
+                    let w = text.measure(f, value) + th.s(10.0);
+                    let h = th.s(15.0);
+                    let (bx, by) = (cx - w / 2.0, cy - ks / 2.0 - h - th.s(2.0));
+                    rrect(cv, bx, by, w, h, th.s(3.0), p.sunk.mix(th.bg, 0.3));
                     text.draw_in(
                         cv,
-                        th.font_small(),
-                        r.x,
-                        ty + th.s(10.0),
-                        r.w,
-                        th.s(12.0),
+                        f,
+                        bx,
+                        by,
+                        w,
+                        h,
                         value,
-                        if *enabled { th.text } else { th.text_faint },
+                        th.accent.mix(th.text, 0.35),
                         Align::Center,
                     );
                 }

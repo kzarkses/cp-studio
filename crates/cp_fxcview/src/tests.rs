@@ -1062,3 +1062,36 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
         None
     );
 }
+
+#[test]
+fn in_map_mode_a_click_links_the_chosen_source() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let th = Theme::dark(1.0);
+    let mut v = View::new();
+    v.layout(&d, &th, 1500.0, 820.0);
+    let k = Ctl::Knob(pkey("{A}", 1));
+    let r = rect(&v, &k);
+    // Hors du mode Map, un clic sans geste ne fait rien.
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    assert_eq!(v.event(&up(r.cx(), r.cy(), Button::Left, none())), None);
+    // En mode Map, il lie (ou delie) la source choisie.
+    v.map = true;
+    v.sel_slot = 2;
+    v.layout(&d, &th, 1500.0, 820.0);
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    assert_eq!(
+        v.event(&up(r.cx(), r.cy(), Button::Left, none())),
+        Some(Act::MapToggle(k.clone()))
+    );
+    // Glisser reste glisser (la profondeur, en mode Map).
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    let a = v.event(&mv(r.cx(), r.cy() - 20.0, none()));
+    assert!(matches!(a, Some(Act::Depth(ref c, _)) if c == &k), "{a:?}");
+    v.event(&up(r.cx(), r.cy() - 20.0, Button::Left, none()));
+    // Ce qu'on peut lier, ce qu'on ne peut pas.
+    assert!(v.linkable(&Ctl::Macro(1)));
+    assert!(!v.linkable(&Ctl::Roll));
+    assert!(!v.linkable(&Ctl::Js(SRC, cp_source::N_PARAMS)));
+}

@@ -352,6 +352,7 @@ impl App {
             }
             Act::Reset(c) => self.fxc_reset(c),
             Act::Drop(slot, c) => self.fxc_drop(slot, c),
+            Act::MapToggle(c) => self.fxc_map_toggle(c),
             Act::PadPress(x, y) => {
                 self.fxc.t.pad.nav_on = false;
                 self.fxc_pad_aim(x, y);
@@ -1107,6 +1108,36 @@ impl App {
                 self.fxc_say("no sequencer on this track");
             }
             _ => {}
+        }
+    }
+
+    /// Le mode Map : un clic sur un bouton lie la source choisie, ou la
+    /// delie si elle le mene deja (le meme geste pour tous les boutons).
+    fn fxc_map_toggle(&mut self, c: Ctl) {
+        let slot = self.fxc.view.sel_slot;
+        if slot <= 0 {
+            self.fxc_say("choose a source first");
+            return;
+        }
+        let key = match &c {
+            Ctl::Knob(k) | Ctl::Src(k) | Ctl::Sel(k) => Some(k.clone()),
+            _ => self.fxc_ikey(&c),
+        };
+        let linked = key
+            .as_ref()
+            .and_then(|k| self.fxc.t.params.get(k))
+            .and_then(|ps| ps.index_of(slot));
+        match (key, linked) {
+            (Some(k), Some(i)) => {
+                self.fxc.t.param_mut(&k).remove_source(i);
+                self.fxc_count("map_unlink");
+                self.fxc_changed();
+                self.fxc_say("link released");
+            }
+            _ => {
+                self.fxc_count("map_link");
+                self.fxc_drop(slot, c);
+            }
         }
     }
 

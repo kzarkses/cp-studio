@@ -478,6 +478,9 @@ type PopKey = (u32, Vec<(f32, f32, f32, f32)>);
 /// Ce que la vue demande au module.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
+    /// Le mode Map : un clic sur un bouton lie la source choisie, ou la
+    /// delie si elle le mene deja.
+    MapToggle(Ctl),
     /// Ce qu'un popover rend : (son contexte, le resultat).
     Pop(u32, Out),
     /// Un clic sur un controle (bouton, pastille, puce).
@@ -967,6 +970,18 @@ impl View {
     /// Un sillage ou un saut s'efface encore : les images doivent tourner.
     pub fn pad_fx_alive(&self) -> bool {
         !self.trail.is_empty() || !self.jumps.is_empty()
+    }
+
+    /// Ce bouton peut-il recevoir la source choisie (le mode Map) ?
+    pub(crate) fn linkable(&self, c: &Ctl) -> bool {
+        match c {
+            Ctl::Knob(_) | Ctl::Macro(_) => true,
+            Ctl::Js(panels::SEQ, p) => seq_modulable(*p),
+            Ctl::Js(panels::SRC, p) => *p < cp_source::N_PARAMS,
+            Ctl::Js(..) => true,
+            Ctl::SlotKnob(_) => !self_source(c, self.sel_slot, self.sel_slot),
+            _ => false,
+        }
     }
 
     /// Le geste en cours touche-t-il ce controle ?
@@ -1831,6 +1846,8 @@ impl View {
                     Some(Act::End(ctl))
                 } else if alt || mods.alt || mods.shift {
                     Some(Act::Click(ctl, mods))
+                } else if self.map && self.linkable(&ctl) {
+                    Some(Act::MapToggle(ctl))
                 } else {
                     None
                 }
