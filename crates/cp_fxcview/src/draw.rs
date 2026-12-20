@@ -1,92 +1,18 @@
-//! Le dessin des elements.
-//!
-//! Les couleurs viennent toutes du theme de REAPER (`Theme::reaper`) : le
-//! fond, l'accent, le texte. Les cartes, les creux et les bordures en sont
-//! des melanges, jamais une couleur a nous.
+//! Le dessin des elements, d'apres les jetons (`cp_ui::tokens`) : les
+//! rayons, les hauteurs, les polices et les couleurs viennent d'une seule
+//! source, tiree du theme de REAPER (son fond, son accent). Aucune couleur a
+//! nous, aucun rayon au hasard ; rien de carre dans un conteneur arrondi.
 
 use cp_fxc::slots::{Band, band_of, long_label};
 use cp_gfx::path::Path;
-use cp_gfx::text::{Align, Font, TextCache};
-use cp_gfx::{Canvas, Color, rgb};
-use cp_ui::{Icon, IconCache, Theme};
+use cp_gfx::text::{Align, TextCache};
+use cp_gfx::{Canvas, Color};
+use cp_ui::paint::{Corners, rline, rline_c, rrect, rrect_c};
+use cp_ui::tokens::Type;
+use cp_ui::{Icon, IconCache, Theme, Tokens};
 
-use crate::build::{F, Item, Look, PadLook, Ring, Shade, Tone, amber, src_color};
+use crate::build::{Chip, F, Item, Look, PadLook, Ring, Shade, Tone, src_color};
 use crate::{Ctl, R, View};
-
-pub(crate) fn font(th: &Theme, f: F) -> Font {
-    let px = |v: f32| th.s(v) as u16;
-    match f {
-        F::Normal => Font::new(0, px(12.0), 400),
-        F::Bold => Font::new(0, px(12.0), 700),
-        F::Small => Font::new(0, px(11.0), 400),
-        F::Mono => th.font_mono(),
-        F::Head => Font::new(0, px(11.0), 600),
-        F::Tiny => Font::new(0, px(10.0), 700),
-        F::Title => Font::new(0, px(13.0), 700),
-    }
-}
-
-/// L'espacement des lettres d'une police (les titres en capitales).
-pub(crate) fn track(th: &Theme, f: F) -> f32 {
-    match f {
-        F::Head => th.s(0.55),
-        F::Tiny => th.s(0.5),
-        _ => 0.0,
-    }
-}
-
-/// Les teintes derivees du theme.
-/// Les teintes de la maquette du 20 decembre, tirees du theme (sur un theme
-/// gris #323232 : carte #3d3d3d, bande #373737, creux #2a2a2a, bord #262626,
-/// case #454545, corps de bouton #4a4a4a).
-pub(crate) struct Pal {
-    pub(crate) card: Color,
-    pub(crate) card_line: Color,
-    pub(crate) head: Color,
-    pub(crate) well: Color,
-    pub(crate) sunk: Color,
-    pub(crate) sunk_line: Color,
-    pub(crate) hov: Color,
-    /// Le texte pose sur l'accent.
-    pub(crate) on_accent: Color,
-    /// Les bords fins (cases, cartes, bandes).
-    pub(crate) line: Color,
-    /// Le fond d'une case (bouton, puce, segment).
-    pub(crate) chip: Color,
-    /// Le corps d'un bouton rotatif.
-    pub(crate) knob: Color,
-    /// Les noms sous les boutons, les titres des panneaux.
-    pub(crate) label: Color,
-    /// Le texte le plus clair (les titres, les champs).
-    pub(crate) bright: Color,
-    /// Une valeur au survol.
-    pub(crate) val: Color,
-    /// Le fond d'une bulle.
-    pub(crate) bubble: Color,
-}
-
-pub(crate) fn pal(th: &Theme) -> Pal {
-    let black = rgb(0, 0, 0);
-    let white = rgb(255, 255, 255);
-    let line = th.bg.mix(black, 0.24);
-    Pal {
-        card: th.panel,
-        card_line: line,
-        head: th.bg.mix(th.text, 0.03),
-        well: th.bg.mix(th.text, 0.03),
-        sunk: th.bg.mix(black, 0.16),
-        sunk_line: line,
-        hov: th.text.fade(0.07),
-        on_accent: th.accent.mix(black, 0.78),
-        line,
-        chip: th.panel.mix(th.text, 0.05),
-        knob: th.panel.mix(th.text, 0.08),
-        label: th.text.mix(th.bg, 0.17),
-        bright: th.text.mix(white, 0.45),
-        val: th.accent.mix(white, 0.35),
-        bubble: th.bg.mix(black, 0.45),
-    }
-}
 
 /// Une couleur plus opaque (le bord d'une teinte).
 fn stronger(c: Color, k: f32) -> Color {
@@ -135,44 +61,77 @@ fn arc(cv: &mut Canvas<'_>, cx: f32, cy: f32, r: f32, v0: f64, v1: f64, w: f32, 
     cv.fill_path(&p, c);
 }
 
-/// Un rectangle arrondi. Grand, il est pose sur des pixels entiers : cp_gfx
-/// remplit alors ses bandes droites en lignes pleines et pose ses coins par
-/// un masque garde par rayon (le chemin general tramait toute la surface).
+/// Un texte dans sa boite, avec la police et l'espacement de son role.
 #[allow(clippy::too_many_arguments)]
-fn rrect(cv: &mut Canvas<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color) {
-    if w <= 0.0 || h <= 0.0 || c.a == 0 {
-        return;
-    }
-    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
-    if r < 1.0 {
-        cv.fill_rect(x, y, w, h, c);
-        return;
-    }
-    if w * h < 1200.0 {
-        cv.fill_round_rect(x, y, w, h, r, c);
-        return;
-    }
-    let (x0, y0, x1, y1) = (x.round(), y.round(), (x + w).round(), (y + h).round());
-    cv.fill_round_rect(x0, y0, x1 - x0, y1 - y0, r, c);
-}
-
-/// Le contour d'un rectangle arrondi, `t` px vers l'interieur, pose sur des
-/// pixels entiers (les cotes droits pleins, les coins par leur masque).
-#[allow(clippy::too_many_arguments)]
-fn rline(cv: &mut Canvas<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32, c: Color) {
-    if w <= 0.0 || h <= 0.0 || c.a == 0 {
-        return;
-    }
-    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
-    let (x0, y0, x1, y1) = (x.round(), y.round(), (x + w).round(), (y + h).round());
-    if r < 1.0 {
-        cv.stroke_rect(x0, y0, x1 - x0, y1 - y0, t, c);
-        return;
-    }
-    cv.stroke_round_rect(x0, y0, x1 - x0, y1 - y0, r, t, c);
+fn put(
+    text: &mut TextCache,
+    cv: &mut Canvas<'_>,
+    t: Type,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    s: &str,
+    c: Color,
+    align: Align,
+) {
+    text.draw_in_t(cv, t.font, x, y, w, h, s, c, align, t.track);
 }
 
 /// Une icone centree dans un rectangle.
+fn icon_at(icons: &mut IconCache, cv: &mut Canvas<'_>, ic: Icon, r: R, sz: u16, c: Color) {
+    icons.draw(
+        cv,
+        ic,
+        (r.cx() - sz as f32 / 2.0).round(),
+        (r.cy() - sz as f32 / 2.0).round(),
+        sz,
+        c,
+        false,
+    );
+}
+
+/// Un bord en tirets d'un pixel (le son d'une couche, le depot d'un effet) :
+/// des tirets sur les cotes droits, les coins pleins.
+#[allow(clippy::too_many_arguments)]
+fn dashed(cv: &mut Canvas<'_>, r: R, rr: f32, on: f32, off: f32, c: Color) {
+    let (x0, y0) = (r.x.round(), r.y.round());
+    let (x1, y1) = (r.right().round(), r.bottom().round());
+    let k = rr.ceil();
+    cv.dash_h(x0 + k, x1 - k, y0, on, off, c);
+    cv.dash_h(x0 + k, x1 - k, y1 - 1.0, on, off, c);
+    cv.dash_v(x0, y0 + k, y1 - k, on, off, c);
+    cv.dash_v(x1 - 1.0, y0 + k, y1 - k, on, off, c);
+    for (qx, qy) in [(x0, y0), (x1 - k, y0), (x0, y1 - k), (x1 - k, y1 - k)] {
+        if cv.push_clip(qx, qy, k, k) {
+            rline(cv, x0, y0, x1 - x0, y1 - y0, rr, 1.0, c);
+        }
+        cv.pop_clip();
+    }
+}
+
+/// Les couleurs d'un controle (fond, bord, texte) : allume = l'accent,
+/// eteint = la case posee ; desactive, jamais l'accent (un « STOP » gris
+/// sur vert se lisait comme une panne).
+fn control(tk: &Tokens, on: bool, hov: bool, enabled: bool) -> (Color, Option<Color>, Color) {
+    let c = &tk.c;
+    if !enabled {
+        (c.raised, Some(c.seam), c.disabled)
+    } else if on {
+        (
+            if hov { c.accent_hover } else { c.accent },
+            None,
+            c.on_accent,
+        )
+    } else {
+        (
+            if hov { tk.hover(c.raised) } else { c.raised },
+            Some(c.seam),
+            if hov { c.bright } else { c.text },
+        )
+    }
+}
+
 impl View {
     /// Dessine la derniere image construite.
     pub fn draw(
@@ -182,6 +141,7 @@ impl View {
         icons: &mut IconCache,
         th: &Theme,
     ) {
+        let tk = Tokens::of(th);
         let clips: Vec<(u8, R)> = self
             .items()
             .iter()
@@ -190,7 +150,6 @@ impl View {
                 _ => None,
             })
             .collect();
-        let p = pal(th);
         let mut cur: Option<u8> = None;
         for it in self.items() {
             if it.clip != cur {
@@ -208,7 +167,7 @@ impl View {
             }
             // Hors de la zone a repeindre (et de la zone qui defile) : rien.
             let c = cv.clip();
-            let m = th.s(16.0);
+            let m = tk.s(16.0);
             if it.r.x - m > c.right() as f32
                 || it.r.right() + m < c.x as f32
                 || it.r.y - m > c.bottom() as f32
@@ -216,32 +175,40 @@ impl View {
             {
                 continue;
             }
-            self.draw_item(cv, text, icons, th, &p, it);
+            self.draw_item(cv, text, icons, &tk, it);
         }
         if cur.is_some() {
             cv.pop_clip();
         }
         // Par-dessus : la zone tiree, la pastille portee, les onglets.
         if let Some(z) = self.zone_preview {
-            cv.fill_rect(z.x, z.y, z.w, z.h, th.text.fade(0.08));
-            cv.stroke_rect(z.x, z.y, z.w, z.h, 1.0, th.text.fade(0.85));
+            cv.fill_rect(z.x, z.y, z.w, z.h, tk.c.accent.fade(0.08));
+            cv.dash_rect(
+                z.x,
+                z.y,
+                z.w,
+                z.h,
+                tk.s(4.0),
+                tk.s(3.0),
+                tk.c.bright.fade(0.85),
+            );
         }
         // La ou tomberait l'onglet qu'on tire.
         if let Some(z) = self.drop_preview {
-            cv.fill_rect(z.x, z.y, z.w, z.h, th.accent.fade(0.16));
-            cv.stroke_rect(z.x, z.y, z.w, z.h, 1.0, th.accent);
+            rrect(cv, z.x, z.y, z.w, z.h, tk.r.panel, tk.c.accent.fade(0.16));
+            rline(cv, z.x, z.y, z.w, z.h, tk.r.panel, 1.0, tk.c.accent);
         }
         if let Some((slot, x, y)) = self.carry {
             let c = src_color(th, slot);
-            cv.fill_circle(x, y, th.s(11.0), c.fade(0.25));
-            cv.fill_circle(x, y, th.s(5.5), c);
+            cv.fill_circle(x, y, tk.s(11.0), c.fade(0.25));
+            cv.fill_circle(x, y, tk.s(5.5), c);
             let l = long_label(slot);
-            let f = th.font_small();
-            let w = text.measure(f, &l) + th.s(12.0);
-            let (bx, by) = (x + th.s(12.0), y + th.s(8.0));
-            rrect(cv, bx, by, w, th.s(20.0), th.s(5.0), p.card);
-            rline(cv, bx, by, w, th.s(20.0), th.s(5.0), 1.0, c.fade(0.6));
-            text.draw_in(cv, f, bx + th.s(6.0), by, w, th.s(20.0), &l, c, Align::Left);
+            let f = tk.font(F::Label);
+            let w = text.measure_t(f.font, &l, f.track) + 2.0 * tk.s(6.0);
+            let (bx, by, bh) = (x + tk.s(12.0), y + tk.s(8.0), tk.h.sm);
+            rrect(cv, bx, by, w, bh, tk.r.ctl, tk.c.badge);
+            rline(cv, bx, by, w, bh, tk.r.ctl, 1.0, c.fade(0.6));
+            put(text, cv, f, bx, by, w, bh, &l, c, Align::Center);
         }
         let (w, h) = (cv.width() as f32, cv.height() as f32);
         self.dock.draw(cv, text, th, w, h, false);
@@ -260,7 +227,7 @@ impl View {
         icons: &mut IconCache,
         th: &Theme,
     ) -> Vec<(String, f64, usize)> {
-        let p = pal(th);
+        let tk = Tokens::of(th);
         let mut acc: std::collections::BTreeMap<String, (f64, usize)> = Default::default();
         for it in self.items() {
             let full = format!("{:?}", it.look);
@@ -268,10 +235,10 @@ impl View {
             // Les fonds se distinguent par leur teinte (zone, carte, puits...).
             if let Look::Panel(sh) = it.look {
                 let sh = format!("{sh:?}");
-                name = format!("Panel:{}", sh.split('(').next().unwrap_or(""));
+                name = format!("Panel:{}", sh.split(['(', ' ']).next().unwrap_or(""));
             }
             let t0 = std::time::Instant::now();
-            self.draw_item(cv, text, icons, th, &p, it);
+            self.draw_item(cv, text, icons, &tk, it);
             let e = acc.entry(name).or_default();
             e.0 += t0.elapsed().as_secs_f64() * 1000.0;
             e.1 += 1;
@@ -291,177 +258,172 @@ impl View {
         cv: &mut Canvas<'_>,
         text: &mut TextCache,
         icons: &mut IconCache,
-        th: &Theme,
-        p: &Pal,
+        tk: &Tokens,
         it: &Item,
     ) {
         let r = it.r;
-        let s = th.scale;
-        let rad = th.s(4.0);
+        let s = tk.scale;
+        let c = &tk.c;
         let hov = self.hovered(it);
         match &it.look {
             Look::Sample { name } => {
-                rrect(
-                    cv,
-                    r.x,
-                    r.y,
-                    r.w,
-                    r.h,
-                    rad,
-                    if hov {
-                        p.sunk.mix(th.text, 0.04)
-                    } else {
-                        p.sunk
-                    },
-                );
-                // Le bord en tirets.
-                let c = p.label.mix(th.bg, 0.45);
-                let (dash, gap) = (th.s(4.0), th.s(3.0));
-                let mut x = r.x + rad;
-                while x < r.right() - rad {
-                    let w = dash.min(r.right() - rad - x);
-                    cv.fill_rect(x, r.y, w, 1.0, c);
-                    cv.fill_rect(x, r.bottom() - 1.0, w, 1.0, c);
-                    x += dash + gap;
-                }
-                let mut y = r.y + rad;
-                while y < r.bottom() - rad {
-                    let h = dash.min(r.bottom() - rad - y);
-                    cv.fill_rect(r.x, y, 1.0, h, c);
-                    cv.fill_rect(r.right() - 1.0, y, 1.0, h, c);
-                    y += dash + gap;
-                }
-                // Une petite onde, puis le nom.
-                let wx = r.x + th.s(8.0);
-                for (k, hh) in [4.0f32, 8.0, 5.0, 10.0, 6.0].iter().enumerate() {
-                    let h = th.s(*hh);
+                // La maquette : un creux borde de tirets, une petite onde
+                // d'accent, le nom.
+                let rr = tk.r.ctl;
+                let bg = if hov { tk.hover(c.field) } else { c.field };
+                rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
+                dashed(cv, r, rr, tk.s(3.0), tk.s(3.0), c.tick);
+                let isz = tk.icon.md as f32;
+                let (ix, iy) = (r.x + tk.inset.field_x, (r.cy() - isz / 2.0).round());
+                let u = isz / 12.0;
+                for (k, (a, b)) in [(3.0, 9.0), (2.0, 10.0), (4.0, 8.0), (1.0, 11.0), (3.0, 9.0)]
+                    .iter()
+                    .enumerate()
+                {
                     cv.fill_rect(
-                        wx + th.s(2.0) * k as f32,
-                        r.cy() - h / 2.0,
-                        1.0,
-                        h,
-                        th.accent,
+                        (ix + (2.0 + 2.0 * k as f32) * u).round(),
+                        iy + a * u,
+                        tk.stroke(1.3).max(1.0),
+                        (b - a) * u,
+                        c.accent,
                     );
                 }
-                text.draw_in(
+                let tx = ix + isz + tk.sp.x6;
+                put(
+                    text,
                     cv,
-                    th.font_small(),
-                    r.x + th.s(22.0),
+                    tk.font(F::Label),
+                    tx,
                     r.y,
-                    r.w - th.s(28.0),
+                    r.right() - tx - tk.inset.field_x,
                     r.h,
                     name,
-                    p.bright,
+                    c.bright,
                     Align::Left,
                 );
             }
-            Look::Menu { label, on, enabled } => {
-                // Une puce de menu : la case, le nom, une petite fleche.
-                let hv = hov && *enabled;
-                let (bg, line, fg) = if *on {
-                    (th.accent, None, p.on_accent)
+            Look::Menu {
+                label,
+                on,
+                enabled,
+                small,
+            } => {
+                // Une puce de menu (la maquette) : 7 px, le nom, 4 px, une
+                // fleche de 8 px, 7 px ; la fleche suit le nom.
+                let (role, rr) = if *small {
+                    (F::Small, tk.r.chip)
                 } else {
-                    (
-                        if hv {
-                            p.chip.mix(th.text, 0.06)
-                        } else {
-                            p.chip
-                        },
-                        Some(p.line),
-                        p.bright,
-                    )
+                    (F::Label, tk.r.ctl)
                 };
-                let fg = if *enabled { fg } else { th.text_faint };
-                rrect(cv, r.x, r.y, r.w, r.h, rad, bg);
+                let (bg, line, fg) = control(tk, *on, hov && *enabled, *enabled);
+                let fg = if !*on && *enabled && !hov {
+                    c.text_hi
+                } else {
+                    fg
+                };
+                rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
                 if let Some(l) = line {
-                    rline(cv, r.x, r.y, r.w, r.h, rad, 1.0, l);
+                    rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, l);
                 }
-                let isz = th.s(9.0) as u16;
-                text.draw_in(
+                let f = tk.font(role);
+                if *small {
+                    // La petite (les patterns) : son nom seul, centre (la
+                    // maquette n'y met pas de fleche).
+                    put(
+                        text,
+                        cv,
+                        f,
+                        r.x + 2.0,
+                        r.y,
+                        r.w - 4.0,
+                        r.h,
+                        label,
+                        fg,
+                        Align::Center,
+                    );
+                    return;
+                }
+                let pad = tk.inset.chip_x;
+                let isz = tk.icon.xs;
+                let room = (r.w - 2.0 * pad - tk.sp.x4 - isz as f32).max(0.0);
+                let tw = text.measure_t(f.font, label, f.track).min(room);
+                put(
+                    text,
                     cv,
-                    th.font_small(),
-                    r.x + th.s(7.0),
+                    f,
+                    r.x + pad,
                     r.y,
-                    r.w - th.s(20.0),
+                    room,
                     r.h,
                     label,
                     fg,
                     Align::Left,
                 );
+                let ix = (r.x + pad + tw + tk.sp.x4).min(r.right() - pad - isz as f32);
                 icons.draw(
                     cv,
                     Icon::ChevronDown,
-                    (r.right() - th.s(13.0)).round(),
+                    ix.round(),
                     (r.cy() - isz as f32 / 2.0).round(),
                     isz,
-                    if *on { fg } else { p.label },
+                    if *on { fg } else { c.dim },
                     false,
                 );
             }
             Look::Tab { label, active } => {
-                // L'onglet de la maquette : 27 px, arrondi en haut, ouvert en
-                // bas ; le choisi a le fond de la carte et un trait d'accent
-                // en haut.
-                let rr = th.s(5.0);
+                // L'onglet de la maquette : 27 px, arrondi en haut (5),
+                // ouvert en bas sur le trait de la barre ; le choisi a le
+                // fond du panneau, le texte clair et 2 px d'accent sous son
+                // bord du haut.
+                let rr = tk.r.band;
                 let bg = if *active {
-                    p.card
+                    c.panel
                 } else if hov {
-                    th.bg.mix(th.text, 0.04)
+                    tk.hover(c.bg)
                 } else {
-                    th.bg
+                    c.bg
                 };
-                rrect(cv, r.x, r.y, r.w, r.h + rr, rr, bg);
-                rline(cv, r.x, r.y, r.w, r.h + rr, rr, 1.0, p.line);
-                if *active {
-                    cv.fill_rect(r.x + 1.0, r.bottom() - 1.0, r.w - 2.0, rr + 2.0, bg);
-                    cv.fill_rect(r.x + 2.0, r.y + 1.0, r.w - 4.0, th.s(2.0), th.accent);
-                } else {
-                    cv.fill_rect(r.x, r.bottom(), r.w, rr + 1.0, th.bg);
-                }
-                text.draw_in_t(
-                    cv,
-                    font(th, F::Head),
-                    r.x + th.s(4.0),
-                    r.y + th.s(1.0),
-                    r.w - th.s(8.0),
-                    r.h,
-                    label,
+                if cv.push_clip(r.x, r.y, r.w, r.h) {
+                    rrect(cv, r.x, r.y, r.w, r.h + rr + 1.0, rr, bg);
+                    rline(cv, r.x, r.y, r.w, r.h + rr + 1.0, rr, 1.0, c.seam);
                     if *active {
-                        p.bright
-                    } else {
-                        p.label.mix(th.bg, 0.2)
-                    },
+                        let t = tk.s(2.0);
+                        if cv.push_clip(r.x + 1.0, r.y + 1.0, r.w - 2.0, t) {
+                            rrect(cv, r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h, rr - 1.0, c.accent);
+                        }
+                        cv.pop_clip();
+                    }
+                }
+                cv.pop_clip();
+                put(
+                    text,
+                    cv,
+                    tk.font(F::Caps),
+                    r.x,
+                    r.y + 1.0,
+                    r.w,
+                    r.h - 1.0,
+                    label,
+                    if *active { c.bright } else { c.dim },
                     Align::Center,
-                    track(th, F::Head),
                 );
             }
             Look::Clip(_) => {}
-            Look::Panel(sh) => self.draw_panel(cv, th, p, it, *sh),
+            Look::Panel(sh) => self.draw_panel(cv, tk, it, *sh),
             Look::Text {
                 s: t,
                 font: f,
                 color,
                 align,
             } => {
-                let c = if hov && matches!(it.ctl, Ctl::Sel(_) | Ctl::FxHead(_)) {
-                    color.mix(th.text, 0.5)
+                let col = if hov && matches!(it.ctl, Ctl::Sel(_) | Ctl::FxHead(_)) {
+                    color.mix(c.bright, 0.5)
                 } else {
                     *color
                 };
-                text.draw_in_t(
-                    cv,
-                    font(th, *f),
-                    r.x,
-                    r.y,
-                    r.w,
-                    r.h,
-                    t,
-                    c,
-                    *align,
-                    track(th, *f),
-                );
+                put(text, cv, tk.font(*f), r.x, r.y, r.w, r.h, t, col, *align);
             }
-            Look::Sep => cv.fill_rect(r.x, r.y, r.w, 1.0, p.card.mix(p.line, 0.5)),
+            Look::Sep => cv.fill_rect(r.x, r.y, r.w, 1.0, c.row_line),
             Look::Button {
                 label,
                 icon,
@@ -469,190 +431,78 @@ impl View {
                 enabled,
                 tone,
             } => {
-                // La maquette : 4 px d'arrondi, un fond #454545 borde, l'accent
-                // plein quand c'est allume ; une icone seule n'a pas de fond.
-                let hv = hov && *enabled;
-                let (bg, line, fg) = match (tone, on) {
-                    (Tone::Accent, _) => (
-                        if hv {
-                            th.accent.mix(th.text, 0.12)
-                        } else {
-                            th.accent
-                        },
-                        None,
-                        p.on_accent,
-                    ),
-                    (Tone::Danger, _) => (
-                        th.error.fade(if hv { 0.22 } else { 0.14 }),
-                        Some(th.error.fade(0.5)),
-                        th.error,
-                    ),
-                    (Tone::Amber, _) => (
-                        amber().fade(if hv { 0.2 } else { 0.12 }),
-                        Some(amber().fade(0.45)),
-                        amber(),
-                    ),
-                    (_, true) => (th.accent, None, p.on_accent),
-                    _ if label.is_empty() => (
-                        if hv { p.chip } else { Color { a: 0, ..p.chip } },
-                        None,
-                        if hv { p.bright } else { th.text },
-                    ),
-                    _ => (
-                        if hv {
-                            p.chip.mix(th.text, 0.06)
-                        } else {
-                            p.chip
-                        },
-                        Some(p.line),
-                        p.bright,
-                    ),
-                };
-                let fg = if *enabled { fg } else { th.text_faint };
-                if bg.a > 0 {
-                    rrect(cv, r.x, r.y, r.w, r.h, rad, bg);
-                }
-                if let Some(l) = line {
-                    rline(cv, r.x, r.y, r.w, r.h, rad, 1.0, l);
-                }
-                let isz = th.s(14.0).min(r.h - th.s(8.0)).max(8.0) as u16;
-                let f = if *tone == Tone::Accent || *on {
-                    Font::new(0, th.s(11.0) as u16, 700)
-                } else {
-                    th.font_small()
-                };
-                let track = if *tone == Tone::Accent && r.h >= th.s(28.0) {
-                    th.s(0.6)
-                } else {
-                    0.0
-                };
-                match icon {
-                    Some(ic) if label.is_empty() => {
-                        icons.draw(
-                            cv,
-                            *ic,
-                            (r.cx() - isz as f32 / 2.0).round(),
-                            (r.cy() - isz as f32 / 2.0).round(),
-                            isz,
-                            fg,
-                            false,
-                        );
-                    }
-                    Some(ic) => {
-                        let lw = text.measure_t(f, label, track);
-                        let total = isz as f32 + th.s(5.0) + lw;
-                        let x0 = (r.cx() - total / 2.0).round();
-                        icons.draw(
-                            cv,
-                            *ic,
-                            x0,
-                            (r.cy() - isz as f32 / 2.0).round(),
-                            isz,
-                            fg,
-                            false,
-                        );
-                        text.draw_in_t(
-                            cv,
-                            f,
-                            x0 + isz as f32 + th.s(5.0),
-                            r.y,
-                            lw + 2.0,
-                            r.h,
-                            label,
-                            fg,
-                            Align::Left,
-                            track,
-                        );
-                    }
-                    None => {
-                        text.draw_in_t(
-                            cv,
-                            f,
-                            r.x + 2.0,
-                            r.y,
-                            r.w - 4.0,
-                            r.h,
-                            label,
-                            fg,
-                            Align::Center,
-                            track,
-                        );
-                    }
-                }
+                self.draw_button(
+                    cv, text, icons, tk, r, hov, label, *icon, *on, *enabled, *tone,
+                );
             }
             Look::Seg {
                 label,
                 icon,
                 sel,
-                first: _,
-                last: _,
+                first,
+                last,
+                font,
             } => {
-                // La maquette : des cases plates qui se touchent, bordees,
-                // l'accent plein pour celle qui est choisie.
+                // Un choix segmente : les parts se touchent, un bord commun
+                // d'un pixel ; les coins du dehors arrondis (4), les
+                // jointures droites.
+                let k = Corners::seg(*first, *last);
+                let rr = tk.r.ctl;
                 let bg = if *sel {
-                    th.accent
+                    c.accent
                 } else if hov {
-                    p.chip.mix(th.text, 0.06)
+                    tk.hover(c.raised)
                 } else {
-                    p.chip
+                    c.raised
                 };
-                cv.fill_rect(r.x, r.y, r.w, r.h, bg);
-                rline(cv, r.x, r.y, r.w + 1.0, r.h, 0.0, 1.0, p.line);
-                let fg = if *sel { p.on_accent } else { th.text };
-                let f = Font::new(0, th.s(10.0) as u16, 700);
-                let isz = th.s(13.0).min(r.h - th.s(8.0)).max(8.0) as u16;
+                rrect_c(cv, r.x, r.y, r.w, r.h, rr, k, bg);
+                let bw = if *last { r.w } else { r.w + 1.0 };
+                rline_c(cv, r.x, r.y, bw, r.h, rr, 1.0, k, c.seam);
+                let fg = if *sel {
+                    c.on_accent
+                } else if hov {
+                    c.bright
+                } else {
+                    c.text
+                };
+                let f = tk.font(*font);
+                let isz = if r.h <= tk.s(20.0) {
+                    tk.icon.md
+                } else {
+                    tk.icon.lg
+                };
                 match icon {
-                    Some(ic) if label.is_empty() => {
-                        icons.draw(
-                            cv,
-                            *ic,
-                            (r.cx() - isz as f32 / 2.0).round(),
-                            (r.cy() - isz as f32 / 2.0).round(),
-                            isz,
-                            fg,
-                            false,
-                        );
-                    }
+                    Some(ic) if label.is_empty() => icon_at(icons, cv, *ic, r, isz, fg),
                     Some(ic) => {
-                        let lw = text.measure_t(f, label, th.s(0.4));
-                        let total = isz as f32 + th.s(5.0) + lw;
+                        let lw = text.measure_t(f.font, label, f.track);
+                        let total = isz as f32 + tk.sp.x5 + lw;
                         let x0 = (r.cx() - total / 2.0).round();
-                        icons.draw(
-                            cv,
-                            *ic,
-                            x0,
-                            (r.cy() - isz as f32 / 2.0).round(),
-                            isz,
-                            fg,
-                            false,
-                        );
-                        text.draw_in_t(
+                        icon_at(icons, cv, *ic, R::new(x0, r.y, isz as f32, r.h), isz, fg);
+                        put(
+                            text,
                             cv,
                             f,
-                            x0 + isz as f32 + th.s(5.0),
+                            x0 + isz as f32 + tk.sp.x5,
                             r.y,
                             lw + 2.0,
                             r.h,
                             label,
                             fg,
                             Align::Left,
-                            th.s(0.4),
                         );
                     }
-                    None => {
-                        text.draw_in_t(
-                            cv,
-                            f,
-                            r.x + 2.0,
-                            r.y,
-                            r.w - 4.0,
-                            r.h,
-                            label,
-                            fg,
-                            Align::Center,
-                            th.s(0.4),
-                        );
-                    }
+                    None => put(
+                        text,
+                        cv,
+                        f,
+                        r.x + 2.0,
+                        r.y,
+                        r.w - 4.0,
+                        r.h,
+                        label,
+                        fg,
+                        Align::Center,
+                    ),
                 }
             }
             Look::Field {
@@ -660,47 +510,53 @@ impl View {
                 modified,
                 muted,
             } => {
-                // Un champ de la barre (preset, instantane) : le creux, le nom,
-                // la fleche.
-                rrect(
-                    cv,
-                    r.x,
-                    r.y,
-                    r.w,
-                    r.h,
-                    rad,
-                    if hov {
-                        p.sunk.mix(th.text, 0.04)
-                    } else {
-                        p.sunk
-                    },
-                );
-                let mut x = r.x + th.s(8.0);
+                // Un nom de la barre (preset, instantane) : un creux carre
+                // qui remplit la hauteur de son groupe (le groupe porte
+                // l'arrondi) ; le point ambre d'un preset modifie, le nom, la
+                // fleche juste apres.
+                let bg = if hov { tk.hover(c.field) } else { c.field };
+                cv.fill_rect(r.x, r.y, r.w, r.h, bg);
+                let pad = tk.s(6.0);
+                let mut x = r.x + pad;
                 if *modified {
-                    cv.fill_circle(x + th.s(3.0), r.cy(), th.s(3.0), amber());
-                    x += th.s(11.0);
+                    let d = tk.s(6.0);
+                    cv.fill_circle(x + d / 2.0, r.cy(), d / 2.0, c.warn);
+                    x += d + tk.sp.x5;
                 }
                 let interactive = it.ctl != Ctl::None;
-                text.draw_in(
+                let isz = tk.icon.sm;
+                let room = (r.right()
+                    - x
+                    - pad
+                    - if interactive {
+                        isz as f32 + tk.sp.x5
+                    } else {
+                        0.0
+                    })
+                .max(0.0);
+                let f = tk.font(F::Body);
+                let tw = text.measure_t(f.font, t, f.track).min(room);
+                put(
+                    text,
                     cv,
-                    font(th, F::Normal),
+                    f,
                     x,
                     r.y,
-                    r.right() - x - th.s(if interactive { 20.0 } else { 8.0 }),
+                    room,
                     r.h,
                     t,
-                    if *muted { th.text_faint } else { p.bright },
+                    if *muted { c.dim } else { c.bright },
                     Align::Left,
                 );
                 if interactive {
-                    let isz = th.s(10.0) as u16;
+                    let ix = (x + tw + tk.sp.x5).min(r.right() - pad - isz as f32);
                     icons.draw(
                         cv,
                         Icon::ChevronDown,
-                        (r.right() - th.s(16.0)).round(),
+                        ix.round(),
                         (r.cy() - isz as f32 / 2.0).round(),
                         isz,
-                        p.bright,
+                        if *muted { c.dim } else { c.bright },
                         false,
                     );
                 }
@@ -711,39 +567,44 @@ impl View {
                 standby,
                 amber: am,
                 enabled,
+                kind,
             } => {
+                let (role, rr, off_bg, off_fg, bordered) = match kind {
+                    Chip::Raised => (F::Label, tk.r.ctl, c.raised, c.text, false),
+                    Chip::Power => (F::LabelBold, tk.r.ctl, c.raised, c.text, false),
+                    Chip::Axis => (F::SmallBold, tk.r.chip, c.raised, c.text, true),
+                    Chip::Cell => (F::Small, tk.r.chip, c.field, c.label, true),
+                    Chip::Pair => (F::Small, tk.r.chip, c.field, c.dim, true),
+                };
                 let hv = hov && *enabled;
-                let (bg, line, fg) = if *am && *on {
-                    (amber(), None, p.on_accent)
+                let (bg, line, fg) = if !*enabled {
+                    (off_bg, Some(c.seam), c.disabled)
+                } else if *am && *on {
+                    (c.warn, None, c.on_accent)
                 } else if *on {
-                    (th.accent, None, p.on_accent)
+                    (
+                        if hv { c.accent_hover } else { c.accent },
+                        None,
+                        c.on_accent,
+                    )
                 } else if *standby {
-                    (p.chip, Some(th.accent), th.accent)
+                    (off_bg, Some(c.accent), c.accent)
                 } else {
                     (
-                        if hv {
-                            p.chip.mix(th.text, 0.06)
-                        } else {
-                            p.chip
-                        },
-                        Some(p.line),
-                        p.bright,
+                        if hv { tk.hover(off_bg) } else { off_bg },
+                        Some(c.seam),
+                        if hv { c.bright } else { off_fg },
                     )
                 };
-                let fg = if *enabled { fg } else { th.text_faint };
-                rrect(cv, r.x, r.y, r.w, r.h, rad, bg);
-                if let Some(l) = line {
-                    rline(cv, r.x, r.y, r.w, r.h, rad, 1.0, l);
+                rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
+                if let Some(l) = line.or(bordered.then_some(c.seam)) {
+                    rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, l);
                 }
                 if !label.is_empty() {
-                    let f = if *on {
-                        Font::new(0, th.s(11.0) as u16, 700)
-                    } else {
-                        th.font_small()
-                    };
-                    text.draw_in(
+                    put(
+                        text,
                         cv,
-                        f,
+                        tk.font(role),
                         r.x + 1.0,
                         r.y,
                         r.w - 2.0,
@@ -761,35 +622,32 @@ impl View {
                 color,
             } => {
                 let hv = hov && *enabled;
-                let c = color.unwrap_or(th.accent);
-                let (bg, line, fg) = if *on {
-                    (c, None, p.on_accent)
+                let cc = color.unwrap_or(c.accent);
+                let (bg, line, fg) = if !*enabled {
+                    (c.raised, Some(c.seam), c.disabled)
+                } else if *on {
+                    (cc, None, c.on_accent)
                 } else {
                     (
-                        if hv {
-                            p.chip.mix(th.text, 0.06)
-                        } else {
-                            p.chip
-                        },
-                        Some(p.line),
-                        th.text,
+                        if hv { tk.hover(c.raised) } else { c.raised },
+                        Some(c.seam),
+                        if hv { c.bright } else { c.text },
                     )
                 };
-                let fg = if *enabled { fg } else { th.text_faint };
-                rrect(cv, r.x, r.y, r.w, r.h, rad, bg);
+                let small = r.w.min(r.h) <= tk.s(20.0);
+                let rr = if small { tk.r.chip } else { tk.r.ctl };
+                rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
                 if let Some(l) = line {
-                    rline(cv, r.x, r.y, r.w, r.h, rad, 1.0, l);
+                    rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, l);
                 }
-                let sz = th.s(13.0).min(r.h - 4.0).min(r.w - 2.0).max(8.0) as u16;
-                icons.draw(
-                    cv,
-                    *icon,
-                    (r.cx() - sz as f32 / 2.0).round(),
-                    (r.cy() - sz as f32 / 2.0).round(),
-                    sz,
-                    fg,
-                    false,
-                );
+                let sz = if r.w.min(r.h) <= tk.s(18.0) {
+                    tk.icon.sm
+                } else if small {
+                    tk.icon.md
+                } else {
+                    tk.icon.lg
+                };
+                icon_at(icons, cv, *icon, r, sz, fg);
             }
             Look::Pill {
                 color,
@@ -797,21 +655,16 @@ impl View {
                 driven,
             } => {
                 // Une pastille ronde (X, Y du pad) : la source qui la mene la
-                // borde de sa couleur.
+                // borde de sa couleur, sur le fond d'une tuile choisie.
                 let rr = r.h / 2.0;
-                rrect(
-                    cv,
-                    r.x,
-                    r.y,
-                    r.w,
-                    r.h,
-                    rr,
-                    if hov {
-                        p.chip.mix(th.text, 0.06)
-                    } else {
-                        p.chip
-                    },
-                );
+                let bg = if *driven {
+                    c.select
+                } else if hov {
+                    tk.hover(c.raised)
+                } else {
+                    c.raised
+                };
+                rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
                 rline(
                     cv,
                     r.x,
@@ -820,64 +673,66 @@ impl View {
                     r.h,
                     rr,
                     1.0,
-                    if *driven { *color } else { p.line },
+                    if *driven { *color } else { c.seam },
                 );
-                text.draw_in(
+                let tx = r.x + tk.inset.field_x + tk.s(7.0) + tk.sp.x5;
+                put(
+                    text,
                     cv,
-                    th.font_small(),
-                    r.x + th.s(20.0),
+                    tk.font(F::Label),
+                    tx,
                     r.y,
-                    r.w - th.s(24.0),
+                    r.right() - tx - tk.sp.x4,
                     r.h,
                     label,
-                    p.bright,
+                    c.bright,
                     Align::Left,
                 );
             }
             Look::Scroll { pos, len, active } => {
-                let c = if hov || *active {
-                    th.text.fade(0.38)
+                let col = if hov || *active {
+                    c.text.fade(0.38)
                 } else {
-                    th.text.fade(0.2)
+                    c.text.fade(0.2)
                 };
-                rrect(cv, r.x, r.y + pos, r.w, *len, r.w / 2.0, c);
+                rrect(cv, r.x, r.y + pos, r.w, *len, r.w / 2.0, col);
             }
             Look::Search { focus, .. } => {
-                rrect(cv, r.x, r.y, r.w, r.h, rad, p.sunk);
+                // Le filtre de la maquette : un creux borde, la loupe de
+                // 11 px, le texte en 12 px ; le clavier : un bord d'accent.
+                let rr = tk.r.ctl;
+                rrect(cv, r.x, r.y, r.w, r.h, rr, c.field);
                 let line = if *focus {
-                    th.accent.fade(0.7)
+                    c.accent
                 } else if hov {
-                    p.sunk_line.mix(th.text, 0.2)
+                    tk.hover(c.seam)
                 } else {
-                    p.sunk_line
+                    c.seam
                 };
-                rline(cv, r.x, r.y, r.w, r.h, rad, 1.0, line);
-                let isz = th.s(14.0) as u16;
-                icons.draw(
-                    cv,
-                    Icon::Search,
-                    (r.x + th.s(9.0)).round(),
-                    (r.cy() - isz as f32 / 2.0).round(),
-                    isz,
-                    th.text_dim,
-                    false,
-                );
+                rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, line);
+                let isz = tk.icon.md;
+                let ir = R::new(r.x + tk.inset.field_x, r.y, isz as f32, r.h);
+                icon_at(icons, cv, Icon::Search, ir, isz, c.dim);
+                let tx = ir.right() + tk.sp.x6;
                 let mut tf = self.search.clone();
-                let tx = r.x + th.s(26.0);
-                let inner = R::new(tx, r.y + 1.0, r.right() - tx - 2.0, r.h - 2.0);
-                // Le champ peint son propre fond : celui du creux.
-                let mut th2 = th.clone();
-                th2.field = p.sunk;
-                th2.accent = Color { a: 0, ..th.accent };
-                tf.draw_ex(
-                    cv, text, &th2, inner.x, inner.y, inner.w, inner.h, *focus, "Filter", 0.0,
+                tf.draw_bare(
+                    cv,
+                    text,
+                    tk,
+                    tx,
+                    r.y + 1.0,
+                    r.right() - tx - tk.sp.x4,
+                    r.h - 2.0,
+                    *focus,
+                    "Filter",
                 );
             }
             Look::Badge { text: t, color } => {
                 rrect(cv, r.x, r.y, r.w, r.h, r.h / 2.0, color.fade(0.16));
-                text.draw_in(
+                put(
+                    text,
                     cv,
-                    th.font_small(),
+                    tk.font(F::Label),
                     r.x,
                     r.y,
                     r.w,
@@ -887,39 +742,50 @@ impl View {
                     Align::Center,
                 );
             }
-            Look::Glyph { icon, color } => {
-                let sz = th.s(14.0).min(r.h).min(r.w).max(8.0) as u16;
-                let sz = if r.w > th.s(60.0) && r.h > th.s(60.0) {
-                    th.s(22.0) as u16
-                } else {
-                    sz
-                };
-                icons.draw(
+            Look::Count { text: t, lit } => {
+                rrect(cv, r.x, r.y, r.w, r.h, r.h / 2.0, c.field);
+                put(
+                    text,
                     cv,
-                    *icon,
-                    (r.cx() - sz as f32 / 2.0).round(),
-                    (r.cy() - sz as f32 / 2.0).round(),
-                    sz,
-                    *color,
-                    false,
+                    tk.font(F::Small),
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    t,
+                    if *lit { c.value } else { c.dim },
+                    Align::Center,
                 );
             }
+            Look::Bubble { text: t } => {
+                // La bulle de la maquette : 11 px, ligne de 16, 6 px de
+                // chaque cote, 3 px d'arrondi, la valeur vive sur le plus
+                // sombre.
+                if !t.is_empty() {
+                    let f = tk.font(F::Label);
+                    let w = (text.measure_t(f.font, t, f.track) + 2.0 * tk.s(6.0)).min(r.w);
+                    let x = (r.x + (r.w - w) / 2.0).round();
+                    rrect(cv, x, r.y, w, r.h, tk.r.chip, c.badge);
+                    put(text, cv, f, x, r.y, w, r.h, t, c.value, Align::Center);
+                }
+            }
+            Look::Glyph { icon, color } => {
+                let sz = if r.w > tk.s(60.0) && r.h > tk.s(60.0) {
+                    tk.s(22.0)
+                } else {
+                    r.w.min(r.h).min(tk.s(14.0)).max(tk.s(8.0))
+                } as u16;
+                icon_at(icons, cv, *icon, r, sz, *color);
+            }
             Look::Wave { pts, color, phase } => {
-                rrect(cv, r.x, r.y, r.w, r.h, rad, p.sunk);
-                rline(cv, r.x, r.y, r.w, r.h, rad, 1.0, p.sunk_line);
+                // La forme en grand (la maquette : un creux sans bord, le
+                // trait de 1,6 px dans la couleur de la source).
+                rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, c.field);
                 let ir = R::new(
-                    r.x + th.s(8.0),
-                    r.y + th.s(8.0),
-                    r.w - th.s(16.0),
-                    r.h - th.s(16.0),
-                );
-                cv.fill_rect(ir.x, ir.cy().round(), ir.w, 1.0, th.text.fade(0.07));
-                cv.fill_rect(
-                    ir.cx().round(),
-                    r.y + th.s(4.0),
-                    1.0,
-                    r.h - th.s(8.0),
-                    th.text.fade(0.05),
+                    r.x + tk.sp.x4,
+                    r.y + r.h * 0.1,
+                    r.w - 2.0 * tk.sp.x4,
+                    r.h * 0.8,
                 );
                 let mut path = Path::new();
                 for (i, (t, v)) in pts.iter().enumerate() {
@@ -930,21 +796,21 @@ impl View {
                         path.line_to(x, y);
                     }
                 }
-                cv.stroke_path(&path, 2.0 * s, *color);
+                cv.stroke_path(&path, tk.stroke(1.6), *color);
                 if let Some((t, v)) = phase {
                     let x = ir.x + ir.w * *t;
                     cv.fill_rect(
                         x.round(),
-                        r.y + th.s(4.0),
+                        r.y + tk.sp.x4,
                         1.0,
-                        r.h - th.s(8.0),
-                        th.text.fade(0.22),
+                        r.h - 2.0 * tk.sp.x4,
+                        c.text.fade(0.22),
                     );
                     cv.fill_circle(
                         x,
                         ir.bottom() - ir.h * *v,
-                        th.s(4.0),
-                        color.mix(th.text, 0.4),
+                        tk.s(3.5),
+                        color.mix(c.bright, 0.4),
                     );
                 }
             }
@@ -961,26 +827,32 @@ impl View {
                 dim,
                 ..
             } => {
-                // Le bouton de la maquette : 32 px, une piste de 3 px, un corps
-                // #4a4a4a, une aiguille claire ; une ligne sous lui (le nom, la
-                // valeur au geste) ; une bulle pour un petit bouton sans nom.
+                // Le bouton de la maquette : une piste de 3 px (2,5 en
+                // petit), un corps #4a4a4a, une aiguille claire ; dessous, son
+                // nom (sa valeur au survol et au geste). Le petit bouton sans
+                // nom montre sa valeur en bulle (un element a part).
                 let ks = if label.is_empty() {
                     size.min(r.w).min(r.h)
                 } else {
-                    size.min(r.w).min(r.h - th.s(16.0)).min(th.s(32.0))
+                    size.min(r.w).min(r.h - tk.s(16.0)).min(tk.s(32.0))
                 }
-                .max(th.s(12.0));
+                .max(tk.s(12.0));
                 let cx = r.cx();
+                // La maquette : 2 px, un dessin de ks + 10, puis la ligne.
                 let cy = if label.is_empty() {
                     r.cy()
                 } else {
-                    r.y + th.s(5.0) + ks / 2.0
+                    r.y + tk.s(2.0) + ks / 2.0 + tk.s(5.0)
                 };
-                let live_txt = hov || self.gesture_on(&it.ctl);
-                let rt = ks / 2.0 - th.s(2.0);
-                let tw0 = if ks < th.s(24.0) { 2.5 * s } else { 3.0 * s };
+                let gesture = self.gesture_on(&it.ctl);
+                if gesture {
+                    rrect(cv, r.x, r.y, r.w, r.h, tk.r.band, c.select);
+                }
+                let live_txt = hov || gesture;
+                let rt = ks / 2.0 - tk.s(2.0);
+                let tw0 = if ks < tk.s(24.0) { 2.5 * s } else { 3.0 * s };
                 // Les anneaux de modulation, dehors.
-                let mut rm = rt + th.s(4.0);
+                let mut rm = rt + tk.s(4.0);
                 for g in rings {
                     let Ring {
                         lo,
@@ -989,7 +861,7 @@ impl View {
                         thin,
                         dim: rd,
                     } = g;
-                    let c = if *rd { th.text_faint.fade(0.6) } else { *color };
+                    let col = if *rd { c.disabled.fade(0.6) } else { *color };
                     arc(
                         cv,
                         cx,
@@ -998,18 +870,18 @@ impl View {
                         *lo,
                         *hi,
                         if *thin { 1.5 * s } else { 2.5 * s },
-                        c,
+                        col,
                     );
                     rm += if *thin { 2.0 * s } else { 3.0 * s };
                 }
-                // La piste, puis la valeur.
-                arc(cv, cx, cy, rt, 0.0, 1.0, tw0, p.sunk);
+                // La piste, puis la valeur (depuis le haut pour un bipolaire).
+                arc(cv, cx, cy, rt, 0.0, 1.0, tw0, c.field);
                 let base_c = if !*enabled {
-                    th.text_faint
+                    c.disabled
                 } else if *dim {
-                    th.text_dim.mix(p.sunk, 0.35)
+                    c.dim.mix(c.field, 0.35)
                 } else {
-                    th.accent
+                    c.accent
                 };
                 if *bipolar {
                     arc(cv, cx, cy, rt, 0.5, *v, tw0, base_c);
@@ -1018,68 +890,89 @@ impl View {
                 }
                 // Le corps et son aiguille (la base).
                 let rb = (rt - tw0 - s).max(2.0);
-                cv.fill_circle(cx, cy, rb, p.knob);
+                cv.fill_circle(cx, cy, rb, c.select);
                 let (px, py) = knob_pt(cx, cy, (rb - s).max(1.0), *v);
-                let needle = if *enabled && !*dim {
-                    p.bright
-                } else {
-                    th.text_dim
-                };
+                let needle = if *enabled && !*dim { c.bright } else { c.dim };
                 cv.line(cx, cy, px, py, 2.0 * s, needle);
                 // Le point : ce qui joue.
                 if let Some(lv) = live {
                     if (lv - v).abs() > 0.004 || !rings.is_empty() {
                         let (lx, ly) = knob_pt(cx, cy, rt, *lv);
-                        cv.fill_circle(lx, ly, (tw0 * 0.8).max(2.0), p.bright);
+                        cv.fill_circle(lx, ly, (tw0 * 0.8).max(2.0), c.bright);
                     }
                 }
-                if let Some(c) = hl {
-                    cv.stroke_circle(cx, cy, rt + th.s(4.0), 1.5 * s, c.fade(0.9));
+                if let Some(col) = hl {
+                    cv.stroke_circle(cx, cy, rt + tk.s(4.0), 1.5 * s, col.fade(0.9));
                 }
                 if hov && self.carry.is_some() {
-                    cv.stroke_circle(cx, cy, rt + th.s(4.0), 2.0 * s, th.accent);
+                    cv.stroke_circle(cx, cy, rt + tk.s(4.0), 2.0 * s, c.accent);
                 }
                 // Le mode Map : chaque bouton qu'on peut lier porte un fin
                 // anneau de la couleur de la source choisie.
                 if self.map && *enabled && self.linkable(&it.ctl) {
-                    let c = crate::build::src_color(th, self.sel_slot);
-                    cv.stroke_circle(cx, cy, rt + th.s(4.0), 1.2 * s, c.fade(0.7));
+                    let col = crate::build::src_color_tk(tk, self.sel_slot);
+                    cv.stroke_circle(cx, cy, rt + tk.s(4.0), 1.2 * s, col.fade(0.7));
                 }
                 if !label.is_empty() {
-                    let ty = cy + ks / 2.0 + th.s(3.0);
-                    let (t, c) = if live_txt && !value.is_empty() {
-                        (value, p.val)
+                    let ty = r.y + tk.s(2.0) + ks + tk.s(10.0);
+                    let (t, col) = if live_txt && !value.is_empty() {
+                        (value, c.value)
                     } else if *enabled {
-                        (label, p.label)
+                        (label, c.label)
                     } else {
-                        (label, th.text_faint)
+                        (label, c.disabled)
                     };
-                    text.draw_in(
+                    put(
+                        text,
                         cv,
-                        th.font_small(),
-                        r.x - th.s(8.0),
+                        tk.font(F::Label),
+                        r.x - tk.s(8.0),
                         ty,
-                        r.w + th.s(16.0),
-                        th.s(14.0),
+                        r.w + tk.s(16.0),
+                        tk.s(14.0),
                         t,
-                        c,
+                        col,
                         Align::Center,
                     );
-                } else if live_txt && !value.is_empty() {
-                    // Un petit bouton sans nom : la valeur en bulle au-dessus.
-                    let f = th.font_small();
-                    let w = text.measure(f, value) + th.s(12.0);
-                    let h = th.s(16.0);
-                    let (bx, by) = (cx - w / 2.0, cy - ks / 2.0 - h - th.s(2.0));
-                    rrect(cv, bx, by, w, h, th.s(3.0), p.bubble);
-                    text.draw_in(cv, f, bx, by, w, h, value, p.val, Align::Center);
                 }
             }
-            Look::Fader { v, label, enabled } => {
-                let rr = (r.h / 2.0).min(rad);
-                rrect(cv, r.x, r.y, r.w, r.h, rr, p.sunk);
-                rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, p.sunk_line);
+            Look::Fader {
+                v,
+                label,
+                enabled,
+                bi,
+            } => {
+                if let Some(col) = bi {
+                    // Une profondeur signee (la maquette) : une barre de
+                    // 10 px, remplie depuis le milieu, un trait au milieu.
+                    let bh = tk.s(10.0).min(r.h);
+                    let ty = (r.cy() - bh / 2.0).round();
+                    rrect(cv, r.x, ty, r.w, bh, tk.r.chip, c.field);
+                    let (a, b) = (r.x + r.w * 0.5, r.x + r.w * (*v as f32).clamp(0.0, 1.0));
+                    let (x0, x1) = (a.min(b), a.max(b));
+                    if x1 - x0 >= 1.0 {
+                        let fill = if *enabled { *col } else { c.disabled };
+                        rrect(cv, x0, ty, x1 - x0, bh, tk.r.chip, fill);
+                    }
+                    cv.fill_rect(a.round(), ty - tk.s(2.0), 1.0, bh + tk.s(4.0), c.tick);
+                    return;
+                }
                 let fw = (r.w * *v as f32).clamp(0.0, r.w);
+                let fill = if hov { c.accent_hover } else { c.accent };
+                if r.h < tk.s(4.0) {
+                    // Un trait (la longueur d'une voie) : seulement son
+                    // remplissage, quand il dit quelque chose.
+                    if *enabled && fw > 1.0 {
+                        cv.fill_rect(r.x, r.y, fw, r.h, fill.fade(0.7));
+                    }
+                    return;
+                }
+                let rr = if r.h <= tk.s(12.0) {
+                    tk.r.cell.min(r.h / 2.0)
+                } else {
+                    tk.r.ctl.min(r.h / 2.0)
+                };
+                rrect(cv, r.x, r.y, r.w, r.h, rr, c.field);
                 if fw > 1.0 {
                     rrect(
                         cv,
@@ -1088,23 +981,20 @@ impl View {
                         fw,
                         r.h,
                         rr,
-                        if *enabled {
-                            th.accent.fade(if hov { 0.7 } else { 0.55 })
-                        } else {
-                            th.text_faint.fade(0.3)
-                        },
+                        if *enabled { fill } else { c.disabled.fade(0.5) },
                     );
                 }
-                if !label.is_empty() && r.h >= th.s(10.0) {
-                    text.draw_in(
+                if !label.is_empty() && r.h >= tk.s(10.0) {
+                    put(
+                        text,
                         cv,
-                        th.font_small(),
+                        tk.font(F::Label),
                         r.x,
                         r.y,
                         r.w,
                         r.h,
                         label,
-                        th.text,
+                        c.text,
                         Align::Center,
                     );
                 }
@@ -1112,35 +1002,36 @@ impl View {
             Look::Range { lo, hi } => {
                 // La maquette : une piste de 6 px, l'accent entre deux poignees
                 // claires de 8 x 14.
-                let th6 = th.s(6.0).min(r.h);
+                let th6 = tk.s(6.0).min(r.h);
                 let ty = r.cy() - th6 / 2.0;
-                rrect(cv, r.x, ty, r.w, th6, th6 / 2.0, p.sunk);
+                rrect(cv, r.x, ty, r.w, th6, th6 / 2.0, c.field);
                 let (a, b) = (r.x + r.w * *lo as f32, r.x + r.w * *hi as f32);
-                rrect(cv, a, ty, (b - a).max(1.0), th6, th6 / 2.0, th.accent);
-                let (hw, hh) = (th.s(8.0), th.s(14.0));
+                rrect(cv, a, ty, (b - a).max(1.0), th6, th6 / 2.0, c.accent);
+                let (hw, hh) = (tk.s(8.0), tk.s(14.0));
                 for x in [a, b] {
                     rrect(
                         cv,
-                        x - hw / 2.0,
-                        r.cy() - hh / 2.0,
+                        (x - hw / 2.0).round(),
+                        (r.cy() - hh / 2.0).round(),
                         hw,
                         hh,
-                        th.s(2.0),
-                        p.bright,
+                        tk.r.cell,
+                        c.text_hi,
                     );
                 }
             }
-            Look::Pad(pl) => self.draw_pad(cv, th, p, r, pl),
+            Look::Pad(pl) => self.draw_pad(cv, tk, r, pl),
             Look::Dot { color, hollow } => {
+                // Une pastille pleine (la maquette) ; survolee, elle luit (on
+                // la tire sur un bouton).
                 let rr = r.w.min(r.h) / 2.0;
                 if hov {
                     cv.fill_circle(r.cx(), r.cy(), rr * 2.1, color.fade(0.3));
                 }
-                cv.fill_circle(r.cx(), r.cy(), rr, rgb(0, 0, 0).fade(0.45));
                 if *hollow {
-                    cv.stroke_circle(r.cx(), r.cy(), rr - 1.0, 1.5 * s, *color);
+                    cv.stroke_circle(r.cx(), r.cy(), rr, 1.5 * s, *color);
                 } else {
-                    cv.fill_circle(r.cx(), r.cy(), rr - 1.0, *color);
+                    cv.fill_circle(r.cx(), r.cy(), rr, *color);
                 }
             }
             Look::Tile {
@@ -1152,176 +1043,9 @@ impl View {
                 phase,
                 sel,
                 hl,
-            } => {
-                let rr = th.s(4.0);
-                let (bg, line) = if *sel {
-                    (p.knob, *color)
-                } else if *hl || hov {
-                    (p.well.mix(th.text, 0.04), p.line.mix(th.text, 0.15))
-                } else {
-                    (p.well, p.line)
-                };
-                rrect(cv, r.x, r.y, r.w, r.h, rr, p.well);
-                rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
-                rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, line);
-                // La maquette : le nom en 10 px, le compte a droite s'il y en a.
-                let tx = r.x + th.s(14.0);
-                let tf = Font::new(0, th.s(10.0) as u16, 400);
-                text.draw_in(
-                    cv,
-                    tf,
-                    tx,
-                    r.y + th.s(1.0),
-                    r.right() - tx - if *count > 0 { th.s(16.0) } else { th.s(3.0) },
-                    th.s(16.0),
-                    title,
-                    if *on { th.text } else { th.text_dim },
-                    Align::Left,
-                );
-                if *count > 0 {
-                    let t = if *count > 9 {
-                        "9+".to_string()
-                    } else {
-                        count.to_string()
-                    };
-                    text.draw_in(
-                        cv,
-                        Font::new(0, th.s(10.0) as u16, 400),
-                        r.x,
-                        r.y + th.s(1.0),
-                        r.w - th.s(4.0),
-                        th.s(16.0),
-                        &t,
-                        th.text_dim,
-                        Align::Right,
-                    );
-                }
-                let vr = R::new(
-                    r.x + th.s(6.0),
-                    r.y + th.s(18.0),
-                    r.w - th.s(12.0),
-                    (r.h - th.s(22.0)).max(th.s(6.0)),
-                );
-                let c = if *on {
-                    color.fade(0.9)
-                } else {
-                    th.text_faint.fade(0.45)
-                };
-                let slot = match it.ctl {
-                    Ctl::Tile(sl) => sl,
-                    _ => 0,
-                };
-                let mut path = Path::new();
-                let mut first = true;
-                let mut to = |x: f32, y: f32, path: &mut Path| {
-                    let (px, py) = (vr.x + vr.w * x, vr.bottom() - vr.h * y);
-                    if first {
-                        path.move_to(px, py);
-                        first = false;
-                    } else {
-                        path.line_to(px, py);
-                    }
-                };
-                match (shape, band_of(slot)) {
-                    (Some((sh, curve)), _) => {
-                        if *on {
-                            for i in 0..=48 {
-                                let t = i as f64 / 48.0;
-                                to(
-                                    t as f32,
-                                    shape_value(*sh, *curve, t.min(0.99999)) as f32,
-                                    &mut path,
-                                );
-                            }
-                        } else {
-                            to(0.0, 0.5, &mut path);
-                            to(1.0, 0.5, &mut path);
-                        }
-                    }
-                    (None, Some(Band::Env(_))) => {
-                        for (x, y) in [(0.0, 0.0), (0.12, 1.0), (0.3, 0.6), (0.7, 0.6), (1.0, 0.0)]
-                        {
-                            to(x, y, &mut path);
-                        }
-                    }
-                    (None, Some(Band::Seq(n))) => {
-                        let hs: [f32; 8] = if n == 1 {
-                            [0.7, 0.3, 0.9, 0.2, 0.6, 0.15, 0.8, 0.45]
-                        } else {
-                            [0.3, 0.8, 0.15, 0.6, 0.35, 0.95, 0.25, 0.55]
-                        };
-                        for (i, h) in hs.iter().enumerate() {
-                            let x = vr.x + vr.w * (i as f32 + 0.5) / 8.0;
-                            cv.fill_rect(
-                                (x - s).round(),
-                                vr.bottom() - vr.h * h,
-                                (2.0 * s).max(1.0),
-                                vr.h * h,
-                                c,
-                            );
-                        }
-                    }
-                    _ => {
-                        let pts: &[(f32, f32)] = match slot {
-                            231 => &[
-                                (0.0, 0.2),
-                                (0.3, 0.2),
-                                (0.3, 0.6),
-                                (0.6, 0.6),
-                                (0.6, 0.4),
-                                (0.8, 0.4),
-                                (0.8, 0.9),
-                                (1.0, 0.9),
-                            ],
-                            232 => &[
-                                (0.0, 0.0),
-                                (0.0, 0.6),
-                                (0.25, 0.6),
-                                (0.25, 0.0),
-                                (0.4, 0.0),
-                                (0.4, 0.9),
-                                (0.65, 0.9),
-                                (0.65, 0.0),
-                                (0.8, 0.0),
-                                (0.8, 0.4),
-                                (1.0, 0.4),
-                            ],
-                            233 => &[
-                                (0.0, 0.5),
-                                (0.15, 0.9),
-                                (0.3, 0.2),
-                                (0.45, 0.7),
-                                (0.6, 0.35),
-                                (0.75, 0.95),
-                                (0.9, 0.15),
-                                (1.0, 0.6),
-                            ],
-                            _ => &[
-                                (0.0, 0.1),
-                                (0.33, 0.1),
-                                (0.33, 0.5),
-                                (0.66, 0.5),
-                                (0.66, 0.9),
-                                (1.0, 0.9),
-                            ],
-                        };
-                        for (x, y) in pts {
-                            to(*x, *y, &mut path);
-                        }
-                    }
-                }
-                cv.stroke_path(&path, 1.5 * s, c);
-                if let (Some((sh, curve)), Some(ph), true) = (shape, phase, *on) {
-                    let t = ph.fract();
-                    let v = shape_value(*sh, *curve, t);
-                    cv.fill_circle(
-                        vr.x + vr.w * t as f32,
-                        vr.bottom() - vr.h * v as f32,
-                        2.2 * s,
-                        th.text,
-                    );
-                }
-            }
+            } => self.draw_tile(
+                cv, text, tk, it, r, hov, title, *color, *on, *count, *shape, *phase, *sel, *hl,
+            ),
             Look::Steps {
                 n,
                 vals,
@@ -1333,42 +1057,55 @@ impl View {
             } => {
                 // La maquette : une case par pas (2 px d'ecart, arrondi 2), le
                 // premier de chaque temps plus clair ; les valeurs en barres
-                // depuis le bas.
+                // depuis le bas (8 % au moins), coupees a l'arrondi.
                 let n = (*n).max(1) as usize;
-                let gap = th.s(2.0);
+                let gap = tk.sp.x2;
                 let cw = (r.w - gap * (n - 1) as f32) / n as f32;
-                let rr = th.s(2.0);
+                let rr = tk.r.cell;
                 for (k, v) in vals.iter().enumerate().take(n) {
-                    let x = r.x + (cw + gap) * k as f32;
+                    let x = (r.x + (cw + gap) * k as f32).round();
+                    let w = (r.x + (cw + gap) * k as f32 + cw).round() - x;
                     let a = if (k as u8) < *len { 1.0 } else { 0.3 };
                     let beat = k % 4 == 0;
-                    let lit = if beat {
-                        color.mix(rgb(255, 255, 255), 0.2)
-                    } else {
+                    let lit = if !beat {
                         *color
+                    } else if *color == c.accent {
+                        c.accent_beat
+                    } else {
+                        color.mix(c.bright, 0.2)
                     };
-                    rrect(cv, x, r.y, cw, r.h, rr, p.sunk);
+                    rrect(cv, x, r.y, w, r.h, rr, c.field);
                     if *bools {
                         if *v > 0.5 {
-                            rrect(cv, x, r.y, cw, r.h, rr, lit.fade(a));
+                            rrect(cv, x, r.y, w, r.h, rr, lit.fade(a));
                         }
                     } else {
                         let y0 = r.bottom() - r.h * *origin as f32;
-                        let y1 = r.bottom() - r.h * (*v as f32).max(0.06);
-                        let (top, bot) = (y0.min(y1), y0.max(y1));
-                        cv.fill_rect(x, top, cw, (bot - top).max(1.5), lit.fade(0.9 * a));
+                        let y1 = r.bottom() - r.h * (*v as f32).max(0.08);
+                        let (top, bot) = (
+                            y0.min(y1).round(),
+                            y0.max(y1).round().max(y0.min(y1).round() + 1.0),
+                        );
+                        let mut k = 0u8;
+                        if top <= r.y + 0.5 {
+                            k |= Corners::TOP.0;
+                        }
+                        if bot >= r.bottom() - 0.5 {
+                            k |= Corners::BOTTOM.0;
+                        }
+                        rrect_c(cv, x, top, w, bot - top, rr, Corners(k), lit.fade(a));
                     }
                     if *play == Some(k as u8) {
-                        rline(cv, x, r.y, cw, r.h, rr, 1.5 * s, p.bright);
+                        rline(cv, x, r.y, w, r.h, rr, 1.5 * s, c.bright);
                     }
                 }
                 if *origin > 0.0 && !*bools {
                     let y0 = r.bottom() - r.h * *origin as f32;
-                    cv.fill_rect(r.x, y0, r.w, 1.0, th.text_faint.fade(0.6));
+                    cv.fill_rect(r.x, y0, r.w, 1.0, c.disabled.fade(0.6));
                 }
             }
             Look::Curve { pts, color, level } => {
-                let ir = r.inset(th.s(3.0));
+                let ir = r.inset(tk.s(3.0));
                 let mut path = Path::new();
                 for (i, (t, v)) in pts.iter().enumerate() {
                     let (x, y) = (ir.x + ir.w * *t, ir.bottom() - ir.h * *v);
@@ -1378,66 +1115,63 @@ impl View {
                         path.line_to(x, y);
                     }
                 }
-                cv.stroke_path(&path, 1.75 * s, *color);
+                cv.stroke_path(&path, tk.stroke(2.0), *color);
                 if let Some(l) = level {
                     if *l > 0.001 {
                         let y = ir.bottom() - ir.h * l.clamp(0.0, 1.0);
-                        cv.fill_rect(ir.x, y, ir.w, 1.0, th.text.fade(0.7));
+                        cv.fill_rect(ir.x, y, ir.w, 1.0, c.text.fade(0.7));
                     }
                 }
             }
             Look::Key { black, lit } => {
-                let c = match (black, lit) {
-                    (_, true) => th.accent,
-                    (true, false) => rgb(28, 28, 30),
+                // Les touches de la maquette : droites en haut, 3 px en bas.
+                let col = match (black, lit) {
+                    (_, true) => c.accent,
+                    (true, false) => c.key_black,
                     (false, false) => {
                         if hov {
-                            rgb(240, 240, 240)
+                            c.key_white.mix(c.bright, 0.35)
                         } else {
-                            rgb(222, 222, 224)
+                            c.key_white
                         }
                     }
                 };
-                rrect(cv, r.x, r.y - th.s(4.0), r.w, r.h + th.s(4.0), th.s(3.0), c);
-                if !black {
-                    cv.fill_rect(r.x, r.y, r.w, 1.0, rgb(0, 0, 0).fade(0.25));
-                }
+                rrect_c(cv, r.x, r.y, r.w, r.h, tk.r.chip, Corners::BOTTOM, col);
             }
             Look::SrcLabel { dots, label } => {
                 if hov {
                     rrect(
                         cv,
-                        r.x - th.s(3.0),
+                        r.x - tk.sp.x3,
                         r.y + 1.0,
-                        r.w + th.s(3.0),
+                        r.w + tk.sp.x3,
                         r.h - 2.0,
-                        th.s(4.0),
-                        p.hov,
+                        tk.r.ctl,
+                        c.text.fade(0.07),
                     );
                 }
                 let mut x = r.x;
-                let dr = th.s(3.5);
-                for (c, hollow) in dots {
+                let dr = 3.5 * s;
+                for (col, hollow) in dots {
                     if *hollow {
-                        cv.stroke_circle(x + dr, r.cy(), dr, 1.2 * s, c.fade(0.6));
+                        cv.stroke_circle(x + dr, r.cy(), dr, 1.2 * s, col.fade(0.6));
                     } else {
-                        cv.fill_circle(x + dr, r.cy(), dr, *c);
+                        cv.fill_circle(x + dr, r.cy(), dr, *col);
                     }
-                    x += dr * 2.0 + th.s(3.0);
+                    x += dr * 2.0 + tk.sp.x3;
                 }
                 if !label.is_empty() {
-                    let c = dots
-                        .first()
-                        .map_or(th.text_faint, |d| d.0.mix(th.text, 0.3));
-                    text.draw_in(
+                    let col = dots.first().map_or(c.disabled, |d| d.0.mix(c.text, 0.3));
+                    put(
+                        text,
                         cv,
-                        th.font_small(),
-                        x + th.s(1.0),
+                        tk.font(F::Small),
+                        x + tk.sp.x1,
                         r.y,
                         r.right() - x,
                         r.h,
                         label,
-                        c,
+                        col,
                         Align::Left,
                     );
                 }
@@ -1445,131 +1179,438 @@ impl View {
         }
     }
 
-    fn draw_panel(&self, cv: &mut Canvas<'_>, th: &Theme, p: &Pal, it: &Item, sh: Shade) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_button(
+        &self,
+        cv: &mut Canvas<'_>,
+        text: &mut TextCache,
+        icons: &mut IconCache,
+        tk: &Tokens,
+        r: R,
+        hov: bool,
+        label: &str,
+        icon: Option<Icon>,
+        on: bool,
+        enabled: bool,
+        tone: Tone,
+    ) {
+        // La maquette : 4 px (3 en dessous de 20), l'accent plein quand
+        // c'est allume ; une icone seule n'a pas de fond.
+        let c = &tk.c;
+        let hv = hov && enabled;
+        let clear = Color { a: 0, ..c.raised };
+        let (bg, line, fg) = match (tone, on) {
+            (Tone::Accent, _) => (
+                if hv { c.accent_hover } else { c.accent },
+                None,
+                c.on_accent,
+            ),
+            (Tone::Danger, _) => (
+                c.danger.fade(if hv { 0.22 } else { 0.14 }),
+                Some(c.danger.fade(0.5)),
+                c.danger,
+            ),
+            (Tone::Amber, _) => (
+                c.warn.fade(if hv { 0.2 } else { 0.12 }),
+                Some(c.warn.fade(0.45)),
+                c.warn,
+            ),
+            (Tone::Outline, true) => (
+                if hv { c.accent.fade(0.12) } else { clear },
+                Some(c.accent),
+                c.accent,
+            ),
+            (Tone::Outline, false) => (
+                if hv { tk.hover(c.raised) } else { clear },
+                Some(c.seam),
+                c.dim,
+            ),
+            (Tone::Bar, alert) => (
+                if hv { tk.hover(c.panel) } else { c.panel },
+                None,
+                if alert { c.danger } else { c.text },
+            ),
+            (_, true) => (
+                if hv { c.accent_hover } else { c.accent },
+                None,
+                c.on_accent,
+            ),
+            _ if label.is_empty() => (
+                if hv { c.raised } else { clear },
+                None,
+                if hv { c.bright } else { c.text },
+            ),
+            _ => (
+                if hv { tk.hover(c.raised) } else { c.raised },
+                Some(c.seam),
+                if hv { c.bright } else { c.text },
+            ),
+        };
+        // Desactive : ni accent ni rouge, la case posee et le texte eteint.
+        let (bg, line, fg) = if enabled {
+            (bg, line, fg)
+        } else if bg.a == 0 {
+            (bg, line, c.disabled)
+        } else {
+            (c.raised, Some(c.seam), c.disabled)
+        };
+        let rr = if r.h <= tk.s(20.0) {
+            tk.r.chip
+        } else {
+            tk.r.ctl
+        };
+        if bg.a > 0 {
+            rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
+        }
+        if let Some(l) = line {
+            rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, l);
+        }
+        let isz = if r.h <= tk.s(20.0) {
+            tk.icon.md
+        } else {
+            tk.icon.lg
+        };
+        let f = match tone {
+            Tone::Accent if r.h >= tk.s(28.0) => tk.font(F::Hero),
+            Tone::Accent => tk.font(F::LabelBold),
+            _ => tk.font(F::Label),
+        };
+        match icon {
+            Some(ic) if label.is_empty() => icon_at(icons, cv, ic, r, isz, fg),
+            Some(ic) => {
+                let lw = text.measure_t(f.font, label, f.track);
+                let total = isz as f32 + tk.sp.x5 + lw;
+                let x0 = (r.cx() - total / 2.0).round();
+                icon_at(icons, cv, ic, R::new(x0, r.y, isz as f32, r.h), isz, fg);
+                put(
+                    text,
+                    cv,
+                    f,
+                    x0 + isz as f32 + tk.sp.x5,
+                    r.y,
+                    lw + 2.0,
+                    r.h,
+                    label,
+                    fg,
+                    Align::Left,
+                );
+            }
+            None => put(
+                text,
+                cv,
+                f,
+                r.x + 2.0,
+                r.y,
+                r.w - 4.0,
+                r.h,
+                label,
+                fg,
+                Align::Center,
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tile(
+        &self,
+        cv: &mut Canvas<'_>,
+        text: &mut TextCache,
+        tk: &Tokens,
+        it: &Item,
+        r: R,
+        hov: bool,
+        title: &str,
+        color: Color,
+        on: bool,
+        count: usize,
+        shape: Option<(u8, f64)>,
+        phase: Option<f64>,
+        sel: bool,
+        hl: bool,
+    ) {
+        // Une tuile de la maquette : 36 px, 3 / 5 px dedans ; sa tete (le
+        // point, le nom en 10 px, le compte a droite), sa petite onde de
+        // 13 px dans la couleur de la source. Choisie : le fond d'un corps
+        // de bouton et le bord de sa couleur.
+        let c = &tk.c;
+        let s = tk.scale;
+        let rr = tk.r.ctl;
+        let (bg, line) = if sel {
+            (c.select, color)
+        } else if hl || hov {
+            (tk.hover(c.bar), c.seam)
+        } else {
+            (c.bar, c.seam)
+        };
+        rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
+        rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, line);
+        let (px, py) = (tk.s(5.0), tk.s(3.0));
+        let head = tk.s(14.0);
+        let f = tk.font(F::Small);
+        let tx = r.x + px + tk.s(6.0) + tk.sp.x4;
+        let cw = if count > 0 { tk.s(12.0) } else { 0.0 };
+        put(
+            text,
+            cv,
+            f,
+            tx,
+            r.y + py,
+            r.right() - px - cw - tx,
+            head,
+            title,
+            if on { c.text } else { c.dim },
+            Align::Left,
+        );
+        if count > 0 {
+            let t = if count > 9 {
+                "9+".to_string()
+            } else {
+                count.to_string()
+            };
+            put(
+                text,
+                cv,
+                f,
+                r.x,
+                r.y + py,
+                r.w - px,
+                head,
+                &t,
+                c.dim,
+                Align::Right,
+            );
+        }
+        // La petite onde : 13 px, l'amplitude a 40 % de part et d'autre du
+        // milieu (la maquette).
+        let wh = (r.h - 2.0 * py - head - tk.sp.x1).max(tk.s(6.0));
+        let vr = R::new(
+            r.x + px,
+            r.y + py + head + tk.sp.x1 + wh * 0.1,
+            r.w - 2.0 * px,
+            wh * 0.8,
+        );
+        let col = if on { color } else { c.disabled.fade(0.6) };
+        let slot = match it.ctl {
+            Ctl::Tile(sl) => sl,
+            _ => 0,
+        };
+        let mut path = Path::new();
+        let mut first = true;
+        let mut to = |x: f32, y: f32, path: &mut Path| {
+            let (px, py) = (vr.x + vr.w * x, vr.bottom() - vr.h * y);
+            if first {
+                path.move_to(px, py);
+                first = false;
+            } else {
+                path.line_to(px, py);
+            }
+        };
+        match (shape, band_of(slot)) {
+            (Some((sh, curve)), _) => {
+                if on {
+                    for i in 0..=48 {
+                        let t = i as f64 / 48.0;
+                        to(
+                            t as f32,
+                            shape_value(sh, curve, t.min(0.99999)) as f32,
+                            &mut path,
+                        );
+                    }
+                } else {
+                    to(0.0, 0.5, &mut path);
+                    to(1.0, 0.5, &mut path);
+                }
+            }
+            (None, Some(Band::Env(_))) => {
+                for (x, y) in [(0.0, 0.0), (0.12, 1.0), (0.3, 0.6), (0.7, 0.6), (1.0, 0.0)] {
+                    to(x, y, &mut path);
+                }
+            }
+            (None, Some(Band::Seq(n))) => {
+                let hs: [f32; 8] = if n == 1 {
+                    [0.7, 0.3, 0.9, 0.2, 0.6, 0.15, 0.8, 0.45]
+                } else {
+                    [0.3, 0.8, 0.15, 0.6, 0.35, 0.95, 0.25, 0.55]
+                };
+                for (i, h) in hs.iter().enumerate() {
+                    let x = vr.x + vr.w * (i as f32 + 0.5) / 8.0;
+                    cv.fill_rect(
+                        (x - s).round(),
+                        vr.bottom() - vr.h * h,
+                        (2.0 * s).max(1.0),
+                        vr.h * h,
+                        col,
+                    );
+                }
+            }
+            _ => {
+                let pts: &[(f32, f32)] = match slot {
+                    231 => &[
+                        (0.0, 0.2),
+                        (0.3, 0.2),
+                        (0.3, 0.6),
+                        (0.6, 0.6),
+                        (0.6, 0.4),
+                        (0.8, 0.4),
+                        (0.8, 0.9),
+                        (1.0, 0.9),
+                    ],
+                    232 => &[
+                        (0.0, 0.0),
+                        (0.0, 0.6),
+                        (0.25, 0.6),
+                        (0.25, 0.0),
+                        (0.4, 0.0),
+                        (0.4, 0.9),
+                        (0.65, 0.9),
+                        (0.65, 0.0),
+                        (0.8, 0.0),
+                        (0.8, 0.4),
+                        (1.0, 0.4),
+                    ],
+                    233 => &[
+                        (0.0, 0.5),
+                        (0.15, 0.9),
+                        (0.3, 0.2),
+                        (0.45, 0.7),
+                        (0.6, 0.35),
+                        (0.75, 0.95),
+                        (0.9, 0.15),
+                        (1.0, 0.6),
+                    ],
+                    _ => &[
+                        (0.0, 0.1),
+                        (0.33, 0.1),
+                        (0.33, 0.5),
+                        (0.66, 0.5),
+                        (0.66, 0.9),
+                        (1.0, 0.9),
+                    ],
+                };
+                for (x, y) in pts {
+                    to(*x, *y, &mut path);
+                }
+            }
+        }
+        cv.stroke_path(&path, tk.stroke(1.3), col);
+        if let (Some((sh, curve)), Some(ph), true) = (shape, phase, on) {
+            let t = ph.fract();
+            let v = shape_value(sh, curve, t);
+            cv.fill_circle(
+                vr.x + vr.w * t as f32,
+                vr.bottom() - vr.h * v as f32,
+                2.2 * s,
+                c.bright,
+            );
+        }
+    }
+
+    fn draw_panel(&self, cv: &mut Canvas<'_>, tk: &Tokens, it: &Item, sh: Shade) {
         let r = it.r;
         if r.w <= 0.0 || r.h <= 0.0 {
             return;
         }
+        let c = &tk.c;
         let hov = self.hovered(it);
         match sh {
             Shade::Zone => {
-                cv.fill_rect(r.x, r.y, r.w, r.h, th.bg);
+                cv.fill_rect(r.x, r.y, r.w, r.h, c.bg);
                 if let Ctl::Seam(_) = it.ctl {
                     if hov {
-                        cv.fill_rect(r.cx() - 0.5, r.y, 1.0, r.h, th.accent.fade(0.7));
+                        cv.fill_rect(r.cx() - 0.5, r.y, 1.0, r.h, c.accent.fade(0.7));
                     }
                 }
             }
             Shade::Bar => {
                 // La barre du haut de la maquette : le fond de la fenetre.
-                cv.fill_rect(r.x, r.y, r.w, r.h, th.bg);
+                cv.fill_rect(r.x, r.y, r.w, r.h, c.bg);
             }
             Shade::Card => {
-                // La carte d'un module : #3d3d3d, bord fin, 6 px, sans ombre.
-                let rr = th.s(6.0);
-                rrect(cv, r.x, r.y, r.w, r.h, rr, p.card);
-                rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, p.line);
-                if matches!(it.ctl, Ctl::FxHead(_)) && hov {
-                    rrect(
-                        cv,
-                        r.x + 1.0,
-                        r.y + 1.0,
-                        r.w - 2.0,
-                        r.h - 2.0,
-                        rr - 1.0,
-                        p.hov,
-                    );
-                }
+                // Un panneau seul : #3d3d3d, bord fin, 6 px, sans ombre.
+                let rr = tk.r.panel;
+                rrect(cv, r.x, r.y, r.w, r.h, rr, c.panel);
+                rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, c.seam);
             }
-            Shade::Head => {
-                // La bande de titre d'un module (24 px, #373737).
-                let c = if hov {
-                    p.head.mix(th.text, 0.04)
-                } else {
-                    p.head
-                };
-                cv.fill_rect(r.x, r.y, r.w, r.h, c);
-                cv.fill_rect(r.x, r.bottom() - 1.0, r.w, 1.0, p.line);
+            Shade::Sheet => {
+                // Un panneau sous ses onglets : le haut droit (le trait de la
+                // barre est au-dessus), le bas a 6 px.
+                let rr = tk.r.panel;
+                rrect_c(cv, r.x, r.y, r.w, r.h, rr, Corners::BOTTOM, c.panel);
+                rline_c(cv, r.x, r.y, r.w, r.h, rr, 1.0, Corners::BOTTOM, c.seam);
+            }
+            Shade::Head { fx } => {
+                // La bande de titre (24 px et son trait, #373737) : ses coins
+                // du haut suivent ceux de sa carte, un pixel dedans.
+                let rr = if fx { tk.r.band } else { tk.r.panel } - 1.0;
+                let col = if hov { tk.hover(c.bar) } else { c.bar };
+                rrect_c(cv, r.x, r.y, r.w, r.h, rr, Corners::TOP, col);
+                cv.fill_rect(r.x, r.bottom() - 1.0, r.w, 1.0, c.seam);
             }
             Shade::Sunk => {
                 // Un creux (un dessin, un affichage) : #2a2a2a, 4 px.
-                rrect(cv, r.x, r.y, r.w, r.h, th.s(4.0), p.sunk);
+                rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, c.field);
             }
             Shade::Well => {
-                // Une bande dans un module (#373737, bord fin, 5 px).
-                let rr = th.s(5.0);
-                let c = if hov && it.ctl != Ctl::None {
-                    p.well.mix(th.text, 0.04)
+                // Une bande, une carte d'effet (#373737, bord fin, 5 px).
+                let rr = tk.r.band;
+                let col = if hov && it.ctl != Ctl::None {
+                    tk.hover(c.bar)
                 } else {
-                    p.well
+                    c.bar
                 };
-                rrect(cv, r.x, r.y, r.w, r.h, rr, c);
-                rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, p.line);
+                rrect(cv, r.x, r.y, r.w, r.h, rr, col);
+                rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, c.seam);
             }
             Shade::Group => {
-                rrect(cv, r.x, r.y, r.w, r.h, th.s(4.0), p.card);
+                rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, c.panel);
             }
             Shade::Nothing => {}
-            Shade::Flat(c) => cv.fill_rect(r.x, r.y, r.w, r.h, c),
-            Shade::Tint(c) => {
-                let rr = th.s(5.0);
-                rrect(cv, r.x, r.y, r.w, r.h, rr, p.well);
-                rrect(cv, r.x, r.y, r.w, r.h, rr, c);
-                rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, stronger(c, 3.5));
+            Shade::Flat(col, k) => {
+                rrect_c(cv, r.x, r.y, r.w, r.h, tk.r.band - 1.0, Corners(k), col);
+            }
+            Shade::Rule => cv.fill_rect(r.x, r.y, r.w, r.h, c.seam),
+            Shade::Tint(col) => {
+                let rr = tk.r.band;
+                rrect(cv, r.x, r.y, r.w, r.h, rr, col);
+                rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, stronger(col, 3.5));
             }
             Shade::Drop => {
-                let rr = th.s(9.0);
-                rrect(cv, r.x, r.y, r.w, r.h, rr, th.text.fade(0.015));
-                // Des tirets sur le pourtour.
-                let c = p.card_line.mix(th.text, 0.1);
-                let (dash, gap) = (th.s(6.0), th.s(5.0));
-                let mut x = r.x + rr;
-                while x < r.right() - rr {
-                    let w = dash.min(r.right() - rr - x);
-                    cv.fill_rect(x, r.y, w, 1.0, c);
-                    cv.fill_rect(x, r.bottom() - 1.0, w, 1.0, c);
-                    x += dash + gap;
-                }
-                let mut y = r.y + rr;
-                while y < r.bottom() - rr {
-                    let h = dash.min(r.bottom() - rr - y);
-                    cv.fill_rect(r.x, y, 1.0, h, c);
-                    cv.fill_rect(r.right() - 1.0, y, 1.0, h, c);
-                    y += dash + gap;
-                }
+                let rr = tk.r.band;
+                rrect(cv, r.x, r.y, r.w, r.h, rr, c.text.fade(0.015));
+                dashed(cv, r, rr, tk.s(4.0), tk.s(3.0), c.tick);
             }
         }
     }
 
-    fn draw_pad(&self, cv: &mut Canvas<'_>, th: &Theme, p: &Pal, r: R, pl: &PadLook) {
+    fn draw_pad(&self, cv: &mut Canvas<'_>, tk: &Tokens, r: R, pl: &PadLook) {
         // Tout reste dans le carre : la lueur du point ne deborde pas sur la
         // carte (la ou la comparaison des images ne repeint pas).
         cv.push_clip(r.x, r.y, r.w, r.h);
-        self.draw_pad_in(cv, th, p, r, pl);
+        self.draw_pad_in(cv, tk, r, pl);
         cv.pop_clip();
     }
 
-    fn draw_pad_in(&self, cv: &mut Canvas<'_>, th: &Theme, p: &Pal, r: R, pl: &PadLook) {
-        let s = th.scale;
-        let rr = th.s(8.0);
-        rrect(cv, r.x, r.y, r.w, r.h, rr, p.sunk);
+    fn draw_pad_in(&self, cv: &mut Canvas<'_>, tk: &Tokens, r: R, pl: &PadLook) {
+        // Le pad de la maquette : un creux de 4 px borde, une grille au quart
+        // de la couleur du fond, la zone en tirets d'accent, des reperes de
+        // 2 px sur les bords, l'ancre (un anneau de 12 px), le point (14 px
+        // et 6 px de halo).
+        let c = &tk.c;
+        let s = tk.scale;
+        let rr = tk.r.ctl;
+        rrect(cv, r.x, r.y, r.w, r.h, rr, c.field);
         let px = |x: f64| r.x + r.w * x as f32;
         let py = |y: f64| r.bottom() - r.h * y as f32;
         // La grille, fixe : elle ne bouge jamais avec le point.
         let g = if pl.grains.is_empty() {
-            8
+            4
         } else {
             pl.grid.max(2)
         };
         for i in 1..g {
             let k = i as f32 / g as f32;
-            let c = if i * 2 == g {
-                th.text.fade(0.09)
-            } else {
-                th.text.fade(0.045)
-            };
-            cv.fill_rect((r.x + r.w * k).round(), r.y + 1.0, 1.0, r.h - 2.0, c);
-            cv.fill_rect(r.x + 1.0, (r.y + r.h * k).round(), r.w - 2.0, 1.0, c);
+            cv.fill_rect((r.x + r.w * k).round(), r.y + 1.0, 1.0, r.h - 2.0, c.bg);
+            cv.fill_rect(r.x + 1.0, (r.y + r.h * k).round(), r.w - 2.0, 1.0, c.bg);
         }
         for (gx, gy) in &pl.grains {
             cv.stroke_circle(
@@ -1577,18 +1618,21 @@ impl View {
                 py(*gy),
                 r.w / g as f32 / 2.0,
                 1.0,
-                th.text_faint.fade(0.25),
+                c.disabled.fade(0.35),
             );
-            cv.fill_circle(px(*gx), py(*gy), 1.5 * s, th.text_dim);
+            cv.fill_circle(px(*gx), py(*gy), 1.5 * s, c.dim);
         }
         if let Some(z) = pl.zone {
             let (x0, x1, y0, y1) = (px(z[0]), px(z[1]), py(z[3]), py(z[2]));
-            let veil = th.bg.fade(0.55);
-            cv.fill_rect(r.x, r.y, r.w, y0 - r.y, veil);
-            cv.fill_rect(r.x, y1, r.w, r.bottom() - y1, veil);
-            cv.fill_rect(r.x, y0, x0 - r.x, y1 - y0, veil);
-            cv.fill_rect(x1, y0, r.right() - x1, y1 - y0, veil);
-            cv.stroke_rect(x0, y0, x1 - x0, y1 - y0, 1.0, th.accent.fade(0.7));
+            cv.dash_rect(
+                x0,
+                y0,
+                x1 - x0,
+                y1 - y0,
+                tk.s(4.0),
+                tk.s(3.0),
+                c.accent.fade(0.5),
+            );
         }
         if let Some(f) = &pl.figure {
             let mut path = Path::new();
@@ -1599,9 +1643,9 @@ impl View {
                     path.line_to(px(*x), py(*y));
                 }
             }
-            cv.stroke_path(&path, 1.25 * s, th.accent.fade(0.35));
+            cv.stroke_path(&path, tk.stroke(1.25), c.accent.fade(0.35));
         }
-        rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, p.sunk_line);
+        rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, c.seam);
         // Le sillage : il s'efface avec l'age, plus net vers le point.
         for w in pl.trail.windows(2) {
             if w[1].3 {
@@ -1617,41 +1661,25 @@ impl View {
                 px(w[1].0),
                 py(w[1].1),
                 (1.0 + 2.0 * a) * s,
-                th.accent.fade(0.06 + 0.55 * a * a),
+                c.accent.fade(0.06 + 0.55 * a * a),
             );
         }
         let (dx, dy) = (px(pl.x), py(pl.y));
         // Les reperes sur les bords (la ou il est), a la couleur de ce qui
-        // mene l'axe.
-        let cx_c = pl.drive_x.unwrap_or(th.accent);
-        let cy_c = pl.drive_y.unwrap_or(th.accent);
-        let tick = th.s(7.0);
+        // mene l'axe : 4 % du cote, 2 px.
+        let cx_c = pl.drive_x.unwrap_or(c.accent);
+        let cy_c = pl.drive_y.unwrap_or(c.accent);
+        let tick = (r.w.min(r.h) * 0.04).max(tk.s(4.0));
         let tw0 = (2.0 * s).max(1.5);
-        rrect(cv, dx - tw0 / 2.0, r.y, tw0, tick, tw0 / 2.0, cx_c);
-        rrect(
-            cv,
-            dx - tw0 / 2.0,
-            r.bottom() - tick,
-            tw0,
-            tick,
-            tw0 / 2.0,
-            cx_c,
-        );
-        rrect(cv, r.x, dy - tw0 / 2.0, tick, tw0, tw0 / 2.0, cy_c);
-        rrect(
-            cv,
-            r.right() - tick,
-            dy - tw0 / 2.0,
-            tick,
-            tw0,
-            tw0 / 2.0,
-            cy_c,
-        );
-        // L'ancre.
+        cv.fill_rect(dx - tw0 / 2.0, r.y, tw0, tick, cx_c);
+        cv.fill_rect(dx - tw0 / 2.0, r.bottom() - tick, tw0, tick, cx_c);
+        cv.fill_rect(r.x, dy - tw0 / 2.0, tick, tw0, cy_c);
+        cv.fill_rect(r.right() - tick, dy - tw0 / 2.0, tick, tw0, cy_c);
+        // L'ancre : un anneau de 12 px.
         let (ax, ay) = (px(pl.ax), py(pl.ay));
-        let dot = (r.w * 0.024).clamp(th.s(5.0), th.s(8.0));
+        let dot = tk.s(7.0);
         if (ax - dx).abs() + (ay - dy).abs() > r.w * 0.01 {
-            cv.stroke_circle(ax, ay, dot * 0.8, 1.5 * s, th.text.fade(0.35));
+            cv.stroke_circle(ax, ay, tk.s(6.0), 1.0 * s, c.faint);
         }
         // Les sauts : une trainee qui file du depart a l'arrivee, des
         // etincelles qui s'ecartent, une onde a l'arrivee, un fantome au
@@ -1672,7 +1700,7 @@ impl View {
                     h1.0,
                     h1.1,
                     (3.5 * left + 0.8) * s,
-                    th.accent.fade(0.75 * left),
+                    c.accent.fade(0.75 * left),
                 );
                 // Les etincelles, de part et d'autre du chemin.
                 let (nx, ny) = {
@@ -1691,7 +1719,7 @@ impl View {
                         sx + nx * spread,
                         sy + ny * spread,
                         (2.4 * left + 0.4) * s,
-                        th.text.fade(0.7 * left),
+                        c.bright.fade(0.7 * left),
                     );
                 }
                 // L'onde a l'arrivee (deux, la seconde en retard).
@@ -1700,7 +1728,7 @@ impl View {
                     zy,
                     dot * (1.2 + 5.0 * e),
                     (2.2 * left + 0.4) * s,
-                    th.accent.fade(0.7 * left),
+                    c.accent.fade(0.7 * left),
                 );
                 if u > 0.18 {
                     let e2 = (u - 0.18) / 0.82;
@@ -1709,23 +1737,20 @@ impl View {
                         zy,
                         dot * (1.0 + 3.5 * e2),
                         1.2 * s,
-                        th.accent.fade(0.45 * (1.0 - e2)),
+                        c.accent.fade(0.45 * (1.0 - e2)),
                     );
                 }
                 // Le fantome au depart.
-                cv.fill_circle(ax, ay, dot * (1.0 - 0.5 * u), th.text.fade(0.3 * left));
+                cv.fill_circle(ax, ay, dot * (1.0 - 0.5 * u), c.bright.fade(0.3 * left));
             }
         }
         // `push_clip` empile toujours : on depile des qu'on a empile.
         if jumps {
             cv.pop_clip();
         }
-        // Le point.
-        let c = th.accent;
-        cv.fill_circle(dx, dy, dot * 3.2, c.fade(if pl.runs { 0.16 } else { 0.11 }));
-        cv.fill_circle(dx, dy, dot * 1.9, c.fade(0.18));
-        cv.fill_circle(dx, dy, dot + 1.5 * s, rgb(0, 0, 0).fade(0.5));
-        cv.fill_circle(dx, dy, dot, c);
+        // Le point et son halo de 6 px.
+        cv.fill_circle(dx, dy, dot + tk.s(6.0), c.halo);
+        cv.fill_circle(dx, dy, dot, c.accent);
     }
 }
 

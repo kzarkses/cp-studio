@@ -82,10 +82,12 @@ impl View {
         Some(rects)
     }
 
-    /// Un calque par-dessus les elements (la pastille portee, la zone tiree) :
-    /// il bouge sans que les elements le sachent.
+    /// Un calque par-dessus les elements (la pastille portee, la zone tiree,
+    /// la place d'un onglet qu'on tire) : il bouge sans que les elements le
+    /// sachent. (La bulle d'une valeur, elle, est un element : la comparaison
+    /// la voit.)
     pub(crate) fn overlay(&self) -> bool {
-        self.carry.is_some() || self.zone_preview.is_some()
+        self.carry.is_some() || self.zone_preview.is_some() || self.drop_preview.is_some()
     }
 }
 

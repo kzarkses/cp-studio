@@ -11,7 +11,7 @@ use cp_fxc::roll::AXES;
 use cp_fxc::slots::{Band, band_of, bank, color, long_label, short_label, source_center};
 use cp_gfx::text::Align;
 use cp_gfx::{Color, rgb};
-use cp_ui::{Icon, Theme};
+use cp_ui::{Icon, Theme, Tokens};
 
 use crate::{Ctl, Data, PadF, R, View, col};
 
@@ -27,20 +27,8 @@ pub struct Ring {
     pub dim: bool,
 }
 
-/// Les polices.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum F {
-    Normal,
-    Bold,
-    Small,
-    Mono,
-    /// Les titres de panneau et les onglets : 11 px, 600, espaces.
-    Head,
-    /// Les petits titres (noms de bande, colonnes) : 10 px, 700, espaces.
-    Tiny,
-    /// Le titre de la fenetre : 13 px, 700.
-    Title,
-}
+/// Les polices : les roles de texte des jetons (`cp_ui::tokens`).
+pub(crate) use cp_ui::Role as F;
 
 /// Les fonds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,13 +37,16 @@ pub enum Shade {
     Bar,
     /// Le fond de la fenetre.
     Zone,
-    /// Une carte posee sur le fond : coins ronds, bordure fine.
+    /// Un panneau seul : coins ronds (6), bordure fine.
     Card,
+    /// Un panneau sous ses onglets : le haut droit, le bas rond.
+    Sheet,
     /// Un creux (un champ, un affichage).
     Sunk,
-    /// L'en-tete d'une carte d'effet.
-    Head,
-    /// Une case dans une carte (un parametre).
+    /// La bande de titre d'un panneau (`fx` : celle d'une carte d'effet) :
+    /// ses coins du haut suivent ceux de sa carte.
+    Head { fx: bool },
+    /// Une bande dans un panneau, une carte d'effet (5 px, bordure fine).
     Well,
     /// La ou l'on depose un en-tete d'effet (tirets).
     Drop,
@@ -63,10 +54,29 @@ pub enum Shade {
     Tint(Color),
     /// Un fond commun de cases (la barre du haut) : 4 px, sans bord.
     Group,
-    /// Une teinte plate, sans arrondi ni bord (une rangee).
-    Flat(Color),
+    /// Une teinte plate dans une carte d'effet : ses coins (`Corners`) suivent
+    /// ceux de la carte quand elle en touche le bas.
+    Flat(Color, u8),
+    /// Un trait plein de la couleur des bords (le trait sous les onglets).
+    Rule,
     /// Rien (une carte d'avant, dont le fond est celui du module).
     Nothing,
+}
+
+/// Les sortes de puce (la maquette : chacune a sa police, son rayon, son
+/// fond eteint ; allumee, l'accent).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chip {
+    /// Une puce posee (PLAY, + Layer) : 11 / 400, 4 px.
+    Raised,
+    /// ON / OFF : 11 / 700, 4 px.
+    Power,
+    /// Un axe de ROLL : 10 / 700, 3 px.
+    Axis,
+    /// Un numero de pattern : creuse, 10 px, 3 px.
+    Cell,
+    /// X / Y d'une rangee : creuse, 10 px, 3 px.
+    Pair,
 }
 
 /// Le ton d'un bouton.
@@ -76,6 +86,11 @@ pub enum Tone {
     Accent,
     Amber,
     Danger,
+    /// Un interrupteur trace (l'alimentation d'un slot) : allume, un bord et
+    /// une icone d'accent sur un fond transparent.
+    Outline,
+    /// Une case de la barre du haut (le fond des groupes) ; `on` : rouge.
+    Bar,
 }
 
 /// L'aspect d'un element.
@@ -86,11 +101,13 @@ pub enum Look {
     Sample {
         name: String,
     },
-    /// Une puce qui ouvre un menu (la maquette : son nom et une fleche).
+    /// Une puce qui ouvre un menu (la maquette : son nom et une fleche) ;
+    /// `small` : 20 px, 10 px, 3 px d'arrondi (la rangee des patterns).
     Menu {
         label: String,
         on: bool,
         enabled: bool,
+        small: bool,
     },
     /// Un onglet d'un groupe de panneaux (la maquette).
     Tab {
@@ -113,13 +130,14 @@ pub enum Look {
         enabled: bool,
         tone: Tone,
     },
-    /// Une part d'un choix segmente.
+    /// Une part d'un choix segmente (les coins du dehors arrondis).
     Seg {
         label: String,
         icon: Option<Icon>,
         sel: bool,
         first: bool,
         last: bool,
+        font: F,
     },
     /// Le champ d'un preset ou d'un snapshot.
     Field {
@@ -149,6 +167,9 @@ pub enum Look {
         v: f64,
         label: String,
         enabled: bool,
+        /// Une profondeur signee (la maquette : une barre de 10 px remplie
+        /// depuis le milieu, dans la couleur de la source).
+        bi: Option<Color>,
     },
     Range {
         lo: f64,
@@ -185,6 +206,7 @@ pub enum Look {
         standby: bool,
         amber: bool,
         enabled: bool,
+        kind: Chip,
     },
     /// Une courbe (forme d'onde, enveloppe) : des points 0..1.
     Curve {
@@ -230,10 +252,22 @@ pub enum Look {
         text: String,
         caret: (usize, usize),
     },
-    /// Un petit compte dans une pastille.
+    /// Un message dans une pastille (le toast).
     Badge {
         text: String,
         color: Color,
+    },
+    /// Le compte d'une carte d'effet (la maquette : une pilule creuse, la
+    /// valeur vive quand des parametres sont suivis).
+    Count {
+        text: String,
+        lit: bool,
+    },
+    /// La valeur d'un petit bouton sans nom, en bulle au-dessus de lui : un
+    /// element a elle, pose en dernier (rien ne la recouvre), hors de toute
+    /// zone qui defile (rien ne la coupe).
+    Bubble {
+        text: String,
     },
     /// Une icone posee (decor).
     Glyph {
@@ -285,6 +319,8 @@ pub struct Item {
 pub(crate) struct B<'a> {
     pub items: Vec<Item>,
     pub th: &'a Theme,
+    /// Les jetons de dessin du theme (une seule source).
+    pub tk: Tokens,
     pub clip: Option<u8>,
     /// Le decalage vertical de la zone qui defile.
     pub dy: f32,
@@ -295,7 +331,12 @@ impl B<'_> {
         self.th.s(v)
     }
     pub fn push(&mut self, r: R, ctl: Ctl, look: Look, tip: &str) {
-        let r = R::new(r.x, r.y - self.dy, r.w, r.h);
+        // Pose sur des pixels entiers (la disposition est fractionnaire) :
+        // le fond et le bord d'un element tombent sur les memes pixels, un
+        // bord ne s'etale plus sur deux (flou).
+        let (x0, y0) = (r.x.round(), (r.y - self.dy).round());
+        let (x1, y1) = ((r.x + r.w).round(), (r.y - self.dy + r.h).round());
+        let r = R::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0));
         self.items.push(Item {
             r,
             ctl,
@@ -306,18 +347,6 @@ impl B<'_> {
     }
     pub fn panel(&mut self, r: R, sh: Shade) {
         self.push(r, Ctl::None, Look::Panel(sh), "");
-    }
-    /// Une carte dont la hauteur se saura apres : son indice, pour
-    /// [`B::close`].
-    pub fn open_card(&mut self, x: f32, y: f32, w: f32) -> usize {
-        self.panel(R::new(x, y, w, 0.0), Shade::Nothing);
-        self.items.len() - 1
-    }
-    /// La carte ouverte s'arrete a `bottom`.
-    pub fn close(&mut self, i: usize, bottom: f32) {
-        if let Some(it) = self.items.get_mut(i) {
-            it.r.h = (bottom - self.dy - it.r.y).max(0.0);
-        }
     }
     pub fn text(&mut self, r: R, s: &str, font: F, color: Color, align: Align) {
         self.push(
@@ -384,11 +413,36 @@ impl B<'_> {
                 label: label.to_string(),
                 on,
                 enabled,
+                small: false,
             },
             tip,
         );
     }
+    /// La largeur d'une puce de menu pour son nom (la maquette : 7 px, le
+    /// nom, 4, la fleche de 8, 7 px).
+    pub fn menu_w(&self, label: &str) -> f32 {
+        (self.tk.text_w(F::Label, label) + self.s(26.0) + 2.0).ceil()
+    }
+    /// Une puce ; ON / OFF sont des interrupteurs d'alimentation (gras).
     pub fn chip(&mut self, r: R, ctl: Ctl, label: &str, on: bool, enabled: bool, tip: &str) {
+        let kind = if matches!(label, "ON" | "OFF") {
+            Chip::Power
+        } else {
+            Chip::Raised
+        };
+        self.chip_k(r, ctl, label, on, enabled, kind, tip);
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn chip_k(
+        &mut self,
+        r: R,
+        ctl: Ctl,
+        label: &str,
+        on: bool,
+        enabled: bool,
+        kind: Chip,
+        tip: &str,
+    ) {
         self.push(
             r,
             ctl,
@@ -398,9 +452,14 @@ impl B<'_> {
                 standby: false,
                 amber: false,
                 enabled,
+                kind,
             },
             tip,
         );
+    }
+    /// La largeur d'une puce nommee (10 px de chaque cote et son bord).
+    pub fn chip_w(&self, label: &str, font: F) -> f32 {
+        (self.tk.text_w(font, label) + self.s(20.0) + 2.0).ceil()
     }
     pub fn icon_chip(&mut self, r: R, ctl: Ctl, icon: Icon, on: bool, tip: &str) {
         self.push(
@@ -430,7 +489,8 @@ impl B<'_> {
         let parts: Vec<(Option<Icon>, &str)> = labels.iter().map(|l| (None, *l)).collect();
         self.seg_ic(r, &parts, sel, ctl, tips);
     }
-    /// Un choix segmente a icones (et etiquettes, vides si l'icone suffit).
+    /// Un choix segmente a icones (et etiquettes, vides si l'icone suffit),
+    /// en parts egales.
     pub fn seg_ic(
         &mut self,
         r: R,
@@ -441,15 +501,45 @@ impl B<'_> {
     ) {
         let n = parts.len().max(1) as f32;
         let pw = (r.w / n).floor();
+        let ws: Vec<f32> = (0..parts.len())
+            .map(|i| {
+                if i + 1 == parts.len() {
+                    r.w - pw * i as f32
+                } else {
+                    pw
+                }
+            })
+            .collect();
+        let font = seg_font(parts.iter().map(|p| p.1));
+        self.seg_at(r.x, r.y, r.h, parts, &ws, sel, ctl, tips, font);
+    }
+    /// La largeur naturelle d'un choix segmente (chaque part : son nom et
+    /// `pad` de chaque cote).
+    pub fn seg_widths(&self, labels: &[&str], font: F, pad: f32) -> Vec<f32> {
+        labels
+            .iter()
+            .map(|l| (self.tk.text_w(font, l) + 2.0 * self.s(pad) + 2.0).ceil())
+            .collect()
+    }
+    /// Un choix segmente aux largeurs donnees ; rend son bord droit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn seg_at(
+        &mut self,
+        x: f32,
+        y: f32,
+        h: f32,
+        parts: &[(Option<Icon>, &str)],
+        ws: &[f32],
+        sel: usize,
+        ctl: impl Fn(usize) -> Ctl,
+        tips: &[&str],
+        font: F,
+    ) -> f32 {
+        let mut x = x;
         for (i, (ic, l)) in parts.iter().enumerate() {
-            let x = r.x + pw * i as f32;
-            let w = if i + 1 == parts.len() {
-                r.right() - x
-            } else {
-                pw
-            };
+            let w = ws.get(i).copied().unwrap_or(0.0);
             self.push(
-                R::new(x, r.y, w, r.h),
+                R::new(x, y, w, h),
                 ctl(i),
                 Look::Seg {
                     label: l.to_string(),
@@ -457,10 +547,13 @@ impl B<'_> {
                     sel: i == sel,
                     first: i == 0,
                     last: i + 1 == parts.len(),
+                    font,
                 },
                 tips.get(i).copied().unwrap_or(""),
             );
+            x += w;
         }
+        x
     }
     #[allow(clippy::too_many_arguments)]
     pub fn knob(
@@ -493,16 +586,51 @@ impl B<'_> {
             tip,
         );
     }
+    /// Le petit bouton de la maquette (« mini ») : 20 px dans sa case, sans
+    /// nom ; sa valeur en bulle au survol.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mini_knob(
+        &mut self,
+        r: R,
+        ctl: Ctl,
+        v: f64,
+        value: &str,
+        enabled: bool,
+        bipolar: bool,
+        tip: &str,
+    ) {
+        self.knob(r, ctl, v, "", value, enabled, bipolar, tip);
+        if let Some(Item {
+            look: Look::Knob { size, .. },
+            ..
+        }) = self.items.last_mut()
+        {
+            *size = self.tk.s(20.0);
+        }
+    }
 }
 
-/// Une largeur de texte estimee (les mises en page n'ont pas les polices).
+/// La police d'un choix segmente : en capitales, celle des modes (10 / 700,
+/// espacee) ; sinon celle des puces.
+pub(crate) fn seg_font<'a>(labels: impl Iterator<Item = &'a str>) -> F {
+    let (mut upper, mut lower) = (false, false);
+    for l in labels {
+        upper |= l.chars().any(char::is_uppercase);
+        lower |= l.chars().any(char::is_lowercase);
+    }
+    if upper && !lower { F::Seg } else { F::Label }
+}
+
+/// Une largeur de texte estimee, 11 px, avec 7 px de chaque cote (les
+/// mises en page n'ont pas les polices : `Tokens::text_w` les connait a peu
+/// pres).
 pub(crate) fn tw(th: &Theme, s: &str) -> f32 {
-    (s.chars().count() as f32 * 6.6 + 14.0) * th.scale
+    Tokens::of(th).text_w(F::Label, s) + th.s(14.0)
 }
 
-/// Les couleurs de la vue, d'apres le theme.
+/// L'ambre de la maquette (un preset modifie, un effet contourne).
 pub(crate) fn amber() -> Color {
-    rgb(0xd9, 0x99, 0x4a)
+    rgb(0xe8, 0xa3, 0x3d)
 }
 
 fn accent8(th: &Theme) -> (u8, u8, u8) {
@@ -515,12 +643,11 @@ pub(crate) fn src_color(th: &Theme, slot: i32) -> Color {
     col(color(slot, accent8(th)))
 }
 
-/// La marge des cartes, l'ecart entre elles.
-fn pad_of(b: &B) -> f32 {
-    b.s(6.0)
-}
-fn gap_of(b: &B) -> f32 {
-    b.s(6.0)
+/// La couleur d'une source, d'apres les jetons (leur accent est celui du
+/// theme).
+pub(crate) fn src_color_tk(tk: &Tokens, slot: i32) -> Color {
+    let a = tk.c.accent;
+    col(color(slot, (a.r, a.g, a.b)))
 }
 
 /// Le nom d'une source : celui de son modulateur si c'est une copie d'un
@@ -608,24 +735,27 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
     let mut b = B {
         items: Vec::with_capacity(512),
         th,
+        tk: Tokens::of(th),
         clip: None,
         dy: 0.0,
     };
+    let tk = b.tk;
     let mut content = [0.0f32; 6];
     b.panel(R::new(0.0, 0.0, w, h), Shade::Zone);
     let (bar_h, foot) = ws_bars(v, w, h);
-    let (row, two) = (b.s(32.0), bar_h > b.s(40.0));
+    let (row, two) = (tk.h.bar, bar_h > b.s(40.0));
     command_bar(&mut b, d, w, row, two);
     let Some(_) = d.track else {
         let r = R::new(0.0, bar_h, w, h - bar_h - foot);
         b.text(
             R::new(r.x, r.cy() - b.s(14.0), r.w, b.s(20.0)),
             "No track selected",
-            F::Bold,
-            th.text_dim,
+            F::Strong,
+            tk.c.dim,
             Align::Center,
         );
         toast(&mut b, d, h - foot);
+        value_bubble(&mut b, v, w, h);
         return (b.items, content);
     };
     let solved = ws_solve(v, w, h);
@@ -640,54 +770,63 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
     }
     for g in &solved.groups {
         // Un panneau seul : une carte et sa bande de titre (qu'on tire
-        // comme un onglet). Plusieurs : les onglets de la maquette sur la
-        // carte.
+        // comme un onglet). Plusieurs : les onglets de la maquette, le trait
+        // de leur barre, la carte dessous (le haut droit).
         let single = g.panels.len() == 1;
-        let top = if single {
-            g.bar.y + b.s(1.0)
-        } else {
-            g.content.y
-        };
-        let card = R::new(g.content.x, top, g.content.w, g.content.bottom() - top);
-        b.panel(card, Shade::Card);
-        let mut c = R::new(
-            g.content.x + 1.0,
-            g.content.y,
-            g.content.w - 2.0,
-            g.content.h - 1.0,
-        );
-        if single && g.panels[0] != "keys" {
+        let c = if single {
+            let card = R::new(
+                g.content.x,
+                g.bar.y,
+                g.content.w,
+                g.content.bottom() - g.bar.y,
+            );
+            b.panel(card, Shade::Card);
             let name = g.panels[0].as_str();
             let i = PANELS.iter().position(|p| p.0 == name).unwrap_or(0);
-            let hr = R::new(card.x + 1.0, card.y + 1.0, card.w - 2.0, b.s(24.0));
+            let hr = R::new(card.x + 1.0, card.y + 1.0, card.w - 2.0, tk.h.head + 1.0);
             b.push(
                 hr,
                 Ctl::PanelTab(i as u8),
-                Look::Panel(Shade::Head),
+                Look::Panel(Shade::Head { fx: false }),
                 "Drag: move it beside or into another group · right-click: panels",
             );
             b.text(
-                R::new(hr.x + b.s(8.0), hr.y, hr.w - b.s(16.0), hr.h),
+                R::new(
+                    hr.x + tk.inset.head_x,
+                    hr.y,
+                    hr.w - 2.0 * tk.inset.head_x,
+                    hr.h - 1.0,
+                ),
                 tab_label(name),
-                F::Head,
-                crate::draw::pal(th).label,
+                F::Caps,
+                tk.c.label,
                 Align::Left,
             );
-            let cy = hr.bottom();
-            c = R::new(c.x, cy, c.w, (card.bottom() - 1.0 - cy).max(0.0));
+            R::new(
+                card.x + 1.0,
+                hr.bottom(),
+                card.w - 2.0,
+                (card.bottom() - 1.0 - hr.bottom()).max(0.0),
+            )
         } else {
+            let card = R::new(g.content.x, g.content.y, g.content.w, g.content.h);
+            b.panel(card, Shade::Sheet);
+            b.panel(
+                R::new(g.bar.x, g.bar.y + tk.h.tab, g.bar.w, 1.0),
+                Shade::Rule,
+            );
             let mut x = g.bar.x;
             for (k, name) in g.panels.iter().enumerate() {
                 let Some(i) = PANELS.iter().position(|p| p.0 == name) else {
                     continue;
                 };
                 let label = tab_label(name);
-                let tw0 = b.s(8.4 * label.chars().count() as f32 + 22.0);
-                if x + tw0 > g.bar.right() + b.s(1.0) {
+                let tw0 = (tk.text_w(F::Caps, label) + 2.0 * tk.inset.tab_x + 2.0).ceil();
+                if x + tw0 > g.bar.right() + 1.0 {
                     break;
                 }
                 b.push(
-                    R::new(x, g.bar.bottom() - b.s(27.0), tw0, b.s(27.0)),
+                    R::new(x, g.bar.y, tw0, tk.h.tab),
                     Ctl::PanelTab(i as u8),
                     Look::Tab {
                         label: label.to_string(),
@@ -695,9 +834,15 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
                     },
                     "Click: show · drag: move it beside or into another group · right-click: panels",
                 );
-                x += tw0 + b.s(2.0);
+                x += tw0 + tk.sp.x2;
             }
-        }
+            R::new(
+                card.x + 1.0,
+                card.y + 1.0,
+                card.w - 2.0,
+                (card.h - 2.0).max(0.0),
+            )
+        };
         let Some(active) = g.panels.get(g.active) else {
             continue;
         };
@@ -716,10 +861,66 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
     dress_internal(&mut b.items, v, d, th);
     scroll_bars(&mut b, v, &content);
     toast(&mut b, d, h - foot);
+    value_bubble(&mut b, v, w, h);
     (b.items, content)
 }
 
-/// Une barre de defilement par zone qui deborde (posee par-dessus).
+/// La bulle de valeur d'un petit bouton sans nom (survole ou tourne) : un
+/// element a elle, pose en DERNIER (rien ne la recouvre), hors de toute zone
+/// qui defile (rien ne la coupe), toujours present (la liste garde sa
+/// longueur : un survol ne repeint que l'ancienne et la nouvelle bulle).
+/// Au-dessus de sa case, 2 px plus haut ; sans la place (le haut de sa zone),
+/// dessous ; toujours dans sa zone et dans la fenetre.
+fn value_bubble(b: &mut B, v: &View, w: f32, h: f32) {
+    let tk = b.tk;
+    let hot = b.items.iter().rev().find_map(|i| match &i.look {
+        Look::Knob { label, value, .. }
+            if label.is_empty()
+                && !value.is_empty()
+                && i.ctl != Ctl::None
+                && (v.hover == i.ctl || v.gesture_on(&i.ctl)) =>
+        {
+            Some((i.r, i.clip, value.clone()))
+        }
+        _ => None,
+    });
+    // Cachee : hors de la fenetre (elle n'abime rien).
+    let mut r = R::new(-1000.0, -1000.0, 0.0, 0.0);
+    let mut text = String::new();
+    if let Some((k, clip, value)) = hot {
+        // La zone visible du bouton (sa zone qui defile), dans la fenetre.
+        let area = clip
+            .and_then(|z| {
+                b.items.iter().find_map(|i| match i.look {
+                    Look::Clip(c) if c == z => Some(i.r),
+                    _ => None,
+                })
+            })
+            .unwrap_or(R::new(0.0, 0.0, w, h));
+        let (top, lo, hi) = (area.y.max(0.0), area.x.max(0.0), area.right().min(w));
+        // La largeur estimee, un peu large : la bulle dessinee (mesuree)
+        // se centre dedans.
+        let bw = (tk.text_w(F::Label, &value) + 2.0 * tk.s(6.0) + tk.s(6.0)).ceil();
+        let (bh, gap) = (tk.h.bubble, tk.sp.x2);
+        let mut y = k.y - gap - bh;
+        if y < top {
+            y = k.bottom() + gap;
+        }
+        let y = y.clamp(0.0, (h - bh).max(0.0));
+        let x = (k.cx() - bw / 2.0).clamp(lo, (hi - bw).max(lo));
+        r = R::new(x.round(), y.round(), bw, bh);
+        text = value;
+    }
+    b.items.push(Item {
+        r,
+        ctl: Ctl::None,
+        look: Look::Bubble { text },
+        tip: String::new(),
+        clip: None,
+    });
+}
+
+// Une barre de defilement par zone qui deborde (posee par-dessus).
 fn scroll_bars(b: &mut B, v: &View, content: &[f32; 6]) {
     let clips: Vec<(u8, R)> = b
         .items
@@ -756,23 +957,31 @@ fn scroll_bars(b: &mut B, v: &View, content: &[f32; 6]) {
 // ---------------------------------------------------------------------------
 
 fn command_bar(b: &mut B, d: &Data, w: f32, row: f32, two: bool) {
-    let th = b.th;
-    let p = crate::draw::pal(th);
+    let tk = b.tk;
+    let c = tk.c;
     b.panel(
         R::new(0.0, 0.0, w, b.s(6.0) + if two { 2.0 * row } else { row }),
         Shade::Bar,
     );
-    // La maquette : des cases de 24 px dans une barre de 32 (6 px de marge).
-    let ch = b.s(24.0);
+    // La maquette : des cases de 24 px dans une barre de 32 (6 px de marge,
+    // 2 de plus dedans), 6 px entre elles.
+    let ch = tk.h.lg;
     let sq = ch;
+    let gap = tk.sp.x6;
     let mut y = b.s(6.0) + (row - ch) / 2.0;
     let mut x = b.s(8.0);
     let narrow = w < b.s(1000.0);
     if !narrow {
         let t = "WorkStation";
-        let tw0 = tw(th, t);
-        b.text(R::new(x, y, tw0, ch), t, F::Title, p.bright, Align::Left);
-        x += tw0 - b.s(4.0);
+        let tw0 = tk.text_w(F::Title, t).ceil();
+        b.text(
+            R::new(x + tk.sp.x2, y, tw0 + 2.0, ch),
+            t,
+            F::Title,
+            c.bright,
+            Align::Left,
+        );
+        x += tk.sp.x2 + tw0 + tk.sp.x4 + gap;
     }
     // La piste suivie, et le verrou.
     let name = d.track.map_or("—".to_string(), |t| {
@@ -782,22 +991,25 @@ fn command_bar(b: &mut B, d: &Data, w: f32, row: f32, two: bool) {
             t.to_string()
         }
     });
-    let fw = (tw(th, &name) + b.s(6.0)).clamp(b.s(70.0), b.s(200.0));
+    let pad = tk.inset.field_x;
+    let fw = (tk.text_w(F::Body, &name) + 2.0 * pad + 2.0)
+        .clamp(b.s(60.0), b.s(200.0))
+        .ceil();
     b.panel(R::new(x, y, fw, ch), Shade::Group);
     b.text(
-        R::new(x + b.s(8.0), y, fw - b.s(12.0), ch),
+        R::new(x + pad, y, fw - 2.0 * pad, ch),
         &name,
-        F::Normal,
+        F::Body,
         if d.track.is_none() {
-            th.text_faint
+            c.disabled
         } else if d.track == Some("MASTER") {
-            amber()
+            c.warn
         } else {
-            p.bright
+            c.bright
         },
         Align::Left,
     );
-    x += fw + b.s(6.0);
+    x += fw + gap;
     b.icon_btn(
         R::new(x, y, sq, ch),
         Ctl::Lock,
@@ -805,27 +1017,46 @@ fn command_bar(b: &mut B, d: &Data, w: f32, row: f32, two: bool) {
         d.locked,
         "Lock: stay on this track whatever REAPER selects",
     );
-    x += sq + b.s(10.0);
+    x += sq + gap + tk.sp.x4;
+    // Un nom de la barre : 6 px, (le point d'un preset modifie,) le nom, la
+    // fleche juste apres, 6 px.
+    let field_w = |t: &str, dot: bool, max: f32| {
+        (tk.s(6.0)
+            + if dot { tk.s(6.0) + tk.sp.x5 } else { 0.0 }
+            + tk.text_w(F::Body, t)
+            + tk.sp.x5
+            + tk.icon.sm as f32
+            + tk.s(6.0)
+            + 2.0)
+            .clamp(tk.s(70.0), max)
+            .ceil()
+    };
+    let chev = b.s(20.0);
     // Le preset : ‹ son nom › enregistrer, sur un fond commun.
-    let pw = if narrow { b.s(110.0) } else { b.s(150.0) };
-    let gw = b.s(20.0) * 2.0 + pw + sq;
+    let ptxt = if d.preset.is_empty() {
+        "No preset".to_string()
+    } else {
+        d.preset.to_string()
+    };
+    let pw = field_w(
+        &ptxt,
+        d.modified,
+        if narrow { b.s(130.0) } else { b.s(220.0) },
+    );
+    let gw = chev * 2.0 + pw + sq;
     b.panel(R::new(x, y, gw, ch), Shade::Group);
     b.icon_btn(
-        R::new(x, y, b.s(20.0), ch),
+        R::new(x, y, chev, ch),
         Ctl::PresetPrev,
         Icon::ChevronLeft,
         false,
         "Previous preset",
     );
     b.push(
-        R::new(x + b.s(20.0), y, pw, ch),
+        R::new(x + chev, y, pw, ch),
         Ctl::PresetField,
         Look::Field {
-            text: if d.preset.is_empty() {
-                "No preset".into()
-            } else {
-                d.preset.to_string()
-            },
+            text: ptxt,
             modified: d.modified,
             muted: d.preset.is_empty(),
         },
@@ -840,33 +1071,37 @@ fn command_bar(b: &mut B, d: &Data, w: f32, row: f32, two: bool) {
         },
     );
     b.icon_btn(
-        R::new(x + b.s(20.0) + pw, y, b.s(20.0), ch),
+        R::new(x + chev + pw, y, chev, ch),
         Ctl::PresetNext,
         Icon::ChevronRight,
         false,
         "Next preset",
     );
     b.icon_btn(
-        R::new(x + b.s(40.0) + pw, y, sq, ch),
+        R::new(x + 2.0 * chev + pw, y, sq, ch),
         Ctl::PresetSave,
         Icon::Save,
         false,
         "Save the preset",
     );
-    x += gw + b.s(6.0);
+    x += gw + gap;
     // Les instantanes du preset : ‹ son nom › capturer.
-    let sw = if narrow { b.s(86.0) } else { b.s(110.0) };
-    let gw = b.s(20.0) * 2.0 + sw + sq;
+    let sw = field_w(
+        &d.snapshot_label,
+        false,
+        if narrow { b.s(100.0) } else { b.s(160.0) },
+    );
+    let gw = chev * 2.0 + sw + sq;
     b.panel(R::new(x, y, gw, ch), Shade::Group);
     b.icon_btn(
-        R::new(x, y, b.s(20.0), ch),
+        R::new(x, y, chev, ch),
         Ctl::SnapPrev,
         Icon::ChevronLeft,
         false,
         "Previous snapshot",
     );
     b.push(
-        R::new(x + b.s(20.0), y, sw, ch),
+        R::new(x + chev, y, sw, ch),
         Ctl::SnapField,
         Look::Field {
             text: d.snapshot_label.clone(),
@@ -876,14 +1111,14 @@ fn command_bar(b: &mut B, d: &Data, w: f32, row: f32, two: bool) {
         "Snapshots: the mapping and the pad, inside the preset",
     );
     b.icon_btn(
-        R::new(x + b.s(20.0) + sw, y, b.s(20.0), ch),
+        R::new(x + chev + sw, y, chev, ch),
         Ctl::SnapNext,
         Icon::ChevronRight,
         false,
         "Next snapshot",
     );
     b.button_ex(
-        R::new(x + b.s(40.0) + sw, y, sq, ch),
+        R::new(x + 2.0 * chev + sw, y, sq, ch),
         Ctl::SnapAdd,
         "",
         Some(Icon::Camera),
@@ -892,7 +1127,7 @@ fn command_bar(b: &mut B, d: &Data, w: f32, row: f32, two: bool) {
         Tone::Normal,
         "Capture a new snapshot",
     );
-    x += gw + b.s(10.0);
+    x += gw + gap;
     if let Some(m) = d.morph {
         let mw = b.s(100.0);
         b.push(
@@ -902,18 +1137,21 @@ fn command_bar(b: &mut B, d: &Data, w: f32, row: f32, two: bool) {
                 v: m,
                 label: String::new(),
                 enabled: true,
+                bi: None,
             },
             "Morph between the A and B captures",
         );
     }
-    // A droite : la capture, l'arret, les liens, les reglages, l'aide.
+    // A droite (la maquette) : les gestes sur le fond des groupes, 4 px
+    // entre eux ; les reglages et l'aide sans fond.
     if two {
         y += row;
     }
+    let ig = tk.sp.x4;
     let mut rx = w - b.s(8.0);
     rx -= sq;
     b.icon_btn(R::new(rx, y, sq, ch), Ctl::Help, Icon::Help, false, "Help");
-    rx -= sq + b.s(2.0);
+    rx -= sq + ig;
     b.icon_btn(
         R::new(rx, y, sq, ch),
         Ctl::Settings,
@@ -921,47 +1159,49 @@ fn command_bar(b: &mut B, d: &Data, w: f32, row: f32, two: bool) {
         false,
         "Settings",
     );
-    rx -= sq + b.s(8.0);
-    b.icon_btn(
+    rx -= sq + ig;
+    b.button_ex(
         R::new(rx, y, sq, ch),
         Ctl::ReleaseLinks,
-        Icon::Unlink,
+        "",
+        Some(Icon::Unlink),
         false,
+        true,
+        Tone::Bar,
         "Release every FX Constellation link of this track (values stay)",
     );
-    rx -= sq + b.s(2.0);
+    rx -= sq + ig;
     b.button_ex(
         R::new(rx, y, sq, ch),
         Ctl::StopEngines,
         "",
         Some(Icon::Stop),
-        false,
+        d.engine_runs,
         true,
-        if d.engine_runs {
-            Tone::Danger
-        } else {
-            Tone::Normal
-        },
+        Tone::Bar,
         "Stop Walk and Figures on every track (links stay)",
     );
-    let cw = if d.capture > 0 { b.s(40.0) } else { sq };
-    rx -= cw + b.s(2.0);
+    let cap = if d.capture > 0 {
+        d.capture.to_string()
+    } else {
+        String::new()
+    };
+    let cw = if d.capture > 0 {
+        (tk.s(5.0) + tk.icon.lg as f32 + tk.sp.x5 + tk.text_w(F::Label, &cap) + tk.s(5.0) + 2.0)
+            .ceil()
+            .max(sq)
+    } else {
+        sq
+    };
+    rx -= cw + ig;
     b.button_ex(
         R::new(rx, y, cw, ch),
         Ctl::Capture,
-        &if d.capture > 0 {
-            d.capture.to_string()
-        } else {
-            String::new()
-        },
+        &cap,
         Some(Icon::Circle),
-        false,
+        d.capture > 0,
         true,
-        if d.capture > 0 {
-            Tone::Danger
-        } else {
-            Tone::Normal
-        },
+        Tone::Bar,
         "Capture to envelopes: the armed pad axes and macros are written while REAPER plays",
     );
 }
@@ -988,15 +1228,15 @@ pub(crate) fn tab_label(name: &str) -> &'static str {
 /// gauche, par-dessus.
 fn toast(b: &mut B, d: &Data, bottom: f32) {
     let Some(m) = d.msg else { return };
-    let th = b.th;
-    let w = tw(th, m) + b.s(12.0);
-    let h = b.s(24.0);
+    let tk = b.tk;
+    let w = (tk.text_w(F::Label, m) + 2.0 * tk.sp.x12).ceil();
+    let h = tk.h.lg;
     b.push(
-        R::new(b.s(12.0), bottom - h - b.s(12.0), w, h),
+        R::new(tk.sp.x12, bottom - h - tk.sp.x12, w, h),
         Ctl::None,
         Look::Badge {
             text: m.to_string(),
-            color: th.accent,
+            color: tk.c.accent,
         },
         "",
     );
@@ -1008,29 +1248,35 @@ fn toast(b: &mut B, d: &Data, bottom: f32) {
 
 fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
     let th = b.th;
+    let tk = b.tk;
+    let c = tk.c;
     let zone = if part == 0 { 2 } else { 5 };
     b.push(r, Ctl::None, Look::Clip(zone), "");
     b.clip = Some(zone);
     b.dy = v.scroll[zone as usize];
-    let cp = pad_of(b);
-    let gap = gap_of(b);
-    let x = r.x;
-    let w = r.w;
-    let iw = w - 2.0 * cp;
-    let ix = x + cp;
-    let mut y = r.y;
     let p = &d.t.pad;
+    let mut y;
     if part == 0 {
-        // Le pad : un carre, et ses deux axes.
-        let side = iw.min(r.h - b.s(276.0)).max(b.s(110.0));
-        let card = b.open_card(x, y, w);
-        y += cp;
+        // Le pad de la maquette : une colonne, 6 px de marge et 6 px entre
+        // chaque rangee (les modes, le carre, les axes, les boutons, la
+        // portee, ROLL, ses axes).
+        let cp = tk.inset.panel;
+        let gap = tk.sp.x6;
+        let (ix, iw) = (r.x + cp, r.w - 2.0 * cp);
+        y = r.y + cp;
+        let mh = tk.h.md;
+        // Le carre de la maquette garde 10 px d'air de chaque cote (196 px
+        // dans une colonne de 218).
+        let side = (iw - b.s(20.0))
+            .min(r.h - b.s(269.0))
+            .max(b.s(110.0))
+            .floor();
         // Les modes du pad, chez lui : Single / Granular, son sillage et
         // ses sauts, Manual / Walk / Figures.
-        let mh = b.s(24.0);
-        let segw = b.s(30.0);
+        let kw = b.s(26.0);
+        let nw = b.s(28.0);
         b.seg_ic(
-            R::new(ix, y, 2.0 * segw, mh),
+            R::new(ix, y, 2.0 * kw, mh),
             &[(Some(Icon::Crosshair), ""), (Some(Icon::Grid), "")],
             p.granular as usize,
             |i| Ctl::Granular(i == 1),
@@ -1039,9 +1285,9 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                 "Granular: the pad blends random grain points",
             ],
         );
-        let nx = ix + iw - 3.0 * segw;
+        let nx = ix + iw - 3.0 * nw;
         b.seg_ic(
-            R::new(nx, y, 3.0 * segw, mh),
+            R::new(nx, y, 3.0 * nw, mh),
             &[
                 (Some(Icon::Hand), ""),
                 (Some(Icon::Footprints), ""),
@@ -1055,8 +1301,8 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                 "Figures: the pad draws a figure (click again to restart it)",
             ],
         );
-        let mid = ix + 2.0 * segw + b.s(6.0);
-        if nx - mid >= 2.0 * mh + b.s(10.0) {
+        let mid = ix + 2.0 * kw + gap;
+        if nx - mid >= 2.0 * mh + tk.sp.x4 + gap {
             b.icon_chip(
                 R::new(mid, y, mh, mh),
                 Ctl::PadTrail,
@@ -1065,15 +1311,15 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                 "Pad trail: the path it leaves, whatever moves it",
             );
             b.icon_chip(
-                R::new(mid + mh + b.s(4.0), y, mh, mh),
+                R::new(mid + mh + tk.sp.x4, y, mh, mh),
                 Ctl::PadJumps,
                 Icon::Zap,
                 v.pad_jumps,
                 "Pad leaps: a flash when it jumps (random position, preset)",
             );
         }
-        y += mh + b.s(6.0);
-        let pr = R::new(ix + (iw - side) / 2.0, y, side, side);
+        y += mh + gap;
+        let pr = R::new((ix + (iw - side) / 2.0).round(), y, side, side);
         let grains = if p.granular {
             d.t.grains.iter().map(|g| (g.x, g.y)).collect()
         } else {
@@ -1138,19 +1384,28 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
             }),
             "Drag: move the pad · right-drag: draw a zone · right-click: clear it",
         );
-        y += side + b.s(8.0);
-        let rh = b.s(26.0);
+        y += side + gap;
+        // Les axes (la maquette) : des pilules de 22 px, 8 px dedans, un
+        // point de 7 px, « X 0.70 ».
+        let rh = mh;
         let mut px = ix;
         for axis in [0u8, 1u8] {
             let slot = if axis == 0 { p.src_x } else { p.src_y };
             let name = if axis == 0 { "X" } else { "Y" };
             let pv = if axis == 0 { p.x } else { p.y };
-            let pw = b.s(92.0);
             let label = if slot != 0 {
-                format!("{name}  {}", short_label(slot))
+                format!("{name} {}", short_label(slot))
             } else {
-                format!("{name}  {pv:.2}")
+                format!("{name} {pv:.2}")
             };
+            let ds = tk.s(7.0);
+            let pw = (tk.inset.field_x
+                + ds
+                + tk.sp.x5
+                + tk.text_w(F::Label, &label)
+                + tk.inset.field_x
+                + 2.0)
+                .ceil();
             b.push(
                 R::new(px, y, pw, rh),
                 Ctl::Pill(axis),
@@ -1177,9 +1432,8 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                     format!("Pad {name}: {pv:.2}\nDrop a source here to drive it")
                 },
             );
-            let ds = b.s(12.0);
             b.push(
-                R::new(px + b.s(7.0), y + (rh - ds) / 2.0, ds, ds),
+                R::new(px + tk.inset.field_x, y + (rh - ds) / 2.0, ds, ds),
                 Ctl::AxisDot(axis),
                 Look::Dot {
                     color: src_color(th, if axis == 0 { -1 } else { -2 }),
@@ -1187,7 +1441,7 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                 },
                 &format!("Pad {name}: drag onto a knob to modulate it"),
             );
-            px += pw + b.s(6.0);
+            px += pw + tk.sp.x4;
         }
         let sq = rh;
         b.icon_btn(
@@ -1199,26 +1453,22 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
         );
         if p.has_zone() {
             b.icon_btn(
-                R::new(ix + iw - 2.0 * sq - b.s(2.0), y, sq, sq),
+                R::new(ix + iw - 2.0 * sq - tk.sp.x2, y, sq, sq),
                 Ctl::ZoneClear,
                 Icon::Scan,
                 true,
                 "Clear the zone (right-drag on the pad draws a new one)",
             );
         }
-        y += rh + cp;
-        b.close(card, y);
-        y += gap;
-        // Le mouvement du pad.
-        let card = b.open_card(x, y, w);
-        y += cp;
-        let hh = b.s(24.0);
+        y += rh + gap;
+        // Le mouvement du pad : des boutons de 54 x 58, 2 px entre eux.
         let kh = b.s(58.0);
         let kw = b.s(54.0).min((iw / 4.0).floor());
+        let kp = kw + tk.sp.x2;
         let knob =
             |b: &mut B, i: usize, y: f32, f: PadF, v: f64, label: &str, val: String, tip: &str| {
                 b.knob(
-                    R::new(ix + kw * i as f32, y, kw, kh),
+                    R::new(ix + kp * i as f32, y, kw, kh),
                     Ctl::PadField(f),
                     v,
                     label,
@@ -1253,9 +1503,9 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                 y += kh;
             }
             Nav::Walk => {
-                let sync_w = b.s(64.0);
+                let sync_w = b.chip_w(WALK_SYNCS[p.walk_sync as usize % 6], F::Label);
                 b.chip(
-                    R::new(ix + iw - sync_w, y + b.s(1.0), sync_w, hh - b.s(2.0)),
+                    R::new(ix + iw - sync_w, y, sync_w, mh),
                     Ctl::WalkSync,
                     WALK_SYNCS[p.walk_sync as usize % 6],
                     p.walk_sync > 0,
@@ -1263,13 +1513,13 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                     "Walk timing: free (Hz) or synced to the tempo",
                 );
                 b.icon_chip(
-                    R::new(ix + iw - sync_w - b.s(4.0) - hh, y, hh, hh),
+                    R::new(ix + iw - sync_w - tk.sp.x4 - mh, y, mh, mh),
                     Ctl::WalkJump,
                     Icon::Zap,
                     p.walk_jump,
                     "Jump: teleport to each new point",
                 );
-                y += hh + b.s(4.0);
+                y += mh + gap;
                 if p.walk_sync == 0 {
                     knob(
                         b,
@@ -1292,14 +1542,15 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                         "Walk jitter: uneven steps",
                     );
                     y += kh;
+                } else {
+                    y -= gap;
                 }
             }
             Nav::Figures => {
-                y += hh + b.s(4.0);
-                let cell = b.s(26.0);
+                let cell = mh;
                 for (i, name) in FIGURES.iter().enumerate() {
                     b.chip(
-                        R::new(ix + (cell + b.s(4.0)) * i as f32, y, cell, cell),
+                        R::new(ix + (cell + tk.sp.x4) * i as f32, y, cell, cell),
                         Ctl::Figure(i as u8),
                         &name[..1],
                         p.fig_mode == i as u8,
@@ -1307,7 +1558,7 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                         name,
                     );
                 }
-                y += cell + b.s(6.0);
+                y += cell + gap;
                 knob(
                     b,
                     0,
@@ -1331,19 +1582,13 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                 y += kh;
             }
         }
-        let rrh = b.s(22.0);
-        b.glyph(
-            R::new(ix, y, b.s(14.0), rrh),
-            Icon::MoveHorizontal,
-            th.text_dim,
-        );
+        y += gap;
+        // La portee : l'icone, une piste de 6 px, deux poignees de 8 x 14.
+        let rrh = b.s(14.0);
+        b.glyph(R::new(ix, y, b.s(14.0), rrh), Icon::MoveHorizontal, c.dim);
+        let tx = ix + b.s(14.0) + gap + b.s(4.0);
         b.push(
-            R::new(
-                ix + b.s(24.0),
-                y + b.s(7.0),
-                iw - b.s(28.0),
-                rrh - b.s(14.0),
-            ),
+            R::new(tx, y, ix + iw - b.s(4.0) - tx, rrh),
             Ctl::GRange,
             Look::Range {
                 lo: p.gmin,
@@ -1351,11 +1596,11 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
             },
             "Range: how far the values may go",
         );
-        y += rrh;
+        y += rrh + gap;
         if p.granular {
-            y += b.s(6.0);
+            let gw = b.chip_w("8x8", F::Label).max(b.s(48.0));
             b.chip(
-                R::new(ix, y, b.s(60.0), rrh + b.s(4.0)),
+                R::new(ix, y, gw, mh),
                 Ctl::GrainGrid,
                 &format!("{0}x{0}", p.grid),
                 true,
@@ -1363,21 +1608,16 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                 "Grain grid",
             );
             b.icon_btn(
-                R::new(ix + b.s(64.0), y, rrh + b.s(4.0), rrh + b.s(4.0)),
+                R::new(ix + gw + tk.sp.x4, y, mh, mh),
                 Ctl::GrainRoll,
                 Icon::Dices,
                 false,
                 "New values for every grain",
             );
-            y += rrh + b.s(4.0);
+            y += mh + gap;
         }
-        y += cp;
-        b.close(card, y);
-        y += gap;
-        // ROLL.
-        let card = b.open_card(x, y, w);
-        y += cp;
-        let rollh = b.s(30.0);
+        // ROLL : 30 px d'accent, 12 / 700 espace ; ses huit axes dessous.
+        let rollh = tk.h.xl;
         b.button_ex(
             R::new(ix, y, iw, rollh),
             Ctl::Roll,
@@ -1391,12 +1631,12 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                 d.roll.armed_count()
             ),
         );
-        y += rollh + b.s(6.0);
-        let ag = b.s(3.0);
+        y += rollh + gap;
+        let ag = tk.sp.x3;
         let aw = ((iw - 3.0 * ag) / 4.0).floor();
-        let ah = b.s(22.0);
+        let ah = mh;
         for (i, a) in AXES.iter().enumerate() {
-            b.chip(
+            b.chip_k(
                 R::new(
                     ix + (aw + ag) * (i % 4) as f32,
                     y + (ah + ag) * (i / 4) as f32,
@@ -1407,29 +1647,38 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                 a.chip(),
                 d.roll.armed[i],
                 true,
+                Chip::Axis,
                 &format!("{} — click to arm, right-click: roll it now, arm", a.tip()),
             );
         }
         y += 2.0 * ah + ag + cp;
-        b.close(card, y);
-        y += gap;
-    }
-    if part == 1 {
-        // Les macros.
-        let card = b.open_card(x, y, w);
-        y += cp;
-        let mw = b.s(54.0).min((iw / 4.0).floor());
-        let mh = b.s(60.0);
+    } else {
+        // Les macros (la maquette) : 4 / 8 px dedans, des boutons de 54 x 58
+        // qui passent a la ligne, 2 px entre eux.
+        let (px, py) = (tk.inset.panel_x, tk.s(4.0));
+        let (ix, iw) = (r.x + px, r.w - 2.0 * px);
+        y = r.y + py;
+        let mw = b.s(54.0);
+        let mh = b.s(58.0);
+        let mg = tk.sp.x2;
+        let cols = (((iw + mg) / (mw + mg)).floor() as usize).clamp(1, 8);
         for n in 1..=8u8 {
             let i = (n - 1) as usize;
-            let mx = ix + mw * (i % 4) as f32;
-            let my = y + mh * (i / 4) as f32;
+            let mx = ix + (mw + mg) * (i % cols) as f32;
+            let my = y + (mh + mg) * (i / cols) as f32;
             let slot = 210 + n as i32;
-            let c = src_color(th, slot);
+            let col = src_color(th, slot);
             let hl = (v.hover == Ctl::TileDot(slot) || v.carry.is_some_and(|c| c.0 == slot))
-                .then_some(c);
+                .then_some(col);
+            // Le nom par defaut s'ecrit comme sur la maquette : « Macro 1 ».
+            let name = d.t.macro_name(n as usize);
+            let name = if name == format!("MACRO {n}") {
+                format!("Macro {n}")
+            } else {
+                name
+            };
             b.push(
-                R::new(mx, my, mw, mh - b.s(4.0)),
+                R::new(mx, my, mw, mh),
                 Ctl::Macro(n),
                 Look::Knob {
                     v: d.macros[i],
@@ -1438,31 +1687,31 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                     enabled: d.bridge,
                     rings: Vec::new(),
                     live: None,
-                    label: d.t.macro_name(n as usize),
+                    label: name.clone(),
                     value: format!("{:.0} %", d.macros[i] * 100.0),
                     hl,
                     size: b.s(32.0),
                     dim: false,
                 },
                 &format!(
-                    "{}  {:.0} %\nRight-click: rename · drag the dot onto a knob to modulate it",
-                    d.t.macro_name(n as usize),
+                    "{name}  {:.0} %\nRight-click: rename · drag the dot onto a knob to modulate it",
                     d.macros[i] * 100.0
                 ),
             );
-            let ds = b.s(9.0);
+            // Sa pastille, dans le coin, loin de l'anneau.
+            let ds = tk.s(7.0);
             b.push(
-                R::new(mx + mw - ds - b.s(8.0), my + b.s(1.0), ds, ds),
+                R::new(mx + mw - ds - tk.sp.x1, my + tk.sp.x2, ds, ds),
                 Ctl::MacroDot(n),
                 Look::Dot {
-                    color: c,
+                    color: col,
                     hollow: false,
                 },
                 "Drag onto a knob to modulate it",
             );
         }
-        y += 2.0 * mh + cp - b.s(4.0);
-        b.close(card, y);
+        let rows = 8usize.div_ceil(cols);
+        y += (mh + mg) * rows as f32 - mg + py;
     }
     b.clip = None;
     b.dy = 0.0;
@@ -1476,55 +1725,66 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
 /// Le panneau des effets : sa barre (chercher, cacher, valeurs, replier,
 /// tout retirer) et la chaine.
 fn fx_panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
-    let tab_h = b.s(30.0);
-    let sq = tab_h;
+    // La maquette : 6 / 8 px dedans ; le filtre prend la place, puis les
+    // cases de 24 px (cacher, valeurs, replier, tout retirer), 4 px entre.
+    let tk = b.tk;
+    let (px, py) = (tk.inset.panel_x, tk.inset.panel);
+    let r = R::new(r.x + px, r.y + py, r.w - 2.0 * px, (r.h - py).max(0.0));
+    let fh = tk.h.field;
+    let sq = tk.h.lg;
+    let by = r.y + (fh - sq) / 2.0;
+    let ig = tk.sp.x4;
     let mut x = r.right() - sq;
     b.icon_btn(
-        R::new(x, r.y, sq, sq),
+        R::new(x, by, sq, sq),
         Ctl::UntrackAll,
         Icon::ListX,
         false,
         "Untrack every param",
     );
-    x -= sq + b.s(2.0);
+    x -= sq + ig;
     b.icon_btn(
-        R::new(x, r.y, sq, sq),
+        R::new(x, by, sq, sq),
         Ctl::CollapseAll,
         Icon::Fold,
         false,
         "Fold or unfold every FX",
     );
-    x -= sq + b.s(2.0);
+    x -= sq + ig;
     b.icon_btn(
-        R::new(x, r.y, sq, sq),
+        R::new(x, by, sq, sq),
         Ctl::Values,
         Icon::Eye,
         v.show_values,
         "Show the values",
     );
-    x -= b.s(10.0);
     let hidden: usize = d.fx.iter().map(|f| f.hidden).sum();
-    let hw = if hidden > 0 { b.s(64.0) } else { sq };
-    x -= hw;
+    let ht = if hidden > 0 {
+        hidden.to_string()
+    } else {
+        String::new()
+    };
+    let hw = if hidden > 0 {
+        (tk.s(7.0) + tk.icon.md as f32 + tk.sp.x4 + tk.text_w(F::Label, &ht) + tk.s(7.0) + 2.0)
+            .ceil()
+    } else {
+        sq
+    };
+    x -= hw + ig;
     b.button(
-        R::new(x, r.y, hw, sq),
+        R::new(x, by, hw, sq),
         Ctl::HideMenu,
-        &if hidden > 0 {
-            hidden.to_string()
-        } else {
-            String::new()
-        },
+        &ht,
         Some(Icon::Funnel),
         v.show_hidden,
         &format!(
             "{hidden} params hidden by their name (MIDI, CC…)\nClick: show them, edit the words"
         ),
     );
-    x -= b.s(6.0);
-    let sw = b.s(210.0).min((x - r.x - b.s(4.0)).max(0.0));
-    if sw > b.s(60.0) {
+    let sw = (x - ig - r.x).max(0.0);
+    if sw >= b.s(60.0) {
         b.push(
-            R::new(x - sw, r.y, sw, sq),
+            R::new(r.x, r.y, sw, fh),
             Ctl::Search,
             Look::Search {
                 focus: v.search_focus,
@@ -1534,23 +1794,21 @@ fn fx_panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             "Filter the params by name (Esc clears)",
         );
     }
-    let body = R::new(
-        r.x,
-        r.y + tab_h + b.s(8.0),
-        r.w,
-        (r.h - tab_h - b.s(8.0)).max(0.0),
-    );
+    let top = fh + tk.sp.x6;
+    let body = R::new(r.x, r.y + top, r.w, (r.h - top).max(0.0));
     params_tab(b, v, d, body)
 }
 
 fn keyboard(b: &mut B, _v: &View, d: &Data, r: R) {
-    // La maquette : une bande de touches, toujours ouverte, sur autant
-    // d'octaves que la largeur en tient (autour du do central).
+    // La maquette : une bande de touches (4 / 6 px dedans, 1 px entre les
+    // blanches), sur autant d'octaves que la largeur en tient (autour du do
+    // central) ; les noires sur 58 % de la hauteur.
+    let tk = b.tk;
     let inner = R::new(
-        r.x + b.s(6.0),
-        r.y + b.s(4.0),
-        r.w - b.s(12.0),
-        r.h - b.s(8.0),
+        r.x + tk.inset.panel,
+        r.y + tk.sp.x4,
+        r.w - 2.0 * tk.inset.panel,
+        r.h - 2.0 * tk.sp.x4,
     );
     let octaves = ((inner.w / b.s(7.0 * 20.0)).floor() as u8).clamp(2, 7);
     let lo = 60u8.saturating_sub(12 * (octaves / 2));
@@ -1570,14 +1828,15 @@ fn keyboard(b: &mut B, _v: &View, d: &Data, r: R) {
             "",
         );
     }
+    let bw = (ww * 0.55).round();
     for n in lo..=hi {
         if !is_black(n) {
             continue;
         }
         let below = whites.iter().position(|w| *w == n - 1).unwrap_or(0);
-        let bx = inner.x + ww * (below + 1) as f32 - ww * 0.3;
+        let bx = (inner.x + ww * (below + 1) as f32 - 0.5 - bw / 2.0).round();
         b.push(
-            R::new(bx, ky, ww * 0.6, kh * 0.58),
+            R::new(bx, ky, bw, (kh * 0.58).round()),
             Ctl::Key(n),
             Look::Key {
                 black: true,
@@ -1589,12 +1848,24 @@ fn keyboard(b: &mut B, _v: &View, d: &Data, r: R) {
 }
 
 fn params_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
-    let th = b.th;
-    let list = r;
-    b.push(list, Ctl::None, Look::Clip(0), "");
+    let tk = b.tk;
+    let c = tk.c;
+    // La liste defile dans tout le bas du panneau (ses marges aussi) ; ses
+    // colonnes restent dans les marges.
+    let clip = R::new(
+        r.x - tk.inset.panel_x,
+        r.y,
+        r.w + 2.0 * tk.inset.panel_x,
+        r.h,
+    );
+    b.push(clip, Ctl::None, Look::Clip(0), "");
     b.clip = Some(0);
     b.dy = v.scroll[0];
-    let gap = gap_of(b);
+    // La maquette : 8 px entre les colonnes, 4 px entre l'en-tete et les
+    // cartes et entre deux cartes.
+    let gap = tk.sp.x8;
+    let cg = tk.sp.x4;
+    let list = R::new(r.x, r.y, r.w, (r.h - tk.inset.panel).max(0.0));
     // DETACHED vide : une colonne etroite ; sinon un tiers.
     let any_detached = d.fx.iter().any(|f| f.detached);
     let dw = if any_detached {
@@ -1603,20 +1874,19 @@ fn params_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             .min((list.w - gap) * 0.45)
             .floor()
     } else {
-        b.s(170.0).min(list.w * 0.3)
+        b.s(170.0).min(list.w * 0.3).floor()
     };
-    // La place de la barre de defilement, a droite de chaque colonne.
-    let sb = b.s(10.0);
-    let lw = list.w - gap - dw - sb;
+    let lw = list.w - gap - dw;
     let pools = [
         (false, R::new(list.x, list.y, lw, list.h)),
         (true, R::new(list.x + lw + gap, list.y, dw, list.h)),
     ];
     let mut tallest = 0.0f32;
-    let bh = b.s(24.0);
+    let bh = tk.h.sm;
     for (detached, pr) in pools {
         // La colonne entiere recoit un en-tete tire (les effets, poses
-        // ensuite, l'emportent pour la souris).
+        // ensuite, l'emportent pour la souris). Elle a le fond du panneau ;
+        // tiree dessus, elle s'allume.
         let moving = v
             .moving_fx()
             .is_some_and(|g| d.fx.iter().any(|f| f.guid == g && f.detached != detached));
@@ -1628,9 +1898,9 @@ fn params_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             R::new(pr.x, pr.y + b.dy, pr.w, pr.h.max(b.s(40.0))),
             Ctl::Pool(detached),
             Look::Panel(if moving || ext_here {
-                Shade::Tint(th.accent.fade(0.12))
+                Shade::Tint(c.accent.fade(0.12))
             } else {
-                Shade::Zone
+                Shade::Nothing
             }),
             "",
         );
@@ -1647,24 +1917,18 @@ fn params_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 "FX that ROLL re-rolls: tracked params, bases, ranges, X/Y, invert, sources, bypass and chain order",
             )
         };
+        // L'en-tete de la maquette : 20 px, 10 / 600 espace, le compte, et
+        // l'ajout a droite.
         b.push(
-            R::new(pr.x + b.s(2.0), y, b.s(80.0), bh),
+            R::new(pr.x, y, (pr.w - bh - tk.sp.x4).max(0.0), bh),
             Ctl::None,
             Look::Text {
-                s: label.into(),
-                font: F::Small,
-                color: th.text_dim,
+                s: format!("{label} {n}"),
+                font: F::CapsSm,
+                color: c.dim,
                 align: Align::Left,
             },
             tip,
-        );
-        let nt = n.to_string();
-        b.text(
-            R::new(pr.x + b.s(2.0) + tw(th, label), y, b.s(40.0), bh),
-            &nt,
-            F::Small,
-            th.text_faint,
-            Align::Left,
         );
         b.icon_btn(
             R::new(pr.right() - bh, y, bh, bh),
@@ -1677,22 +1941,22 @@ fn params_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 "Add an FX to ROLL"
             },
         );
-        y += bh + b.s(6.0);
+        y += bh + cg;
         if n == 0 {
-            let dh = (pr.h - (y - pr.y) - b.s(4.0))
+            let dh = (pr.h - (y - pr.y) - tk.sp.x4)
                 .max(b.s(80.0))
                 .min(b.s(240.0));
             b.panel(R::new(pr.x, y, pr.w, dh), Shade::Drop);
             b.glyph(
                 R::new(pr.x, y, pr.w, dh),
                 if detached { Icon::Download } else { Icon::Plus },
-                th.text_faint,
+                c.disabled,
             );
             y += dh;
         }
         for f in d.fx.iter().filter(|f| f.detached == detached) {
-            y = fx_group(b, v, d, f, R::new(pr.x, y, pr.w, 0.0), list);
-            y += gap;
+            y = fx_group(b, v, d, f, R::new(pr.x, y, pr.w, 0.0), clip);
+            y += cg;
         }
         tallest = tallest.max(y - pr.y);
     }
@@ -1708,11 +1972,11 @@ fn params_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 .min_by(|a, c| a.y.total_cmp(&c.y));
             if let Some(hr) = head {
                 let lh = b.s(3.0).max(2.0);
-                let ly = hr.y - gap * 0.5 - lh * 0.5;
+                let ly = hr.y - cg * 0.5 - lh * 0.5;
                 b.push(
                     R::new(hr.x, ly + b.dy, hr.w, lh),
                     Ctl::None,
-                    Look::Panel(Shade::Tint(th.accent)),
+                    Look::Panel(Shade::Tint(c.accent)),
                     "",
                 );
             }
@@ -1720,7 +1984,7 @@ fn params_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     }
     b.clip = None;
     b.dy = 0.0;
-    tallest
+    tallest + tk.inset.panel
 }
 
 /// Les parametres montres d'un effet : le filtre « seulement les suivis »
@@ -1736,28 +2000,39 @@ fn shown_rows<'a>(v: &View, d: &Data, f: &'a crate::FxRow) -> Vec<&'a crate::Par
 }
 
 fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, list: R) -> f32 {
-    let th = b.th;
-    let hh = b.s(26.0);
-    let cp = 0.0;
+    // La carte d'effet de la maquette : #373737, bord fin, 5 px ; son
+    // en-tete de 26 px et son trait ; des rangees de 30 px et leur trait.
+    let tk = b.tk;
+    let c = tk.c;
+    let hh = tk.h.fx_head;
+    let head_h = hh + 2.0;
     let folded = v.folded.contains(&f.guid);
     let rows = shown_rows(v, d, f);
     let cols = if r.w >= b.s(2.0 * 250.0) { 2 } else { 1 };
-    let cg = 0.0;
-    let cell_h = b.s(30.0);
+    let cell_h = tk.h.xl + 1.0;
     let n_rows = rows.len().div_ceil(cols);
     let body_h = if folded {
         0.0
     } else if rows.is_empty() {
-        cp + b.s(22.0) + cp
+        b.s(22.0)
     } else {
-        cp + (cell_h + cg) * n_rows as f32 - cg + cp
+        cell_h * n_rows as f32
     };
-    let mut y = r.y;
-    b.panel(R::new(r.x, y, r.w, hh + body_h), Shade::Well);
+    let card_h = if folded {
+        head_h
+    } else {
+        head_h + body_h + 1.0
+    };
+    let y = r.y;
+    b.panel(R::new(r.x, y, r.w, card_h), Shade::Well);
     b.push(
-        R::new(r.x + 1.0, y + 1.0, r.w - 2.0, hh - 1.0),
+        R::new(r.x + 1.0, y + 1.0, r.w - 2.0, hh + 1.0),
         Ctl::FxHead(f.guid.clone()),
-        Look::Panel(if folded { Shade::Nothing } else { Shade::Head }),
+        Look::Panel(if folded {
+            Shade::Nothing
+        } else {
+            Shade::Head { fx: true }
+        }),
         &format!(
             "{}\nClick: fold · drag to the other column: in or out of ROLL",
             f.name
@@ -1768,20 +2043,26 @@ fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, list: R) -> f
         .iter()
         .filter(|p| d.t.params.get(&p.key).is_some_and(|s| s.sel))
         .count();
-    let mut x = r.x + b.s(8.0);
+    // L'en-tete : 6 px, le chevron de 10, 5 px, le nom, sa pilule ; les
+    // verbes a droite (20 px, 4 px a droite).
+    let hy = y + 1.0;
+    let g5 = tk.sp.x5;
+    let mut x = r.x + 1.0 + tk.s(6.0);
+    let isz = tk.icon.sm as f32;
     b.glyph(
-        R::new(x, y, b.s(14.0), hh),
+        R::new(x, hy, isz, hh),
         if folded {
             Icon::ChevronRight
         } else {
             Icon::ChevronDown
         },
-        th.text_dim,
+        c.dim,
     );
-    x += b.s(20.0);
-    let ic = b.s(26.0);
+    x += isz + g5;
+    let ic = tk.h.sm;
+    let vg = tk.sp.x4;
     let name_min = b.s(90.0);
-    let fits = |n: f32| r.w - (x - r.x) - n * (ic + b.s(2.0)) - b.s(12.0) >= name_min + b.s(60.0);
+    let fits = |n: f32| r.w - (x - r.x) - n * (ic + vg) - b.s(12.0) >= name_min + b.s(60.0);
     let verbs: &[u8] = if fits(6.0) {
         &[0, 1, 2, 3, 4, 5]
     } else if fits(3.0) {
@@ -1789,25 +2070,25 @@ fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, list: R) -> f
     } else {
         &[5]
     };
-    let verbs_w = verbs.len() as f32 * (ic + b.s(2.0));
-    let avail = (r.w - (x - r.x) - verbs_w - b.s(12.0)).max(b.s(40.0));
+    let verbs_w = verbs.len() as f32 * (ic + vg);
+    let avail = (r.w - (x - r.x) - verbs_w - b.s(8.0)).max(b.s(40.0));
     let badge = format!("{tracked} / {}", f.params.len());
-    let bw = tw(th, &badge) - b.s(4.0);
+    let bw = (tk.text_w(F::Small, &badge) + 2.0 * tk.s(5.0) + 2.0).ceil();
     let hid = if f.hidden > 0 && avail > name_min + bw + b.s(70.0) {
-        b.s(16.0) + tw(th, &f.hidden.to_string())
+        tk.sp.x8 + tk.icon.md as f32 + tk.sp.x4 + tk.text_w(F::Small, &f.hidden.to_string())
     } else {
         0.0
     };
-    let name_w = (avail - bw - hid - b.s(12.0))
-        .min(tw(th, &f.name) + b.s(6.0))
+    let name_w = (avail - bw - hid - 2.0 * g5)
+        .min(tk.text_w(F::Strong, &f.name).ceil() + 2.0)
         .max(b.s(30.0));
     b.push(
-        R::new(x, y, name_w, hh),
+        R::new(x, hy, name_w, hh),
         Ctl::FxHead(f.guid.clone()),
         Look::Text {
             s: f.name.clone(),
-            font: F::Bold,
-            color: if f.enabled { th.text } else { th.text_faint },
+            font: F::Strong,
+            color: if f.enabled { c.bright } else { c.disabled },
             align: Align::Left,
         },
         &format!(
@@ -1815,29 +2096,31 @@ fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, list: R) -> f
             f.name
         ),
     );
-    x += name_w + b.s(6.0);
+    x += name_w + g5;
+    let ph = tk.s(14.0);
     b.push(
-        R::new(x, y + (hh - b.s(18.0)) / 2.0, bw, b.s(18.0)),
+        R::new(x, hy + ((hh - ph) / 2.0).round(), bw, ph),
         Ctl::None,
-        Look::Badge {
+        Look::Count {
             text: badge,
-            color: if tracked > 0 {
-                th.accent
-            } else {
-                th.text_faint
-            },
+            lit: tracked > 0,
         },
         "",
     );
-    x += bw + b.s(8.0);
+    x += bw + tk.sp.x8;
     if hid > 0.0 {
-        b.glyph(R::new(x, y, b.s(12.0), hh), Icon::Funnel, th.text_faint);
+        b.glyph(
+            R::new(x, hy, tk.icon.md as f32, hh),
+            Icon::Funnel,
+            c.disabled,
+        );
         let t = f.hidden.to_string();
+        let tx = x + tk.icon.md as f32 + tk.sp.x4;
         b.text(
-            R::new(x + b.s(15.0), y, tw(th, &t), hh),
+            R::new(tx, hy, tk.text_w(F::Small, &t) + 4.0, hh),
             &t,
             F::Small,
-            th.text_faint,
+            c.disabled,
             Align::Left,
         );
     }
@@ -1851,9 +2134,9 @@ fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, list: R) -> f
     ];
     let nv = verbs.len();
     for (j, &k) in verbs.iter().enumerate() {
-        let ix = r.right() - b.s(6.0) - (ic + b.s(2.0)) * (nv - j) as f32 + b.s(2.0);
+        let ix = r.right() - 1.0 - tk.sp.x4 - ic - (ic + vg) * (nv - 1 - j) as f32;
         b.push(
-            R::new(ix, y + (hh - ic) / 2.0, ic, ic),
+            R::new(ix, hy + (hh - ic) / 2.0, ic, ic),
             Ctl::FxVerb(f.guid.clone(), k),
             Look::Button {
                 label: String::new(),
@@ -1869,20 +2152,25 @@ fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, list: R) -> f
             tips[k as usize],
         );
     }
-    y += hh;
     if folded {
-        return y;
+        return y + card_h;
     }
-    y += cp;
-    let iw = r.w - 2.0 * cp;
-    let cw = ((iw - cg * (cols - 1) as f32) / cols as f32).floor();
+    let y0 = y + head_h;
+    let iw = r.w - 2.0;
+    let cw = (iw / cols as f32).floor();
     for (i, p) in rows.iter().enumerate() {
         let row = i / cols;
-        let c = i % cols;
+        let col = i % cols;
+        let last = row + 1 == n_rows;
+        let w = if col + 1 == cols {
+            iw - cw * col as f32
+        } else {
+            cw
+        };
         let rr = R::new(
-            r.x + cp + (cw + cg) * c as f32,
-            y + (cell_h + cg) * row as f32,
-            cw,
+            r.x + 1.0 + cw * col as f32,
+            y0 + cell_h * row as f32,
+            w,
             cell_h,
         );
         // Seules les cases visibles se posent.
@@ -1890,63 +2178,85 @@ fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, list: R) -> f
         if vis_y + rr.h < list.y || vis_y > list.bottom() {
             continue;
         }
-        param_row(b, v, d, p, rr);
+        // La derniere rangee suit les coins du bas de la carte.
+        let mut k = 0u8;
+        if last && col == 0 {
+            k |= cp_ui::paint::Corners::BL;
+        }
+        if last && col + 1 == cols {
+            k |= cp_ui::paint::Corners::BR;
+        }
+        param_row(b, v, d, p, rr, k);
     }
     if rows.is_empty() {
         b.text(
-            R::new(r.x + cp, y, iw, b.s(22.0)),
+            R::new(r.x + tk.sp.x8, y0, r.w - 2.0 * tk.sp.x8, b.s(22.0)),
             if v.search.text.trim().is_empty() {
                 "—"
             } else {
                 "no match"
             },
-            F::Small,
-            th.text_faint,
+            F::Label,
+            c.disabled,
             Align::Left,
         );
-        return y + b.s(22.0) + cp;
     }
-    y + (cell_h + cg) * n_rows as f32 - cg + cp
+    y + card_h
 }
 
-fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R) {
+/// Une rangee de parametre (la maquette) : 30 px et son trait, 4 px dedans ;
+/// le petit bouton, le nom et la valeur sur deux lignes de 13 px, les
+/// pastilles X / Y a droite. `k` : les coins de la carte qu'elle touche.
+fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R, k: u8) {
     let th = b.th;
+    let tk = b.tk;
+    let c = tk.c;
     let ps = d.t.params.get(&p.key).cloned().unwrap_or_default();
     let standby = d.plan.standby.contains(&p.key);
-    // La teinte : suivie, ou menee par la source survolee.
+    // La teinte : suivie (le fond d'une case posee), ou menee par la source
+    // survolee (sa couleur).
     let hover_slot = match &v.hover {
         Ctl::Tile(s) | Ctl::TileDot(s) => Some(*s),
         _ => v.carry.map(|c| c.0),
     };
     let driven_by_hover = hover_slot.is_some_and(|s| ps.sel && ps.srcs.iter().any(|x| x.slot == s));
-    // Une rangee plate (la maquette) : suivie, un fond un peu plus clair ;
-    // menee par la source survolee, sa teinte.
     if driven_by_hover {
         b.push(
             r,
             Ctl::None,
             Look::Panel(Shade::Flat(
                 src_color(th, hover_slot.unwrap_or(0)).fade(0.22),
+                k,
             )),
             "",
         );
     } else if ps.sel {
-        b.push(
-            r,
-            Ctl::None,
-            Look::Panel(Shade::Flat(th.text.fade(0.06))),
-            "",
-        );
+        b.push(r, Ctl::None, Look::Panel(Shade::Flat(c.raised, k)), "");
     }
+    // Le trait du bas (plus court la ou la carte s'arrondit).
+    let rk = tk.r.band;
+    let (sl, sr) = (
+        if k & cp_ui::paint::Corners::BL != 0 {
+            rk
+        } else {
+            0.0
+        },
+        if k & cp_ui::paint::Corners::BR != 0 {
+            rk
+        } else {
+            0.0
+        },
+    );
     b.push(
-        R::new(r.x, r.bottom() - 1.0, r.w, 1.0),
+        R::new(r.x + sl, r.bottom() - 1.0, r.w - sl - sr, 1.0),
         Ctl::None,
         Look::Sep,
         "",
     );
-    let k = p.key.clone();
-    let ks = b.s(24.0);
-    let kx = r.x + b.s(4.0);
+    let row = R::new(r.x, r.y, r.w, r.h - 1.0);
+    let key = p.key.clone();
+    let kc = tk.h.row;
+    let kx = row.x + tk.sp.x4;
     let rings = rings_of(d, th, &ps, standby);
     let hl = hover_slot
         .filter(|s| ps.srcs.iter().any(|x| x.slot == *s))
@@ -1958,8 +2268,8 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R) {
     };
     let tip = param_tip(d, p, &ps, standby);
     b.push(
-        R::new(kx, r.cy() - ks / 2.0, ks, ks),
-        Ctl::Knob(k.clone()),
+        R::new(kx, (row.cy() - kc / 2.0).round(), kc, kc),
+        Ctl::Knob(key.clone()),
         Look::Knob {
             v: base,
             depth: knob_depth(v, d, &ps),
@@ -1970,19 +2280,19 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R) {
             label: String::new(),
             value: String::new(),
             hl,
-            size: ks,
+            size: tk.s(20.0),
             dim: !ps.sel && ps.srcs.is_empty(),
         },
         &tip,
     );
-    // Les axes du pad, a droite : X, Y, inverser.
-    let aw = b.s(18.0);
-    let ah = b.s(18.0);
-    let axes = r.w >= b.s(200.0);
+    // Les axes du pad, a droite : X, Y (creuses, 18 px, 3), inverser.
+    let aw = tk.h.xs;
+    let ag = tk.sp.x2;
+    let axes = row.w >= b.s(200.0);
     let ax0 = if axes {
-        r.right() - b.s(6.0) - 3.0 * aw - 2.0 * b.s(2.0)
+        row.right() - tk.sp.x4 - 3.0 * aw - 2.0 * ag
     } else {
-        r.right()
+        row.right()
     };
     let pad_writes =
         ps.pad_drives() || (!ps.srcs.is_empty() && !standby && d.plan.bus_of.contains_key(&p.key));
@@ -1993,7 +2303,12 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R) {
             _ => ps.inv,
         };
         let live = ps.sel || on;
-        let rr = R::new(ax0 + (aw + b.s(2.0)) * i as f32, r.cy() - ah / 2.0, aw, ah);
+        let rr = R::new(
+            ax0 + (aw + ag) * i as f32,
+            (row.cy() - aw / 2.0).round(),
+            aw,
+            aw,
+        );
         let tip = match i {
             0 => "X: the pad's X axis moves this param",
             1 => "Y: the pad's Y axis moves this param",
@@ -2002,7 +2317,7 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R) {
         if i == 2 {
             b.push(
                 rr,
-                Ctl::Chip(k.clone(), i),
+                Ctl::Chip(key.clone(), i),
                 Look::IconChip {
                     icon: Icon::FlipVertical,
                     on,
@@ -2014,34 +2329,37 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R) {
         } else {
             b.push(
                 rr,
-                Ctl::Chip(k.clone(), i),
+                Ctl::Chip(key.clone(), i),
                 Look::Chip {
                     label: if i == 0 { "X".into() } else { "Y".into() },
                     on: on && ps.sel && pad_writes,
                     standby: on && ps.sel && !pad_writes,
                     amber: false,
                     enabled: live,
+                    kind: Chip::Pair,
                 },
                 tip,
             );
         }
     }
-    // Le nom (un clic : suivi), la valeur, les sources.
-    let nx = kx + ks + b.s(6.0);
-    let nw = (ax0 - nx - b.s(6.0)).max(b.s(20.0));
-    let line = b.s(13.0);
-    let top = r.y + (r.h - 2.0 * line) / 2.0;
+    // Le nom (un clic : suivi), la valeur, les sources : deux lignes de 13
+    // px centrees ; une seule ligne, centree.
+    let nx = kx + kc + tk.sp.x6;
+    let nw = (ax0 - nx - tk.sp.x6).max(b.s(20.0));
+    let line = tk.s(13.0);
+    let two = v.show_values || !ps.srcs.is_empty();
+    let top = if two {
+        row.y + ((row.h - 2.0 * line) / 2.0).round()
+    } else {
+        row.y + ((row.h - line) / 2.0).round()
+    };
     b.push(
         R::new(nx, top, nw, line),
-        Ctl::Sel(k.clone()),
+        Ctl::Sel(key.clone()),
         Look::Text {
             s: p.name.clone(),
-            font: F::Small,
-            color: if ps.sel {
-                th.text
-            } else {
-                th.text.mix(th.text_dim, 0.4)
-            },
+            font: F::Label,
+            color: c.text_hi,
             align: Align::Left,
         },
         if ps.sel {
@@ -2062,19 +2380,18 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R) {
             }
             _ => p.text.clone(),
         };
-        let vw = (tw(th, &t) - b.s(8.0)).min(nw * 0.6).max(b.s(20.0));
+        let vw = (tk.text_w(F::Small, &t) + 4.0).min(nw * 0.6).max(b.s(20.0));
         b.text(
             R::new(x, top + line, vw, line),
             &t,
             F::Small,
-            if ps.sel {
-                th.accent.mix(th.text, 0.55)
-            } else {
-                th.text_dim
-            },
+            c.dim,
             Align::Left,
         );
-        x += vw + b.s(6.0);
+        x += vw + tk.sp.x6;
+    }
+    if !two {
+        return;
     }
     // Les sources : leurs pastilles (un clic : leur menu).
     let dots: Vec<(Color, bool)> = ps
@@ -2082,9 +2399,7 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R) {
         .iter()
         .map(|s| (src_color(th, s.slot), s.off))
         .collect();
-    let label = if ps.srcs.is_empty() {
-        String::new()
-    } else if ps.srcs.len() == 1 {
+    let label = if ps.srcs.len() == 1 {
         short_label(ps.srcs[0].slot)
     } else {
         String::new()
@@ -2092,7 +2407,7 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R) {
     let sw = (nx + nw - x).max(b.s(16.0));
     b.push(
         R::new(x, top + line, sw, line),
-        Ctl::Src(k),
+        Ctl::Src(key),
         Look::SrcLabel { dots, label },
         "Sources: click for the source menu",
     );
@@ -2268,9 +2583,14 @@ fn param_tip(d: &Data, p: &crate::ParamRow, ps: &PState, standby: bool) -> Strin
 }
 
 fn links_tab(b: &mut B, _v: &View, d: &Data, r: R) -> f32 {
+    // Les liens de la piste (la maquette : des rangees de 22 px, un point de
+    // 7 px, le nom, la profondeur) : le parametre, puis chaque source, sa
+    // profondeur et son retrait.
     let th = b.th;
+    let tk = b.tk;
+    let c = tk.c;
     let mut y = r.y;
-    let lh = b.s(22.0);
+    let lh = tk.h.md;
     let names: std::collections::BTreeMap<&str, (&str, &str)> = d
         .named_rows()
         .flat_map(|f| {
@@ -2280,6 +2600,8 @@ fn links_tab(b: &mut B, _v: &View, d: &Data, r: R) -> f32 {
         })
         .collect();
     let mut n = 0;
+    let ds = tk.s(7.0);
+    let vw = tk.s(40.0);
     for (k, ps) in
         d.t.params
             .iter()
@@ -2289,42 +2611,51 @@ fn links_tab(b: &mut B, _v: &View, d: &Data, r: R) -> f32 {
         b.text(
             R::new(r.x, y, r.w, lh),
             &format!("{pn} · {fxn}"),
-            F::Bold,
-            th.text,
+            F::Strong,
+            c.bright,
             Align::Left,
         );
         y += lh;
         for (i, s) in ps.srcs.iter().enumerate() {
-            let c = src_color(th, s.slot);
-            let ds = b.s(9.0);
+            let col = src_color(th, s.slot);
             b.push(
-                R::new(r.x + b.s(4.0), y + (lh - ds) / 2.0, ds, ds),
+                R::new(r.x + tk.sp.x4, y + (lh - ds) / 2.0, ds, ds),
                 Ctl::None,
                 Look::Dot {
-                    color: c,
+                    color: col,
                     hollow: s.off,
                 },
                 "",
             );
+            let lx = r.x + tk.sp.x4 + ds + tk.sp.x6;
+            let lw = (r.w * 0.33).floor();
             b.text(
-                R::new(r.x + b.s(18.0), y, r.w * 0.33, lh),
+                R::new(lx, y, lw, lh),
                 &label_of(d, s.slot),
-                F::Small,
-                th.text_dim,
+                F::Label,
+                c.text,
                 Align::Left,
             );
-            let fx = r.x + b.s(18.0) + r.w * 0.33;
-            let fw = r.w - (fx - r.x) - lh - b.s(4.0);
+            let fx = lx + lw + tk.sp.x6;
+            let fw = (r.right() - lh - tk.sp.x4 - vw - tk.sp.x6 - fx).max(b.s(20.0));
             let dep = ps.span(i, 1.0);
             b.push(
-                R::new(fx, y + b.s(5.0), fw, lh - b.s(10.0)),
+                R::new(fx, y, fw, lh),
                 Ctl::LinkDepth(k.clone(), i),
                 Look::Fader {
                     v: (dep + 1.0) / 2.0,
-                    label: format!("{:+.0} %", dep * 100.0),
-                    enabled: true,
+                    label: String::new(),
+                    enabled: !s.off,
+                    bi: Some(col),
                 },
                 "Depth (double-click: zero)",
+            );
+            b.text(
+                R::new(fx + fw + tk.sp.x6, y, vw, lh),
+                &format!("{:+.0} %", dep * 100.0),
+                F::Label,
+                c.dim,
+                Align::Right,
             );
             b.button(
                 R::new(r.right() - lh, y, lh, lh),
@@ -2337,34 +2668,41 @@ fn links_tab(b: &mut B, _v: &View, d: &Data, r: R) -> f32 {
             y += lh;
             // Ce qui module la profondeur de ce lien.
             for (j, dm) in s.dmods.iter().enumerate() {
-                let c = src_color(th, dm.slot);
-                let ds = b.s(7.0);
-                let ix = r.x + b.s(22.0);
+                let dc = src_color(th, dm.slot);
+                let ix = r.x + tk.sp.x8 + ds;
                 b.push(
                     R::new(ix, y + (lh - ds) / 2.0, ds, ds),
                     Ctl::None,
                     Look::Dot {
-                        color: c,
+                        color: dc,
                         hollow: dm.off,
                     },
                     "",
                 );
                 b.text(
-                    R::new(ix + b.s(12.0), y, r.w * 0.33 - b.s(16.0), lh),
+                    R::new(ix + ds + tk.sp.x6, y, lx + lw - ix - ds - tk.sp.x6, lh),
                     &format!("↳ {}", label_of(d, dm.slot)),
-                    F::Small,
-                    th.text_faint,
+                    F::Label,
+                    c.dim,
                     Align::Left,
                 );
                 b.push(
-                    R::new(fx, y + b.s(6.0), fw, lh - b.s(12.0)),
+                    R::new(fx, y, fw, lh),
                     Ctl::DmodDepth(k.clone(), i, j),
                     Look::Fader {
                         v: (dm.depth + 1.0) / 2.0,
-                        label: format!("{:+.0} %", dm.depth * 100.0),
-                        enabled: true,
+                        label: String::new(),
+                        enabled: !dm.off,
+                        bi: Some(dc),
                     },
                     "How much this source moves the depth above (double-click: zero)",
+                );
+                b.text(
+                    R::new(fx + fw + tk.sp.x6, y, vw, lh),
+                    &format!("{:+.0} %", dm.depth * 100.0),
+                    F::Label,
+                    c.dim,
+                    Align::Right,
                 );
                 b.button(
                     R::new(r.right() - lh, y, lh, lh),
@@ -2377,15 +2715,15 @@ fn links_tab(b: &mut B, _v: &View, d: &Data, r: R) -> f32 {
                 y += lh;
             }
         }
-        y += b.s(6.0);
+        y += tk.sp.x6;
         n += 1;
     }
     if n == 0 {
         b.text(
             R::new(r.x, y, r.w, lh),
             "no link on this track",
-            F::Small,
-            th.text_faint,
+            F::Label,
+            c.dim,
             Align::Left,
         );
         y += lh;
@@ -2398,7 +2736,7 @@ fn links_tab(b: &mut B, _v: &View, d: &Data, r: R) -> f32 {
 // ---------------------------------------------------------------------------
 
 fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
-    let th = b.th;
+    let tk = b.tk;
     if v.rack_fold {
         b.button(
             R::new(r.x, r.y, r.w, r.h),
@@ -2410,75 +2748,88 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         );
         return 0.0;
     }
-    let bh = b.s(30.0);
-    let sq = bh;
-    // La banque globale d'avant n'a d'onglet que si le projet en a une.
-    if d.gbank.is_some() {
-        b.seg_ic(
-            R::new(r.x, r.y, r.w - 2.0 * sq - b.s(10.0), bh),
-            &[(None, "Mods"), (None, "Global"), (None, "Links")],
+    // La maquette : 6 px dedans ; Mods / Links, un choix de 22 px a sa
+    // taille (11 / 600, 12 px de chaque cote) ; a droite, un modulateur
+    // neuf, le mode Map, replier.
+    let pad = tk.inset.panel;
+    let bh = tk.h.md;
+    let row = R::new(r.x + pad, r.y + pad, r.w - 2.0 * pad, bh);
+    let (labels, sel, tips): (&[&str], usize, &[&str]) = if d.gbank.is_some() {
+        (
+            &["Mods", "Global", "Links"],
             v.rack_tab as usize,
-            |i| Ctl::RackTab(i as u8),
             &[
                 "The modulators of the project, and the sources of this track",
                 "The old global bank (a hidden CP MOD track)",
                 "Every link of this track",
             ],
-        );
+        )
     } else {
-        b.seg_ic(
-            R::new(r.x, r.y, r.w - 2.0 * sq - b.s(10.0), bh),
-            &[(None, "Mods"), (None, "Links")],
+        (
+            &["Mods", "Links"],
             if v.rack_tab == 2 { 1 } else { 0 },
-            |i| Ctl::RackTab(if i == 1 { 2 } else { 0 }),
             &[
                 "The modulators of the project, and the sources of this track",
                 "Every link of this track",
             ],
-        );
-    }
+        )
+    };
+    let ws = b.seg_widths(labels, F::LabelSemi, 12.0);
+    let parts: Vec<(Option<Icon>, &str)> = labels.iter().map(|l| (None, *l)).collect();
+    let global = d.gbank.is_some();
+    b.seg_at(
+        row.x,
+        row.y,
+        bh,
+        &parts,
+        &ws,
+        sel,
+        |i| {
+            Ctl::RackTab(if global {
+                i as u8
+            } else if i == 1 {
+                2
+            } else {
+                0
+            })
+        },
+        tips,
+        F::LabelSemi,
+    );
+    let ig = tk.sp.x4;
     b.icon_btn(
-        R::new(r.right() - 2.0 * sq - b.s(2.0), r.y, sq, sq),
+        R::new(row.right() - bh, row.y, bh, bh),
+        Ctl::Fold,
+        Icon::ChevronRight,
+        false,
+        "Fold the sources",
+    );
+    b.icon_btn(
+        R::new(row.right() - 2.0 * bh - ig, row.y, bh, bh),
         Ctl::Map,
         Icon::Magnet,
         v.map,
         "Map: dragging any knob sets the selected source's depth (Esc leaves)",
     );
     b.icon_btn(
-        R::new(r.right() - sq, r.y, sq, sq),
-        Ctl::Fold,
-        Icon::ChevronRight,
+        R::new(row.right() - 3.0 * bh - 2.0 * ig, row.y, bh, bh),
+        Ctl::ModAdd,
+        Icon::Plus,
         false,
-        "Fold the sources",
+        "A new modulator (no limit in the project, 8 at once on a track)",
     );
-    let body = R::new(
-        r.x,
-        r.y + bh + b.s(8.0),
-        r.w,
-        (r.h - bh - b.s(8.0)).max(0.0),
-    );
+    let top = pad + bh + tk.sp.x6;
+    let body = R::new(r.x, r.y + top, r.w, (r.h - top).max(0.0));
     b.push(body, Ctl::None, Look::Clip(1), "");
     b.clip = Some(1);
     b.dy = v.scroll[1];
+    let inner = R::new(body.x + pad, body.y, body.w - 2.0 * pad, 0.0);
     let h = match v.rack_tab {
-        2 => {
-            let card = b.open_card(body.x, body.y, body.w);
-            let cp = pad_of(b);
-            let end = links_tab(
-                b,
-                v,
-                d,
-                R::new(body.x + cp, body.y + cp, body.w - 2.0 * cp, 0.0),
-            );
-            let bottom = body.y + cp + end + cp;
-            b.close(card, bottom);
-            bottom - body.y
-        }
-        t => sources_tab(b, v, d, body, t == 1 && d.gbank.is_some()),
+        2 => links_tab(b, v, d, inner) + pad,
+        t => sources_tab(b, v, d, inner, t == 1 && d.gbank.is_some()) + pad,
     };
     b.clip = None;
     b.dy = 0.0;
-    let _ = th;
     h
 }
 
@@ -2494,17 +2845,16 @@ fn idle_slot() -> crate::Slot {
 }
 
 fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
-    let th = b.th;
-    let cp = pad_of(b);
-    let gap = gap_of(b);
+    // Les tuiles de la maquette : quatre de front, 3 px entre elles, 36 px.
+    let tk = b.tk;
+    let c = tk.c;
     let mut y = r.y;
-    let iw = r.w - 2.0 * cp;
-    let ix = r.x + cp;
-    let tg = b.s(5.0);
-    // Des tuiles compactes (le design) : quatre de front des 220 px.
+    let (ix, iw) = (r.x, r.w);
+    let tg = tk.sp.x3;
     let cols = (((iw + tg) / (b.s(50.0) + tg)).floor() as usize).clamp(2, 4);
     let tw0 = ((iw - tg * (cols - 1) as f32) / cols as f32).floor();
-    let th0 = b.s(36.0);
+    let th0 = tk.h.tile;
+    let ds = tk.s(6.0);
     let tile = |b: &mut B,
                 i: usize,
                 y0: f32,
@@ -2516,13 +2866,13 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
                 tip: &str| {
         let x = ix + (tw0 + tg) * (i % cols) as f32;
         let yy = y0 + (th0 + tg) * (i / cols) as f32;
-        let c = src_color(b.th, slot);
+        let col = src_color(b.th, slot);
         b.push(
             R::new(x, yy, tw0, th0),
             Ctl::Tile(slot),
             Look::Tile {
                 title,
-                color: c,
+                color: col,
                 on,
                 count: d.t.dest_count(slot),
                 shape,
@@ -2532,19 +2882,21 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
             },
             tip,
         );
-        let ds = b.s(7.0);
         b.push(
-            R::new(x + b.s(4.0), yy + b.s(5.0), ds, ds),
+            R::new(
+                x + tk.s(5.0),
+                yy + tk.s(3.0) + (tk.s(14.0) - ds) / 2.0,
+                ds,
+                ds,
+            ),
             Ctl::TileDot(slot),
             Look::Dot {
-                color: c,
+                color: col,
                 hollow: !on,
             },
             "Drag onto a knob to modulate it",
         );
     };
-    let card = b.open_card(r.x, y, r.w);
-    y += cp;
     let mut i = 0;
     let idle = idle_slot();
     if !global {
@@ -2572,13 +2924,13 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
                 None => {
                     let x = ix + (tw0 + tg) * (i % cols) as f32;
                     let yy = y + (th0 + tg) * (i / cols) as f32;
-                    let c = src_color(b.th, m.color as i32 % 8 + 1);
+                    let col = src_color(b.th, m.color as i32 % 8 + 1);
                     b.push(
                         R::new(x, yy, tw0, th0),
                         Ctl::ModTile(m.id),
                         Look::Tile {
                             title: m.name.clone(),
-                            color: c,
+                            color: col,
                             on: false,
                             count: 0,
                             shape: None,
@@ -2613,19 +2965,6 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
             );
             i += 1;
         }
-        // Un modulateur neuf.
-        let x = ix + (tw0 + tg) * (i % cols) as f32;
-        let yy = y + (th0 + tg) * (i / cols) as f32;
-        b.button(
-            R::new(x, yy, tw0, th0),
-            Ctl::ModAdd,
-            "",
-            Some(Icon::Plus),
-            false,
-            "A new modulator (no limit in the project, 8 at once on a track)",
-        );
-        i += 1;
-        i = i.div_ceil(cols) * cols;
         // Les sources de la piste : enveloppes, sequenceur, notes.
         let sg_on = d.sg.is_some_and(|j| j.enabled);
         for n in 1..=4 {
@@ -2709,16 +3048,17 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
             i += 1;
         }
     }
-    y += (th0 + tg) * i.div_ceil(cols) as f32 - tg + cp;
-    b.close(card, y);
-    y += gap;
+    y += (th0 + tg) * i.div_ceil(cols) as f32 - tg;
+    // L'editeur sous les tuiles (la maquette) : un trait, 6 px, l'editeur.
+    let editor = |b: &mut B, y: f32| {
+        b.panel(R::new(r.x, y + tk.sp.x6, r.w, 1.0), Shade::Rule);
+        y + tk.sp.x6 + 1.0 + tk.sp.x6
+    };
     // L'enveloppe choisie (ENV 1..4) : son editeur.
     if !global {
         if let (Some(Band::Env(n)), Some(j)) = (band_of(v.sel_slot), d.sg.filter(|j| j.enabled)) {
-            let card = b.open_card(r.x, y, r.w);
-            y = crate::panels::env_editor(b, j, n, R::new(ix, y + cp, iw, 0.0)) + cp;
-            b.close(card, y);
-            y += gap;
+            y = editor(b, y);
+            y = crate::panels::env_editor(b, j, n, R::new(ix, y, iw, 0.0));
         }
     }
     // Le slot choisi.
@@ -2728,12 +3068,10 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
             .and_then(|bk| bk.slots.get(sel as usize - 1))
             .unwrap_or(&idle);
         let ext = bank.is_none_or(|bk| bk.ext);
-        let card = b.open_card(r.x, y, r.w);
-        y = slot_editor(b, v, d, s, ext, R::new(ix, y + cp, iw, 0.0), base + sel) + cp;
-        b.close(card, y);
-        y += gap;
+        y = editor(b, y);
+        y = slot_editor(b, v, d, s, ext, R::new(ix, y, iw, 0.0), base + sel);
     }
-    let _ = th;
+    let _ = c;
     y - r.y
 }
 
@@ -2761,39 +3099,49 @@ pub fn shape_icon(k: u8) -> Icon {
 }
 
 fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, slot: i32) -> f32 {
+    // L'editeur de la maquette : des rangees de 20 px, 5 px entre elles ;
+    // l'en-tete (le point, le nom, l'alimentation tracee), la forme en grand
+    // (44 px), les formes en un seul choix, la polarite et le tempo, les
+    // quatre boutons (54 px, 2 entre), ce que le slot mene.
     let th = b.th;
-    let bh = b.s(26.0);
-    let gap = b.s(6.0);
-    let c = src_color(th, slot);
+    let tk = b.tk;
+    let c = tk.c;
+    let bh = tk.h.sm;
+    let gap = tk.sp.x5;
+    let col = src_color(th, slot);
     let mut y = r.y;
     // L'en-tete : la couleur, le nom, l'interrupteur.
-    let ds = b.s(9.0);
+    let ds = tk.s(7.0);
     b.push(
         R::new(r.x, y + (bh - ds) / 2.0, ds, ds),
         Ctl::None,
         Look::Dot {
-            color: c,
+            color: col,
             hollow: !s.on,
         },
         "",
     );
+    let pw = tk.h.md;
     b.text(
-        R::new(r.x + b.s(16.0), y, r.w - bh - b.s(20.0), bh),
+        R::new(r.x + ds + tk.sp.x6, y, r.w - ds - pw - 2.0 * tk.sp.x6, bh),
         &label_of(d, slot),
-        F::Bold,
-        th.text,
+        F::Strong,
+        c.bright,
         Align::Left,
     );
-    b.icon_chip(
-        R::new(r.right() - bh, y, bh, bh),
+    b.button_ex(
+        R::new(r.right() - pw, y, pw, bh),
         Ctl::SlotOn,
-        Icon::Power,
+        "",
+        Some(Icon::Power),
         s.on,
+        true,
+        Tone::Outline,
         "Turn the slot on or off",
     );
     y += bh + gap;
     // La forme en grand, et ou elle en est.
-    let wh = b.s(64.0);
+    let wh = tk.s(44.0);
     let n = 96;
     let pts: Vec<(f32, f32)> = (0..=n)
         .map(|i| {
@@ -2818,48 +3166,49 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
         Ctl::None,
         Look::Wave {
             pts,
-            color: c,
+            color: col,
             phase,
         },
         "",
     );
     y += wh + gap;
-    // Les formes.
-    let sg = b.s(4.0);
-    let sw = ((r.w - 7.0 * sg) / 8.0).floor();
-    for k in 0..8u8 {
-        b.push(
-            R::new(r.x + (sw + sg) * k as f32, y, sw, bh),
-            Ctl::ShapePick(k),
-            Look::IconChip {
-                icon: shape_icon(k),
-                on: s.shape == k,
-                enabled: true,
-                color: Some(c),
-            },
-            bank::SHAPES[k as usize],
-        );
-    }
+    // Les formes : un seul choix segmente (l'accent pour la choisie).
+    let shapes: Vec<(Option<Icon>, &str)> = (0..8u8).map(|k| (Some(shape_icon(k)), "")).collect();
+    let tips: Vec<&str> = bank::SHAPES.to_vec();
+    b.seg_ic(
+        R::new(r.x, y, r.w, bh),
+        &shapes,
+        s.shape as usize,
+        |k| Ctl::ShapePick(k as u8),
+        &tips,
+    );
     y += bh + gap;
     // Polarite, tempo, cycle, relance, hasard.
-    let pw = b.s(60.0);
-    b.seg(
-        R::new(r.x, y, pw, bh),
-        &["±", "+"],
+    let pp = tk.s(24.0);
+    let x0 = b.seg_at(
+        r.x,
+        y,
+        bh,
+        &[(None, "±"), (None, "+")],
+        &[pp, pp],
         s.uni as usize,
         |i| Ctl::SlotPol(i == 1),
         &[
             "Bipolar: swings around the base",
             "Unipolar: only above the base",
         ],
+        F::Label,
     );
-    let mut x = r.x + pw + gap;
-    let syw = b.s(70.0);
+    let mut x = x0 + tk.sp.x4;
+    let sync = bank::SYNCS[(s.sync as usize).min(10)];
+    let syw =
+        (tk.s(8.0) + tk.icon.md as f32 + tk.sp.x5 + tk.text_w(F::Label, sync) + tk.s(8.0) + 2.0)
+            .ceil();
     b.push(
         R::new(x, y, syw, bh),
         Ctl::SlotSync,
         Look::Button {
-            label: bank::SYNCS[(s.sync as usize).min(10)].to_string(),
+            label: sync.to_string(),
             icon: Some(if s.sync > 0 { Icon::Music } else { Icon::Clock }),
             on: s.sync > 0,
             enabled: true,
@@ -2867,9 +3216,10 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
         },
         "Free rate or synced to the tempo",
     );
-    x += syw + gap;
+    x += syw + tk.sp.x4;
+    let ib = tk.h.md;
     b.push(
-        R::new(x, y, bh, bh),
+        R::new(x, y, ib, bh),
         Ctl::SlotMode,
         Look::Button {
             label: String::new(),
@@ -2887,16 +3237,16 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
             bank::MODES[(s.mode as usize).min(2)]
         ),
     );
-    let rx = r.right() - bh;
+    let rx = r.right() - ib;
     b.icon_btn(
-        R::new(rx, y, bh, bh),
+        R::new(rx, y, ib, bh),
         Ctl::SlotRnd,
         Icon::Dices,
         false,
         "Random settings for this slot",
     );
     b.button_ex(
-        R::new(rx - bh - b.s(2.0), y, bh, bh),
+        R::new(rx - ib - tk.sp.x2, y, ib, bh),
         Ctl::SlotRetrig,
         "",
         Some(Icon::Refresh),
@@ -2923,8 +3273,8 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
         y += bh + gap;
     }
     if s.shape == 7 {
-        let sh = b.s(56.0);
-        let lb = b.s(8.0);
+        let sh = tk.s(56.0);
+        let lb = tk.s(8.0);
         b.push(
             R::new(r.x, y, r.w, lb),
             Ctl::StepLen,
@@ -2932,10 +3282,11 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
                 v: (s.len as f64 - 1.0) / 15.0,
                 label: String::new(),
                 enabled: true,
+                bi: None,
             },
             &format!("Length: {} steps", s.len),
         );
-        y += lb + b.s(2.0);
+        y += lb + tk.sp.x2;
         b.push(
             R::new(r.x, y, r.w, sh),
             Ctl::Steps,
@@ -2945,14 +3296,14 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
                 len: s.len,
                 play: s.on.then(|| ((s.pho * s.len.max(1) as f64) as u8).min(15)),
                 origin: 0.0,
-                color: c,
+                color: col,
                 bools: false,
             },
             "Paint the steps",
         );
         y += sh + gap;
         b.icon_btn(
-            R::new(r.x, y, bh, bh),
+            R::new(r.x, y, ib, bh),
             Ctl::StepRnd,
             Icon::Dices,
             false,
@@ -2960,9 +3311,9 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
         );
         y += bh + gap;
     }
-    // Les quatre boutons.
-    let kw = (r.w / 4.0).floor();
-    let kh = b.s(58.0);
+    // Les quatre boutons : 54 x 58, 2 px entre eux, a gauche.
+    let kw = tk.s(54.0).min(((r.w - 3.0 * tk.sp.x2) / 4.0).floor());
+    let kh = tk.s(58.0);
     let rate_label = if s.sync > 0 {
         bank::SYNCS[(s.sync as usize).min(10)].to_string()
     } else {
@@ -2994,7 +3345,7 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
     ];
     for (i, (k, val, label, txt, en, bip)) in knobs.into_iter().enumerate() {
         b.knob(
-            R::new(r.x + kw * i as f32, y, kw, kh),
+            R::new(r.x + (kw + tk.sp.x2) * i as f32, y, kw, kh),
             Ctl::SlotKnob(k),
             val,
             label,
@@ -3005,38 +3356,46 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
         );
     }
     y += kh + gap;
-    // Ce que ce slot mene, et de combien.
+    // Ce que ce slot mene, et de combien (la maquette : le nom, une barre de
+    // 10 px remplie depuis le milieu, la valeur dans 36 px a droite).
     let names: std::collections::BTreeMap<&str, &str> = d
         .named_rows()
         .flat_map(|f| f.params.iter().map(|p| (p.key.as_str(), p.name.as_str())))
         .collect();
-    let lh = b.s(24.0);
+    let lw = if r.w >= tk.s(300.0) {
+        tk.s(120.0)
+    } else {
+        tk.s(92.0)
+    };
+    let vw = tk.s(36.0);
     for (k, ps) in d.t.params.iter().filter(|(_, p)| p.sel) {
         let Some(i) = ps.index_of(slot) else {
             continue;
         };
         let name = names.get(k.as_str()).copied().unwrap_or("?");
-        b.glyph(R::new(r.x, y, b.s(14.0), lh), Icon::Link, c);
-        let fw = (r.w * 0.42).floor();
-        b.text(
-            R::new(r.x + b.s(20.0), y, r.w - fw - b.s(26.0), lh),
-            name,
-            F::Small,
-            th.text,
-            Align::Left,
-        );
+        b.text(R::new(r.x, y, lw, bh), name, F::Label, c.text, Align::Left);
         let dep = ps.span(i, 1.0);
+        let fx = r.x + lw + tk.sp.x6;
+        let fw = (r.right() - vw - tk.sp.x6 - fx).max(tk.s(20.0));
         b.push(
-            R::new(r.right() - fw, y + b.s(6.0), fw, lh - b.s(12.0)),
+            R::new(fx, y, fw, bh),
             Ctl::LinkDepth(k.clone(), i),
             Look::Fader {
                 v: (dep + 1.0) / 2.0,
-                label: format!("{:+.0} %", dep * 100.0),
+                label: String::new(),
                 enabled: true,
+                bi: Some(col),
             },
             "Depth (double-click: zero)",
         );
-        y += lh;
+        b.text(
+            R::new(r.right() - vw, y, vw, bh),
+            &format!("{:+.0} %", dep * 100.0),
+            F::Label,
+            c.dim,
+            Align::Right,
+        );
+        y += bh;
     }
     let _ = v;
     y

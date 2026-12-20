@@ -25,8 +25,9 @@ pub const SUB_DELAY: Duration = Duration::from_millis(200);
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color};
 
-use crate::paint::{rline, rrect};
-use crate::{Button, Ev, Icon, IconCache, TextField, Theme, vk};
+use crate::paint::{Corners, rline, rline_c, rrect, rrect_c};
+use crate::tokens::Type;
+use crate::{Button, Ev, Icon, IconCache, Role, TextField, Theme, Tokens, vk};
 
 /// Un rectangle de la vue.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -701,6 +702,7 @@ impl Pop {
     /// Calcule la geometrie pour une vue de `w` x `h` (a chaque image, avant
     /// le dessin ; les evenements la relisent).
     pub fn layout(&mut self, th: &Theme, text: &mut TextCache, w: f32, h: f32) {
+        let tk = Tokens::of(th);
         self.size = (w, h);
         self.bodies.clear();
         self.hits.clear();
@@ -750,16 +752,17 @@ impl Pop {
                 let (x, y) = place(bw, bh, self.at.0, self.at.1, w, h, m);
                 let r = R::new(x, y, bw, bh);
                 self.bodies.push(r);
-                let p = th.s(14.0);
-                let bh2 = th.s(28.0);
+                // Les jetons : 12 px dedans, des boutons de 24 px.
+                let p = th.s(12.0);
+                let bh2 = th.s(24.0);
                 let by = r.bottom() - p - bh2;
-                let okw = th.s(84.0);
+                let okw = th.s(80.0);
                 let ok = R::new(r.right() - p - okw, by, okw, bh2);
-                let cancel = R::new(ok.x - th.s(8.0) - okw, by, okw, bh2);
+                let cancel = R::new(ok.x - th.s(6.0) - okw, by, okw, bh2);
                 self.hits.push((ok, Hit::Ok));
                 self.hits.push((cancel, Hit::Cancel));
                 if ask {
-                    let f = R::new(x + p, y + p + th.s(20.0), bw - 2.0 * p, th.s(30.0));
+                    let f = R::new(x + p, y + p + th.s(22.0), bw - 2.0 * p, th.s(26.0));
                     self.hits.push((f, Hit::Field));
                 }
             }
@@ -768,7 +771,7 @@ impl Pop {
                 if *hot >= shown.len() {
                     *hot = shown.len().saturating_sub(1);
                 }
-                let (pad, row, head, fh) = (th.s(5.0), th.s(26.0), th.s(20.0), th.s(30.0));
+                let (pad, row, head, fh) = (th.s(4.0), th.s(24.0), th.s(20.0), th.s(26.0));
                 let heads = shown.iter().filter(|(_, g)| !g.is_empty()).count();
                 let pins = shown.iter().filter(|(i, _)| items[*i].pinned).count();
                 let bw = th.s(300.0).min(w - 2.0 * m);
@@ -830,17 +833,17 @@ impl Pop {
                 let y = self.at.1.clamp(m, (h - bh - m).max(m));
                 let r = R::new(x, y, bw, bh);
                 self.bodies.push(r);
-                let head = th.s(44.0);
+                let head = th.s(40.0);
                 let cx = R::new(
-                    r.right() - th.s(36.0),
+                    r.right() - th.s(32.0),
                     y + th.s(8.0),
-                    th.s(28.0),
-                    th.s(28.0),
+                    th.s(24.0),
+                    th.s(24.0),
                 );
                 self.hits.push((cx, Hit::Close));
                 let compact = bw < th.s(480.0);
                 let rail_w = if compact { th.s(48.0) } else { th.s(168.0) };
-                let ih = th.s(34.0);
+                let ih = th.s(30.0);
                 for i in 0..st.p.sections.len() {
                     let rr = R::new(
                         x + th.s(8.0),
@@ -865,9 +868,9 @@ impl Pop {
                 let mut yy = 0.0;
                 let mut hits = Vec::new();
                 for row in &rows {
-                    let rh = row_h(th, row);
+                    let rh = row_h(&tk, row);
                     let rr = R::new(content.x, content.y + yy - st.scroll, content.w, rh);
-                    row_hits(th, text, row, rr, &mut hits);
+                    row_hits(&tk, text, row, rr, &mut hits);
                     yy += rh
                         + if matches!(row, Row::Head(_)) {
                             0.0
@@ -1352,12 +1355,12 @@ impl Pop {
         }
         let p = Pal::of(th);
         for b in &self.bodies {
-            shadow(cv, th, *b);
+            shadow(cv, &p, *b);
         }
         match &self.kind {
             Kind::Menu(levels) => {
                 for (li, lv) in levels.iter().enumerate() {
-                    body(cv, th, &p, lv.r);
+                    body(cv, &p, lv.r);
                     // Une colonne d'icones : chaque texte s'aligne dessus.
                     let col = lv.entries.iter().any(|e| {
                         matches!(
@@ -1368,96 +1371,104 @@ impl Pop {
                     });
                     for (k, (e, r)) in lv.entries.iter().zip(&lv.rows).enumerate() {
                         let hot = lv.hot == Some(k) || self.hover == Hit::Item(li, k);
-                        draw_entry(cv, th, text, icons, &p, e, *r, hot, col);
+                        draw_entry(cv, text, icons, &p, e, *r, hot, col);
                     }
                 }
             }
             Kind::Ask { title, field, ok } => {
                 let r = self.bodies[0];
-                body(cv, th, &p, r);
-                let pad = th.s(14.0);
-                text.draw_in(
+                body(cv, &p, r);
+                let pad = p.tk.s(12.0);
+                put(
+                    text,
                     cv,
-                    th.font_small(),
+                    p.tk.font(Role::Label),
                     r.x + pad,
-                    r.y + pad - th.s(2.0),
+                    r.y + pad,
                     r.w - 2.0 * pad,
-                    th.s(18.0),
+                    p.tk.s(16.0),
                     title,
                     p.dim,
                     Align::Left,
                 );
                 if let Some((fr, _)) = self.hits.iter().find(|(_, h)| *h == Hit::Field) {
-                    draw_field(cv, th, text, &p, field, *fr, true, "");
+                    draw_field(cv, text, &p, field, *fr, true, "");
                 }
-                self.buttons(cv, th, text, &p, ok, false);
+                self.buttons(cv, text, &p, ok, false);
             }
             Kind::Confirm { title, ok, danger } => {
                 let r = self.bodies[0];
-                body(cv, th, &p, r);
-                let pad = th.s(14.0);
-                text.draw_in(
+                body(cv, &p, r);
+                let pad = p.tk.s(12.0);
+                put(
+                    text,
                     cv,
-                    th.font_bold(),
+                    p.tk.font(Role::Strong),
                     r.x + pad,
                     r.y + pad,
                     r.w - 2.0 * pad,
-                    th.s(22.0),
+                    p.tk.s(20.0),
                     title,
                     p.text,
                     Align::Left,
                 );
-                self.buttons(cv, th, text, &p, ok, *danger);
+                self.buttons(cv, text, &p, ok, *danger);
             }
-            Kind::Panel(st) => self.draw_panel(cv, th, text, icons, &p, st),
+            Kind::Panel(st) => self.draw_panel(cv, text, icons, &p, st),
             Kind::Finder { field, items, hot } => {
                 let r = self.bodies[0];
-                body(cv, th, &p, r);
+                body(cv, &p, r);
+                let tk = &p.tk;
                 let shown = find_shown(items, &field.text);
                 if let Some((fr, _)) = self.hits.iter().find(|(_, h)| *h == Hit::Field) {
-                    draw_field(cv, th, text, &p, field, *fr, true, "Search");
+                    draw_field(cv, text, &p, field, *fr, true, "Search");
                 }
+                let body_f = tk.font(Role::Body);
+                let hint_f = tk.font(Role::Label);
                 for (rr, h) in &self.hits {
                     let Hit::Found(k) = *h else { continue };
                     let Some((i, g)) = shown.get(k) else { continue };
                     let it = &items[*i];
                     if !g.is_empty() {
-                        text.draw_in(
+                        put(
+                            text,
                             cv,
-                            th.font_small(),
-                            rr.x + th.s(8.0),
-                            rr.y - th.s(20.0),
+                            tk.font(Role::CapsSm),
+                            rr.x + tk.inset.pop_item_x,
+                            rr.y - tk.s(20.0),
                             rr.w,
-                            th.s(20.0),
+                            tk.s(20.0),
                             g,
-                            p.faint,
+                            p.dim,
                             Align::Left,
                         );
                     }
                     if k == *hot {
-                        rrect(cv, rr.x, rr.y, rr.w, rr.h, th.s(5.0), p.hover);
+                        rrect(cv, rr.x, rr.y, rr.w, rr.h, tk.r.ctl, p.hover);
                     }
                     let hw = if it.hint.is_empty() {
                         0.0
                     } else {
-                        text.measure(th.font_small(), &it.hint) + th.s(8.0)
+                        text.measure_t(hint_f.font, &it.hint, hint_f.track) + tk.s(8.0)
                     };
-                    text.draw_in(
+                    put(
+                        text,
                         cv,
-                        th.font(),
-                        rr.x + th.s(8.0),
+                        body_f,
+                        rr.x + tk.inset.pop_item_x,
                         rr.y,
-                        rr.w - th.s(16.0) - hw,
+                        rr.w - 2.0 * tk.inset.pop_item_x - hw,
                         rr.h,
                         &it.text,
                         if it.pinned { p.accent } else { p.text },
                         Align::Left,
                     );
                     if hw > 0.0 {
-                        text.draw_in(
+                        put(
+                            text,
                             cv,
-                            th.font_small(),
-                            rr.right() - hw - th.s(4.0),
+                            hint_f,
+                            rr.right() - hw - tk.s(4.0),
                             rr.y,
                             hw,
                             rr.h,
@@ -1468,13 +1479,14 @@ impl Pop {
                     }
                 }
                 if shown.is_empty() {
-                    text.draw_in(
+                    put(
+                        text,
                         cv,
-                        th.font(),
-                        r.x + th.s(13.0),
-                        r.bottom() - th.s(31.0),
+                        body_f,
+                        r.x + tk.s(12.0),
+                        r.bottom() - tk.s(28.0),
                         r.w,
-                        th.s(26.0),
+                        tk.s(24.0),
                         "Nothing found",
                         p.faint,
                         Align::Left,
@@ -1485,15 +1497,17 @@ impl Pop {
                 title, colors, cur, ..
             } => {
                 let r = self.bodies[0];
-                body(cv, th, &p, r);
-                let pad = th.s(10.0);
-                text.draw_in(
+                body(cv, &p, r);
+                let tk = &p.tk;
+                let pad = tk.s(10.0);
+                put(
+                    text,
                     cv,
-                    th.font_small(),
+                    tk.font(Role::Label),
                     r.x + pad,
-                    r.y + th.s(4.0),
+                    r.y + tk.s(4.0),
                     r.w - 2.0 * pad,
-                    th.s(18.0),
+                    tk.s(18.0),
                     title,
                     p.dim,
                     Align::Left,
@@ -1502,12 +1516,13 @@ impl Pop {
                     let Hit::Swatch(id) = *h else { continue };
                     let hot = self.hover == *h;
                     if id == SWATCH_DEFAULT {
-                        let bg = if hot { p.hover } else { p.raised };
-                        rrect(cv, sr.x, sr.y, sr.w, sr.h, th.s(6.0), bg);
-                        rline(cv, sr.x, sr.y, sr.w, sr.h, th.s(6.0), 1.0, p.line);
-                        text.draw_in(
+                        let bg = if hot { tk.hover(p.raised) } else { p.raised };
+                        rrect(cv, sr.x, sr.y, sr.w, sr.h, tk.r.ctl, bg);
+                        rline(cv, sr.x, sr.y, sr.w, sr.h, tk.r.ctl, 1.0, p.line);
+                        put(
+                            text,
                             cv,
-                            th.font_small(),
+                            tk.font(Role::Label),
                             sr.x,
                             sr.y,
                             sr.w,
@@ -1525,105 +1540,124 @@ impl Pop {
                     let c = cp_gfx::rgb(cr, cg, cb);
                     let on = *cur == Some(k);
                     if on || hot {
-                        let g = th.s(2.0);
+                        let g = tk.s(2.0);
                         rrect(
                             cv,
                             sr.x - g,
                             sr.y - g,
                             sr.w + 2.0 * g,
                             sr.h + 2.0 * g,
-                            th.s(6.0),
-                            if on { p.text } else { p.dim },
+                            tk.r.ctl + g,
+                            if on { p.bright } else { p.dim },
                         );
                     }
-                    rrect(cv, sr.x, sr.y, sr.w, sr.h, th.s(5.0), c);
+                    rrect(cv, sr.x, sr.y, sr.w, sr.h, tk.r.ctl, c);
                 }
             }
         }
     }
 
-    fn buttons(
-        &self,
-        cv: &mut Canvas<'_>,
-        th: &Theme,
-        text: &mut TextCache,
-        p: &Pal,
-        ok: &str,
-        danger: bool,
-    ) {
+    fn buttons(&self, cv: &mut Canvas<'_>, text: &mut TextCache, p: &Pal, ok: &str, danger: bool) {
+        // Les boutons des jetons : OK l'accent plein (le rouge s'il detruit),
+        // Annuler une case posee bordee ; 4 px.
+        let tk = &p.tk;
         for (r, h) in &self.hits {
-            let (label, bg, fg) = match h {
+            let hot = self.hover == *h;
+            let (label, bg, line, fg, f) = match h {
                 Hit::Ok => (
                     ok,
-                    if danger { th.error } else { p.accent },
+                    match (danger, hot) {
+                        (true, false) => p.danger,
+                        (true, true) => p.danger.mix(p.bright, 0.12),
+                        (false, false) => p.accent,
+                        (false, true) => tk.c.accent_hover,
+                    },
+                    None,
                     if danger { p.on_danger } else { p.on_accent },
+                    tk.font(Role::LabelBold),
                 ),
-                Hit::Cancel => ("Cancel", p.raised, p.text),
+                Hit::Cancel => (
+                    "Cancel",
+                    if hot { tk.hover(p.raised) } else { p.raised },
+                    Some(p.line),
+                    if hot { p.bright } else { p.text },
+                    tk.font(Role::Label),
+                ),
                 _ => continue,
             };
-            let bg = if self.hover == *h {
-                bg.mix(p.text, 0.12)
-            } else {
-                bg
-            };
-            rrect(cv, r.x, r.y, r.w, r.h, th.s(7.0), bg);
-            if *h == Hit::Cancel {
-                rline(cv, r.x, r.y, r.w, r.h, th.s(7.0), 1.0, p.line);
+            rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, bg);
+            if let Some(l) = line {
+                rline(cv, r.x, r.y, r.w, r.h, tk.r.ctl, 1.0, l);
             }
-            let f = if *h == Hit::Ok {
-                th.font_bold()
-            } else {
-                th.font()
-            };
-            text.draw_in(cv, f, r.x, r.y, r.w, r.h, label, fg, Align::Center);
+            put(text, cv, f, r.x, r.y, r.w, r.h, label, fg, Align::Center);
         }
     }
 
     fn draw_panel(
         &self,
         cv: &mut Canvas<'_>,
-        th: &Theme,
         text: &mut TextCache,
         icons: &mut IconCache,
         p: &Pal,
         st: &PanelState,
     ) {
+        // Le panneau des reglages, comme une carte de la WorkStation : le
+        // corps (6 px), une bande de titre (#373737, ses coins du haut ceux
+        // du corps), le rail, le contenu.
+        let tk = &p.tk;
         let r = self.bodies[0];
-        let rad = th.s(12.0);
-        body(cv, th, p, r);
-        let head = th.s(44.0);
-        // L'en-tete : une bande un peu plus claire.
-        if cv.push_clip(r.x, r.y, r.w, head) {
-            rrect(cv, r.x + 1.0, r.y + 1.0, r.w - 2.0, head + rad, rad, p.head);
-        }
-        cv.pop_clip();
+        let rad = tk.r.panel;
+        body(cv, p, r);
+        let head = tk.s(40.0);
+        rrect_c(
+            cv,
+            r.x + 1.0,
+            r.y + 1.0,
+            r.w - 2.0,
+            head - 1.0,
+            rad - 1.0,
+            Corners::TOP,
+            p.head,
+        );
         cv.fill_rect(r.x + 1.0, r.y + head, r.w - 2.0, 1.0, p.line);
-        let isz = th.s(16.0) as u16;
+        let isz = tk.s(14.0);
         icons.draw(
             cv,
             st.p.icon,
-            r.x + th.s(16.0),
-            r.y + (head - isz as f32) * 0.5,
-            isz,
+            (r.x + tk.s(12.0)).round(),
+            (r.y + (head - isz) * 0.5).round(),
+            isz as u16,
             p.accent,
             false,
         );
-        text.draw_in(
+        put(
+            text,
             cv,
-            th.font_bold(),
-            r.x + th.s(42.0),
+            tk.font(Role::Strong),
+            r.x + tk.s(34.0),
             r.y,
-            r.w - th.s(90.0),
+            r.w - tk.s(80.0),
             head,
             &st.p.title,
-            p.text,
+            p.bright,
             Align::Left,
         );
         if let Some((cr, _)) = self.hits.iter().find(|(_, h)| *h == Hit::Close) {
             if self.hover == Hit::Close {
-                rrect(cv, cr.x, cr.y, cr.w, cr.h, th.s(6.0), p.hover);
+                rrect(cv, cr.x, cr.y, cr.w, cr.h, tk.r.ctl, p.raised);
             }
-            icon_in(cv, icons, th, Icon::X, *cr, p.dim, th.s(14.0));
+            icon_in(
+                cv,
+                icons,
+                Icon::X,
+                *cr,
+                if self.hover == Hit::Close {
+                    p.bright
+                } else {
+                    p.dim
+                },
+                tk.icon.lg as f32,
+            );
         }
         // Le rail.
         let rails: Vec<(R, usize)> = self
@@ -1634,12 +1668,15 @@ impl Pop {
                 _ => None,
             })
             .collect();
-        let rail_w = rails.first().map_or(0.0, |(rr, _)| rr.w + th.s(16.0));
-        cv.fill_rect(
+        let rail_w = rails.first().map_or(0.0, |(rr, _)| rr.w + tk.s(16.0));
+        rrect_c(
+            cv,
             r.x + 1.0,
             r.y + head + 1.0,
             rail_w - 1.0,
             r.h - head - 2.0,
+            rad - 1.0,
+            Corners(Corners::BL),
             p.rail,
         );
         cv.fill_rect(
@@ -1649,41 +1686,41 @@ impl Pop {
             r.h - head - 2.0,
             p.line,
         );
-        let compact = rail_w < th.s(100.0);
+        let compact = rail_w < tk.s(100.0);
         for (rr, i) in rails {
             let Some(s) = st.p.sections.get(i) else {
                 continue;
             };
             let on = i == st.cur;
             if on {
-                rrect(cv, rr.x, rr.y, rr.w, rr.h, th.s(8.0), p.raised);
+                rrect(cv, rr.x, rr.y, rr.w, rr.h, tk.r.ctl, p.raised);
             } else if self.hover == Hit::Rail(i) {
-                rrect(cv, rr.x, rr.y, rr.w, rr.h, th.s(8.0), p.hover);
+                rrect(cv, rr.x, rr.y, rr.w, rr.h, tk.r.ctl, tk.hover(p.rail));
             }
             let ic = if compact {
                 R::new(rr.x, rr.y, rr.w, rr.h)
             } else {
-                R::new(rr.x + th.s(4.0), rr.y, th.s(24.0), rr.h)
+                R::new(rr.x + tk.s(4.0), rr.y, tk.s(24.0), rr.h)
             };
             icon_in(
                 cv,
                 icons,
-                th,
                 s.icon,
                 ic,
                 if on { p.accent } else { p.dim },
-                th.s(16.0),
+                tk.s(14.0),
             );
             if !compact {
-                text.draw_in(
+                put(
+                    text,
                     cv,
-                    th.font(),
-                    rr.x + th.s(34.0),
+                    tk.font(Role::Body),
+                    rr.x + tk.s(34.0),
                     rr.y,
-                    rr.w - th.s(38.0),
+                    rr.w - tk.s(38.0),
                     rr.h,
                     &s.label,
-                    if on { p.text } else { p.dim },
+                    if on { p.bright } else { p.dim },
                     Align::Left,
                 );
             }
@@ -1691,10 +1728,10 @@ impl Pop {
         // Le contenu.
         let c = st.content;
         if !cv.push_clip(
-            c.x - th.s(4.0),
-            c.y - th.s(4.0),
-            c.w + th.s(8.0),
-            c.h + th.s(8.0),
+            c.x - tk.s(4.0),
+            c.y - tk.s(4.0),
+            c.w + tk.s(8.0),
+            c.h + tk.s(8.0),
         ) {
             cv.pop_clip();
             return;
@@ -1706,32 +1743,33 @@ impl Pop {
                 .unwrap_or(&[]);
         let mut yy = 0.0;
         for row in rows {
-            let rh = row_h(th, row);
+            let rh = row_h(tk, row);
             let rr = R::new(c.x, c.y + yy - st.scroll, c.w, rh);
-            if rr.bottom() >= c.y - th.s(4.0) && rr.y <= c.bottom() + th.s(4.0) {
-                self.draw_row(cv, th, text, icons, p, st, row, rr);
+            if rr.bottom() >= c.y - tk.s(4.0) && rr.y <= c.bottom() + tk.s(4.0) {
+                self.draw_row(cv, text, icons, p, st, row, rr);
             }
             yy += rh
                 + if matches!(row, Row::Head(_)) {
                     0.0
                 } else {
-                    th.s(2.0)
+                    tk.s(2.0)
                 };
         }
         cv.pop_clip();
-        // La barre de defilement.
+        // La barre de defilement (celle de la WorkStation).
         if st.content_h > c.h + 1.0 {
             let k = c.h / st.content_h;
-            let th_h = (c.h * k).max(th.s(24.0));
+            let th_h = (c.h * k).max(tk.s(24.0));
             let ty = c.y + (c.h - th_h) * (st.scroll / (st.content_h - c.h).max(1.0));
+            let bw = tk.s(6.0);
             rrect(
                 cv,
-                r.right() - th.s(8.0),
+                r.right() - tk.s(8.0),
                 ty,
-                th.s(4.0),
+                bw,
                 th_h,
-                th.s(2.0),
-                p.line,
+                bw / 2.0,
+                p.text.fade(0.2),
             );
         }
     }
@@ -1740,7 +1778,6 @@ impl Pop {
     fn draw_row(
         &self,
         cv: &mut Canvas<'_>,
-        th: &Theme,
         text: &mut TextCache,
         icons: &mut IconCache,
         p: &Pal,
@@ -1748,28 +1785,41 @@ impl Pop {
         row: &Row,
         r: R,
     ) {
-        let f = th.font();
+        let tk = &p.tk;
+        let f = tk.font(Role::Body);
         let label = |cv: &mut Canvas<'_>, text: &mut TextCache, s: &str| {
-            text.draw_in(cv, f, r.x, r.y, r.w * 0.5, r.h, s, p.text, Align::Left);
+            put(
+                text,
+                cv,
+                f,
+                r.x,
+                r.y,
+                r.w * 0.5,
+                r.h,
+                s,
+                p.text,
+                Align::Left,
+            );
         };
         match row {
             Row::Head(s) => {
-                text.draw_in(
+                put(
+                    text,
                     cv,
-                    th.font_small(),
+                    tk.font(Role::CapsSm),
                     r.x,
-                    r.y + th.s(6.0),
+                    r.y + tk.s(6.0),
                     r.w,
-                    r.h - th.s(6.0),
+                    r.h - tk.s(6.0),
                     &s.to_uppercase(),
-                    p.faint,
+                    p.dim,
                     Align::Left,
                 );
             }
             Row::Toggle { id, label: l, on } => {
                 label(cv, text, l);
                 if let Some(sr) = self.hit_rect(Hit::Toggle(*id)) {
-                    switch(cv, th, p, sr, *on, self.hover == Hit::Toggle(*id));
+                    switch(cv, p, sr, *on, self.hover == Hit::Toggle(*id));
                 }
             }
             Row::Seg {
@@ -1779,6 +1829,8 @@ impl Pop {
                 cur,
             } => {
                 label(cv, text, l);
+                // Le choix segmente de la WorkStation : des cases jointes, un
+                // bord commun, les coins du dehors arrondis.
                 let segs: Vec<(R, usize)> = self
                     .hits
                     .iter()
@@ -1787,43 +1839,38 @@ impl Pop {
                         _ => None,
                     })
                     .collect();
-                if let (Some(a), Some(b)) = (segs.first(), segs.last()) {
-                    let pad = th.s(2.0);
-                    let box_r = R::new(
-                        a.0.x - pad,
-                        a.0.y - pad,
-                        b.0.right() - a.0.x + 2.0 * pad,
-                        a.0.h + 2.0 * pad,
-                    );
-                    rrect(cv, box_r.x, box_r.y, box_r.w, box_r.h, th.s(8.0), p.sunk);
-                    rline(
-                        cv,
-                        box_r.x,
-                        box_r.y,
-                        box_r.w,
-                        box_r.h,
-                        th.s(8.0),
-                        1.0,
-                        p.line,
-                    );
-                }
-                for (sr, k) in segs {
+                let n = segs.len();
+                for (j, (sr, k)) in segs.into_iter().enumerate() {
                     let on = k == *cur;
-                    if on {
-                        rrect(cv, sr.x, sr.y, sr.w, sr.h, th.s(6.0), p.raised);
-                    } else if self.hover == Hit::Seg(*id, k) {
-                        rrect(cv, sr.x, sr.y, sr.w, sr.h, th.s(6.0), p.hover);
-                    }
+                    let hot = self.hover == Hit::Seg(*id, k);
+                    let corners = Corners::seg(j == 0, j + 1 == n);
+                    let bg = if on {
+                        p.accent
+                    } else if hot {
+                        tk.hover(p.raised)
+                    } else {
+                        p.raised
+                    };
+                    rrect_c(cv, sr.x, sr.y, sr.w, sr.h, tk.r.ctl, corners, bg);
+                    let bw = if j + 1 == n { sr.w } else { sr.w + 1.0 };
+                    rline_c(cv, sr.x, sr.y, bw, sr.h, tk.r.ctl, 1.0, corners, p.line);
                     let s = opts.get(k).map(String::as_str).unwrap_or("");
-                    text.draw_in(
+                    put(
+                        text,
                         cv,
-                        f,
+                        tk.font(Role::Label),
                         sr.x,
                         sr.y,
                         sr.w,
                         sr.h,
                         s,
-                        if on { p.text } else { p.dim },
+                        if on {
+                            p.on_accent
+                        } else if hot {
+                            p.bright
+                        } else {
+                            p.text
+                        },
                         Align::Center,
                     );
                 }
@@ -1836,8 +1883,8 @@ impl Pop {
             } => {
                 label(cv, text, l);
                 if let Some(tr) = self.hit_rect(Hit::Track(*id)) {
-                    track(cv, th, p, tr, 0.0, *v, &[*v]);
-                    value(cv, th, text, p, tr, t);
+                    track(cv, p, tr, 0.0, *v, &[*v]);
+                    value(cv, text, p, tr, t);
                 }
             }
             Row::Range {
@@ -1849,8 +1896,8 @@ impl Pop {
             } => {
                 label(cv, text, l);
                 if let Some(tr) = self.hit_rect(Hit::Track(*id)) {
-                    track(cv, th, p, tr, *lo, *hi, &[*lo, *hi]);
-                    value(cv, th, text, p, tr, t);
+                    track(cv, p, tr, *lo, *hi, &[*lo, *hi]);
+                    value(cv, text, p, tr, t);
                 }
             }
             Row::Step {
@@ -1864,27 +1911,21 @@ impl Pop {
                     self.hit_rect(Hit::Plus(*id)),
                 ) {
                     let box_r = R::new(a.x, a.y, b.right() - a.x, a.h);
-                    rrect(cv, box_r.x, box_r.y, box_r.w, box_r.h, th.s(7.0), p.sunk);
+                    rrect(cv, box_r.x, box_r.y, box_r.w, box_r.h, tk.r.ctl, p.sunk);
                     rline(
-                        cv,
-                        box_r.x,
-                        box_r.y,
-                        box_r.w,
-                        box_r.h,
-                        th.s(7.0),
-                        1.0,
-                        p.line,
+                        cv, box_r.x, box_r.y, box_r.w, box_r.h, tk.r.ctl, 1.0, p.line,
                     );
                     for (rr, ic, h) in [
                         (a, Icon::Minus, Hit::Minus(*id)),
                         (b, Icon::Plus, Hit::Plus(*id)),
                     ] {
-                        let c = if self.hover == h { p.text } else { p.dim };
-                        icon_in(cv, icons, th, ic, rr, c, th.s(13.0));
+                        let c = if self.hover == h { p.bright } else { p.dim };
+                        icon_in(cv, icons, ic, rr, c, tk.icon.lg as f32);
                     }
-                    text.draw_in(
+                    put(
+                        text,
                         cv,
-                        th.font_mono(),
+                        tk.font(Role::Mono),
                         a.right(),
                         a.y,
                         b.x - a.right(),
@@ -1901,23 +1942,31 @@ impl Pop {
                 chips,
             } => {
                 label(cv, text, l);
+                // Les puces de la WorkStation : allumee, l'accent plein.
                 for (k, (s, on)) in chips.iter().enumerate() {
                     if let Some(cr) = self.hit_rect(Hit::Chip(*id, k)) {
-                        let hov = self.hover == Hit::Chip(*id, k);
+                        let hot = self.hover == Hit::Chip(*id, k);
                         let (bg, line, fg) = if *on {
-                            (p.accent.fade(0.10), p.accent.fade(0.45), p.accent)
+                            (
+                                if hot { tk.c.accent_hover } else { p.accent },
+                                None,
+                                p.on_accent,
+                            )
                         } else {
                             (
-                                if hov { p.hover } else { p.sunk },
-                                p.line,
-                                if hov { p.text } else { p.dim },
+                                if hot { tk.hover(p.raised) } else { p.raised },
+                                Some(p.line),
+                                if hot { p.bright } else { p.text },
                             )
                         };
-                        rrect(cv, cr.x, cr.y, cr.w, cr.h, th.s(7.0), bg);
-                        rline(cv, cr.x, cr.y, cr.w, cr.h, th.s(7.0), 1.0, line);
-                        text.draw_in(
+                        rrect(cv, cr.x, cr.y, cr.w, cr.h, tk.r.ctl, bg);
+                        if let Some(l) = line {
+                            rline(cv, cr.x, cr.y, cr.w, cr.h, tk.r.ctl, 1.0, l);
+                        }
+                        put(
+                            text,
                             cv,
-                            th.font_small(),
+                            tk.font(Role::Label),
                             cr.x,
                             cr.y,
                             cr.w,
@@ -1935,42 +1984,44 @@ impl Pop {
                 add,
                 removable,
             } => {
-                rrect(cv, r.x, r.y, r.w, r.h, th.s(9.0), p.list);
-                rline(cv, r.x, r.y, r.w, r.h, th.s(9.0), 1.0, p.line);
-                let ih = th.s(32.0);
+                rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, p.list);
+                rline(cv, r.x, r.y, r.w, r.h, tk.r.ctl, 1.0, p.line);
+                let ih = tk.s(30.0);
                 for (k, (s, on, right)) in items.iter().enumerate() {
                     let yy = r.y + k as f32 * ih;
                     if k > 0 {
-                        cv.fill_rect(r.x + 1.0, yy, r.w - 2.0, 1.0, p.line.fade(0.6));
+                        cv.fill_rect(r.x + 1.0, yy, r.w - 2.0, 1.0, p.line);
                     }
                     let row_hot = matches!(self.hover, Hit::Check(i, kk) | Hit::Remove(i, kk) if i == *id && kk == k);
                     if let Some(cb) = self.hit_rect(Hit::Check(*id, k)) {
                         let bx = R::new(
-                            cb.x + th.s(10.0),
-                            yy + (ih - th.s(16.0)) * 0.5,
-                            th.s(16.0),
-                            th.s(16.0),
+                            cb.x + tk.s(10.0),
+                            yy + (ih - tk.s(16.0)) * 0.5,
+                            tk.s(16.0),
+                            tk.s(16.0),
                         );
-                        checkbox(cv, th, icons, p, bx, *on, row_hot);
+                        checkbox(cv, icons, p, bx, *on, row_hot);
                     }
-                    text.draw_in(
+                    put(
+                        text,
                         cv,
                         f,
-                        r.x + th.s(36.0),
+                        r.x + tk.s(36.0),
                         yy,
-                        r.w - th.s(120.0),
+                        r.w - tk.s(120.0),
                         ih,
                         s,
                         if *on { p.text } else { p.dim },
                         Align::Left,
                     );
-                    let rx = r.right() - th.s(if *removable { 40.0 } else { 12.0 });
-                    text.draw_in(
+                    let rx = r.right() - tk.s(if *removable { 40.0 } else { 12.0 });
+                    put(
+                        text,
                         cv,
-                        th.font_mono(),
-                        rx - th.s(70.0),
+                        tk.font(Role::Mono),
+                        rx - tk.s(70.0),
                         yy,
-                        th.s(70.0),
+                        tk.s(70.0),
                         ih,
                         right,
                         p.faint,
@@ -1979,28 +2030,27 @@ impl Pop {
                     if *removable && row_hot {
                         if let Some(xr) = self.hit_rect(Hit::Remove(*id, k)) {
                             if self.hover == Hit::Remove(*id, k) {
-                                rrect(cv, xr.x, xr.y, xr.w, xr.h, th.s(5.0), p.hover);
+                                rrect(cv, xr.x, xr.y, xr.w, xr.h, tk.r.ctl, p.raised);
                             }
-                            icon_in(cv, icons, th, Icon::X, xr, p.dim, th.s(12.0));
+                            icon_in(cv, icons, Icon::X, xr, p.dim, tk.icon.md as f32);
                         }
                     }
                 }
                 if !add.is_empty() {
                     let yy = r.y + items.len() as f32 * ih;
-                    cv.fill_rect(r.x + 1.0, yy, r.w - 2.0, 1.0, p.line.fade(0.6));
+                    cv.fill_rect(r.x + 1.0, yy, r.w - 2.0, 1.0, p.line);
                     icon_in(
                         cv,
                         icons,
-                        th,
                         Icon::Plus,
-                        R::new(r.x + th.s(8.0), yy, th.s(20.0), ih),
+                        R::new(r.x + tk.s(8.0), yy, tk.s(20.0), ih),
                         p.faint,
-                        th.s(13.0),
+                        tk.icon.lg as f32,
                     );
                     if let Some(fr) = self.hit_rect(Hit::AddField(*id)) {
                         let fld = st.adds.get(id).cloned().unwrap_or_default();
                         let focused = st.focus == Some(*id);
-                        draw_field_bare(cv, th, text, p, &fld, fr, focused, add);
+                        draw_field_bare(cv, text, p, &fld, fr, focused, add);
                     }
                     if let Some(br) = self.hit_rect(Hit::AddBtn(*id)) {
                         let hov = self.hover == Hit::AddBtn(*id);
@@ -2010,28 +2060,19 @@ impl Pop {
                             br.y,
                             br.w,
                             br.h,
-                            th.s(6.0),
-                            p.accent.fade(if hov { 0.2 } else { 0.1 }),
+                            tk.r.ctl,
+                            if hov { tk.c.accent_hover } else { p.accent },
                         );
-                        rline(
+                        put(
+                            text,
                             cv,
-                            br.x,
-                            br.y,
-                            br.w,
-                            br.h,
-                            th.s(6.0),
-                            1.0,
-                            p.accent.fade(0.45),
-                        );
-                        text.draw_in(
-                            cv,
-                            th.font_small(),
+                            tk.font(Role::LabelBold),
                             br.x,
                             br.y,
                             br.w,
                             br.h,
                             "Add",
-                            p.accent,
+                            p.on_accent,
                             Align::Center,
                         );
                     }
@@ -2087,16 +2128,22 @@ fn place(w: f32, h: f32, x: f32, y: f32, vw: f32, vh: f32, m: f32) -> (f32, f32)
     (x.round(), y.round())
 }
 
-/// La taille d'un menu et ses rangees (relatives a son coin).
+/// La taille d'un menu et ses rangees (relatives a son coin) : les jetons
+/// (4 px de tour, des rangees de 24 px, le texte en 12 px, une colonne
+/// d'icones de 12 px).
 fn menu_size(th: &Theme, text: &mut TextCache, entries: &[Entry]) -> (f32, f32, Vec<R>) {
-    let pad = th.s(5.0);
-    let f = th.font();
+    let tk = Tokens::of(th);
+    let pad = tk.inset.pop;
+    let f = tk.font(Role::Body);
+    let hf = tk.font(Role::Label);
+    let head_f = tk.font(Role::CapsSm);
     let icons = entries.iter().any(|e| {
         matches!(
             e,
             Entry::Item(Item { icon: Some(_), .. }) | Entry::Sub { icon: Some(_), .. }
         )
     });
+    let ix = tk.inset.pop_item_x;
     let mut wmax: f32 = 0.0;
     for e in entries {
         let w = match e {
@@ -2104,26 +2151,32 @@ fn menu_size(th: &Theme, text: &mut TextCache, entries: &[Entry]) -> (f32, f32, 
                 let hint = if i.hint.is_empty() {
                     0.0
                 } else {
-                    text.measure(th.font_small(), &i.hint) + th.s(18.0)
+                    text.measure_t(hf.font, &i.hint, hf.track) + tk.s(16.0)
                 };
-                text.measure(f, &i.text) + hint + th.s(26.0)
+                let check = if i.checked { tk.s(20.0) } else { 0.0 };
+                text.measure_t(f.font, &i.text, f.track) + hint + check
             }
-            Entry::Sub { text: t, .. } => text.measure(f, t) + th.s(30.0),
-            Entry::Head(t) => text.measure(th.font_small(), &t.to_uppercase()) + th.s(10.0),
+            Entry::Sub { text: t, .. } => text.measure_t(f.font, t, f.track) + tk.s(24.0),
+            Entry::Head(t) => text.measure_t(head_f.font, &t.to_uppercase(), head_f.track),
             Entry::Sep => 0.0,
         };
         wmax = wmax.max(w);
     }
-    let w = (wmax + th.s(20.0) + if icons { th.s(25.0) } else { 0.0 } + 2.0 * pad)
-        .clamp(th.s(150.0), th.s(440.0))
+    let col = if icons {
+        tk.icon.lg as f32 + tk.s(8.0)
+    } else {
+        0.0
+    };
+    let w = (wmax + 2.0 * ix + col + 2.0 * pad)
+        .clamp(tk.s(150.0), tk.s(440.0))
         .round();
     let mut rows = Vec::with_capacity(entries.len());
     let mut y = pad;
     for e in entries {
         let h = match e {
-            Entry::Sep => th.s(9.0),
-            Entry::Head(_) => th.s(24.0),
-            _ => th.s(28.0),
+            Entry::Sep => tk.s(7.0),
+            Entry::Head(_) => tk.s(22.0),
+            _ => tk.h.menu,
         };
         rows.push(R::new(pad, y, w - 2.0 * pad, h));
         y += h;
@@ -2131,75 +2184,76 @@ fn menu_size(th: &Theme, text: &mut TextCache, entries: &[Entry]) -> (f32, f32, 
     (w, (y + pad).round(), rows)
 }
 
-fn row_h(th: &Theme, row: &Row) -> f32 {
+fn row_h(tk: &Tokens, row: &Row) -> f32 {
     match row {
-        Row::Head(_) => th.s(30.0),
+        Row::Head(_) => tk.s(28.0),
         Row::Checks { items, add, .. } => {
-            th.s(32.0) * (items.len() + usize::from(!add.is_empty())) as f32
+            tk.s(30.0) * (items.len() + usize::from(!add.is_empty())) as f32
         }
-        _ => th.s(34.0),
+        _ => tk.s(32.0),
     }
 }
 
 /// Les zones qui se touchent d'une rangee du panneau.
-fn row_hits(th: &Theme, text: &mut TextCache, row: &Row, r: R, out: &mut Vec<(R, Hit)>) {
+fn row_hits(tk: &Tokens, text: &mut TextCache, row: &Row, r: R, out: &mut Vec<(R, Hit)>) {
     let cy = r.cy();
+    let lf = tk.font(Role::Label);
     match row {
         Row::Head(_) => {}
         Row::Toggle { id, .. } => {
-            let (w, h) = (th.s(30.0), th.s(18.0));
+            let (w, h) = (tk.s(30.0), tk.s(18.0));
             out.push((R::new(r.right() - w, cy - h * 0.5, w, h), Hit::Toggle(*id)));
         }
         Row::Seg { id, opts, .. } => {
-            let h = th.s(24.0);
+            // Des cases jointes (le choix segmente de la WorkStation).
+            let h = tk.h.md;
             let ws: Vec<f32> = opts
                 .iter()
                 .map(|o| {
-                    (text.measure(th.font(), o) + th.s(18.0))
-                        .max(th.s(30.0))
+                    (text.measure_t(lf.font, o, lf.track) + tk.s(20.0))
+                        .max(tk.s(28.0))
                         .round()
                 })
                 .collect();
-            let total: f32 =
-                ws.iter().sum::<f32>() + th.s(2.0) * (ws.len().saturating_sub(1)) as f32;
-            let mut x = r.right() - th.s(2.0) - total;
+            let total: f32 = ws.iter().sum::<f32>();
+            let mut x = r.right() - total;
             for (k, w) in ws.iter().enumerate() {
                 out.push((R::new(x, cy - h * 0.5, *w, h), Hit::Seg(*id, k)));
-                x += w + th.s(2.0);
+                x += w;
             }
         }
         Row::Slider { id, .. } | Row::Range { id, .. } => {
-            let tw = th.s(190.0).min(r.w * 0.42);
-            let vw = th.s(72.0);
+            let tw = tk.s(190.0).min(r.w * 0.42);
+            let vw = tk.s(72.0);
             out.push((
                 R::new(
-                    r.right() - vw - th.s(10.0) - tw,
-                    cy - th.s(9.0),
+                    r.right() - vw - tk.s(10.0) - tw,
+                    cy - tk.s(9.0),
                     tw,
-                    th.s(18.0),
+                    tk.s(18.0),
                 ),
                 Hit::Track(*id),
             ));
         }
         Row::Step { id, .. } => {
-            let b = th.s(26.0);
-            let vw = th.s(44.0);
+            let b = tk.h.lg;
+            let vw = tk.s(44.0);
             let x0 = r.right() - (2.0 * b + vw);
             out.push((R::new(x0, cy - b * 0.5, b, b), Hit::Minus(*id)));
             out.push((R::new(x0 + b + vw, cy - b * 0.5, b, b), Hit::Plus(*id)));
         }
         Row::Chips { id, chips, .. } => {
-            let h = th.s(24.0);
+            let h = tk.h.md;
             let ws: Vec<f32> = chips
                 .iter()
-                .map(|(s, _)| (text.measure(th.font_small(), s) + th.s(18.0)).round())
+                .map(|(s, _)| (text.measure_t(lf.font, s, lf.track) + tk.s(20.0)).round())
                 .collect();
-            let total: f32 =
-                ws.iter().sum::<f32>() + th.s(6.0) * (ws.len().saturating_sub(1)) as f32;
+            let g = tk.sp.x4;
+            let total: f32 = ws.iter().sum::<f32>() + g * (ws.len().saturating_sub(1)) as f32;
             let mut x = r.right() - total;
             for (k, w) in ws.iter().enumerate() {
                 out.push((R::new(x, cy - h * 0.5, *w, h), Hit::Chip(*id, k)));
-                x += w + th.s(6.0);
+                x += w + g;
             }
         }
         Row::Checks {
@@ -2208,34 +2262,34 @@ fn row_hits(th: &Theme, text: &mut TextCache, row: &Row, r: R, out: &mut Vec<(R,
             add,
             removable,
         } => {
-            let ih = th.s(32.0);
+            let ih = tk.s(30.0);
             for k in 0..items.len() {
                 let y = r.y + k as f32 * ih;
-                let right = if *removable { th.s(34.0) } else { 0.0 };
+                let right = if *removable { tk.s(34.0) } else { 0.0 };
                 out.push((R::new(r.x, y, r.w - right, ih), Hit::Check(*id, k)));
                 if *removable {
-                    let s = th.s(22.0);
+                    let s = tk.h.md;
                     out.push((
-                        R::new(r.right() - th.s(8.0) - s, y + (ih - s) * 0.5, s, s),
+                        R::new(r.right() - tk.s(8.0) - s, y + (ih - s) * 0.5, s, s),
                         Hit::Remove(*id, k),
                     ));
                 }
             }
             if !add.is_empty() {
                 let y = r.y + items.len() as f32 * ih;
-                let bw = th.s(48.0);
-                let h = th.s(24.0);
+                let bw = tk.s(48.0);
+                let h = tk.h.md;
                 out.push((
                     R::new(
-                        r.x + th.s(30.0),
+                        r.x + tk.s(30.0),
                         y + (ih - h) * 0.5,
-                        r.w - th.s(30.0) - bw - th.s(14.0),
+                        r.w - tk.s(30.0) - bw - tk.s(14.0),
                         h,
                     ),
                     Hit::AddField(*id),
                 ));
                 out.push((
-                    R::new(r.right() - th.s(8.0) - bw, y + (ih - h) * 0.5, bw, h),
+                    R::new(r.right() - tk.s(8.0) - bw, y + (ih - h) * 0.5, bw, h),
                     Hit::AddBtn(*id),
                 ));
             }
@@ -2247,8 +2301,10 @@ fn row_hits(th: &Theme, text: &mut TextCache, row: &Row, r: R, out: &mut Vec<(R,
 // Les pieces dessinees
 // ---------------------------------------------------------------------------
 
-/// Les couleurs d'un popover, tirees du theme (celui de REAPER).
+/// Les couleurs d'un popover : celles des jetons (le corps d'un panneau de
+/// la WorkStation, ses bords, son texte, son accent et le texte pose dessus).
 struct Pal {
+    tk: Tokens,
     bg: Color,
     head: Color,
     rail: Color,
@@ -2257,60 +2313,75 @@ struct Pal {
     raised: Color,
     sunk: Color,
     list: Color,
+    bright: Color,
     text: Color,
     dim: Color,
     faint: Color,
+    disabled: Color,
     accent: Color,
     on_accent: Color,
     on_danger: Color,
     danger: Color,
 }
 
-fn lum(c: Color) -> f32 {
-    (0.299 * c.r as f32 + 0.587 * c.g as f32 + 0.114 * c.b as f32) / 255.0
-}
-
 impl Pal {
     fn of(th: &Theme) -> Pal {
-        let base = th.panel;
-        let t = th.text;
+        let tk = Tokens::of(th);
+        let c = tk.c;
         Pal {
-            bg: base.mix(t, 0.035),
-            head: base.mix(t, 0.07),
-            rail: base.mix(t, 0.015),
-            line: base.mix(t, 0.16),
-            hover: base.mix(t, 0.10),
-            raised: base.mix(t, 0.14),
-            sunk: th.field,
-            list: th.field.mix(t, 0.03),
-            text: t,
-            dim: th.text_dim,
-            faint: th.text_faint,
-            accent: th.accent,
-            on_accent: if lum(th.accent) > 0.55 {
-                th.accent.mix(cp_gfx::rgb(0, 0, 0), 0.8)
-            } else {
-                cp_gfx::rgb(255, 255, 255)
-            },
+            tk,
+            bg: c.panel,
+            head: c.bar,
+            rail: c.bar,
+            line: c.seam,
+            hover: c.raised,
+            raised: c.raised,
+            sunk: c.field,
+            list: c.field,
+            bright: c.bright,
+            text: c.text,
+            dim: c.dim,
+            faint: c.faint,
+            disabled: c.disabled,
+            accent: c.accent,
+            on_accent: c.on_accent,
             on_danger: cp_gfx::rgb(255, 255, 255),
-            danger: th.error,
+            danger: c.danger,
         }
     }
 }
 
-fn shadow(cv: &mut Canvas<'_>, th: &Theme, r: R) {
+/// Un texte dans sa boite, avec la police et l'espacement de son role.
+#[allow(clippy::too_many_arguments)]
+fn put(
+    text: &mut TextCache,
+    cv: &mut Canvas<'_>,
+    t: Type,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    s: &str,
+    c: Color,
+    align: Align,
+) {
+    text.draw_in_t(cv, t.font, x, y, w, h, s, c, align, t.track);
+}
+
+fn shadow(cv: &mut Canvas<'_>, p: &Pal, r: R) {
     // Des anneaux de plus en plus pales : une ombre sans tramer la surface.
-    let rad = th.s(12.0);
+    let tk = &p.tk;
+    let rad = tk.r.panel;
     for (k, a) in [(1.0, 60u8), (2.0, 36), (4.0, 20), (7.0, 10)] {
-        let d = th.s(k);
+        let d = tk.s(k);
         rline(
             cv,
             r.x - d,
-            r.y - d + th.s(k * 0.6),
+            r.y - d + tk.s(k * 0.6),
             r.w + 2.0 * d,
             r.h + 2.0 * d,
             rad + d,
-            th.s(1.0).max(1.0) + d * 0.5,
+            tk.s(1.0).max(1.0) + d * 0.5,
             Color {
                 r: 0,
                 g: 0,
@@ -2325,25 +2396,55 @@ fn shadow(cv: &mut Canvas<'_>, th: &Theme, r: R) {
 // L'infobulle
 // ---------------------------------------------------------------------------
 
+/// La largeur au-dela de laquelle une ligne d'infobulle passe a la ligne.
+const TIP_MAX_W: f32 = 320.0;
+
 /// Les lignes d'une infobulle (un saut de ligne, ou le retour-saut d'un
-/// texte de Windows).
-fn tip_lines(s: &str) -> Vec<&str> {
-    s.lines().map(str::trim_end).collect()
+/// texte de Windows), coupees aux mots au-dela de 320 px : (texte, c'est la
+/// premiere ligne du texte d'origine, ecrite en clair).
+fn tip_rows(tk: &Tokens, text: &mut TextCache, s: &str) -> Vec<(String, bool)> {
+    let f = tk.font(Role::Label);
+    let max = tk.s(TIP_MAX_W);
+    let mut out = Vec::new();
+    for (i, l) in s.lines().map(str::trim_end).enumerate() {
+        if text.measure_t(f.font, l, f.track) <= max {
+            out.push((l.to_string(), i == 0));
+            continue;
+        }
+        let mut cur = String::new();
+        for w in l.split(' ') {
+            let next = if cur.is_empty() {
+                w.to_string()
+            } else {
+                format!("{cur} {w}")
+            };
+            if !cur.is_empty() && text.measure_t(f.font, &next, f.track) > max {
+                out.push((std::mem::take(&mut cur), i == 0));
+                cur = w.to_string();
+            } else {
+                cur = next;
+            }
+        }
+        out.push((cur, i == 0));
+    }
+    out
 }
 
 /// La taille d'une infobulle dans le style des popovers (une ligne par saut
-/// de ligne ; la premiere en clair, les suivantes estompees).
+/// de ligne, les longues coupees aux mots ; la premiere en clair, les
+/// suivantes estompees).
 pub fn tip_size(th: &Theme, text: &mut TextCache, s: &str) -> (f32, f32) {
-    let f = th.font_small();
-    let (px, py, lh) = (th.s(9.0), th.s(6.0), th.s(17.0));
-    let lines = tip_lines(s);
-    let w = lines
+    let tk = Tokens::of(th);
+    let f = tk.font(Role::Label);
+    let (px, py, lh) = (tk.inset.tip_x, tk.inset.tip_y, tk.s(16.0));
+    let rows = tip_rows(&tk, text, s);
+    let w = rows
         .iter()
-        .map(|l| text.measure(f, l))
+        .map(|l| text.measure_t(f.font, &l.0, f.track))
         .fold(0.0f32, f32::max);
     (
         (w + 2.0 * px).ceil(),
-        (lines.len().max(1) as f32 * lh + 2.0 * py).ceil(),
+        (rows.len().max(1) as f32 * lh + 2.0 * py).ceil(),
     )
 }
 
@@ -2352,15 +2453,15 @@ pub fn tip_size(th: &Theme, text: &mut TextCache, s: &str) -> (f32, f32) {
 pub fn draw_tip(cv: &mut Canvas<'_>, th: &Theme, text: &mut TextCache, s: &str, x: f32, y: f32) {
     let (w, h) = tip_size(th, text, s);
     let p = Pal::of(th);
+    let tk = &p.tk;
     let r = R::new(x, y, w, h);
-    shadow(cv, th, r);
-    let rad = th.s(7.0);
-    rrect(cv, r.x, r.y, r.w, r.h, rad, p.bg);
-    rline(cv, r.x, r.y, r.w, r.h, rad, 1.0, p.line);
-    let f = th.font_small();
-    let (px, py, lh) = (th.s(9.0), th.s(6.0), th.s(17.0));
-    for (i, l) in tip_lines(s).iter().enumerate() {
-        text.draw_in(
+    shadow(cv, &p, r);
+    body(cv, &p, r);
+    let f = tk.font(Role::Label);
+    let (px, py, lh) = (tk.inset.tip_x, tk.inset.tip_y, tk.s(16.0));
+    for (i, (l, first)) in tip_rows(tk, text, s).iter().enumerate() {
+        put(
+            text,
             cv,
             f,
             x + px,
@@ -2368,28 +2469,21 @@ pub fn draw_tip(cv: &mut Canvas<'_>, th: &Theme, text: &mut TextCache, s: &str, 
             w - 2.0 * px,
             lh,
             l,
-            if i == 0 { p.text } else { p.dim },
+            if *first { p.bright } else { p.dim },
             Align::Left,
         );
     }
 }
 
-fn body(cv: &mut Canvas<'_>, th: &Theme, p: &Pal, r: R) {
-    let rad = th.s(10.0);
+/// Le corps d'un popover : le fond d'un panneau, son bord, 6 px.
+fn body(cv: &mut Canvas<'_>, p: &Pal, r: R) {
+    let rad = p.tk.r.panel;
     rrect(cv, r.x, r.y, r.w, r.h, rad, p.bg);
     rline(cv, r.x, r.y, r.w, r.h, rad, 1.0, p.line);
 }
 
-fn icon_in(
-    cv: &mut Canvas<'_>,
-    icons: &mut IconCache,
-    th: &Theme,
-    ic: Icon,
-    r: R,
-    c: Color,
-    size: f32,
-) {
-    let sz = size.min(r.h).min(r.w).max(th.s(8.0)) as u16;
+fn icon_in(cv: &mut Canvas<'_>, icons: &mut IconCache, ic: Icon, r: R, c: Color, size: f32) {
+    let sz = size.min(r.h).min(r.w).max(6.0) as u16;
     icons.draw(
         cv,
         ic,
@@ -2404,7 +2498,6 @@ fn icon_in(
 #[allow(clippy::too_many_arguments)]
 fn draw_entry(
     cv: &mut Canvas<'_>,
-    th: &Theme,
     text: &mut TextCache,
     icons: &mut IconCache,
     p: &Pal,
@@ -2413,23 +2506,29 @@ fn draw_entry(
     hot: bool,
     col: bool,
 ) {
+    // Une rangee de menu : survolee, le fond d'une case posee (4 px) ; le
+    // texte en 12 px, les indications en 11, les icones en 12.
+    let tk = &p.tk;
+    let ix = tk.inset.pop_item_x;
+    let isz = tk.icon.lg as f32;
     match e {
         Entry::Sep => cv.fill_rect(
-            r.x + th.s(6.0),
+            r.x + tk.s(4.0),
             r.cy().round(),
-            r.w - th.s(12.0),
+            r.w - tk.s(8.0),
             1.0,
             p.line,
         ),
-        Entry::Head(t) => text.draw_in(
+        Entry::Head(t) => put(
+            text,
             cv,
-            th.font_small(),
-            r.x + th.s(10.0),
-            r.y,
-            r.w - th.s(20.0),
-            r.h,
+            tk.font(Role::CapsSm),
+            r.x + ix,
+            r.y + tk.s(2.0),
+            r.w - 2.0 * ix,
+            r.h - tk.s(2.0),
             &t.to_uppercase(),
-            p.faint,
+            p.dim,
             Align::Left,
         ),
         Entry::Item(i) => {
@@ -2441,7 +2540,7 @@ fn draw_entry(
                     r.y,
                     r.w,
                     r.h,
-                    th.s(7.0),
+                    tk.r.ctl,
                     if danger_hot {
                         p.danger.fade(0.16)
                     } else {
@@ -2450,66 +2549,69 @@ fn draw_entry(
                 );
             }
             let fg = if !i.enabled {
-                p.faint
+                p.disabled
             } else if danger_hot {
                 p.danger
+            } else if hot {
+                p.bright
             } else {
                 p.text
             };
-            let mut x = r.x + th.s(10.0);
+            let mut x = r.x + ix;
             if let Some(ic) = i.icon {
                 icon_in(
                     cv,
                     icons,
-                    th,
                     ic,
-                    R::new(x, r.y, th.s(16.0), r.h),
+                    R::new(x, r.y, isz, r.h),
                     if danger_hot {
                         p.danger
                     } else if hot {
-                        p.text
+                        p.bright
                     } else {
                         p.dim
                     },
-                    th.s(15.0),
+                    isz,
                 );
             }
             if col {
-                x += th.s(25.0);
+                x += isz + tk.s(8.0);
             }
-            let right = r.right() - th.s(10.0);
+            let right = r.right() - ix;
             let mut tw = right - x;
             if i.checked {
                 icon_in(
                     cv,
                     icons,
-                    th,
                     Icon::Check,
-                    R::new(right - th.s(15.0), r.y, th.s(15.0), r.h),
+                    R::new(right - isz, r.y, isz, r.h),
                     p.accent,
-                    th.s(15.0),
+                    isz,
                 );
-                tw -= th.s(22.0);
+                tw -= isz + tk.s(8.0);
             }
             if !i.hint.is_empty() {
-                let hw = text.measure(th.font_small(), &i.hint);
-                let hx = right - if i.checked { th.s(22.0) } else { 0.0 } - hw;
-                text.draw_in(
+                let hf = tk.font(Role::Label);
+                let hw = text.measure_t(hf.font, &i.hint, hf.track);
+                let hx = right - if i.checked { isz + tk.s(8.0) } else { 0.0 } - hw;
+                put(
+                    text,
                     cv,
-                    th.font_small(),
+                    hf,
                     hx,
                     r.y,
-                    hw,
+                    hw + 1.0,
                     r.h,
                     &i.hint,
                     p.faint,
                     Align::Right,
                 );
-                tw = hx - th.s(10.0) - x;
+                tw = hx - tk.s(8.0) - x;
             }
-            text.draw_in(
+            put(
+                text,
                 cv,
-                th.font(),
+                tk.font(Role::Body),
                 x,
                 r.y,
                 tw.max(0.0),
@@ -2521,49 +2623,50 @@ fn draw_entry(
         }
         Entry::Sub { text: t, icon, .. } => {
             if hot {
-                rrect(cv, r.x, r.y, r.w, r.h, th.s(7.0), p.hover);
+                rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, p.hover);
             }
-            let mut x = r.x + th.s(10.0);
+            let mut x = r.x + ix;
             if let Some(ic) = icon {
                 icon_in(
                     cv,
                     icons,
-                    th,
                     *ic,
-                    R::new(x, r.y, th.s(16.0), r.h),
-                    if hot { p.text } else { p.dim },
-                    th.s(15.0),
+                    R::new(x, r.y, isz, r.h),
+                    if hot { p.bright } else { p.dim },
+                    isz,
                 );
             }
             if col {
-                x += th.s(25.0);
+                x += isz + tk.s(8.0);
             }
-            let right = r.right() - th.s(8.0);
+            let csz = tk.icon.sm as f32;
+            let right = r.right() - ix;
             icon_in(
                 cv,
                 icons,
-                th,
                 Icon::ChevronRight,
-                R::new(right - th.s(13.0), r.y, th.s(13.0), r.h),
+                R::new(right - csz, r.y, csz, r.h),
                 p.dim,
-                th.s(13.0),
+                csz,
             );
-            text.draw_in(
+            put(
+                text,
                 cv,
-                th.font(),
+                tk.font(Role::Body),
                 x,
                 r.y,
-                right - th.s(20.0) - x,
+                right - csz - tk.s(8.0) - x,
                 r.h,
                 t,
-                p.text,
+                if hot { p.bright } else { p.text },
                 Align::Left,
             );
         }
     }
 }
 
-fn switch(cv: &mut Canvas<'_>, th: &Theme, p: &Pal, r: R, on: bool, hot: bool) {
+fn switch(cv: &mut Canvas<'_>, p: &Pal, r: R, on: bool, hot: bool) {
+    let tk = &p.tk;
     let rad = r.h * 0.5;
     if on {
         rrect(
@@ -2573,11 +2676,7 @@ fn switch(cv: &mut Canvas<'_>, th: &Theme, p: &Pal, r: R, on: bool, hot: bool) {
             r.w,
             r.h,
             rad,
-            if hot {
-                p.accent.mix(p.text, 0.15)
-            } else {
-                p.accent
-            },
+            if hot { tk.c.accent_hover } else { p.accent },
         );
     } else {
         rrect(cv, r.x, r.y, r.w, r.h, rad, p.sunk);
@@ -2592,11 +2691,11 @@ fn switch(cv: &mut Canvas<'_>, th: &Theme, p: &Pal, r: R, on: bool, hot: bool) {
             if hot { p.dim } else { p.line },
         );
     }
-    let k = r.h - th.s(6.0);
+    let k = r.h - tk.s(6.0);
     let kx = if on {
-        r.right() - th.s(3.0) - k
+        r.right() - tk.s(3.0) - k
     } else {
-        r.x + th.s(3.0)
+        r.x + tk.s(3.0)
     };
     cv.fill_circle(
         kx + k * 0.5,
@@ -2606,48 +2705,54 @@ fn switch(cv: &mut Canvas<'_>, th: &Theme, p: &Pal, r: R, on: bool, hot: bool) {
     );
 }
 
-fn track(cv: &mut Canvas<'_>, th: &Theme, p: &Pal, r: R, a: f64, b: f64, thumbs: &[f64]) {
-    let ty = r.cy() - th.s(1.5);
-    let th3 = th.s(3.0).max(2.0);
-    rrect(cv, r.x, ty, r.w, th3, th3 * 0.5, p.line);
+/// Un curseur (la portee de la WorkStation) : une piste creuse de 6 px,
+/// l'accent entre les poignees de 8 x 14.
+fn track(cv: &mut Canvas<'_>, p: &Pal, r: R, a: f64, b: f64, thumbs: &[f64]) {
+    let tk = &p.tk;
+    let t6 = tk.s(6.0).max(2.0);
+    let ty = (r.cy() - t6 * 0.5).round();
+    rrect(cv, r.x, ty, r.w, t6, t6 * 0.5, p.sunk);
     let (xa, xb) = (r.x + r.w * a as f32, r.x + r.w * b as f32);
     if xb > xa {
-        rrect(cv, xa, ty, xb - xa, th3, th3 * 0.5, p.accent);
+        rrect(cv, xa, ty, xb - xa, t6, t6 * 0.5, p.accent);
     }
+    let (hw, hh) = (tk.s(8.0), tk.s(14.0));
     for t in thumbs {
         let x = r.x + r.w * *t as f32;
-        cv.fill_circle(x, r.cy(), th.s(6.5), cp_gfx::rgb(0, 0, 0).fade(0.35));
-        cv.fill_circle(x, r.cy(), th.s(6.0), p.text);
+        rrect(
+            cv,
+            (x - hw * 0.5).round(),
+            (r.cy() - hh * 0.5).round(),
+            hw,
+            hh,
+            tk.r.cell,
+            tk.c.text_hi,
+        );
     }
 }
 
-fn value(cv: &mut Canvas<'_>, th: &Theme, text: &mut TextCache, p: &Pal, tr: R, t: &str) {
-    text.draw_in(
+fn value(cv: &mut Canvas<'_>, text: &mut TextCache, p: &Pal, tr: R, t: &str) {
+    let tk = &p.tk;
+    put(
+        text,
         cv,
-        th.font_mono(),
-        tr.right() + th.s(10.0),
-        tr.y - th.s(4.0),
-        th.s(72.0),
-        tr.h + th.s(8.0),
+        tk.font(Role::Mono),
+        tr.right() + tk.s(10.0),
+        tr.y - tk.s(4.0),
+        tk.s(72.0),
+        tr.h + tk.s(8.0),
         t,
         p.text,
         Align::Right,
     );
 }
 
-fn checkbox(
-    cv: &mut Canvas<'_>,
-    th: &Theme,
-    icons: &mut IconCache,
-    p: &Pal,
-    r: R,
-    on: bool,
-    hot: bool,
-) {
-    let rad = th.s(4.0);
+fn checkbox(cv: &mut Canvas<'_>, icons: &mut IconCache, p: &Pal, r: R, on: bool, hot: bool) {
+    let tk = &p.tk;
+    let rad = tk.r.chip;
     if on {
         rrect(cv, r.x, r.y, r.w, r.h, rad, p.accent);
-        icon_in(cv, icons, th, Icon::Check, r, p.on_accent, th.s(12.0));
+        icon_in(cv, icons, Icon::Check, r, p.on_accent, tk.icon.lg as f32);
     } else {
         rrect(cv, r.x, r.y, r.w, r.h, rad, p.sunk);
         rline(
@@ -2658,17 +2763,16 @@ fn checkbox(
             r.h,
             rad,
             1.0,
-            if hot { p.dim } else { p.line.mix(p.text, 0.1) },
+            if hot { p.dim } else { p.line },
         );
     }
 }
 
 /// Une saisie dessinee (lecture seule de son etat : le curseur reste
-/// visible en faisant defiler le texte).
-#[allow(clippy::too_many_arguments)]
+/// visible en faisant defiler le texte) : le champ des jetons, un creux de
+/// 4 px borde, l'accent quand il a le clavier.
 fn draw_field(
     cv: &mut Canvas<'_>,
-    th: &Theme,
     text: &mut TextCache,
     p: &Pal,
     f: &TextField,
@@ -2676,7 +2780,7 @@ fn draw_field(
     focused: bool,
     placeholder: &str,
 ) {
-    let rad = th.s(7.0);
+    let rad = p.tk.r.ctl;
     rrect(cv, r.x, r.y, r.w, r.h, rad, p.sunk);
     rline(
         cv,
@@ -2690,20 +2794,17 @@ fn draw_field(
     );
     draw_field_bare(
         cv,
-        th,
         text,
         p,
         f,
-        R::new(r.x + th.s(4.0), r.y, r.w - th.s(8.0), r.h),
+        R::new(r.x + p.tk.s(2.0), r.y, r.w - p.tk.s(4.0), r.h),
         focused,
         placeholder,
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_field_bare(
     cv: &mut Canvas<'_>,
-    th: &Theme,
     text: &mut TextCache,
     p: &Pal,
     f: &TextField,
@@ -2711,15 +2812,16 @@ fn draw_field_bare(
     focused: bool,
     placeholder: &str,
 ) {
-    let font = th.font();
-    let pad = th.s(6.0);
+    let tk = &p.tk;
+    let font = tk.font(Role::Body).font;
+    let pad = tk.s(6.0);
     let (ix, iw) = (r.x + pad, (r.w - 2.0 * pad).max(0.0));
     let m = text.metrics(font);
     let base = r.y + (r.h - (m.ascent + m.descent)) * 0.5 + m.ascent;
     let (cur, anchor) = f.caret();
     let cx = text.measure(font, &f.text[..cur.min(f.text.len())]);
     let scroll = (cx - iw).max(0.0);
-    if !cv.push_clip(ix, r.y, iw, r.h) {
+    if !cv.push_clip(ix, r.y, iw + 1.0, r.h) {
         cv.pop_clip();
         return;
     }
@@ -2732,20 +2834,20 @@ fn draw_field_bare(
         let xb = text.measure(font, &f.text[..b]) - scroll;
         cv.fill_rect(
             ix + xa,
-            r.y + th.s(5.0),
+            r.y + tk.s(4.0),
             xb - xa,
-            r.h - th.s(10.0),
+            r.h - tk.s(8.0),
             p.accent.fade(0.35),
         );
     }
-    text.draw(cv, font, ix - scroll, base, &f.text, p.text);
+    text.draw(cv, font, ix - scroll, base, &f.text, p.bright);
     if focused {
         cv.fill_rect(
             (ix + cx - scroll).round(),
-            r.y + th.s(6.0),
-            th.s(1.0).max(1.0),
-            r.h - th.s(12.0),
-            p.text,
+            r.y + tk.s(5.0),
+            tk.s(1.0).max(1.0),
+            r.h - tk.s(10.0),
+            p.bright,
         );
     }
     cv.pop_clip();

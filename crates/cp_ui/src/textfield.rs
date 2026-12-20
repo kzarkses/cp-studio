@@ -5,7 +5,7 @@
 use cp_gfx::text::{Font, TextCache};
 use cp_gfx::{Canvas, Color};
 
-use crate::{Mods, Theme, vk};
+use crate::{Mods, Role, Theme, Tokens, vk};
 
 #[derive(Clone, Debug, Default)]
 pub struct TextField {
@@ -14,6 +14,9 @@ pub struct TextField {
     cur: usize,
     anchor: usize,
     scroll: f32,
+    /// La police du dernier dessin : un clic place le curseur avec elle
+    /// (l'appelant peut en donner une autre, plus ancienne).
+    drawn: Option<Font>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +186,7 @@ impl TextField {
 
     /// Le caractere le plus proche de `x` (relatif au debut du texte visible).
     pub fn click(&mut self, t: &mut TextCache, f: Font, x: f32, shift: bool) {
+        let f = self.drawn.unwrap_or(f);
         let target = x + self.scroll;
         let mut best = 0;
         let mut acc = 0.0;
@@ -223,7 +227,10 @@ impl TextField {
     }
 
     /// Comme [`TextField::draw`], le texte s'arretant `right` px avant le
-    /// bord droit (une icone y loge).
+    /// bord droit (une icone y loge). L'aspect des jetons : un creux de 4 px,
+    /// un bord d'accent quand il a le clavier, le texte en 12 px. Sans
+    /// clavier, pas de bord : les vues qui posent le champ dans leur propre
+    /// cadre (le navigateur) le gardent seul.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_ex(
         &mut self,
@@ -238,14 +245,46 @@ impl TextField {
         placeholder: &str,
         right: f32,
     ) {
-        let f = th.font();
-        let r = th.s(4.0);
-        cv.fill_round_rect(x, y, w, h, r, th.field);
+        let tk = Tokens::of(th);
+        let r = tk.r.ctl;
+        crate::paint::rrect(cv, x, y, w, h, r, tk.c.field);
         if focused {
-            cv.stroke_round_rect(x, y, w, h, r, th.s(1.0), th.accent.fade(0.7));
+            crate::paint::rline(cv, x, y, w, h, r, 1.0, tk.c.accent);
         }
+        // 6 px : les vues qui placent le curseur au clic comptent avec.
         let pad = th.s(6.0);
-        let (ix, iw) = (x + pad, (w - 2.0 * pad - right).max(0.0));
+        self.draw_bare(
+            cv,
+            t,
+            &tk,
+            x + pad,
+            y,
+            (w - 2.0 * pad - right).max(0.0),
+            h,
+            focused,
+            placeholder,
+        );
+    }
+
+    /// Le texte seul (sa selection, son curseur) dans (x, y, w, h) : pour un
+    /// champ dont l'appelant dessine le cadre.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_bare(
+        &mut self,
+        cv: &mut Canvas<'_>,
+        t: &mut TextCache,
+        tk: &Tokens,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        focused: bool,
+        placeholder: &str,
+    ) {
+        let ty = tk.font(Role::Body);
+        let f = ty.font;
+        self.drawn = Some(f);
+        let (ix, iw) = (x, w.max(0.0));
         let m = t.metrics(f);
         let base = y + (h - (m.ascent + m.descent)) * 0.5 + m.ascent;
         // Le curseur reste visible.
@@ -258,27 +297,36 @@ impl TextField {
         if t.measure(f, &self.text) <= iw {
             self.scroll = 0.0;
         }
-        if !cv.push_clip(ix, y, iw, h) {
+        if !cv.push_clip(ix, y, iw + 1.0, h) {
             cv.pop_clip();
             return;
         }
         if self.text.is_empty() && !placeholder.is_empty() {
-            t.draw(cv, f, ix, base, placeholder, th.text_faint);
+            t.draw(cv, f, ix, base, placeholder, tk.c.dim);
         }
         let (a, b) = self.sel();
         if focused && a != b {
             let xa = t.measure(f, &self.text[..a]) - self.scroll;
             let xb = t.measure(f, &self.text[..b]) - self.scroll;
-            cv.fill_rect(ix + xa, y + th.s(3.0), xb - xa, h - th.s(6.0), th.sel);
+            cv.fill_rect(
+                ix + xa,
+                y + tk.s(4.0),
+                xb - xa,
+                h - tk.s(8.0),
+                tk.c.accent.fade(0.35),
+            );
         }
-        t.draw(cv, f, ix - self.scroll, base, &self.text, th.text);
+        t.draw(cv, f, ix - self.scroll, base, &self.text, tk.c.bright);
         if focused {
             cv.fill_rect(
                 (ix + cx - self.scroll).round(),
-                y + th.s(4.0),
-                th.s(1.0).max(1.0),
-                h - th.s(8.0),
-                Color { a: 230, ..th.text },
+                y + tk.s(5.0),
+                tk.s(1.0).max(1.0),
+                h - tk.s(10.0),
+                Color {
+                    a: 230,
+                    ..tk.c.bright
+                },
             );
         }
         cv.pop_clip();
