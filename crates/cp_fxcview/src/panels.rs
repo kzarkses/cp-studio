@@ -4,7 +4,7 @@
 
 use cp_gfx::text::Align;
 
-use crate::build::{B, F, Look, Shade, note_name, src_color, tw};
+use crate::build::{B, Chip, F, Look, Shade, note_name, src_color};
 use crate::{Ctl, Data, Js, R, View};
 
 pub const SG: u8 = 0;
@@ -117,12 +117,15 @@ pub(crate) fn knobs(
     w: f32,
     list: &[(usize, &str, String, bool, bool)],
 ) -> f32 {
+    // La maquette : des boutons de 54 x 58, 2 px entre eux, a gauche (plus
+    // serres si la place manque).
     let n = list.len().max(1) as f32;
-    let kw = (w / n.max(4.0)).floor();
-    let kh = b.s(60.0);
+    let g = b.tk.sp.x2;
+    let kw = b.s(54.0).min(((w + g) / n).floor() - g);
+    let kh = b.s(58.0);
     for (i, (p, label, val, en, bip)) in list.iter().enumerate() {
         b.knob(
-            R::new(x + kw * i as f32, y, kw, kh),
+            R::new(x + (kw + g) * i as f32, y, kw, kh),
             Ctl::Js(panel, *p),
             j.n(*p),
             label,
@@ -218,23 +221,23 @@ fn env_curve_of(j: &Js, e: [usize; 7]) -> Vec<(f32, f32)> {
 /// boutons, sa synchronisation. Rend le bas.
 pub(crate) fn env_editor(b: &mut B, j: &Js, n: u8, r: R) -> f32 {
     let th = b.th;
+    let tk = b.tk;
     let e = env_params(n);
     let mut y = r.y;
-    b.push(R::new(r.x, y, r.w, 1.0), Ctl::None, Look::Sep, "");
-    y += b.s(4.0);
+    let col = src_color(th, 200 + n as i32);
     b.text(
-        R::new(r.x, y, r.w, b.s(20.0)),
+        R::new(r.x, y, r.w, tk.h.sm),
         &if n == 1 {
             "ENV 1 (amp)".to_string()
         } else {
             format!("ENV {n}")
         },
-        F::Bold,
-        src_color(th, 200 + n as i32),
+        F::Strong,
+        col,
         Align::Left,
     );
-    y += b.s(20.0);
-    let gh = b.s(40.0);
+    y += tk.h.sm + tk.sp.x5;
+    let gh = tk.s(44.0);
     b.panel(R::new(r.x, y, r.w, gh), Shade::Sunk);
     let out = [31usize, 63, 68, 73][(n as usize - 1).min(3)];
     b.push(
@@ -242,12 +245,12 @@ pub(crate) fn env_editor(b: &mut B, j: &Js, n: u8, r: R) -> f32 {
         Ctl::None,
         Look::Curve {
             pts: env_curve_of(j, e),
-            color: src_color(th, 200 + n as i32),
+            color: col,
             level: Some(j.r(out) as f32),
         },
         "",
     );
-    y += gh + b.s(4.0);
+    y += gh + tk.sp.x5;
     let sy = j.r(e[6]).round().clamp(0.0, 7.0) as usize;
     let t = |p: usize, max: f64| {
         if sy > 0 {
@@ -268,18 +271,18 @@ pub(crate) fn env_editor(b: &mut B, j: &Js, n: u8, r: R) -> f32 {
         (e[4], "S", format!("{:.2}", j.r(e[4])), true, false),
         (e[5], "R", t(e[5], 5.0), true, false),
     ];
-    y = knobs(b, SG, j, r.x, y, r.w, &list) + b.s(6.0);
+    y = knobs(b, SG, j, r.x, y, r.w, &list) + tk.sp.x5;
+    let label = format!("SYNC {}", ENV_SYNCS[sy]);
     b.chip(
-        R::new(r.x, y, b.s(90.0), b.s(18.0)),
+        R::new(r.x, y, b.chip_w(&label, F::Label), tk.h.sm),
         Ctl::JsMenu(SG, e[6]),
-        &format!("SYNC {}", ENV_SYNCS[sy]),
+        &label,
         sy > 0,
         true,
         "Envelope timing: seconds or tempo divisions",
     );
-    y + b.s(24.0)
+    y + tk.h.sm
 }
-
 // ---------------------------------------------------------------------------
 // Le sequenceur
 // ---------------------------------------------------------------------------
@@ -398,14 +401,21 @@ pub fn lane_pos(j: &Js, l: usize) -> u8 {
 
 pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let th = b.th;
-    let bh = b.s(22.0);
+    let tk = b.tk;
+    let c = tk.c;
+    let bh = tk.h.md;
     b.push(r, Ctl::None, Look::Clip(4), "");
     b.clip = Some(4);
     b.dy = v.scroll[4];
+    // La maquette : 6 / 8 px dedans, 6 px entre les rangees.
+    let (px, py) = (tk.inset.panel_x, tk.inset.panel);
+    let r = R::new(r.x + px, r.y + py, (r.w - 2.0 * px).max(0.0), r.h);
+    let row_gap = tk.sp.x6;
     let mut y = r.y;
     let Some(j) = d.seq else {
+        let w = b.chip_w("ADD SEQUENCER", F::Label);
         b.button(
-            R::new(r.x, y, b.s(150.0), bh),
+            R::new(r.x, y, w, bh),
             Ctl::SeqAdd,
             "ADD SEQUENCER",
             None,
@@ -414,17 +424,17 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         );
         b.clip = None;
         b.dy = 0.0;
-        return bh;
+        return py + bh + py;
     };
     let on = j.r(0) > 0.5;
     let run = j.r(1) > 0.5;
     let clk = j.r(2).round().clamp(0.0, 2.0) as usize;
     let st = j.r(15) as u32;
-    let gap = b.s(4.0);
+    let gap = tk.sp.x4;
     // Le haut : une coulee qui passe a la ligne quand la place manque (rien
-    // ne deborde, rien ne s'etire).
+    // ne deborde, rien ne s'etire), 4 px entre les cases.
     let mut fl = Flow::new(r.x, y, r.w, bh, gap);
-    let rr = fl.place(b.s(40.0));
+    let rr = fl.place(b.chip_w("OFF", F::LabelBold));
     b.chip(
         rr,
         Ctl::JsToggle(SEQ, 0),
@@ -433,19 +443,28 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         true,
         "On, or paused",
     );
-    let rr = fl.place(b.s(48.0));
+    // PLAY : une puce posee ; l'horloge suit le transport, elle s'eteint
+    // (jamais l'accent eteint).
+    let can = on && clk != 1;
+    let rr = fl.place(b.chip_w("STOP", F::Label).max(b.chip_w("PLAY", F::Label)));
     b.chip(
         rr,
         Ctl::JsToggle(SEQ, 1),
         if run { "STOP" } else { "PLAY" },
-        run,
-        on && clk != 1,
+        run && can,
+        can,
         "Run its own clock while the transport is stopped",
     );
-    let rr = fl.place(b.s(186.0));
-    b.seg(
-        rr,
-        &["Auto", "Transport", "Free"],
+    // L'horloge : un choix a la taille de ses noms (11 / 400, 8 px).
+    let labels = ["Auto", "Transport", "Free"];
+    let ws = b.seg_widths(&labels, F::Label, 8.0);
+    let rr = fl.place(ws.iter().sum());
+    b.seg_at(
+        rr.x,
+        rr.y,
+        bh,
+        &labels.map(|l| (None, l)),
+        &ws,
         clk,
         |i| Ctl::JsSet(SEQ, 2, i as i32),
         &[
@@ -453,6 +472,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             "Transport: only while REAPER plays",
             "Free: its own clock only",
         ],
+        F::Label,
     );
     let sc = j.r(7).round().clamp(0.0, 15.0) as usize;
     let scale = if sc == 0 {
@@ -500,11 +520,13 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             "Incoming notes: thru, transpose, arpeggiate, or override (a played note silences the sequence while held)",
         ),
     ];
-    for (c, l, lit, tip) in chips {
-        let rr = fl.place(tw(th, &l) + b.s(14.0));
-        b.menu(rr, c, &l, lit, true, tip);
+    for (ctl, l, lit, tip) in chips {
+        let rr = fl.place(b.menu_w(&l));
+        b.menu(rr, ctl, &l, lit, true, tip);
     }
-    // SWING et TRANSP : un petit bouton et son nom (la valeur en bulle).
+    // SWING et TRANSP (la maquette) : un petit bouton de 28 px et son nom
+    // en 10 px, 2 px entre ; la valeur en bulle.
+    let kc = tk.h.row;
     for (p, name, val, bip, tip) in [
         (
             4,
@@ -515,28 +537,36 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         ),
         (9, "TRANSP", format!("{:+.0} st", j.r(9)), true, "Transpose"),
     ] {
-        let rr = fl.place(bh + b.s(2.0) + tw(th, name) - b.s(10.0));
-        b.knob(
-            R::new(rr.x, rr.y - b.s(3.0), bh + b.s(4.0), bh + b.s(6.0)),
+        let nw = tk.text_w(F::Small, name).ceil() + 2.0;
+        let rr = fl.place(kc + tk.sp.x2 + nw);
+        b.mini_knob(
+            R::new(rr.x, (rr.cy() - kc / 2.0).round(), kc, kc),
             Ctl::Js(SEQ, p),
             j.n(p),
-            "",
-            &format!("{name} {val}"),
+            &val,
             true,
             bip,
-            tip,
+            &format!("{name} · {val}\n{tip}"),
         );
         b.text(
-            R::new(rr.x + bh + b.s(4.0), rr.y, rr.w - bh, bh),
+            R::new(rr.x + kc + tk.sp.x2, rr.y, nw, bh),
             name,
             F::Small,
-            th.text_dim,
+            c.label,
             Align::Left,
         );
     }
-    let rr = fl.place(b.s(96.0));
+    // ROLL ALL : 24 px d'accent, le de de 12 px, 10 px de chaque cote.
+    let rw = (tk.s(10.0)
+        + tk.icon.lg as f32
+        + tk.sp.x5
+        + tk.text_w(F::LabelBold, "ROLL ALL")
+        + tk.s(10.0)
+        + 2.0)
+        .ceil();
+    let rr = fl.place(rw);
     b.button_ex(
-        rr,
+        R::new(rr.x, rr.y - (tk.h.lg - bh) / 2.0, rr.w, tk.h.lg),
         Ctl::SeqRollAll,
         "ROLL ALL",
         Some(cp_ui::Icon::Dices),
@@ -569,27 +599,32 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         cap
     };
     let rest = fl.room();
-    if rest >= tw(th, &cap) {
+    if rest >= tk.text_w(F::Label, &cap) + 2.0 {
         b.text(
             R::new(fl.x, fl.y, rest, bh),
             &cap,
-            F::Small,
-            th.text_dim,
+            F::Label,
+            c.dim,
             Align::Right,
         );
     }
-    y = fl.bottom() + b.s(6.0);
-    // Les patterns.
+    y = fl.bottom() + row_gap;
+    // Les patterns (la maquette) : PATTERN (10 / 600, 48 px), seize cases
+    // creuses de 19 x 20 (2 px entre), les notes et le moment a droite.
     if j.has(226) {
-        let mut fl = Flow::new(r.x, y, r.w, bh, b.s(2.0));
-        let rr = fl.place(b.s(50.0));
-        b.text(rr, "PATTERN", F::Small, th.text_dim, Align::Left);
+        let ph = tk.h.sm;
+        let mut fl = Flow::new(r.x, y, r.w, ph, tk.sp.x2);
+        let rr = fl.place(
+            tk.s(48.0)
+                .max(tk.text_w(F::CapsSm, "PATTERN").ceil() + tk.sp.x4),
+        );
+        b.text(rr, "PATTERN", F::CapsSm, c.dim, Align::Left);
         let cur = j.r(219).round() as i64;
         let mask = j.r(220) as u64;
         let next = j.r(221).round() as i64;
         for k in 0..16u8 {
             let def = mask & (1 << k) != 0;
-            let rr = fl.place(b.s(20.0));
+            let rr = fl.place(tk.s(19.0));
             b.push(
                 rr,
                 Ctl::SeqPattern(k),
@@ -599,6 +634,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                     standby: next == k as i64,
                     amber: false,
                     enabled: true,
+                    kind: Chip::Cell,
                 },
                 if def {
                     "Click: play this pattern · right-click: copy, paste, clear"
@@ -613,81 +649,106 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         } else {
             format!("Notes C{}", pn - 2)
         };
-        let rr = fl.place(tw(th, &notes) + b.s(12.0));
-        b.menu(
-            rr,
+        let when = PAT_WHEN[(j.r(224).round() as usize).min(3)];
+        // Sans fleche (la maquette) : 7 px, le nom, 7 px.
+        let small_w = |t: &str| (tk.text_w(F::Small, t) + tk.s(14.0) + 2.0).ceil();
+        let (nw, ww) = (small_w(&notes), small_w(when));
+        let need = nw + tk.sp.x2 + ww;
+        // A droite de la rangee quand elle y tient (la maquette), sinon a la
+        // suite.
+        let (nr, wr) = if fl.room() >= need + tk.sp.x2 {
+            let x0 = r.right() - need;
+            (
+                R::new(x0, fl.y, nw, ph),
+                R::new(x0 + nw + tk.sp.x2, fl.y, ww, ph),
+            )
+        } else {
+            (fl.place(nw), fl.place(ww))
+        };
+        b.push(
+            nr,
             Ctl::JsMenu(SEQ, 223),
-            &notes,
-            pn > 0,
-            true,
+            Look::Menu {
+                label: notes,
+                on: pn > 0,
+                enabled: true,
+                small: true,
+            },
             "The MIDI notes that switch the patterns",
         );
-        let when = PAT_WHEN[(j.r(224).round() as usize).min(3)];
-        let rr = fl.place(tw(th, when) + b.s(12.0));
-        b.menu(
-            rr,
+        b.push(
+            wr,
             Ctl::JsMenu(SEQ, 224),
-            when,
-            false,
-            true,
+            Look::Menu {
+                label: when.to_string(),
+                on: false,
+                enabled: true,
+                small: true,
+            },
             "When a new pattern starts",
         );
-        y = fl.bottom() + b.s(6.0);
+        y = fl.bottom().max(nr.bottom()).max(wr.bottom()) + row_gap;
     }
     if j.r(10).round() as i64 == 2 && j.has(229) {
-        b.text(
-            R::new(r.x, y, b.s(52.0), bh),
-            "ARP",
-            F::Small,
-            th.text_dim,
-            Align::Left,
-        );
+        let mut fl = Flow::new(r.x, y, r.w, bh, gap);
+        let rr = fl.place(tk.s(48.0));
+        b.text(rr, "ARP", F::CapsSm, c.dim, Align::Left);
+        let order = ARP_ORDERS[(j.r(227).round() as usize).min(5)];
+        let rr = fl.place(b.chip_w(order, F::Label));
+        b.chip(rr, Ctl::JsMenu(SEQ, 227), order, true, true, "Arp order");
+        let oct = format!("{} oct", j.r(228).round());
+        let rr = fl.place(b.chip_w(&oct, F::Label));
+        b.chip(rr, Ctl::JsMenu(SEQ, 228), &oct, true, true, "Arp octaves");
+        let rr = fl.place(b.chip_w("LATCH", F::Label));
         b.chip(
-            R::new(r.x + b.s(54.0), y, b.s(80.0), bh),
-            Ctl::JsMenu(SEQ, 227),
-            ARP_ORDERS[(j.r(227).round() as usize).min(5)],
-            true,
-            true,
-            "Arp order",
-        );
-        b.chip(
-            R::new(r.x + b.s(138.0), y, b.s(56.0), bh),
-            Ctl::JsMenu(SEQ, 228),
-            &format!("{} oct", j.r(228).round()),
-            true,
-            true,
-            "Arp octaves",
-        );
-        b.chip(
-            R::new(r.x + b.s(198.0), y, b.s(60.0), bh),
+            rr,
             Ctl::JsToggle(SEQ, 229),
             "LATCH",
             j.r(229) > 0.5,
             true,
             "Latch: the chord stays after the keys are released",
         );
-        y += bh + b.s(6.0);
+        y = fl.bottom() + row_gap;
     }
-    // Les neuf voies : le nom, les pas, quatre petits boutons sans nom
-    // (leur nom une fois en tete de colonne, la valeur en bulle), le de.
+    // Les neuf voies (la maquette) : le nom (50 px), 6, les pas, 6, quatre
+    // petits boutons de 28 px (leur nom une fois en tete de colonne, la
+    // valeur en bulle), 6, le de de 22 px ; 28 px par voie, 3 entre.
     let running = st & 1 != 0;
-    let lw = b.s(64.0);
-    let kk = b.s(28.0);
-    let dw = b.s(24.0);
-    let rw = 4.0 * kk + dw + b.s(8.0);
-    let rh = b.s(30.0);
-    let sw = (r.w - lw - rw).max(b.s(160.0));
-    let kx0 = r.x + lw + sw + b.s(4.0);
+    let lw = tk.s(50.0);
+    let kk = tk.h.row;
+    let dw = tk.h.md;
+    let cg = tk.sp.x6;
+    let rw = cg + 4.0 * kk + cg + dw;
+    let rh = tk.h.row;
+    let sw = (r.w - lw - cg - rw).max(b.s(160.0));
+    let sx = r.x + lw + cg;
+    let kx0 = sx + sw + cg;
+    let dx = kx0 + 4.0 * kk + cg;
+    // L'en-tete : les numeros des pas (9 px, 1 5 9 13) sur les pas, les noms
+    // des boutons (9 / 600) centres sur leurs colonnes.
+    let hh = tk.s(12.0);
+    let sg = tk.sp.x2;
+    let cw = (sw - sg * 15.0) / 16.0;
+    for k in [0usize, 4, 8, 12] {
+        b.text(
+            R::new(sx + (cw + sg) * k as f32, y, 2.0 * cw, hh),
+            &format!("{}", k + 1),
+            F::Tiny,
+            c.faint,
+            Align::Left,
+        );
+    }
     for (i, name) in ["MUT", "DICE", "LO", "HI"].iter().enumerate() {
         b.text(
-            R::new(kx0 + kk * i as f32 - b.s(4.0), y, kk + b.s(8.0), b.s(12.0)),
+            R::new(kx0 + kk * i as f32, y, kk, hh),
             name,
-            F::Small,
-            th.text_dim,
+            F::Micro,
+            c.dim,
             Align::Center,
         );
     }
-    y += b.s(13.0);
+    y += hh + tk.sp.x3;
+    let line = tk.s(13.0);
     for (l, lane) in LANES.iter().enumerate() {
         let base = lane_base(l);
         let ly = y;
@@ -696,18 +757,21 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         } else {
             lane.name
         };
+        // Le nom (11 / 700) et la vitesse (10 px) : deux lignes de 13 px.
+        let ny = ly + ((rh - 2.0 * line) / 2.0).round();
         b.text(
-            R::new(r.x + b.s(4.0), ly + b.s(1.0), lw, b.s(14.0)),
+            R::new(r.x, ny, lw, line),
             name,
-            F::Bold,
-            th.text,
+            F::LabelBold,
+            c.bright,
             Align::Left,
         );
         if l >= 7 {
             let slot = if l == 7 { 221 } else { 222 };
-            let ds = b.s(8.0);
+            let ds = tk.s(7.0);
+            let nx = r.x + tk.text_w(F::LabelBold, name).ceil() + tk.sp.x5;
             b.push(
-                R::new(r.x + lw - ds - b.s(4.0), ly + b.s(4.0), ds, ds),
+                R::new(nx.min(r.x + lw - ds), ny + (line - ds) / 2.0, ds, ds),
                 Ctl::TileDot(slot),
                 Look::Dot {
                     color: src_color(th, slot),
@@ -719,25 +783,25 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         // La vitesse de la voie (1x, 1/2x...) : un petit texte qu'un clic
         // ouvre en menu.
         b.push(
-            R::new(r.x + b.s(4.0), ly + rh - b.s(15.0), b.s(44.0), b.s(13.0)),
+            R::new(r.x, ny + line, lw, line),
             Ctl::JsMenu(SEQ, base + 17),
             Look::Text {
                 s: SPEEDS[(j.r(base + 17).round() as usize).min(8)].to_string(),
                 font: F::Small,
-                color: th.text_dim,
+                color: c.dim,
                 align: Align::Left,
             },
             "Lane speed (polyrhythm)",
         );
-        let sx = r.x + lw;
         let len = j.r(base + 16).round().clamp(1.0, 16.0) as u8;
         b.push(
-            R::new(sx, ly + b.s(2.0), sw, b.s(3.0)),
+            R::new(sx, ly, sw, tk.sp.x2),
             Ctl::SeqLen(l as u8),
             Look::Fader {
                 v: (len as f64 - 1.0) / 15.0,
                 label: String::new(),
                 enabled: len < 16,
+                bi: None,
             },
             &format!("Length: {len} steps"),
         );
@@ -745,7 +809,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             .map(|k| ((j.r(base + k) - lane.min) / (lane.max - lane.min)).clamp(0.0, 1.0))
             .collect();
         b.push(
-            R::new(sx, ly + b.s(6.0), sw, rh - b.s(8.0)),
+            R::new(sx, ly + tk.sp.x2, sw, rh - 2.0 * tk.sp.x2),
             Ctl::SeqLane(l as u8),
             Look::Steps {
                 n: 16,
@@ -756,7 +820,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 color: if l >= 7 {
                     src_color(th, if l == 7 { 221 } else { 222 })
                 } else {
-                    th.accent
+                    c.accent
                 },
                 bools: lane.bools,
             },
@@ -768,63 +832,69 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 .trim_end_matches('.')
                 .to_string()
         };
-        let mut list: Vec<(usize, String, &str)> = vec![
+        // (curseur, nom, valeur, explication) : la bulle dit la valeur,
+        // l'infobulle « NOM · valeur » puis ce qu'il fait.
+        let mut list: Vec<(usize, &str, String, &str)> = vec![
             (
                 base + 18,
-                format!("MUT {:.0} %", j.r(base + 18)),
+                "MUT",
+                format!("{:.0} %", j.r(base + 18)),
                 "Mutation: at each loop, every step has this chance to be re-rolled (0 %: the loop never changes)",
             ),
             (
                 base + 19,
-                format!("DICE {:.0} %", j.r(base + 19)),
+                "DICE",
+                format!("{:.0} %", j.r(base + 19)),
                 "How far ROLL moves the steps toward a new draw (100 %: all new). Only when ROLL is clicked; for every loop, use MUT",
             ),
         ];
         if lane.bools {
             list.push((
                 base + 21,
-                format!("DENS {:.0} %", j.r(base + 21) * 100.0),
+                "DENS",
+                format!("{:.0} %", j.r(base + 21) * 100.0),
                 "Density: the share of steps a draw turns on",
             ));
         } else {
             list.push((
                 base + 20,
-                format!("LO {}", num(j.r(base + 20))),
+                "LO",
+                num(j.r(base + 20)),
                 "The lowest value a draw can give",
             ));
             list.push((
                 base + 21,
-                format!("HI {}", num(j.r(base + 21))),
+                "HI",
+                num(j.r(base + 21)),
                 "The highest value a draw can give",
             ));
         }
-        for (i, (p, val, tip)) in list.into_iter().enumerate() {
-            b.knob(
-                R::new(kx0 + kk * i as f32, ly + b.s(2.0), kk, rh - b.s(4.0)),
+        for (i, (p, nm, val, tip)) in list.into_iter().enumerate() {
+            b.mini_knob(
+                R::new(kx0 + kk * i as f32, ly, kk, rh),
                 Ctl::Js(SEQ, p),
                 j.n(p),
-                "",
                 &val,
                 true,
                 false,
-                tip,
+                &format!("{nm} · {val}\n{tip}"),
             );
         }
         b.icon_btn(
-            R::new(r.right() - dw - b.s(2.0), ly + (rh - dw) / 2.0, dw, dw),
+            R::new(dx, ly + (rh - dw) / 2.0, dw, dw),
             Ctl::SeqRoll(l as u8),
             cp_ui::Icon::Dices,
             false,
             "Roll this lane now, by its DICE amount (MUT re-rolls at every loop)",
         );
-        y += rh + b.s(3.0);
+        y += rh + tk.sp.x3;
     }
     b.clip = None;
     b.dy = 0.0;
-    y - r.y
+    y - tk.sp.x3 - r.y + 2.0 * py
 }
 
-/// Une coulee de controles : de gauche a droite, a la ligne quand la place
+// Une coulee de controles : de gauche a droite, a la ligne quand la place
 /// manque. Rien ne s'etire, rien ne deborde.
 pub(crate) struct Flow {
     x0: f32,

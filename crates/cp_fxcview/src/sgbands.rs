@@ -39,7 +39,7 @@ fn band<'a>(
     tail: impl FnOnce(&mut B, R),
 ) -> f32 {
     let th = b.th;
-    let p = crate::draw::pal(th);
+    let c = b.tk.c;
     let kw = b.s(54.0);
     let kh = b.s(58.0);
     let head_w = b.s(HEAD);
@@ -60,16 +60,16 @@ fn band<'a>(
     b.text(
         R::new(hx, y + b.s(5.0), head_w, b.s(14.0)),
         &bd.title,
-        F::Tiny,
-        if bd.lit { p.bright } else { th.text_faint },
+        F::Band,
+        if bd.lit { c.bright } else { c.disabled },
         Align::Left,
     );
     if !bd.sub.is_empty() {
         b.text(
             R::new(hx, y + b.s(19.0), head_w, b.s(14.0)),
             &bd.sub,
-            F::Small,
-            p.label.mix(th.bg, 0.2),
+            F::Label,
+            c.dim,
             Align::Left,
         );
     }
@@ -99,8 +99,8 @@ fn band<'a>(
                     b.s(14.0),
                 ),
                 &bd.note,
-                F::Small,
-                th.text_dim,
+                F::Label,
+                c.dim,
                 Align::Left,
             );
         }
@@ -134,7 +134,6 @@ fn band<'a>(
 
 /// Le Sound Gen en bandes.
 pub(crate) fn sound_gen(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
-    let th = b.th;
     let bh = b.s(22.0);
     b.push(r, Ctl::None, Look::Clip(3), "");
     b.clip = Some(3);
@@ -184,8 +183,8 @@ pub(crate) fn sound_gen(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     b.text(
         R::new(r.x, y, r.w - add_w - b.s(8.0), bh),
         &format!("{n_on} osc"),
-        F::Small,
-        th.text_dim,
+        F::Label,
+        b.tk.c.dim,
         Align::Right,
     );
     y += bh + b.s(4.0);
@@ -339,6 +338,7 @@ fn osc_band(b: &mut B, j: &Js, i: usize, r: R, y: f32) -> f32 {
                     v: j.n(width),
                     label: String::new(),
                     enabled: on,
+                    bi: None,
                 },
                 &format!("Stereo width: {:.0} ct between left and right", j.r(width)),
             );

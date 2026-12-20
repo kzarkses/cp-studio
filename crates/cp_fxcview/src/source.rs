@@ -196,14 +196,14 @@ pub(crate) fn arrange(th: &cp_ui::Theme, w: f32, h: f32, n: usize) -> Arrange {
 /// petites capitales, son sous-titre ; une couche B ou C s'eteint d'ici.
 fn band_head(b: &mut B, band: &Band, i: usize, x: f32, y: f32, w: f32, sel: bool) {
     let th = b.th;
-    let p = crate::draw::pal(th);
+    let c = b.tk.c;
     b.push(
         R::new(x - b.s(4.0), y, w, b.s(14.0)),
         Ctl::SourceBand(i as u8),
         Look::Text {
             s: band.name.clone(),
-            font: F::Tiny,
-            color: if sel { th.accent } else { p.bright },
+            font: F::Band,
+            color: if sel { th.accent } else { c.bright },
             align: Align::Left,
         },
         if band.layer.is_some() {
@@ -215,8 +215,8 @@ fn band_head(b: &mut B, band: &Band, i: usize, x: f32, y: f32, w: f32, sel: bool
     b.text(
         R::new(x - b.s(4.0), y + b.s(16.0), w, b.s(14.0)),
         &band.sub,
-        F::Small,
-        p.label.mix(th.bg, 0.2),
+        F::Label,
+        c.dim,
         Align::Left,
     );
     if let Some(l) = band.layer.filter(|&l| l > 0) {
@@ -282,7 +282,7 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     );
     let mut nx = sx + sw + b.s(6.0);
     let name = d.source_samples.get(sel).copied().unwrap_or("");
-    if matches!(mode, Mode::Sample | Mode::Granular) || !name.is_empty() {
+    if matches!(mode, Mode::Sample | Mode::Granular) {
         let cw = b.s(180.0).min(r.right() - nx - b.s(150.0)).max(b.s(80.0));
         b.push(
             R::new(nx, y, cw, bh),
@@ -304,8 +304,8 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     b.text(
         R::new(r.right() - tagw, y, tagw, bh),
         tag,
-        F::Small,
-        crate::draw::pal(th).label.mix(th.bg, 0.2),
+        F::Label,
+        b.tk.c.dim,
         Align::Right,
     );
     if present.len() < LAYERS {
@@ -350,8 +350,8 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             b.text(
                 R::new(r.x + b.s(8.0), y, b.s(72.0), lh),
                 &band.name,
-                F::Tiny,
-                crate::draw::pal(th).bright,
+                F::Band,
+                b.tk.c.bright,
                 Align::Left,
             );
             let cr = R::new(r.x + b.s(84.0), y + b.s(4.0), b.s(80.0), lh - b.s(8.0));
@@ -359,8 +359,8 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             b.text(
                 R::new(r.x + b.s(172.0), y, r.w - b.s(180.0), lh),
                 &band.summary,
-                F::Small,
-                th.text_dim,
+                F::Label,
+                b.tk.c.dim,
                 Align::Right,
             );
             y += lh + gap;
@@ -384,12 +384,8 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 Ctl::SourceBand(i as u8),
                 Look::Text {
                     s: format!("{}  {}", band.name, band.sub),
-                    font: F::Tiny,
-                    color: if selected {
-                        th.accent
-                    } else {
-                        crate::draw::pal(th).bright
-                    },
+                    font: F::Band,
+                    color: if selected { th.accent } else { b.tk.c.bright },
                     align: Align::Left,
                 },
                 "",
@@ -426,7 +422,7 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 b.push(
                     R::new(r.x, y, b.s(3.0), h),
                     Ctl::None,
-                    Look::Panel(Shade::Flat(th.accent)),
+                    Look::Panel(Shade::Flat(th.accent, cp_ui::paint::Corners::LEFT.0)),
                     "",
                 );
             }
@@ -455,7 +451,7 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     }
     b.clip = None;
     b.dy = 0.0;
-    y - r.y + b.s(12.0)
+    y - gap - r.y + b.s(12.0)
 }
 
 /// Un dessin dans son cadre creuse.

@@ -1265,19 +1265,22 @@ fn every_layer_has_its_band_its_mode_and_its_sound() {
     }
 }
 
-/// Le theme de Cedric (releve sur sa capture du 20/12) : gris #323232,
-/// accent #1abc98.
+/// Le theme de Cedric tel que `Theme::reaper` le lit dans REAPER (releve
+/// sur `real_now.png`, le 20/12) : fond #323232, accent #1abc98, et le texte
+/// de ses listes (`genlist_fg`) a #c8c8c8, plus sombre que la maquette. Les
+/// jetons tirent leur texte du fond : les planches montrent ce que REAPER
+/// montrera.
 fn his_theme() -> Theme {
     let mut th = Theme::dark(1.0);
     let h = |x: u32| cp_gfx::rgb((x >> 16) as u8, (x >> 8) as u8, x as u8);
     th.bg = h(0x323232);
-    th.bg_alt = h(0x343434);
-    th.panel = h(0x3d3d3d);
+    th.text = h(0xc8c8c8);
+    th.text_dim = h(0xa0a0a0);
+    th.text_faint = h(0x7b7b7b);
+    th.bg_alt = th.bg.mix(th.text, 0.025);
+    th.panel = th.bg.mix(th.text, 0.07);
     th.bar = h(0x373737);
     th.seam = h(0x262626);
-    th.text = h(0xdcdcdc);
-    th.text_dim = h(0xa8a8a8);
-    th.text_faint = h(0x7c7c7c);
     th.accent = h(0x1abc98);
     th.field = h(0x2a2a2a);
     th
@@ -1316,4 +1319,261 @@ fn the_workstation_as_on_the_mockup() {
     let mut b = Bench::new(760, 480);
     b.th = his_theme();
     b.shot(&mut v, &d, "mock_760");
+}
+
+/// L'estimation des largeurs (la mise en page n'a pas les polices) face aux
+/// vraies (GDI) : la moyenne et le pire par role (`--ignored --nocapture`).
+#[test]
+#[ignore]
+fn calibrate_text_estimate() {
+    use cp_ui::{Role, Tokens};
+    let mut t = TextCache::new(Box::new(GdiGlyphs::new(&["Segoe UI", "Consolas"])));
+    let tk = Tokens::of(&Theme::dark(1.0));
+    let words = [
+        "Forward",
+        "Backward",
+        "Ping-Pong",
+        "Step 1/16",
+        "Step 1/32",
+        "C Minor",
+        "Chromatic",
+        "Oct 4",
+        "Ch 1",
+        "Keys thru",
+        "Notes off",
+        "Notes C-1",
+        "Now",
+        "Pattern End",
+        "Auto",
+        "Transport",
+        "Free",
+        "PLAY",
+        "STOP",
+        "ON",
+        "OFF",
+        "ROLL ALL",
+        "PATTERN",
+        "SEQUENCER",
+        "SOURCE",
+        "EFFECTS",
+        "MACROS",
+        "MODULATORS",
+        "KEYBOARD",
+        "PAD",
+        "Mods",
+        "Links",
+        "Synth lead",
+        "Big one",
+        "Snapshot2",
+        "WorkStation",
+        "X 0.70",
+        "Y 0.35",
+        "2 / 12",
+        "DETACHED",
+        "ROLL",
+        "Pro-Q 3",
+        "Valhalla Delay",
+        "SWING",
+        "TRANSP",
+        "+ Layer",
+        "LOOP",
+        "25 %",
+        "+3 st",
+        "-7",
+        "MUT",
+        "DICE",
+        "LO",
+        "HI",
+        "1/4x",
+        "Shape",
+        "Cutoff",
+    ];
+    for role in [
+        Role::Label,
+        Role::Small,
+        Role::Caps,
+        Role::CapsSm,
+        Role::LabelBold,
+        Role::LabelSemi,
+        Role::Body,
+        Role::Strong,
+        Role::Title,
+        Role::Micro,
+    ] {
+        let f = tk.font(role);
+        let mut worst = (f32::MAX, "");
+        let mut sum = 0.0;
+        for w in words {
+            let real = t.measure_t(f.font, w, f.track);
+            let k = tk.text_w(role, w) / real.max(1.0);
+            sum += k;
+            if k < worst.0 {
+                worst = (k, w);
+            }
+        }
+        eprintln!(
+            "{role:?}: moyenne {:.3}, pire {:.3} ({})",
+            sum / words.len() as f32,
+            worst.0,
+            worst.1
+        );
+    }
+}
+
+/// La disposition de Cedric (releve sur sa capture du 20/12) : les effets a
+/// gauche, le sequenceur en haut au milieu, la Source et les macros dessous,
+/// les modulateurs en haut a droite, le pad dessous, le clavier en bas.
+const HIS_LAYOUT: &str = "col(0.93:row(0.256:tabs(fx),0.554:col(0.41:tabs(seq),0.59:tabs(source,macros)),0.19:col(0.44:tabs(mods),0.56:tabs(constellation))),0.07:tabs(keys))";
+
+#[test]
+fn his_arrangement_at_his_size() {
+    use cp_source::{PARAMS, p};
+    let w = world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let mut src = Js {
+        raw: PARAMS.iter().map(|(_, v)| *v).collect(),
+        norm: PARAMS.iter().map(|(_, v)| *v).collect(),
+        enabled: true,
+    };
+    src.norm[p::MODE] = 0.1;
+    let d = Data {
+        source: Some(&src),
+        ..data(&w, &p_)
+    };
+    let (ww, hh) = (1786, 1310);
+    let mut b = Bench::new(ww, hh);
+    b.th = his_theme();
+    let mut v = View::new();
+    v.layout_class = 2;
+    v.layout = cp_ui::layout::Layout::from_text(HIS_LAYOUT).expect("sa disposition");
+    v.layouts[2] = v.layout.clone();
+    b.shot(&mut v, &d, "his_1786");
+    // Chaque panneau a sa place, a peu pres celle de sa capture.
+    let s = v.solve_now();
+    for name in ["fx", "seq", "source", "mods", "constellation", "keys"] {
+        assert!(s.content_of(name).is_some(), "{name}");
+    }
+    let fx = s.content_of("fx").unwrap();
+    let seq = s.content_of("seq").unwrap();
+    let pad = s.content_of("constellation").unwrap();
+    let keys = s.content_of("keys").unwrap();
+    assert!(
+        fx.x < seq.x && seq.right() < pad.x,
+        "{fx:?} {seq:?} {pad:?}"
+    );
+    assert!(keys.y > pad.bottom() && keys.w > 0.9 * ww as f32);
+    // Les macros derriere la Source.
+    v.show_panel("macros");
+    b.shot(&mut v, &d, "his_1786_macros");
+}
+
+/// L'image entiere de l'etat courant, dessinee a neuf sur une autre surface.
+fn full_px(b: &mut Bench, v: &View) -> Vec<u32> {
+    let mut s = Surface::new(b.s.w, b.s.h);
+    let mut cv = Canvas::new(&mut s, &mut b.k);
+    v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th);
+    s.px
+}
+
+/// Une image comme le module la peint : toute, ou seulement ses rectangles
+/// abimes (une passe de dessin par rectangle).
+fn paint_frame(b: &mut Bench, v: &mut View, d: &Data) {
+    let (w, h) = (b.s.w as f32, b.s.h as f32);
+    v.layout(d, &b.th, w, h);
+    let rects = v.damage().unwrap_or_else(|| vec![R::new(0.0, 0.0, w, h)]);
+    for r in rects {
+        let mut cv = Canvas::new(&mut b.s, &mut b.k);
+        if cv.push_clip(r.x, r.y, r.w, r.h) {
+            v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th);
+        }
+        cv.pop_clip();
+    }
+}
+
+/// Un survol (un petit bouton de voie, son voisin, SWING, plus rien) : ne
+/// repeindre que les rectangles abimes donne exactement l'image entiere. La
+/// bulle de valeur deborde de sa case : c'est un element a elle, la
+/// comparaison des elements la voit (elle etait coupee a 7 px de haut).
+#[test]
+fn a_hover_repaints_the_value_bubble_whole() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let mut b = Bench::new(1000, 560);
+    b.th = his_theme();
+    let mut v = View::new();
+    v.show_panel("seq");
+    paint_frame(&mut b, &mut v, &d);
+    let knob = |v: &View, p: usize| rect(v, &Ctl::Js(panels::SEQ, p));
+    let lane3 = panels::lane_base(3);
+    let spots: Vec<Option<(f32, f32)>> = vec![
+        Some((knob(&v, lane3 + 18).cx(), knob(&v, lane3 + 18).cy())),
+        Some((knob(&v, lane3 + 19).cx(), knob(&v, lane3 + 19).cy())),
+        Some((knob(&v, 4).cx(), knob(&v, 4).cy())),
+        None,
+    ];
+    for (k, at) in spots.into_iter().enumerate() {
+        let (x, y) = at.unwrap_or((500.0, 545.0));
+        v.event(&mv(x, y, none()));
+        paint_frame(&mut b, &mut v, &d);
+        let bubble = v
+            .items()
+            .iter()
+            .find_map(|i| match &i.look {
+                Look::Bubble { text } => Some((i.r, text.clone(), i.clip)),
+                _ => None,
+            })
+            .expect("la bulle est toujours la");
+        if let Some((x, y)) = at {
+            // Au-dessus de sa case, entiere, hors de toute zone qui coupe.
+            assert!(!bubble.1.is_empty(), "{k}");
+            assert!(
+                bubble.0.bottom() <= y && bubble.0.y >= 0.0,
+                "{k} {:?}",
+                bubble.0
+            );
+            assert!((bubble.0.cx() - x).abs() < 2.0, "{k}");
+            assert_eq!(bubble.2, None);
+            assert!(!bubble.1.contains("MUT"), "la valeur seule : {}", bubble.1);
+        } else {
+            assert!(bubble.1.is_empty());
+        }
+        let full = full_px(&mut b, &v);
+        let bad =
+            b.s.px
+                .iter()
+                .zip(&full)
+                .filter(|(a, c)| {
+                    (0..4).any(|s| ((**a >> (s * 8)) & 255).abs_diff((**c >> (s * 8)) & 255) > 2)
+                })
+                .count();
+        if bad > 0 {
+            let p = std::env::temp_dir().join("cp_fxc_partial.png");
+            std::fs::write(&p, png::encode(&b.s)).unwrap();
+        }
+        assert_eq!(
+            bad, 0,
+            "survol {k} : {bad} pixels differents de l'image entiere"
+        );
+        if k == 0 {
+            b.shot(&mut v, &d, "bubble");
+        }
+    }
+}
+
+/// Tirer un onglet : la place ou il tomberait est un calque ; la vue se
+/// repeint toute tant qu'il bouge (il laissait des rectangles verts).
+#[test]
+fn a_dragged_tab_preview_repaints_whole_frames() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let th = Theme::dark(1.0);
+    let mut v = fx_view();
+    v.layout(&d, &th, 1500.0, 820.0);
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert_eq!(v.damage(), Some(vec![]));
+    v.drop_preview = Some(R::new(10.0, 10.0, 100.0, 100.0));
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert_eq!(v.damage(), None);
 }
