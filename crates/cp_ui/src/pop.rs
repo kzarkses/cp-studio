@@ -298,6 +298,8 @@ enum Hit {
     AddBtn(u32),
     /// Une pastille de couleur (son numero de choix).
     Swatch(u32),
+    /// Une ligne d'une liste a chercher (son rang parmi celles montrees).
+    Found(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -335,6 +337,14 @@ enum Kind {
         danger: bool,
     },
     Panel(Box<PanelState>),
+    /// Une liste a chercher : un champ deja actif, les lignes qui
+    /// repondent ; fleches et Entree, ou un clic (`Pick` de son numero).
+    Finder {
+        field: TextField,
+        items: Vec<FindItem>,
+        /// Le rang choisi parmi les lignes montrees.
+        hot: usize,
+    },
     /// Des pastilles de couleur, en grille : un clic choisit (`Pick` de son
     /// rang + 1), « Default » rend [`SWATCH_DEFAULT`].
     Swatches {
@@ -347,6 +357,68 @@ enum Kind {
 
 /// Le choix « Default » d'une grille de couleurs.
 pub const SWATCH_DEFAULT: u32 = 1000;
+
+/// Une ligne d'une liste a chercher ([`Pop::finder`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FindItem {
+    pub id: u32,
+    pub text: String,
+    /// A droite, discret (une categorie, un type).
+    pub hint: String,
+    /// Son groupe quand rien n'est tape (« FAVORITES », « RECENT ») ; vide :
+    /// seulement trouve par la recherche.
+    pub group: String,
+    /// Toujours montree, en bas, recherche ou non (« All effects… »).
+    pub pinned: bool,
+}
+
+/// Les lignes qu'on voit au plus dans une liste a chercher.
+pub const FIND_ROWS: usize = 14;
+
+/// Ce qu'une liste a chercher montre pour `query` : les rangs dans `items`,
+/// et le titre de groupe a poser avant chacun (vide : aucun). Rien de tape :
+/// les groupes, dans l'ordre ; sinon les lignes dont le texte et l'indice
+/// contiennent chaque mot tape, sans doublon. Les lignes epinglees ferment
+/// la liste.
+pub fn find_shown(items: &[FindItem], query: &str) -> Vec<(usize, String)> {
+    let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+    let mut out: Vec<(usize, String)> = Vec::new();
+    let mut seen: Vec<u32> = Vec::new();
+    let mut last_group = String::new();
+    for (i, it) in items.iter().enumerate() {
+        if it.pinned || seen.contains(&it.id) {
+            continue;
+        }
+        if out.len() >= FIND_ROWS {
+            break;
+        }
+        if words.is_empty() {
+            if it.group.is_empty() {
+                continue;
+            }
+            let head = if it.group != last_group {
+                last_group = it.group.clone();
+                it.group.clone()
+            } else {
+                String::new()
+            };
+            seen.push(it.id);
+            out.push((i, head));
+        } else {
+            let hay = format!("{} {}", it.text, it.hint).to_lowercase();
+            if words.iter().all(|w| hay.contains(w.as_str())) {
+                seen.push(it.id);
+                out.push((i, String::new()));
+            }
+        }
+    }
+    for (i, it) in items.iter().enumerate() {
+        if it.pinned {
+            out.push((i, String::new()));
+        }
+    }
+    out
+}
 
 /// Un geste de curseur en cours.
 #[derive(Clone, Copy, Debug)]
@@ -402,6 +474,32 @@ impl Pop {
             stamp: 1,
             last: (x, y),
             pending: None,
+        }
+    }
+
+    /// Une liste a chercher sous (x, y) : on tape, les lignes suivent ;
+    /// fleches et Entree, ou un clic, choisissent (`Out::Pick(id)`).
+    pub fn finder(ctx: u32, items: Vec<FindItem>, x: f32, y: f32) -> Pop {
+        Pop::new(
+            ctx,
+            Kind::Finder {
+                field: TextField::default(),
+                items,
+                hot: 0,
+            },
+            x,
+            y,
+        )
+    }
+
+    /// Ce que montre une liste a chercher ouverte (les essais) : les textes.
+    pub fn finder_rows(&self) -> Vec<String> {
+        match &self.kind {
+            Kind::Finder { field, items, .. } => find_shown(items, &field.text)
+                .into_iter()
+                .map(|(i, _)| items[i].text.clone())
+                .collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -538,7 +636,7 @@ impl Pop {
     /// popover, pas a REAPER).
     pub fn wants_text(&self) -> bool {
         match &self.kind {
-            Kind::Ask { .. } => true,
+            Kind::Ask { .. } | Kind::Finder { .. } => true,
             Kind::Panel(st) => st.focus.is_some(),
             _ => false,
         }
@@ -587,7 +685,7 @@ impl Pop {
 
     fn field_mut(&mut self) -> Option<&mut TextField> {
         match &mut self.kind {
-            Kind::Ask { field, .. } => Some(field),
+            Kind::Ask { field, .. } | Kind::Finder { field, .. } => Some(field),
             Kind::Panel(st) => {
                 let id = st.focus?;
                 Some(st.adds.entry(id).or_default())
@@ -663,6 +761,38 @@ impl Pop {
                 if ask {
                     let f = R::new(x + p, y + p + th.s(20.0), bw - 2.0 * p, th.s(30.0));
                     self.hits.push((f, Hit::Field));
+                }
+            }
+            Kind::Finder { field, items, hot } => {
+                let shown = find_shown(items, &field.text);
+                if *hot >= shown.len() {
+                    *hot = shown.len().saturating_sub(1);
+                }
+                let (pad, row, head, fh) = (th.s(5.0), th.s(26.0), th.s(20.0), th.s(30.0));
+                let heads = shown.iter().filter(|(_, g)| !g.is_empty()).count();
+                let pins = shown.iter().filter(|(i, _)| items[*i].pinned).count();
+                let bw = th.s(300.0).min(w - 2.0 * m);
+                let bh = pad * 3.0
+                    + fh
+                    + shown.len().max(1) as f32 * row
+                    + heads as f32 * head
+                    + if pins > 0 { th.s(7.0) } else { 0.0 };
+                let (x, y) = place(bw, bh, self.at.0, self.at.1, w, h, m);
+                let r = R::new(x, y, bw, bh);
+                self.bodies.push(r);
+                self.hits
+                    .push((R::new(x + pad, y + pad, bw - 2.0 * pad, fh), Hit::Field));
+                let mut yy = y + pad * 2.0 + fh;
+                for (k, (i, g)) in shown.iter().enumerate() {
+                    if !g.is_empty() {
+                        yy += head;
+                    }
+                    if items[*i].pinned && (k == 0 || !items[shown[k - 1].0].pinned) {
+                        yy += th.s(7.0);
+                    }
+                    self.hits
+                        .push((R::new(x + pad, yy, bw - 2.0 * pad, row), Hit::Found(k)));
+                    yy += row;
                 }
             }
             Kind::Swatches { colors, cols, .. } => {
@@ -863,6 +993,9 @@ impl Pop {
                         .is_some_and(|f| f.char(*c) != crate::textfield::Edit::None);
                 if changed {
                     self.stamp += 1;
+                    if let Kind::Finder { hot, .. } = &mut self.kind {
+                        *hot = 0;
+                    }
                 }
                 None
             }
@@ -922,6 +1055,12 @@ impl Pop {
                 self.stamp += 1;
             }
         }
+        if let (Kind::Finder { hot, .. }, Hit::Found(k)) = (&mut self.kind, h) {
+            if *hot != k {
+                *hot = k;
+                self.stamp += 1;
+            }
+        }
         if h != self.hover {
             self.hover = h;
             self.stamp += 1;
@@ -953,6 +1092,10 @@ impl Pop {
         }
         match (&mut self.kind, h) {
             (Kind::Swatches { .. }, Hit::Swatch(id)) => Some(Out::Pick(id)),
+            (Kind::Finder { field, items, .. }, Hit::Found(k)) => find_shown(items, &field.text)
+                .get(k)
+                .map(|(i, _)| Out::Pick(items[*i].id)),
+            (Kind::Finder { .. }, _) => None,
             (Kind::Ask { .. }, Hit::Field) => None,
             (Kind::Panel(st), _) => {
                 st.focus = match h {
@@ -1063,7 +1206,7 @@ impl Pop {
                 Hit::Cancel => Some(Out::Closed),
                 _ => None,
             },
-            Kind::Panel(_) | Kind::Swatches { .. } => None,
+            Kind::Panel(_) | Kind::Swatches { .. } | Kind::Finder { .. } => None,
         }
     }
 
@@ -1155,6 +1298,28 @@ impl Pop {
             }
             Kind::Confirm { .. } => (k == vk::RETURN).then_some(Out::Yes),
             Kind::Swatches { .. } => None,
+            Kind::Finder { field, items, hot } => {
+                let n = find_shown(items, &field.text).len();
+                match k {
+                    vk::DOWN if n > 0 => {
+                        *hot = (*hot + 1) % n;
+                        None
+                    }
+                    vk::UP if n > 0 => {
+                        *hot = (*hot + n - 1) % n;
+                        None
+                    }
+                    vk::RETURN => find_shown(items, &field.text)
+                        .get(*hot)
+                        .map(|(i, _)| Out::Pick(items[*i].id)),
+                    _ => {
+                        if field.key(k, mods) != crate::textfield::Edit::None {
+                            *hot = 0;
+                        }
+                        None
+                    }
+                }
+            }
             Kind::Panel(st) => {
                 let id = st.focus?;
                 let f = st.adds.entry(id).or_default();
@@ -1245,6 +1410,77 @@ impl Pop {
                 self.buttons(cv, th, text, &p, ok, *danger);
             }
             Kind::Panel(st) => self.draw_panel(cv, th, text, icons, &p, st),
+            Kind::Finder { field, items, hot } => {
+                let r = self.bodies[0];
+                body(cv, th, &p, r);
+                let shown = find_shown(items, &field.text);
+                if let Some((fr, _)) = self.hits.iter().find(|(_, h)| *h == Hit::Field) {
+                    draw_field(cv, th, text, &p, field, *fr, true, "Search");
+                }
+                for (rr, h) in &self.hits {
+                    let Hit::Found(k) = *h else { continue };
+                    let Some((i, g)) = shown.get(k) else { continue };
+                    let it = &items[*i];
+                    if !g.is_empty() {
+                        text.draw_in(
+                            cv,
+                            th.font_small(),
+                            rr.x + th.s(8.0),
+                            rr.y - th.s(20.0),
+                            rr.w,
+                            th.s(20.0),
+                            g,
+                            p.faint,
+                            Align::Left,
+                        );
+                    }
+                    if k == *hot {
+                        rrect(cv, rr.x, rr.y, rr.w, rr.h, th.s(5.0), p.hover);
+                    }
+                    let hw = if it.hint.is_empty() {
+                        0.0
+                    } else {
+                        text.measure(th.font_small(), &it.hint) + th.s(8.0)
+                    };
+                    text.draw_in(
+                        cv,
+                        th.font(),
+                        rr.x + th.s(8.0),
+                        rr.y,
+                        rr.w - th.s(16.0) - hw,
+                        rr.h,
+                        &it.text,
+                        if it.pinned { p.accent } else { p.text },
+                        Align::Left,
+                    );
+                    if hw > 0.0 {
+                        text.draw_in(
+                            cv,
+                            th.font_small(),
+                            rr.right() - hw - th.s(4.0),
+                            rr.y,
+                            hw,
+                            rr.h,
+                            &it.hint,
+                            p.dim,
+                            Align::Right,
+                        );
+                    }
+                }
+                if shown.is_empty() {
+                    text.draw_in(
+                        cv,
+                        th.font(),
+                        r.x + th.s(13.0),
+                        r.bottom() - th.s(31.0),
+                        r.w,
+                        th.s(26.0),
+                        "Nothing found",
+                        p.faint,
+                        Align::Left,
+                    );
+                }
+            }
             Kind::Swatches {
                 title, colors, cur, ..
             } => {

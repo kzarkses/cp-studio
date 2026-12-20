@@ -1155,6 +1155,13 @@ pub struct Lay {
     pub content_h: f32,
 }
 
+impl Arr {
+    /// La souris, au dernier evenement (un popover s'ouvre la).
+    pub fn mouse_at(&self) -> (f32, f32) {
+        (self.mouse.0, self.mouse.1)
+    }
+}
+
 pub struct Arr {
     pub tracks: Vec<Track>,
     pub listen: Listen,

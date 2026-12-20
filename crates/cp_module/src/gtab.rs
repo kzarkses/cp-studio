@@ -3159,12 +3159,17 @@ impl App {
 
     /// Ajouter un effet a une guitare : notre navigateur d'effets pour sa
     /// piste audio (celui de REAPER s'il est rendu a REAPER).
+    /// Ajouter un effet a une guitare : le menu rapide, a la souris.
     fn gtab_fx_add(&mut self, guid: &str) {
-        if self.fxb.st.set.steal {
-            self.fxb_open_for(guid);
-        } else {
-            self.r.select_only_track(guid);
-            self.r.track_fx_chain(guid);
+        let items = self.fx_quick_items();
+        let (x, y) = self.gt.arr.mouse_at();
+        let id = self.gt.ph.finder(x, y, &items);
+        if self.gt.ph.pop.is_some() {
+            self.gt.arr.mark();
+            self.gtab_kick();
+        }
+        if id != 0 {
+            self.fx_quick_pick(id, guid);
         }
     }
 

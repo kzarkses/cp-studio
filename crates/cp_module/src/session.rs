@@ -1425,11 +1425,21 @@ impl App {
             }
             Act::AddFx(col) => {
                 if let Some(g) = self.ses_guid(col) {
-                    if self.fxb.st.set.steal {
-                        self.fxb_open_for(&g);
-                    } else {
-                        r.select_only_track(&g);
-                        r.track_fx_chain(&g);
+                    let items = self.fx_quick_items();
+                    let entries = crate::ask::finder_entries(&items);
+                    let id = match self.ses.ask.pick(&entries) {
+                        Ask::Ready(id) => id,
+                        Ask::Open => {
+                            let (x, y) = self.ses.view.mouse;
+                            self.ses.view.open_pop(Pop::finder(0, items, x, y));
+                            self.ses_kick();
+                            0
+                        }
+                        Ask::Skip => 0,
+                    };
+                    if id != 0 {
+                        self.fx_quick_pick(id, &g);
+                        self.ses_strips(false);
                     }
                 }
             }

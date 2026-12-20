@@ -452,3 +452,53 @@ fn a_swatch_grid_picks_on_click_and_draws() {
     q.layout(&th, &mut t, 400.0, 300.0);
     assert_eq!(q.event(&down(390.0, 290.0)), Some(Out::Closed));
 }
+
+#[test]
+fn a_finder_filters_as_you_type_and_picks() {
+    let th = Theme::dark(1.0);
+    let mut t = text();
+    let it = |id: u32, txt: &str, hint: &str, group: &str| FindItem {
+        id,
+        text: txt.into(),
+        hint: hint.into(),
+        group: group.into(),
+        pinned: false,
+    };
+    let items = vec![
+        it(1, "ValhallaRoom", "Reverb", "FAVORITES"),
+        it(2, "ReaComp", "Dynamics", "RECENT"),
+        it(3, "ReaVerbate", "Reverb", ""),
+        it(1, "ValhallaRoom", "Reverb", ""),
+        it(4, "ReaDelay", "Delay", ""),
+        FindItem {
+            id: 99,
+            text: "All effects…".into(),
+            hint: String::new(),
+            group: String::new(),
+            pinned: true,
+        },
+    ];
+    let mut p = Pop::finder(0, items, 40.0, 30.0);
+    p.layout(&th, &mut t, 500.0, 400.0);
+    assert!(p.wants_text());
+    // Rien de tape : les groupes, puis l'epingle.
+    assert_eq!(
+        p.finder_rows(),
+        vec!["ValhallaRoom", "ReaComp", "All effects…"]
+    );
+    let _ = draw(&p, &th, &mut t, 500, 400);
+    // On tape « rev » : les reverbs, sans doublon ; Entree prend la premiere.
+    for c in "rev".chars() {
+        p.event(&Ev::Char(c));
+    }
+    p.layout(&th, &mut t, 500.0, 400.0);
+    assert_eq!(
+        p.finder_rows(),
+        vec!["ValhallaRoom", "ReaVerbate", "All effects…"]
+    );
+    p.event(&key(vk::DOWN));
+    assert_eq!(p.event(&key(vk::RETURN)), Some(Out::Pick(3)));
+    // Un clic sur une ligne la prend.
+    p.layout(&th, &mut t, 500.0, 400.0);
+    assert_eq!(tap(&mut p, Hit::Found(2)), Some(Out::Pick(99)));
+}

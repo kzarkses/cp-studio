@@ -273,31 +273,54 @@ Cedric : la molette nue sur un bouton (régler ou défiler).
 - AUTO, l'automation de clip, puis le warp.
 - Ouvrir un son du navigateur ou un pad du Sampler.
 
-### Phase 4 — FX Constellation devient un hub (~5 j, puis ~3 j)
+### Phase 4 — La WorkStation (décidée le 20 décembre)
 
-L'ordre recommandé et contre-expertisé :
-1. **Une maquette que Cedric juge** : onglets de panneaux qu'on tire, zones
-   de dépôt, coutures, bien distincts des onglets de docker.
-2. **Le moteur de disposition** (`cp_ui::layout`, sans Windows, testé par
-   planches) : un arbre de découpes et de groupes d'onglets, des tailles
-   minimales, le test de la souris, la sauvegarde en texte, un arbre par
-   place (Arrange, docker, flottant).
-3. **FXC se compose** : les feuilles Pad (avec ROLL et macros), Params,
-   Sound Gen, Seq, Sources, Clavier ; une découpe et un défilement par
-   panneau ; la disposition par défaut est celle d'aujourd'hui.
-4. **Le rack éclaté et le « + »** : Track, Global, Links en panneaux ; un
-   « + » ajoute un module, et porte une pastille quand un module joue sans
-   panneau. Fermer un panneau ne retire jamais un JSFX.
-5. **Plus tard : un panneau dans sa propre fenêtre**, ancrable. C'est aussi le
-   standalone : le Sound Gen, le Seq, les LFO ou « Modulateurs » ouverts seuls,
-   avec le même code. Une icône par module à droite de CP Transport.
-6. Chantier à part : accueillir une autre application (le Sampler, Harmony)
-   demande un compositeur de vues.
-7. Seulement s'il le demande : deux pistes à la fois.
+Cedric met FX Constellation au centre (à la place de l'arrangement) et s'en
+sert comme endroit central pour créer ; la Session à droite, l'éditeur en bas,
+le navigateur et le Sampler à gauche. Ce n'est plus un module : c'est le
+centre de travail. Il devient **la WorkStation** ; « Constellation » reste le
+nom du pad XY et de la randomisation. Maquette validée le 20 décembre :
+https://claude.ai/artifact/2ZcZTwVqxJhTQh63rZ6epy (elle remplace celle du
+hub).
 
-Avec le hub : remplacer ce que faisait gmem (routes rapides, sample du Sound
-Gen), enregistrer le clavier en item MIDI, le Sound Gen qui s'ajoute au son au
-lieu de le remplacer (à trancher).
+Ses modules : la Source (OSC, wavetable, sample, granulaire), les
+modulateurs, la Constellation (pad XY et ROLL), les macros, le séquenceur,
+la chaîne d'effets avec ses paramètres exposés, le clavier.
+
+**Un seul modèle de modulation.** Plus d'onglets Track / Global, plus de
+piste CP MOD : un « + » crée un modulateur (sans limite, nommé, coloré), on
+le tire sur n'importe quel bouton de n'importe quelle piste. REAPER ne lie un
+paramètre qu'à un effet de sa piste : CP Studio pose une copie cachée du
+modulateur sur chaque piste qu'il touche, et toutes calculent la même valeur
+(même horloge, même hasard tiré). Un modulateur qui suit des notes et module
+une autre piste : CP Studio pose l'envoi MIDI tout seul.
+
+**La Source en plugin Rust** (CLAP/VST3, construit dans le dépôt) : le
+wavetable, le sample et le granulaire, plus rapides et plus polyphoniques
+qu'en JSFX ; le Sound Gen continue de marcher en attendant.
+
+**Ajouter un effet** : un menu rapide à la souris, le même partout ; le FX
+Browser entier devient la catégorie Effets d'un navigateur général à
+catégories (Favoris, Effets, Instruments, Patchs, Samples, MIDI, Kits,
+Enregistrements).
+
+L'ordre :
+1. ✅ La maquette, jugée (20/12).
+2. ✅ (20/12) Le menu rapide d'ajout d'effet (`Pop::finder`) : la chaîne
+   de la WorkStation, la ligne d'effet vide de la Session, le bouton FX de
+   Guitar Tab ; favoris et récents, tout le catalogue à la recherche, « All
+   effects… » ouvre le navigateur entier.
+3. ☐ Le modèle de modulation unique : le socle. Les liens des projets
+   existants sont repris.
+4. ☐ Les panneaux qu'on place (le moteur de disposition prévu pour le hub :
+   `cp_ui::layout`, un arbre de découpes et de groupes d'onglets, sauvegardé
+   en texte) et le nom WorkStation.
+5. ☐ Le navigateur général à catégories.
+6. ☐ La Source en plugin Rust.
+
+Restent de l'ancien plan du hub : un panneau dans sa propre fenêtre (le
+standalone), remplacer ce que faisait gmem, enregistrer le clavier en item
+MIDI.
 
 ### Phase 5 — Le Sampler complet (~4 à 6 j)
 

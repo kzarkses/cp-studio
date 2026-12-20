@@ -19,6 +19,17 @@ use std::collections::VecDeque;
 use cp_sys::ui::MenuEntry;
 use cp_ui::pop::Out;
 
+/// Les lignes d'une liste a chercher, vues par le rejeu comme un menu (le
+/// meme numero, le meme texte : le meme choix).
+pub(crate) fn finder_entries(items: &[cp_ui::pop::FindItem]) -> Vec<MenuEntry> {
+    let mut seen = std::collections::HashSet::new();
+    items
+        .iter()
+        .filter(|it| seen.insert(it.id))
+        .map(|it| MenuEntry::item(it.id, it.text.clone()))
+        .collect()
+}
+
 /// Une reponse deja donnee.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Answer {
@@ -254,6 +265,20 @@ impl<A: Clone> PopHost<A> {
                     x,
                     y,
                 ));
+                0
+            }
+            Ask::Skip => 0,
+        }
+    }
+
+    /// Une liste a chercher : le choix du rejeu (le numero de la ligne), ou
+    /// l'ouvrir (0).
+    pub fn finder(&mut self, x: f32, y: f32, items: &[cp_ui::pop::FindItem]) -> u32 {
+        let entries = finder_entries(items);
+        match self.ask.pick(&entries) {
+            Ask::Ready(id) => id,
+            Ask::Open => {
+                self.pop = Some(cp_ui::pop::Pop::finder(0, items.to_vec(), x, y));
                 0
             }
             Ask::Skip => 0,

@@ -165,6 +165,22 @@ impl App {
         }
     }
 
+    /// Une liste a chercher, en popover (meme rejeu que [`App::fxc_popup`]).
+    pub(crate) fn fxc_finder(&mut self, x: f32, y: f32, items: &[cp_ui::pop::FindItem]) -> u32 {
+        let entries = crate::ask::finder_entries(items);
+        match self.fxc.ask.pick(&entries) {
+            Ask::Ready(id) => id,
+            Ask::Open => {
+                self.fxc
+                    .view
+                    .open_pop(Pop::finder(POP_ASK, items.to_vec(), x, y));
+                self.fxc_kick();
+                0
+            }
+            Ask::Skip => 0,
+        }
+    }
+
     /// Un nom, en popover (meme rejeu que [`App::fxc_popup`]).
     fn fxc_ask(&mut self, title: &str, _caption: &str, cur: &str) -> Option<String> {
         match self.fxc.ask.text() {
@@ -596,12 +612,17 @@ impl App {
                 self.fxc.prefs_dirty = true;
             }
             Ctl::AddFx(det) => {
-                if det {
-                    self.fxc.next_detached = Some(self.fxc.chain.fx.len());
-                }
                 if !self.fxc.guid.is_empty() {
                     let g = self.fxc.guid.clone();
-                    self.fxb_open_for(&g);
+                    let items = self.fx_quick_items();
+                    let (x, y) = self.fxc.view.mouse;
+                    let id = self.fxc_finder(x, y, &items);
+                    if id != 0 {
+                        if det {
+                            self.fxc.next_detached = Some(self.fxc.chain.fx.len());
+                        }
+                        self.fx_quick_pick(id, &g);
+                    }
                 }
             }
             Ctl::CollapseAll => {
