@@ -12,7 +12,7 @@
 //!   rangement des tiers et la taille se gardent avec ses reglages.
 //! - Le numero d'une ligne : le rang de l'effet dans le catalogue + 1.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cp_fxlist::{Catalog, Kind, Store, house};
 use cp_sys::ui::MenuEntry;
@@ -50,13 +50,15 @@ fn vendor_of(p: &cp_fxlist::Plugin) -> &str {
 /// Les groupes, dans l'ordre : `first` en tete s'il sert, les autres par
 /// nom, puis `last` (« FX chains », « Other »).
 fn groups(names: Vec<&str>, first: &[&str], last: &[&str]) -> Vec<String> {
+    // Chaque nom une fois, puis par nom sans casse (une cle par nom : des
+    // milliers d'effets, quelques centaines de groupes).
+    let mut seen = HashSet::new();
     let mut mid: Vec<&str> = names
         .iter()
         .copied()
-        .filter(|n| !first.contains(n) && !last.contains(n))
+        .filter(|n| !first.contains(n) && !last.contains(n) && seen.insert(*n))
         .collect();
-    mid.sort_by_key(|n| n.to_lowercase());
-    mid.dedup();
+    mid.sort_by_cached_key(|n| n.to_lowercase());
     first
         .iter()
         .filter(|f| names.contains(f))
@@ -439,6 +441,34 @@ mod tests {
         assert_eq!(a.answer(&out), Some(1));
         let i = run(&mut a).unwrap().unwrap();
         assert_eq!(c.plugins[i].name, "VST3: Pro-Q 3 (FabFilter)");
+    }
+
+    /// Des milliers d'effets : le menu se prepare en un instant (il se
+    /// prepare deux fois par ajout : a l'ouverture et au rejeu).
+    #[test]
+    fn thousands_of_effects_are_ready_at_once() {
+        let inst: Vec<(String, String)> = (0..3000)
+            .map(|k| {
+                (
+                    format!("VST3: Plugin {k} (Vendor {})", k % 150),
+                    String::new(),
+                )
+            })
+            .collect();
+        let mut c = Catalog::build(&inst, &IniTexts::default(), &[]);
+        c.add_missing_house();
+        let mut st = Store::default();
+        for k in 0..40 {
+            st.used(&format!("VST3: Plugin {k} (Vendor {})", k % 150));
+        }
+        let t0 = std::time::Instant::now();
+        let d = quick_data(&c, &st);
+        let e = quick_entries(&d);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(d.items.len(), 3032);
+        assert_eq!(e.len(), 3032);
+        assert_eq!(d.vendors.len(), 150);
+        assert!(ms < 150.0, "{ms:.1} ms");
     }
 
     /// La table partagee et les fichiers du depot disent les memes 32.
