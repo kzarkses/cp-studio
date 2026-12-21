@@ -386,6 +386,42 @@ pub mod notes {
     pub const KVEL: usize = 12;
     pub const COUNT: usize = 13;
     pub const PARK: &str = "CP_FXC_NOTES_PARK";
+
+    /// ENV 1..4 : des enveloppes de note DAHDSR globales, apres le clavier.
+    /// L'enveloppe `n` (0..3), champ `k` : `ENV_BASE + ENV_STRIDE * n + k`.
+    /// La loi est celle de CP Source (attaque lineaire, chute et relachement
+    /// exponentiels de constante t/4, le maintien glisse).
+    pub const ENV_BASE: usize = 13;
+    pub const ENV_STRIDE: usize = 8;
+    pub const E_DELAY: usize = 0;
+    pub const E_ATTACK: usize = 1;
+    pub const E_HOLD: usize = 2;
+    pub const E_DECAY: usize = 3;
+    pub const E_SUSTAIN: usize = 4;
+    pub const E_RELEASE: usize = 5;
+    /// La division (0..7, les noms de `cp_source::AMP_SYNC_NAMES`) : une
+    /// etape calee vaut `max(1, round(16 v)) x division`, v le temps normalise.
+    pub const E_SYNC: usize = 6;
+    /// La sortie (curseur cache) : la source 201..204.
+    pub const E_OUT: usize = 7;
+    /// Les bornes brutes (unites du JSFX) de chaque champ.
+    pub const ENV_RANGE: [(f64, f64); 8] = [
+        (0.0, 2.0),
+        (0.001, 5.0),
+        (0.0, 2.0),
+        (0.001, 5.0),
+        (0.0, 1.0),
+        (0.001, 5.0),
+        (0.0, 7.0),
+        (0.0, 1.0),
+    ];
+    /// Les sorties des quatre enveloppes.
+    pub const ENV_OUT: [usize; 4] = [20, 28, 36, 44];
+    /// Le nombre de curseurs avec le bloc ENV 1-4.
+    pub const COUNT_ENV: usize = 45;
+    pub fn env_p(n: usize, k: usize) -> usize {
+        ENV_BASE + ENV_STRIDE * n + k
+    }
 }
 
 /// « FX Constellation - Sequencer ».
