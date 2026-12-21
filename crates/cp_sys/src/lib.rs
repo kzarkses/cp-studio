@@ -20,6 +20,8 @@
 //!   Chrome (`dwrite`), GDI a defaut.
 //! - [`rui`] : REAPER cote interface (dockers, crochet clavier, actions a
 //!   bascule, ExtState, crochet souris).
+//! - [`shm`] : une memoire partagee nommee, vue par deux DLL du processus
+//!   (le module et le plugin CP Source), en cases atomiques.
 
 pub use cp_abi as abi;
 
@@ -49,6 +51,7 @@ pub mod rt;
 pub mod rui;
 pub mod sess;
 pub mod shell;
+pub mod shm;
 pub mod tab;
 pub mod theme;
 pub mod tracks;

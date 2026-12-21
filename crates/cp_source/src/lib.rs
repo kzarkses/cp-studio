@@ -60,6 +60,7 @@
 
 mod dsp;
 mod engine;
+pub mod modlive;
 mod modrt;
 pub mod modu;
 mod sample;

@@ -17,9 +17,10 @@
 //! et ne lache que ceux que plus personne ne tient).
 //!
 //! LA MODULATION INTERNE (`cp_source::modu`) : 33 reglages apres les 128 du
-//! son. « Mod Table » (128) est la boite aux lettres de la table (le module
-//! ecrit `mod_<n>.txt`, puis donne `n` au reglage ; le fil principal la lit
-//! et la valide, hors du fil audio) ; « Depth 1 » a « Depth 32 » (129..160)
+//! son. « Mod Table » (128) est la porte de la table : le module poste son
+//! texte dans la memoire partagee du processus (`cp_source::modlive`, sans
+//! fichier ; a defaut `mod_<n>.txt`), puis donne `n` au reglage ; le fil
+//! principal la prend et la valide, hors du fil audio ; « Depth 1 » a « Depth 32 » (129..160)
 //! sont les profondeurs des routes, des parametres CLAP comme les autres : a
 //! l'echantillon de leur evenement, automatisables, enregistres. La table
 //! passe au fil audio par une case essayee, avec son numero : le fil audio
@@ -38,14 +39,16 @@
 use std::ffi::CStr;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use cp_source::modlive;
 use cp_source::modu::{self, Table};
 use cp_source::{
     Engine, LAYERS, N_PARAMS, OUTPUTS, PARAMS, Sample, Transport as SrcTransport, is_output,
     is_saved, mailbox, p, param_parse, param_text,
 };
 use cp_sys::clap::{ClapPlugin, Event, Events, HostRef, Param, Transport};
+use cp_sys::shm::Shared;
 
 /// Les reglages du son, puis ceux de la modulation interne.
 const COUNT: usize = modu::ALL;
@@ -129,6 +132,9 @@ pub struct Source {
     mod_text: Mutex<String>,
     mod_want: AtomicU32,
     mod_loaded: AtomicU32,
+    /// La memoire partagee ou le module poste les tables (ouverte au
+    /// premier besoin, sur le fil principal ; jamais par le fil audio).
+    shm: OnceLock<Option<Shared>>,
 }
 
 impl Source {
@@ -353,6 +359,7 @@ impl ClapPlugin for Source {
             mod_text: Mutex::new(String::new()),
             mod_want: AtomicU32::new(0),
             mod_loaded: AtomicU32::new(0),
+            shm: OnceLock::new(),
         }
     }
 
@@ -459,7 +466,17 @@ impl ClapPlugin for Source {
     fn on_main_thread(&self) {
         let n = self.mod_want.swap(0, Ordering::Relaxed);
         if n != 0 && n != self.mod_loaded.load(Ordering::Relaxed) {
-            let text = std::fs::read_to_string(modu::path(n)).unwrap_or_default();
+            // La memoire partagee d'abord (aucun fichier), sinon la boite.
+            let shared = self
+                .shm
+                .get_or_init(|| {
+                    Shared::open(&modlive::name(cp_sys::shm::process_id()), modlive::WORDS)
+                })
+                .as_ref()
+                .and_then(|m| modlive::fetch(m.words(), n));
+            let text = shared
+                .or_else(|| std::fs::read_to_string(modu::path(n)).ok())
+                .unwrap_or_default();
             if self.put_table(&text) {
                 self.mod_loaded.store(n, Ordering::Relaxed);
                 self.host.request_process();
@@ -1145,6 +1162,51 @@ mod tests {
 
     /// LA TABLE ARRIVE PAR SA BOITE et reste dans l'etat : un plugin neuf
     /// qui relit l'etat l'entend, sans le fichier.
+    #[test]
+    fn the_mod_table_arrives_by_shared_memory_without_a_file() {
+        // Le module poste la table dans la memoire partagee du processus,
+        // puis donne son numero : le plugin la prend la, aucun fichier.
+        let n = 3601;
+        let _ = std::fs::remove_file(modu::path(n));
+        let m = Shared::open(&modlive::name(cp_sys::shm::process_id()), modlive::WORDS)
+            .expect("la memoire partagee");
+        assert!(modlive::post(m.words(), n, &am_table(20.0).to_text()));
+        let b = Bench::<Source>::new(48000.0, 512).unwrap();
+        b.flush(&[param(p::SUSTAIN, 1.0)]);
+        let _ = b.process(
+            64,
+            &[
+                param(modu::MAILBOX, mailbox::value_of(n)),
+                param(modu::DEPTH0, modu::depth_value(1.0)),
+            ],
+        );
+        b.main_thread();
+        assert_eq!(
+            b.text(modu::MAILBOX as u32, 0.0).as_deref(),
+            Some("1 routes")
+        );
+        assert!(!modu::path(n).exists(), "aucun fichier");
+        b.process(512, &[note(0)]);
+        let modded = b.process(9600, &[]).0;
+        assert!(swing(&modded) > 3.0, "{}", swing(&modded));
+        // L'etat garde la table, sans la memoire.
+        let saved = String::from_utf8(b.save().unwrap()).unwrap();
+        assert!(saved.contains("\nmod cpsrcmod 1\nmod slot 1\n"), "{saved}");
+        // Une table reprise par l'anneau (64 tables plus tard) et sans
+        // fichier : le plugin garde la sienne.
+        assert!(modlive::post(
+            m.words(),
+            n + modlive::RING as u32,
+            "cpsrcmod 1\n"
+        ));
+        let _ = b.process(64, &[param(modu::MAILBOX, mailbox::value_of(n + 1))]);
+        b.main_thread();
+        assert_eq!(
+            b.text(modu::MAILBOX as u32, 0.0).as_deref(),
+            Some("1 routes")
+        );
+    }
+
     #[test]
     fn the_mod_table_arrives_by_its_mailbox_and_stays_in_the_state() {
         let n = 3555;
