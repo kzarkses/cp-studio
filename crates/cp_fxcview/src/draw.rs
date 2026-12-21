@@ -63,7 +63,7 @@ fn arc(cv: &mut Canvas<'_>, cx: f32, cy: f32, r: f32, v0: f64, v1: f64, w: f32, 
 
 /// Un texte dans sa boite, avec la police et l'espacement de son role.
 #[allow(clippy::too_many_arguments)]
-fn put(
+pub(crate) fn put(
     text: &mut TextCache,
     cv: &mut Canvas<'_>,
     t: Type,
@@ -153,7 +153,22 @@ impl View {
             })
             .collect();
         let mut cur: Option<u8> = None;
-        for it in self.items() {
+        // Le grand editeur ouvert : ce que sa carte cache ne se dessine pas.
+        let occl = self.big_occluder();
+        let veil = self.big_veil_index().unwrap_or(usize::MAX);
+        for (k, it) in self.items().iter().enumerate() {
+            if k < veil {
+                if let Some(o) = occl {
+                    let m = tk.s(16.0);
+                    if it.r.x - m >= o.x
+                        && it.r.y - m >= o.y
+                        && it.r.right() + m <= o.right()
+                        && it.r.bottom() + m <= o.bottom()
+                    {
+                        continue;
+                    }
+                }
+            }
             if it.clip != cur {
                 if cur.is_some() {
                     cv.pop_clip();
@@ -801,6 +816,28 @@ impl View {
                 } as u16;
                 icon_at(icons, cv, *icon, r, sz, *color);
             }
+            Look::Scrim => {
+                if !crate::big::clip_hidden(cv, self.big_occluder()) {
+                    crate::big::draw_scrim(cv, r);
+                }
+            }
+            Look::Shadow { card } => {
+                if !crate::big::clip_hidden(cv, self.big_occluder()) {
+                    crate::big::draw_shadow(cv, tk, *card);
+                }
+            }
+            Look::ShapeArea(a) => crate::big::draw_area(cv, text, tk, r, a),
+            Look::ShapeHead {
+                x,
+                y,
+                top,
+                bottom,
+                color,
+            } => {
+                if *bottom > *top {
+                    crate::big::draw_head(cv, tk, *x, *y, *top, *bottom, *color);
+                }
+            }
             Look::Wave { pts, color, phase } => {
                 // La forme en grand (la maquette : un creux sans bord, le
                 // trait de 1,6 px dans la couleur de la source).
@@ -1294,6 +1331,11 @@ impl View {
                 if hv { c.raised } else { clear },
                 None,
                 if hv { c.bright } else { c.dim },
+            ),
+            (Tone::Raised, _) => (
+                if hv { tk.hover(c.raised) } else { c.raised },
+                Some(c.seam),
+                if hv { c.bright } else { c.text },
             ),
             (_, true) => (
                 if hv { c.accent_hover } else { c.accent },

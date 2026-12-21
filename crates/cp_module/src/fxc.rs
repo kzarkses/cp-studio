@@ -1037,6 +1037,11 @@ impl App {
                 if self.fxc.view.dragging() {
                     self.fxc.view.mark();
                 }
+                // Le grand editeur : une ecriture retenue d'un geste (la
+                // souris s'est arretee) part a la cadence de l'ecran.
+                if let Some(a) = self.fxc.view.shape_flush(Instant::now()) {
+                    self.fxc_act(a);
+                }
                 self.fxc_render(false);
                 let idle = self.fxc.win.as_ref().is_none_or(|w| w.frame.idle());
                 let moving = shown && (self.fxc_moving() || self.fxc.view.pad_fx_alive());
@@ -1112,6 +1117,7 @@ impl App {
                 let (cx, cy) = Self::mouse_over(hwnd)?;
                 let p = match self.fxc.view.hit(cx, cy) {
                     Ctl::DockHandle => cp_ui::Pointer::ItemMove,
+                    Ctl::ShapeArea => self.fxc.view.big_pointer(),
                     Ctl::Seam(_) => cp_ui::Pointer::ResizeWE,
                     Ctl::TileDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_) => {
                         cp_ui::Pointer::HandScroll

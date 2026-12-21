@@ -17,6 +17,7 @@
 //! └ barre d'etat : comptes · Release all links · Stop all engines · PAD ← X Y ─────────────┘
 //! ```
 
+pub mod big;
 mod build;
 mod damage;
 mod draw;
@@ -446,8 +447,26 @@ pub enum Ctl {
     ShapeKnob(u8),
     /// Le de : une graine neuve (de nouvelles valeurs au hasard).
     ShapeSeed,
-    /// Ouvrir le grand editeur (l'etape suivante).
+    /// Ouvrir le grand editeur (`big`) sur la forme choisie. La vue s'en
+    /// charge.
     ShapeExpand,
+    /// SYNC du grand editeur : calee sur le tempo (la derniere division), ou
+    /// libre.
+    ShapeSyncOn,
+    /// Le grand editeur : le fermer, l'outil (0 POINT, 1 BRUSH), GRID X,
+    /// SNAP Y (des menus de la vue), retourner (vrai : gauche <-> droite),
+    /// effacer, l'aide des gestes. La vue s'en charge.
+    ShapeClose,
+    ShapeTool(u8),
+    ShapeGrid,
+    ShapeSnap,
+    ShapeFlip(bool),
+    ShapeClear,
+    ShapeHelp,
+    /// Le dessin du grand editeur (ses gestes : la vue).
+    ShapeArea,
+    /// Le voile sous le grand editeur : il prend la souris.
+    ShapeVeil,
     /// Suivre l'ampli de CP Source (l'ENV 1 d'avant).
     ShapeFollow,
     /// Une ligne de l'onglet Links : (parametre, rang de la source).
@@ -643,6 +662,10 @@ pub enum Act {
     Clip(String),
     /// Coller le presse-papiers dans la recherche.
     Paste,
+    /// Le grand editeur ecrit la forme `slot` : ses points et son point
+    /// SUSTAIN (par `cp_shape::edit`) ; `true` : la fin d'un geste, le pas
+    /// d'annulation (sinon une ecriture du geste en cours, que le son suit).
+    ShapeDraw(i32, Box<cp_shape::Shape>, bool),
 }
 
 /// Une touche : a nous, du texte, ou a REAPER.
@@ -794,6 +817,8 @@ enum Drag {
         y0: f32,
         p0: (f32, f32),
     },
+    /// Un geste dans le dessin du grand editeur (son brouillon : `big`).
+    Shape(big::G),
 }
 
 impl View {
@@ -929,6 +954,8 @@ pub struct View {
     pub(crate) full_now: bool,
     /// PATCH : la WorkStation en graphe (son etat propre).
     pub patch: patch::Patch,
+    /// Le grand editeur d'une forme, par-dessus (PANELS ou PATCH).
+    pub big: big::Big,
 }
 
 /// Les pistes dont la vue retient la voie ouverte.
@@ -1003,6 +1030,7 @@ impl View {
             wheel_last: None,
             reveal: false,
             patch: patch::Patch::default(),
+            big: big::Big::default(),
         }
     }
 
@@ -1063,6 +1091,7 @@ impl View {
             Drag::PatchDepth {
                 ctl, moved: true, ..
             } => Some(Act::End(ctl)),
+            Drag::Shape(_) => self.big_end(),
             _ => None,
         };
         self.patch.link = None;
@@ -1128,6 +1157,10 @@ impl View {
         // Le choix d'un parametre de PATCH : la vue s'en charge.
         if ctx == patch::POP_PATCH {
             return self.patch_pop_out(o);
+        }
+        // GRID X, SNAP Y du grand editeur : la vue aussi.
+        if ctx == big::POP_GRID || ctx == big::POP_SNAP {
+            return self.big_pop_out(ctx, o);
         }
         Some(Act::Pop(ctx, o))
     }
@@ -1262,6 +1295,7 @@ impl View {
         if self.patch.on && d.track.is_some() {
             self.patch_prepare(d, th, w, h);
         }
+        self.big_prepare(d, th, w, h);
         let (items, content) = build::build(self, d, th, w, h);
         self.prev = std::mem::replace(&mut self.items, items);
         self.content_h = content;
@@ -1396,6 +1430,15 @@ impl View {
                 cp_ui::pop::KeyRoute::Pass => KeyUse::NotMine,
             };
         }
+        // Le grand editeur : Echap le ferme ; le reste va a REAPER (rien ne
+        // touche a ce qui est dessous : PATCH et ses touches).
+        if self.big.is_open() {
+            return if vk_code == vk::ESCAPE {
+                KeyUse::Eat
+            } else {
+                KeyUse::NotMine
+            };
+        }
         let typing = self.search_focus || (self.patch.on && self.patch.find_focus);
         if !typing && self.patch.on && self.patch_wants_key(vk_code) && !m.ctrl && !m.alt {
             return KeyUse::Eat;
@@ -1477,6 +1520,13 @@ impl View {
                 mods: m,
                 text: None,
             });
+        }
+        if self.big.is_open() {
+            if vk_code != vk::ESCAPE {
+                return None;
+            }
+            self.close_big();
+            return Some(Act::Changed);
         }
         if self.patch.on && self.patch.find_focus {
             let f = &mut self.patch.find;
@@ -1582,6 +1632,10 @@ impl View {
                 b: Button::Middle,
                 ..
             } => {
+                // Le grand editeur ouvert : rien ne defile dessous.
+                if self.big.is_open() {
+                    return None;
+                }
                 if self.patch.on && self.patch_hand(x, y, Button::Middle) {
                     return None;
                 }
@@ -1627,6 +1681,11 @@ impl View {
                     self.hover_step = step;
                     self.mark();
                 }
+                // Le dessin du grand editeur : le point, le losange, la case
+                // du pinceau sous la souris.
+                if self.big.is_open() {
+                    self.big_hover(x, y, mods);
+                }
                 None
             }
             Ev::Leave => {
@@ -1635,6 +1694,10 @@ impl View {
                 if self.drag.is_none() && self.hover != Ctl::None {
                     self.hover = Ctl::None;
                     self.mark();
+                }
+                // Le dessin du grand editeur : plus rien de vise.
+                if self.drag.is_none() && self.big.is_open() {
+                    self.big_hover(-1.0, -1.0, Mods::default());
                 }
                 None
             }
@@ -1665,6 +1728,11 @@ impl View {
         if self.patch.find_focus && c != Ctl::PalFind {
             self.patch.find_focus = false;
             self.mark();
+        }
+        // Le grand editeur : son dessin, son voile ; une tuile de forme
+        // double-cliquee l'ouvre.
+        if let Some(a) = self.big_press(x, y, b, dbl, mods, &c) {
+            return a;
         }
         if c == Ctl::DockHandle {
             if b == Button::Right {
@@ -2296,6 +2364,7 @@ impl View {
                 Some(Act::Changed)
             }
             Drag::Press { .. } => None,
+            Drag::Shape(g) => self.big_drag(g, x, y, mods, Instant::now()),
             // PATCH : ses gestes passent par `patch_drag_move`.
             Drag::PatchNode { .. }
             | Drag::PatchLink { .. }
@@ -2397,6 +2466,7 @@ impl View {
                     .map(|d| Act::MoveFx(guid, d))
             }
             Some(Drag::Paint { ctl, .. }) => Some(Act::End(ctl)),
+            Some(Drag::Shape(_)) => self.big_end(),
             Some(Drag::Scroll { .. }) => {
                 self.mark();
                 Some(Act::Changed)
@@ -2411,6 +2481,9 @@ impl View {
                     && self.patch.cam.field.has(x, y);
                 if here != ctl && !dropped {
                     return None;
+                }
+                if let Some(a) = self.big_click(&ctl) {
+                    return a;
                 }
                 if let Some(a) = self.patch_click(&ctl, mods) {
                     return a;
@@ -2451,6 +2524,11 @@ impl View {
 
     fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, mods: Mods) -> Option<Act> {
         let c = self.hit(x, y);
+        // Le grand editeur ouvert : seuls ses boutons tournent, rien ne
+        // defile dessous.
+        if self.big.is_open() && !matches!(self.look_of(&c), Some(Look::Knob { .. })) {
+            return None;
+        }
         // Le champ de PATCH : la main et le zoom (un bouton tourne garde sa
         // molette).
         if self.patch.on

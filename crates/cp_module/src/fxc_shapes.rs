@@ -247,6 +247,44 @@ impl App {
         self.fxc_changed();
     }
 
+    /// LE GRAND EDITEUR ecrit la forme `slot` (la choisie) : ses points et
+    /// son point SUSTAIN, faits par `cp_shape::edit` dans la vue, par le
+    /// chemin de toujours (la boite aux lettres, la piste ou le global). La
+    /// fin d'un geste (`end`) est un pas d'annulation de REAPER : Ctrl+Z rend
+    /// la forme d'avant le geste (le JSFX garde ses points dans son etat, la
+    /// piste sa liste). Les ecritures du geste en cours n'en font pas : le
+    /// son suit, l'annulation ne retient que le geste entier.
+    pub(crate) fn shape_draw(&mut self, slot: i32, s: &Shape, end: bool) {
+        if slot != self.fxc.view.sel_slot || self.sel_shape().is_none() {
+            return;
+        }
+        let r = self.r;
+        if end {
+            r.xc_undo_begin();
+        }
+        self.shape_edit(true, |cur| {
+            cur.set_points(s.points());
+            cur.sus = s.sus.min(cur.len().saturating_sub(1));
+            true
+        });
+        if end {
+            r.xc_undo_end("WorkStation: edit shape");
+            self.fxc_count("shape_draw");
+        }
+    }
+
+    /// SYNC du grand editeur : la forme se cale sur le tempo (la derniere
+    /// division qu'elle avait), ou redevient libre.
+    pub(crate) fn shape_sync_toggle(&mut self) {
+        let d = self.fxc.view.big.last_div();
+        self.shape_edit(false, |s| {
+            s.sync = if s.sync.is_some() { None } else { Some(d) };
+            // Comme le menu de la synchro : un reglage que l'ampli ne tient
+            // plus.
+            true
+        });
+    }
+
     /// Le menu des presets : les douze, celui de la forme coche.
     pub(crate) fn shape_preset_menu(&mut self, x: f32, y: f32) {
         use cp_sys::ui::MenuEntry;

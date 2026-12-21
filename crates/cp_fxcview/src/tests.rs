@@ -15,6 +15,7 @@ use cp_ui::{Button, Ev, IconCache, Mods, Theme};
 use super::*;
 use crate::panels::SRC;
 
+mod big;
 mod patch;
 
 struct Bench {
@@ -1228,7 +1229,7 @@ fn the_editor_shows_the_chosen_shape_as_on_the_mockup() {
         .iter()
         .find(|i| i.ctl == Ctl::ShapeExpand)
         .unwrap();
-    assert!(exp.tip.contains("next step"));
+    assert!(exp.tip.starts_with("Big editor"), "{}", exp.tip);
     for c in [
         Ctl::ShapeMode(0),
         Ctl::ShapeMode(3),

@@ -85,7 +85,7 @@ pub(crate) fn encode_view(v: &View) -> String {
     let mut ls = v.layouts.clone();
     ls[v.layout_class.min(2)] = v.layout.clone();
     format!(
-        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={} snap={} seqopen={} patch={} ppos={} pexp={}",
+        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={} snap={} seqopen={} patch={} ppos={} pexp={} bigtool={} biggrid={} bigsnap={} bigroot={}",
         ls[0].to_text(),
         ls[1].to_text(),
         ls[2].to_text(),
@@ -102,7 +102,11 @@ pub(crate) fn encode_view(v: &View) -> String {
         encode_seq_focus(&v.seq_focus),
         v.patch.on as u8,
         encode_patch_pos(&v.patch.pos),
-        encode_patch_exposed(&v.patch.exposed)
+        encode_patch_exposed(&v.patch.exposed),
+        (v.big.tool == cp_fxcview::big::Tool::Brush) as u8,
+        v.big.grid,
+        v.big.snap,
+        v.big.root
     )
 }
 
@@ -239,6 +243,16 @@ pub(crate) fn decode_view(t: &str, v: &mut View) {
             "patch" => v.patch.on = n > 0.5,
             "ppos" => v.patch.pos = decode_patch_pos(val),
             "pexp" => v.patch.exposed = decode_patch_exposed(val),
+            "bigtool" => {
+                v.big.tool = if n > 0.5 {
+                    cp_fxcview::big::Tool::Brush
+                } else {
+                    cp_fxcview::big::Tool::Point
+                }
+            }
+            "biggrid" => v.big.grid = (n as u8).min(cp_fxcview::big::GRIDS.len() as u8 - 1),
+            "bigsnap" => v.big.snap = (n as u8).min(cp_fxcview::big::SNAPS - 1),
+            "bigroot" => v.big.root = (n as u8).min(11),
             "lw" if n > 100.0 => v.left_w = n,
             "rw" if n > 100.0 => v.right_w = n,
             _ => {}
@@ -520,6 +534,7 @@ impl App {
                     self.fxc.view.paste(&t);
                 }
             }
+            Act::ShapeDraw(slot, s, end) => self.shape_draw(slot, &s, end),
         }
         self.fxc.view.mark();
     }
@@ -890,7 +905,7 @@ impl App {
             }),
             Ctl::ShapeSeed => self.shape_dice(),
             Ctl::ShapeFollow => self.shape_follow_toggle(),
-            Ctl::ShapeExpand => self.fxc_say("Big editor: next step"),
+            Ctl::ShapeSyncOn => self.shape_sync_toggle(),
             Ctl::LinkRemove(k, i) => {
                 self.fxc.t.param_mut(&k).remove_source(i);
                 self.fxc_changed();

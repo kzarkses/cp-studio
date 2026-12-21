@@ -3,8 +3,8 @@
 //! mode (une boucle tourne, une enveloppe s'arrete), et l'editeur compact
 //! sous les tuiles (ou dans l'inspecteur de PATCH) : la forme en petit, le
 //! mode, le preset, RATE ou TIME, SYNC, UNI / BI, AMOUNT, SMOOTH, RANDOM et
-//! son de, le globe, l'interrupteur. Le bouton d'agrandissement ouvrira le
-//! grand editeur (l'etape suivante).
+//! son de, le globe, l'interrupteur. Le bouton d'agrandissement ouvre le
+//! grand editeur (`crate::big`).
 
 use cp_fxc::slots::shapes::{Field, knob};
 use cp_shape::{Mode, Preset, Seg, Shape};
@@ -149,8 +149,55 @@ pub fn rate_text(s: &Shape) -> String {
     }
 }
 
+/// Les quatre boutons d'une forme (l'editeur compact et le grand) : (rang
+/// de `Ctl::ShapeKnob`, position 0..1, nom, valeur, permis). RATE (une
+/// boucle) ou TIME (une forme qui s'arrete), sans effet quand la forme est
+/// calee sur le tempo ; AMOUNT, SMOOTH, RANDOM.
+pub(crate) fn knob_specs(s: &Shape) -> [(u8, f64, &'static str, String, bool); 4] {
+    let first = if s.mode.loops() {
+        Field::Rate
+    } else {
+        Field::Time
+    };
+    let first_raw = if s.mode.loops() { s.hz } else { s.ms };
+    [
+        (
+            0,
+            knob(first, first_raw),
+            if s.mode.loops() { "RATE" } else { "TIME" },
+            rate_text(s),
+            s.sync.is_none(),
+        ),
+        (
+            1,
+            knob(Field::Amount, s.amount),
+            "AMOUNT",
+            format!("{:.0} %", s.amount * 100.0),
+            true,
+        ),
+        (
+            2,
+            knob(Field::Smooth, s.smooth),
+            "SMOOTH",
+            if s.smooth <= 0.0 {
+                "Off".into()
+            } else {
+                format!("{:.0} ms", s.smooth)
+            },
+            true,
+        ),
+        (
+            3,
+            knob(Field::Random, s.random),
+            "RANDOM",
+            format!("{:.0} %", s.random * 100.0),
+            true,
+        ),
+    ]
+}
+
 /// Les modes, dans l'ordre du segment.
-const MODE_TIPS: [&str; 4] = [
+pub(crate) const MODE_TIPS: [&str; 4] = [
     "Loop: it cycles forever (synced: locked to the bar)",
     "Trigger: it cycles, and restarts at each note",
     "One-shot: each note plays it once, it holds its end",
@@ -199,7 +246,7 @@ pub(crate) fn shape_editor(
         false,
         true,
         Tone::Outline,
-        "Big editor: next step (points, curves, brush, grid)",
+        "Big editor: points, curves, brush, grid (double-click the tile too)",
     );
     y += bh + gap;
     // La forme en petit, et ou elle en est.
@@ -315,46 +362,7 @@ pub(crate) fn shape_editor(
     // Les quatre boutons : 54 x 58, 2 px entre eux.
     let kw = tk.s(54.0).min(((r.w - 3.0 * tk.sp.x2) / 4.0).floor());
     let kh = tk.s(58.0);
-    let first = if s.mode.loops() {
-        Field::Rate
-    } else {
-        Field::Time
-    };
-    let first_raw = if s.mode.loops() { s.hz } else { s.ms };
-    let knobs: [(u8, f64, &str, String, bool); 4] = [
-        (
-            0,
-            knob(first, first_raw),
-            if s.mode.loops() { "RATE" } else { "TIME" },
-            rate_text(s),
-            s.sync.is_none(),
-        ),
-        (
-            1,
-            knob(Field::Amount, s.amount),
-            "AMOUNT",
-            format!("{:.0} %", s.amount * 100.0),
-            true,
-        ),
-        (
-            2,
-            knob(Field::Smooth, s.smooth),
-            "SMOOTH",
-            if s.smooth <= 0.0 {
-                "Off".into()
-            } else {
-                format!("{:.0} ms", s.smooth)
-            },
-            true,
-        ),
-        (
-            3,
-            knob(Field::Random, s.random),
-            "RANDOM",
-            format!("{:.0} %", s.random * 100.0),
-            true,
-        ),
-    ];
+    let knobs = knob_specs(s);
     for (i, (k, val, label, txt, en)) in knobs.into_iter().enumerate() {
         b.knob(
             R::new(r.x + (kw + tk.sp.x2) * i as f32, y, kw, kh),

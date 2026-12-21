@@ -60,11 +60,21 @@ impl View {
         };
         let hover_moved = self.prev_hover != self.hover;
         let lit = |c: &Ctl| *c != Ctl::None && (*c == self.prev_hover || *c == self.hover);
+        // Le grand editeur ouvert : ce qui change sous sa carte ne se voit
+        // pas (la tuile qui tourne, l'editeur compact dessous).
+        let occl = self.big_occluder();
+        let veil = self.big_veil_index().unwrap_or(usize::MAX);
+        // Ce qui deborde de la carte : seulement sa part visible (une tuile a
+        // cheval sur son bord ne repeint que la marge).
+        let seen = |k: usize, r: Option<R>| match (r, occl) {
+            (Some(r), Some(o)) if k < veil => outside(r, o),
+            _ => r,
+        };
         let mut rects: Vec<R> = Vec::new();
-        for (a, b) in self.prev.iter().zip(&self.items) {
+        for (k, (a, b)) in self.prev.iter().zip(&self.items).enumerate() {
             if a != b || (hover_moved && (lit(&a.ctl) || lit(&b.ctl))) {
-                rects.extend(vis(a));
-                rects.extend(vis(b));
+                rects.extend(seen(k, vis(a)));
+                rects.extend(seen(k, vis(b)));
             }
         }
         let area = (w * h).max(1.0);
@@ -89,6 +99,35 @@ impl View {
     pub(crate) fn overlay(&self) -> bool {
         self.carry.is_some() || self.zone_preview.is_some() || self.drop_preview.is_some()
     }
+}
+
+/// La part de `r` hors de `o` (ce qu'une carte opaque `o` laisse voir) :
+/// rien si `o` couvre tout ; un seul morceau quand `o` couvre `r` sur toute sa
+/// hauteur (ou sa largeur) d'un cote ; sinon `r` entier (plusieurs morceaux :
+/// on ne decoupe pas).
+fn outside(r: R, o: R) -> Option<R> {
+    let (rx1, ry1, ox1, oy1) = (r.right(), r.bottom(), o.right(), o.bottom());
+    if r.x >= o.x && r.y >= o.y && rx1 <= ox1 && ry1 <= oy1 {
+        return None;
+    }
+    if intersect(r, o).is_none() {
+        return Some(r);
+    }
+    let mut out = r;
+    if o.y <= r.y && oy1 >= ry1 {
+        if o.x <= r.x {
+            out = R::new(ox1, r.y, rx1 - ox1, r.h);
+        } else if ox1 >= rx1 {
+            out = R::new(r.x, r.y, o.x - r.x, r.h);
+        }
+    } else if o.x <= r.x && ox1 >= rx1 {
+        if o.y <= r.y {
+            out = R::new(r.x, oy1, r.w, ry1 - oy1);
+        } else if oy1 >= ry1 {
+            out = R::new(r.x, r.y, r.w, o.y - r.y);
+        }
+    }
+    Some(out)
 }
 
 fn intersect(a: R, b: R) -> Option<R> {

@@ -321,6 +321,19 @@ fn spell_flats(degs: &[i32], root: i32) -> bool {
     matches!(key, 1 | 3 | 5 | 8 | 10)
 }
 
+/// La gamme `sc` du sequenceur (0 Chromatic .. 15 Octaves) sur la tonique
+/// `root` s'ecrit-elle en bemols ? (L'orthographe du sequenceur ; le grand
+/// editeur des formes nomme ses rangees comme lui.)
+pub fn scale_flats(sc: usize, root: i32) -> bool {
+    spell_flats(&scale_degrees(sc), root.rem_euclid(12))
+}
+
+/// Le nom d'une note sans son octave, en bemols ou en dieses.
+pub fn pc_name(n: i32, flats: bool) -> &'static str {
+    let t = if flats { &FLATS } else { &SHARPS };
+    t[n.rem_euclid(12) as usize]
+}
+
 /// Un entier signe comme on le lit (« +7 », « 0 », « -2 »).
 pub fn signed(v: i32) -> String {
     if v > 0 {

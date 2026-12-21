@@ -1966,7 +1966,7 @@ impl View {
     }
 
     /// Le double-clic sur un noeud : la Source s'ouvre dans PANELS, un effet
-    /// tiers ouvre sa fenetre.
+    /// tiers ouvre sa fenetre, une forme son grand editeur.
     fn patch_double(&mut self, id: &str) -> Option<Act> {
         let n = self.patch.graph.node(id)?;
         match &n.kind {
@@ -1985,6 +1985,13 @@ impl View {
             // Un global sans copie sur cette piste : l'y poser (le clic de
             // sa tuile dans le panneau).
             Kind::Mod { slot: None, id } => Some(Act::Click(Ctl::ModTile(*id), Mods::default())),
+            // Une forme : le grand editeur, par-dessus PATCH.
+            Kind::Mod { slot: Some(s), .. } if matches!(band_of(*s), Some(Band::Shape(_))) => {
+                let (id, s) = (id.to_string(), *s);
+                self.patch_select_node(&id);
+                self.open_big(s);
+                Some(Act::Changed)
+            }
             _ => {
                 let id = id.to_string();
                 self.patch_select_node(&id);

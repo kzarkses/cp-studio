@@ -104,6 +104,9 @@ pub enum Tone {
     /// Une icone discrete sans fond (retirer, eteindre) : le texte estompe,
     /// une case posee au survol.
     Quiet,
+    /// Une icone sur une case posee et bordee (retourner, effacer une
+    /// forme) : celle d'un bouton nomme.
+    Raised,
 }
 
 /// L'aspect d'un element.
@@ -299,6 +302,25 @@ pub enum Look {
     /// Une icone posee (decor).
     Glyph {
         icon: Icon,
+        color: Color,
+    },
+    /// Le voile du grand editeur : la WorkStation estompee dessous.
+    Scrim,
+    /// L'ombre portee d'une carte posee par-dessus (le grand editeur) :
+    /// l'element couvre toute l'ombre, la carte est `card`.
+    Shadow {
+        card: R,
+    },
+    /// Le dessin du grand editeur (`big::AreaLook`, refait seulement quand
+    /// il change ; deux images le partagent).
+    ShapeArea(std::sync::Arc<crate::big::AreaLook>),
+    /// La tete de lecture du grand editeur : son x, la sortie (y), le haut
+    /// et le bas de son trait (a l'ecran).
+    ShapeHead {
+        x: f32,
+        y: f32,
+        top: f32,
+        bottom: f32,
         color: Color,
     },
     /// La forme d'un modulateur en grand, et ou il en est.
@@ -849,7 +871,7 @@ pub(crate) fn ws_body(v: &View, w: f32, h: f32) -> R {
 /// La hauteur de la barre du haut (6 px de marge et 32 de barre, deux rangees
 /// si la fenetre est etroite) et celle du pied (les onglets du docker,
 /// seulement quand ils sont montres).
-fn ws_bars(v: &View, w: f32, h: f32) -> (f32, f32) {
+pub(crate) fn ws_bars(v: &View, w: f32, h: f32) -> (f32, f32) {
     let s = |x: f32| (x * v.scale).round();
     let row = s(32.0);
     let bar_h = s(6.0) + if w < s(640.0) { 2.0 * row } else { row };
@@ -907,8 +929,13 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
     // PATCH : la meme piste, les memes objets, en graphe.
     if v.patch.on {
         let content = crate::patch_build::build(&mut b, v, d);
-        dress_internal(&mut b.items, v, d, th);
         scroll_bars(&mut b, v, &content);
+        // Le grand editeur, par-dessus (ses boutons s'habillent avec les
+        // autres).
+        if v.big.is_open() {
+            crate::big::overlay(&mut b, v, d, w, h);
+        }
+        dress_internal(&mut b.items, v, d, th);
         toast(&mut b, d, h - foot);
         value_bubble(&mut b, v, d, w, h);
         return (b.items, content);
@@ -1012,8 +1039,11 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
             _ => {}
         }
     }
-    dress_internal(&mut b.items, v, d, th);
     scroll_bars(&mut b, v, &content);
+    if v.big.is_open() {
+        crate::big::overlay(&mut b, v, d, w, h);
+    }
+    dress_internal(&mut b.items, v, d, th);
     toast(&mut b, d, h - foot);
     value_bubble(&mut b, v, d, w, h);
     (b.items, content)
@@ -3036,6 +3066,35 @@ pub(crate) enum Glob {
     Fixed(&'static str),
 }
 
+/// Le globe d'un editeur de modulateur : (allume, permis, aide).
+pub(crate) fn glob_state(glob: Glob) -> (bool, bool, &'static str) {
+    match glob {
+        Glob::Global => (
+            true,
+            true,
+            "Global: every track sees it · click: give it back to this track",
+        ),
+        Glob::Local => (false, true, "Make it global: every track will see it"),
+        Glob::Fixed(t) => (false, false, t),
+    }
+}
+
+/// Le globe d'une forme : un global du projet, une boucle de la piste (elle
+/// peut le devenir), ou une forme qui suit les notes de sa piste.
+pub(crate) fn shape_glob(m: &crate::ModRow) -> Glob {
+    if m.global() {
+        Glob::Global
+    } else if m
+        .shape
+        .as_ref()
+        .is_some_and(|s| s.mode == cp_shape::Mode::Loop)
+    {
+        Glob::Local
+    } else {
+        Glob::Fixed(NOT_GLOBAL_SHAPE)
+    }
+}
+
 /// Un modulateur qui suit les notes de sa piste.
 pub(crate) const NOT_GLOBAL_NOTES: &str = "It follows this track's notes: it stays on this track";
 
@@ -3085,15 +3144,7 @@ pub(crate) fn mod_head(
         },
     );
     let gx = px - g - pw;
-    let (gon, gok, gtip) = match glob {
-        Glob::Global => (
-            true,
-            true,
-            "Global: every track sees it · click: give it back to this track",
-        ),
-        Glob::Local => (false, true, "Make it global: every track will see it"),
-        Glob::Fixed(t) => (false, false, t),
-    };
+    let (gon, gok, gtip) = glob_state(glob);
     b.button_ex(
         R::new(gx, r.y, pw, bh),
         Ctl::ModGlobal,
@@ -3322,17 +3373,7 @@ pub(crate) fn mod_editor(b: &mut B, v: &View, d: &Data, sel: i32, er: R) -> f32 
     let title = row.map_or_else(|| mods::default_name(sel), |m| m.name.clone());
     match band_of(sel) {
         Some(Band::Shape(_)) => {
-            let glob = match row {
-                Some(m) if m.global() => Glob::Global,
-                Some(m)
-                    if m.shape
-                        .as_ref()
-                        .is_some_and(|s| s.mode == cp_shape::Mode::Loop) =>
-                {
-                    Glob::Local
-                }
-                _ => Glob::Fixed(NOT_GLOBAL_SHAPE),
-            };
+            let glob = row.map_or(Glob::Fixed(NOT_GLOBAL_SHAPE), shape_glob);
             crate::shapes::shape_editor(b, v, d, sel, &title, glob, er)
         }
         _ => src_editor(b, d, sel, &title, er),
