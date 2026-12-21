@@ -372,7 +372,7 @@ L'ordre :
    - le clavier de la fenêtre joue en vrai MIDI (JSFX « Keys » en tête) ;
      ENV 1-4 sont des enveloppes de note du JSFX Notes, ENV 1 suit l'AMP.
    Auto-test REAPER : PASS (conversion, CP Source cachée, clavier, preset).
-10. ✅ (21/12, e229fb9 à e3b9de8) La modulation à la fréquence audio dans
+10. ✅ (21/12, e229fb9 à 0568c83) La modulation à la fréquence audio dans
    CP Source, et l'ampli en forme (moteur, plugin, routage ; l'interface
    attend sa maquette) :
    - une forme liée à un réglage de CP Source court aussi DANS CP Source, à
