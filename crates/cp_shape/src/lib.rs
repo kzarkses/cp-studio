@@ -143,12 +143,21 @@
 //! - Pas repris : le canal rapide (gmem `CP_FXC_FAST`) de la banque ; le
 //!   S&H d'un autre LFO (du bruit) ; « une fois par Play » (TRIGGER).
 //!
-//! # Ce que l'etape 3 fera
+//! # Le grand editeur (l'etape 3, 21 decembre)
 //!
-//! Le grand editeur (`project/ShapeEditor.dc.html`) : les points, les
-//! courbes, le pinceau, la grille, les aimants (`edit` les tient deja), le
-//! point SUSTAIN deplace a la main ; le bouton d'agrandissement de l'editeur
-//! compact l'ouvrira.
+//! `cp_fxcview::big` (la maquette `project/ShapeEditor.dc.html`) : une carte
+//! par-dessus la WorkStation (PANELS ou PATCH), ouverte par le bouton
+//! d'agrandissement de l'editeur compact, un double-clic sur la tuile d'une
+//! forme ou sur son noeud de PATCH. Chaque geste passe par [`edit`] : poser,
+//! tirer, enlever un point ; courber un segment par son losange ([`Shape::bend`]),
+//! le redresser puis en faire une marche ([`Shape::cycle_seg`]), marche <->
+//! pente ([`Shape::toggle_step`]) ; l'etiquette SUSTAIN tiree
+//! ([`Shape::sus_to`]) ; le pinceau cale sur GRID X ; les aimants (GRID X,
+//! SNAP Y en marches ou dans une gamme du sequenceur ; Maj : libre) ;
+//! retourner, effacer. Le module ecrit par le chemin de l'etape 2 (la boite
+//! aux lettres, les curseurs) : pendant un geste au plus toutes les 40 ms, et
+//! au relachement, qui fait le pas d'annulation de REAPER
+//! (`cp_module/src/fxc_shapes.rs`, `shape_draw`).
 
 pub mod edit;
 pub mod jsfx;
