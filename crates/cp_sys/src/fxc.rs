@@ -1136,55 +1136,95 @@ impl Reaper {
     }
 }
 
-/// LA MEMOIRE PARTAGEE DES JSFX (gmem), attachee a un espace nomme le temps
-/// d'un lot de lectures et d'ecritures, puis rendue a l'espace d'avant (une
-/// autre extension s'en sert peut-etre) quand elle tombe. Lire et ecrire ne
-/// sont que des acces a la memoire, sans attente (REAPER alloue un bloc a la
-/// premiere ecriture d'une case). Les indices vont de 0 a 2^25.
+/// LA MEMOIRE PARTAGEE DES JSFX (gmem), vue d'une extension. REAPER ne lui
+/// donne pas `gmem_attach` / `gmem_read` / `gmem_write` (ils sont aux
+/// scripts : mesure du 22 decembre, aucun des trois par `GetFunc`) ; il lui
+/// donne la machine EEL2 qu'il embarque (les `NSEEL_*`, pour les extensions
+/// qui embarquent EEL) et `eel_gmem_attach`, l'espace nomme des JSFX. Une
+/// machine a nous, attachee a l'espace, execute `gmem[i] = v` et
+/// `v = gmem[i]` : les memes cases que le JSFX (`options:gmem=`), sans script
+/// ni fichier, des doubles exacts. Une par espace et par processus, gardee
+/// (la compiler coute) ; le fil principal seulement. Les indices vont de 0 a
+/// 2^25.
 pub struct Gmem {
-    attach: GAttach,
-    read: GRead,
-    write: GWrite,
-    /// L'espace d'avant (REAPER 6.20 et plus le rend) ; `None` : ne rien
-    /// rendre.
-    prev: Option<CString>,
+    exec: GExec,
+    put: P,
+    get: P,
+    i: *mut f64,
+    v: *mut f64,
 }
 
-type GAttach = unsafe extern "C" fn(*const c_char) -> *const c_char;
-type GRead = unsafe extern "C" fn(i32) -> f64;
-type GWrite = unsafe extern "C" fn(i32, f64);
+type GExec = unsafe extern "C" fn(P);
 
 /// La plus grande case de gmem, plus un.
 pub const GMEM_SIZE: usize = 1 << 25;
 
+thread_local! {
+    /// Les machines deja faites, par espace.
+    static GMEMS: std::cell::RefCell<Vec<(CString, &'static Gmem)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl Reaper {
     /// gmem, attachee a l'espace `name` (le `options:gmem=` d'un JSFX) ;
-    /// `None` si REAPER ne l'offre pas aux extensions.
-    pub fn xc_gmem(&self, name: &CStr) -> Option<Gmem> {
-        let attach: GAttach = self.xf(c"gmem_attach")?;
-        let read: GRead = self.xf(c"gmem_read")?;
-        let write: GWrite = self.xf(c"gmem_write")?;
-        // Avant 6.20, gmem_attach ne rendait rien : son registre de retour ne
-        // se lit pas. (La version ne change pas : lue une fois.)
-        static TELLS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let tells = *TELLS.get_or_init(|| self.app_version().is_some_and(|v| v >= (6, 20)));
-        // SAFETY: const char* gmem_attach(const char*) ; nom termine par zero.
-        let p = unsafe { attach(name.as_ptr()) };
-        let prev = tells.then(|| {
-            if p.is_null() {
-                CString::default()
-            } else {
-                // SAFETY: REAPER rend le nom d'avant, termine par zero, valable
-                // jusqu'au prochain appel : copie tout de suite.
-                unsafe { CStr::from_ptr(p) }.to_owned()
-            }
+    /// `None` si REAPER n'offre pas sa machine EEL aux extensions.
+    pub fn xc_gmem(&self, name: &CStr) -> Option<&'static Gmem> {
+        let known = GMEMS.with(|c| {
+            c.borrow()
+                .iter()
+                .find(|(n, _)| n.as_c_str() == name)
+                .map(|(_, g)| *g)
         });
-        Some(Gmem {
-            attach,
-            read,
-            write,
-            prev,
-        })
+        if known.is_some() {
+            return known;
+        }
+        type Alloc = unsafe extern "C" fn() -> P;
+        type Attach = unsafe extern "C" fn(*const c_char, bool) -> P;
+        type SetGram = unsafe extern "C" fn(P, P);
+        type Regvar = unsafe extern "C" fn(P, *const c_char) -> *mut f64;
+        type Compile = unsafe extern "C" fn(P, *const c_char, i32, i32) -> P;
+        let alloc: Alloc = self.xf(c"NSEEL_VM_alloc")?;
+        let attach: Attach = self.xf(c"eel_gmem_attach")?;
+        let set_gram: SetGram = self.xf(c"NSEEL_VM_SetGRAM")?;
+        let regvar: Regvar = self.xf(c"NSEEL_VM_regvar")?;
+        let compile: Compile = self.xf(c"NSEEL_code_compile_ex")?;
+        let exec: GExec = self.xf(c"NSEEL_code_execute")?;
+        // SAFETY: les signatures de WDL (eel2/ns-eel.h, eel_import.h) :
+        // void *eel_gmem_attach(const char *nm, bool is_alloc) rend le
+        // `void **` de l'espace ; NSEEL_VMCTX NSEEL_VM_alloc() ;
+        // void NSEEL_VM_SetGRAM(NSEEL_VMCTX, void **gram) ;
+        // EEL_F *NSEEL_VM_regvar(NSEEL_VMCTX, const char *) ;
+        // NSEEL_CODEHANDLE NSEEL_code_compile_ex(NSEEL_VMCTX, const char *,
+        // int lineoffs, int flags). EEL_F est un double dans REAPER. Les
+        // chaines sont vivantes pendant chaque appel.
+        let g = unsafe {
+            let gram = attach(name.as_ptr(), true);
+            if gram.is_null() {
+                return None;
+            }
+            let vm = alloc();
+            if vm.is_null() {
+                return None;
+            }
+            set_gram(vm, gram);
+            let i = regvar(vm, c"cp_i".as_ptr());
+            let v = regvar(vm, c"cp_v".as_ptr());
+            let put = compile(vm, c"gmem[cp_i] = cp_v;".as_ptr(), 0, 0);
+            let get = compile(vm, c"cp_v = gmem[cp_i];".as_ptr(), 0, 0);
+            if i.is_null() || v.is_null() || put.is_null() || get.is_null() {
+                return None;
+            }
+            Gmem {
+                exec,
+                put,
+                get,
+                i,
+                v,
+            }
+        };
+        let g: &'static Gmem = Box::leak(Box::new(g));
+        GMEMS.with(|c| c.borrow_mut().push((name.to_owned(), g)));
+        Some(g)
     }
 }
 
@@ -1193,23 +1233,23 @@ impl Gmem {
         if i >= GMEM_SIZE {
             return 0.0;
         }
-        // SAFETY: double gmem_read(int) ; indice dans l'espace.
-        unsafe { (self.read)(i as i32) }
+        // SAFETY: les variables de la machine vivent autant qu'elle (pour
+        // toujours) ; `get` lit gmem[cp_i] dans cp_v.
+        unsafe {
+            *self.i = i as f64;
+            (self.exec)(self.get);
+            *self.v
+        }
     }
 
     pub fn write(&self, i: usize, v: f64) {
         if i < GMEM_SIZE {
-            // SAFETY: void gmem_write(int, double) ; indice dans l'espace.
-            unsafe { (self.write)(i as i32, v) }
-        }
-    }
-}
-
-impl Drop for Gmem {
-    fn drop(&mut self) {
-        if let Some(p) = &self.prev {
-            // SAFETY: l'espace d'avant (vide : detacher), termine par zero.
-            unsafe { (self.attach)(p.as_ptr()) };
+            // SAFETY: comme `read` ; `put` ecrit cp_v dans gmem[cp_i].
+            unsafe {
+                *self.i = i as f64;
+                *self.v = v;
+                (self.exec)(self.put);
+            }
         }
     }
 }

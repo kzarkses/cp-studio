@@ -2441,6 +2441,69 @@ impl SelfTest {
                     );
                 }
                 self.say(true, format!("Init : {st}"));
+                act("shape_live_a");
+                let st = out();
+                self.say(
+                    field(&st, "sel") == "1",
+                    format!("Canal vivant : la forme 1 choisie, plate a 0,1 ({st})"),
+                );
+                self.keys_step = 42;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // UN GESTE DU GRAND EDITEUR passe par gmem, le JSFX le joue, le
+            // relachement fait un pas d'annulation qui tient les points.
+            42 => {
+                if t < 0.4 {
+                    return false;
+                }
+                act("shape_live_b");
+                let st = out();
+                let before = field(&st, "before").parse::<f64>().unwrap_or(-1.0);
+                self.say(
+                    (before - 0.1).abs() < 0.02,
+                    format!("Canal vivant : le JSFX joue la forme posee ({st})"),
+                );
+                self.say(
+                    field(&st, "live") == "1" && field(&st, "boxed") == "0",
+                    format!(
+                        "Canal vivant : une ecriture du geste passe par gmem, sans fichier ({st})"
+                    ),
+                );
+                self.keys_step = 43;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            43 => {
+                if t < 0.4 {
+                    return false;
+                }
+                act("shape_live_c");
+                let st = out();
+                let played = field(&st, "played").parse::<f64>().unwrap_or(-1.0);
+                self.say(
+                    (played - 0.9).abs() < 0.02,
+                    format!("Canal vivant : le JSFX joue les points recus par gmem ({st})"),
+                );
+                self.say(
+                    field(&st, "label") == "WorkStation:_edit_shape",
+                    format!("Canal vivant : le relachement fait un pas d'annulation ({st})"),
+                );
+                self.keys_step = 44;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            44 => {
+                if t < 0.4 {
+                    return false;
+                }
+                act("shape_live_d");
+                let st = out();
+                let undone = field(&st, "undone").parse::<f64>().unwrap_or(-1.0);
+                self.say(
+                    (undone - 0.1).abs() < 0.02,
+                    format!("Canal vivant : Ctrl+Z rend la forme d'avant le geste ({st})"),
+                );
                 self.keys_step = 4;
                 self.ui_at = Some(Instant::now());
                 false

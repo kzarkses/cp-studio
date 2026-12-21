@@ -160,6 +160,10 @@ impl App {
             "init_do" => self.fxc_selftest_init_do(),
             "init_async" => self.fxc_selftest_init_async(),
             "init_undo" => self.fxc_selftest_init_undo(),
+            "shape_live_a" => self.fxc_selftest_shape_live(0),
+            "shape_live_b" => self.fxc_selftest_shape_live(1),
+            "shape_live_c" => self.fxc_selftest_shape_live(2),
+            "shape_live_d" => self.fxc_selftest_shape_live(3),
             "src_check" => match (self.fxc.tk, self.fxc_source_fx()) {
                 (Some(t), Some(fx)) => {
                     // Poser la Source montre son onglet : la suite du test
@@ -1437,5 +1441,75 @@ impl App {
             pool as u8,
             view as u8
         )
+    }
+
+    /// LE CANAL VIVANT DANS REAPER, en quatre pas (la piste d'Init, rendue
+    /// par Ctrl+Z, a deux formes) :
+    /// 0. la forme 1 en boucle, unipolaire, plate a 0,1 (le chemin entier) ;
+    /// 1. un geste du grand editeur la met plate a 0,9 : une ecriture, par
+    ///    gmem seulement ;
+    /// 2. le JSFX joue 0,9 (il a lu gmem) ; le relachement fait UN pas
+    ///    d'annulation, puis Ctrl+Z ;
+    /// 3. le JSFX rejoue 0,1 : son etat retenu par le pas tenait les points.
+    fn fxc_selftest_shape_live(&mut self, step: u8) -> String {
+        use cp_shape::jsfx::Field;
+        use cp_shape::{Mode, Point, Seg};
+        let r = self.r;
+        let Some(t) = self.fxc.tk else {
+            return "slive ok=0 track=0".into();
+        };
+        self.fxc_scan_chain();
+        let Some(fx) = self.fxc.chain.find(FxKind::Shapes) else {
+            return "slive ok=0 shapes=0".into();
+        };
+        let code = shapes::code(1);
+        let out = |r: &cp_sys::reaper::Reaper| r.xc_get_raw(t, fx, shapes::p(1, Field::Out)).0;
+        let flat = |y: f64| {
+            [
+                Point::new(0.0, y, Seg::Curve(0.0)),
+                Point::new(1.0, y, Seg::Curve(0.0)),
+            ]
+        };
+        match step {
+            0 => {
+                self.fxc.view.sel_slot = code;
+                self.mods_refresh_rows();
+                // Son propre pas : Ctrl+Z apres le geste revient ici.
+                r.xc_undo_begin();
+                self.shape_edit(true, |s| {
+                    s.mode = Mode::Loop;
+                    s.sync = None;
+                    s.hz = 2.0;
+                    s.bipolar = false;
+                    s.amount = 1.0;
+                    s.smooth = 0.0;
+                    s.random = 0.0;
+                    s.set_points(&flat(0.1));
+                    true
+                });
+                r.xc_set_raw(t, fx, shapes::p(1, Field::On), 1.0);
+                r.xc_undo_end("CPC test: flat shape");
+                format!("slive a sel={}", self.sel_shape().is_some() as u8)
+            }
+            1 => {
+                let before = out(&r);
+                self.fxc.probe = None;
+                let mut s = self.sel_shape().map(|x| x.3).unwrap_or_default();
+                s.set_points(&flat(0.9));
+                self.shape_draw(code, &s, false);
+                let (live, boxed) = self.fxc.probe.as_ref().map_or((0, 0), |p| p.ways());
+                format!("slive b before={before:.3} live={live} boxed={boxed}")
+            }
+            2 => {
+                let played = out(&r);
+                let mut s = self.sel_shape().map(|x| x.3).unwrap_or_default();
+                s.set_points(&flat(0.9));
+                self.shape_draw(code, &s, true);
+                let label = r.xc_undo_label().replace(' ', "_");
+                r.main_on_command(40029);
+                format!("slive c played={played:.3} label={label}")
+            }
+            _ => format!("slive d undone={:.3}", out(&r)),
+        }
     }
 }

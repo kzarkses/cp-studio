@@ -100,6 +100,12 @@ impl Took {
 }
 
 impl Probe {
+    /// Les ecritures du geste : (par le canal vivant, par la boite aux
+    /// lettres).
+    pub(crate) fn ways(&self) -> (u32, u32) {
+        (self.live, self.boxed)
+    }
+
     fn new() -> Probe {
         Probe {
             start: Instant::now(),
@@ -309,7 +315,7 @@ impl App {
         let Some(g) = r.xc_gmem(live::NAME_Z) else {
             return false;
         };
-        let m = G(&g);
+        let m = G(g);
         let region = match live::is_region(r.xc_get_raw(t, fx, sj::REGION).0) {
             Some(rg) if live::owned(&m, rg, key) => rg,
             _ => {
