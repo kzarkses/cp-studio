@@ -2076,10 +2076,11 @@ impl SelfTest {
                         "1",
                         "un preset enregistre puis rappele rend les memes parametres",
                     ),
-                    ("sg_on", "1", "le Sound Gen pose"),
-                    ("sg_off", "1", "le Sound Gen retire"),
-                    ("sg_park", "1", "son reglage reste dans la piste"),
-                    ("seq_at", "0", "le sequenceur en tete de chaine"),
+                    (
+                        "seq_order",
+                        "1",
+                        "le sequenceur apres le clavier, avant le JSFX Notes et CP Source",
+                    ),
                     ("seq_removed", "1", "le sequenceur retire"),
                     ("state", "1", "l'etat de la piste relu du projet"),
                 ];
@@ -2120,6 +2121,44 @@ impl SelfTest {
                     pts >= 2,
                     format!("FX Constellation : la capture ecrit le pad en enveloppe ({st})"),
                 );
+                self.keys_step = 32;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // Une piste du Sound Gen : la WorkStation arrive, CP Source le
+            // remplace (les valeurs de `cp_fxc::convert`), il est range, et
+            // l'ENV 2 lache sur ReaEQ lit le JSFX Notes.
+            32 => {
+                if t < 0.3 {
+                    return false;
+                }
+                act("src_convert");
+                let st = out();
+                self.say(
+                    field(&st, "ok") == "1",
+                    format!("WorkStation : un Sound Gen converti en CP Source ({st})"),
+                );
+                let checks = [
+                    (
+                        "pending",
+                        "1",
+                        "l'arrivee sur la piste demande la conversion",
+                    ),
+                    ("sg_gone", "1", "le Sound Gen quitte la chaine"),
+                    (
+                        "parked",
+                        "1",
+                        "son reglage reste dans la piste, marque converti",
+                    ),
+                    ("values", "1", "CP Source recoit les valeurs converties"),
+                    ("known", "1", "scie, -12 et -5 demi-tons, LP 2000 Hz, 0,1 s"),
+                    ("env_link", "1", "le lien de l'ENV 2 lit le JSFX Notes"),
+                    ("notes", "1", "les ENV 2-4 du Sound Gen dans le JSFX Notes"),
+                    ("model", "1", "le modele garde l'ENV 2 sur ReaEQ"),
+                ];
+                for (k, want, what) in checks {
+                    self.say(field(&st, k) == want, format!("Conversion : {what}"));
+                }
                 self.keys_step = 30;
                 self.ui_at = Some(Instant::now());
                 false
@@ -2153,6 +2192,94 @@ impl SelfTest {
                 self.say(
                     ok,
                     format!("CP Source : un WAV arrive par la boite aux lettres, REAPER montre son nom ({st})"),
+                );
+                self.keys_step = 33;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // CP Source, un instrument du systeme.
+            33 => {
+                if t < 0.3 {
+                    return false;
+                }
+                act("src_hidden");
+                let st = out();
+                self.say(
+                    field(&st, "src") == "1"
+                        && field(&st, "rows") == "0"
+                        && field(&st, "pool") == "0"
+                        && field(&st, "kept") == "1",
+                    format!(
+                        "CP Source : ni rangee dans EFFECTS ni pool de ROLL, gardee par Init ({st})"
+                    ),
+                );
+                self.keys_step = 34;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // Le clavier de la fenetre en vrai MIDI.
+            34 => {
+                if t < 0.3 {
+                    return false;
+                }
+                act("src_keys");
+                let st = out();
+                self.say(
+                    field(&st, "order") == "1" && field(&st, "gate") == "1",
+                    format!("Clavier : une touche pose le JSFX Keys en tete, avant le sequenceur, et tient son gate ({st})"),
+                );
+                self.say(
+                    field(&st, "seq_order") == "1" && field(&st, "trig_notes") == "1",
+                    format!(
+                        "Sequenceur : avant le JSFX Notes et CP Source, qui passe en Notes ({st})"
+                    ),
+                );
+                self.keys_step = 35;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            35 => {
+                if t < 0.3 {
+                    return false;
+                }
+                act("src_keys_check");
+                let st = out();
+                let note = field(&st, "note").parse::<f64>().unwrap_or(-1.0);
+                if note <= 0.0 && t < 3.0 {
+                    return false;
+                }
+                self.say(
+                    note > 0.0,
+                    format!("Clavier : le JSFX Notes voit la note ({st})"),
+                );
+                self.keys_step = 36;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            36 => {
+                if t < 0.2 {
+                    return false;
+                }
+                act("src_keys_off");
+                let st = out();
+                self.say(
+                    field(&st, "gate") == "0" && field(&st, "held") == "0",
+                    format!("Clavier : la touche lachee rend son gate a 0 ({st})"),
+                );
+                self.keys_step = 37;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // Un preset avec CP Source.
+            37 => {
+                if t < 0.3 {
+                    return false;
+                }
+                act("src_preset");
+                let st = out();
+                self.say(
+                    field(&st, "chain") == "1" && field(&st, "values") == "1",
+                    format!("CP Source : un preset enregistre puis rappele rend la meme chaine et les memes valeurs ({st})"),
                 );
                 self.keys_step = 4;
                 self.ui_at = Some(Instant::now());
