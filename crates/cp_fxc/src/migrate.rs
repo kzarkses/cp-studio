@@ -436,17 +436,14 @@ impl Env {
     }
 }
 
-/// La constante des courbes de la chute et du relachement : `ln(1e5)`. Une
-/// courbe k = -K sur `K / 4` fois le temps t fait `e^(-4 s / t)` a 1e-5 pres
-/// (la loi d'ENV et de l'ampli de CP Source, extinction sous 1e-5 comprise).
+/// La constante des courbes de la chute et du relachement : `ln(1e5)`
+/// (`cp_shape::amp::k`, la loi de l'ampli de CP Source).
 pub fn env_k() -> f64 {
-    (1e5f64).ln()
+    cp_shape::amp::k()
 }
 
-/// Le palier le plus bas d'une forme d'enveloppe : un palier nul rendrait
-/// lineaire le relacher depuis la chute (le coureur decale au lieu de mettre
-/// a l'echelle quand le palier vaut la fin) ; 1e-6 garde l'exponentielle.
-pub const SUS_FLOOR: f64 = 1e-6;
+/// Le palier le plus bas d'une forme d'enveloppe (`cp_shape::amp::SUS_FLOOR`).
+pub const SUS_FLOOR: f64 = cp_shape::amp::SUS_FLOOR;
 
 /// Les temps des etapes (retard, attaque, maintien, chute, relachement) :
 /// en secondes (libre), ou en noires (calee : `pas x division`, comme le
@@ -507,38 +504,16 @@ pub fn env_shape(e: &Env, bar: f64, tempo: f64) -> Conv {
     } else {
         (total, None)
     };
-    let x = |v: f64| (v / span).clamp(0.0, 1.0);
-    let sus = e.sus.clamp(0.0, 1.0).max(SUS_FLOOR);
-    let mut pts = Vec::new();
-    if dl > 0.0 {
-        pts.push(Point::step(0.0, 0.0));
-        pts.push(Point::line(x(dl), 0.0));
-    } else {
-        pts.push(Point::line(0.0, 0.0));
-    }
-    let xa = x(dl + at);
-    if hd > 0.0 {
-        pts.push(Point::line(xa, 1.0));
-        pts.push(Point::curve(x(dl + at + hd), 1.0, -k));
-    } else {
-        pts.push(Point::curve(xa, 1.0, -k));
-    }
-    let xd = x(dl + at + hd + dc2);
-    let sus_i = pts.len();
-    pts.push(Point::curve(xd, sus, -k));
-    let xr = x(total);
-    if xr < 1.0 - 1e-12 {
-        pts.push(Point::line(xr, 0.0));
-    }
-    pts.push(Point::line(1.0, 0.0));
-    let mut s = Shape::from_points(&pts);
-    s.mode = Mode::Sustain;
-    s.sus = sus_i;
-    s.bipolar = false;
-    s.amount = 1.0;
-    s.smooth = 0.0;
-    s.random = 0.0;
-    s.phase = 0.0;
+    // Les points : la loi de l'ampli de CP Source (`cp_shape::amp`).
+    let times = cp_shape::amp::Times {
+        dly: dl,
+        atk: at,
+        hld: hd,
+        dec: dc,
+        sus: e.sus,
+        rel: rl,
+    };
+    let mut s = cp_shape::amp::generate(&times, Some(span));
     match sync {
         Some(d) => s.sync = Some(d),
         None => {
