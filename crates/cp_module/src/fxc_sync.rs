@@ -142,6 +142,62 @@ fn js_text(r: &Reaper, ident: &str) -> Option<String> {
         .find_map(|p| std::fs::read_to_string(p).ok())
 }
 
+/// La valeur jouee `v` (normalisee de REAPER) d'un reglage d'un effet
+/// interne, posee dans la copie que la vue dessine : `raw` et `norm` comme
+/// une lecture les aurait donnes (CP Source : 0..1 ; le sequenceur : les
+/// unites de son curseur ; une enveloppe des notes : des secondes, et la
+/// position du bouton). Vrai si la copie a change.
+pub(crate) fn put_live(kind: FxKind, j: &mut Js, p: usize, v: f64) -> bool {
+    if p >= j.raw.len() || p >= j.norm.len() {
+        return false;
+    }
+    let (raw, norm) = match kind {
+        FxKind::Source => (v, v),
+        FxKind::Seq => match own_slider(JS_SEQ, p).and_then(|s| s.value(v)) {
+            Some(raw) => (raw, v),
+            None => return false,
+        },
+        FxKind::Notes if notes::env_of(p).is_some() => {
+            let raw = notes::env_from_norm(p, v);
+            (raw, notes::env_knob(p, raw))
+        }
+        _ => return false,
+    };
+    let moved = (j.raw[p] - raw).abs() > 1e-9 || (j.norm[p] - norm).abs() > 1e-9;
+    j.raw[p] = raw;
+    j.norm[p] = norm;
+    moved
+}
+
+/// La valeur jouee `v` d'un reglage de LFO de la banque (RATE, PHASE,
+/// CURVE, SLEW), dans ses champs tels que `fxc_read_bank` les lit. Vrai si
+/// la banque a change.
+pub(crate) fn put_bank_live(b: &mut Bank, p: usize, v: f64) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9;
+    for (i, s) in b.slots.iter_mut().enumerate() {
+        let i = i + 1;
+        let was = (s.rate_n, s.phase, s.curve, s.slew_n);
+        if p == bank::rate(i) {
+            s.rate_n = v;
+            s.rate_hz = 0.01 * 2000f64.powf(v);
+        } else if p == bank::phase(i) {
+            s.phase = v;
+        } else if p == bank::curve(i) {
+            s.curve = v * 2.0 - 1.0;
+        } else if p == bank::slew(i) {
+            s.slew_n = v;
+            s.slew_s = 2.0 * v * v;
+        } else {
+            continue;
+        }
+        return !(near(was.0, s.rate_n)
+            && near(was.1, s.phase)
+            && near(was.2, s.curve)
+            && near(was.3, s.slew_n));
+    }
+    false
+}
+
 /// Les curseurs courbes du Sound Gen (lu pour sa conversion) : `:log` (le
 /// brut est ln v) et `:sqr` (le brut est signe·√|v|).
 pub(crate) fn sg_shape(p: usize) -> u8 {
@@ -708,6 +764,11 @@ impl App {
                 *m = r.xc_get_raw(t, bfx, bridge::MACRO_IN + n).0;
             }
         }
+        let moved = self.fxc_collect_src(t);
+        // Un reglage interne mene garde sa valeur calculee a l'image (la
+        // lecture de REAPER, d'un bloc audio passe, la ferait sauter a
+        // chaque battement).
+        self.fxc_relive_inner();
         let mut changed = before
             != (
                 self.fxc.bank.clone(),
@@ -719,7 +780,7 @@ impl App {
                 self.fxc.source_samples.clone(),
                 self.fxc.notes.clone(),
             );
-        changed |= self.fxc_collect_src(t);
+        changed |= moved;
         // Les parametres : la valeur jouee.
         // Les rangees a l'ecran et les parametres suivis souvent ; les
         // autres une fois par seconde (une chaine peut en avoir des
@@ -923,6 +984,12 @@ impl App {
             self.fxc_relive();
             self.fxc.view.mark();
         }
+        // Les reglages des effets internes que des sources menent : leur
+        // valeur jouee, a chaque image (une base tournee a la main s'y voit
+        // aussi tout de suite).
+        if self.fxc_relive_inner() {
+            self.fxc.view.mark();
+        }
     }
 
     /// Quelque chose de la fenetre peut-il bouger seul (une source posee, le
@@ -994,6 +1061,8 @@ impl App {
             }
             _ => {}
         }
+        // Ce que des sources menent reste a sa valeur jouee.
+        self.fxc_relive_inner();
         self.fxc.view.mark();
     }
 
@@ -1099,6 +1168,79 @@ impl App {
             }
         }
         self.fxc.rows = rows;
+    }
+
+    /// Les reglages des effets internes que des sources menent (CP Source,
+    /// le sequenceur, les enveloppes des notes, les macros, les reglages d'un
+    /// LFO) : leur valeur jouee, recalculee depuis les sources comme celle
+    /// des rangees d'EFFECTS ([`App::fxc_live`]), posee dans la copie que la
+    /// vue dessine. Seuls les liens du plan vers ces effets sont visites (une
+    /// poignee), sans rien relire dans REAPER : c'est le cout d'une image.
+    /// Sans cela, ce que la vue tire de ces copies (les dessins des bandes de
+    /// la Source, la courbe d'une enveloppe, les valeurs au survol, celles
+    /// d'un LFO) n'avancait qu'a la relecture du battement : 30 Hz, 2 Hz pour
+    /// le sequenceur et les reglages d'un LFO. Vrai si une valeur a change.
+    pub(crate) fn fxc_relive_inner(&mut self) -> bool {
+        const KINDS: [FxKind; 5] = [
+            FxKind::Source,
+            FxKind::Seq,
+            FxKind::Notes,
+            FxKind::Bridge,
+            FxKind::Bank,
+        ];
+        if self.fxc.plan.links.is_empty() {
+            return false;
+        }
+        let c = &self.fxc.chain;
+        let at = KINDS.map(|k| c.find(k));
+        let mut lives: Vec<(FxKind, usize, f64)> = Vec::new();
+        for l in &self.fxc.plan.links {
+            let Some(k) = at.iter().position(|a| *a == Some(l.fx)) else {
+                continue;
+            };
+            let Some(f) = c.fx.get(l.fx) else {
+                continue;
+            };
+            let key = pkey(&f.guid, l.param);
+            if !self.fxc.t.params.get(&key).is_some_and(|ps| ps.sel) {
+                continue;
+            }
+            lives.push((KINDS[k], l.param, self.fxc_live(&key, 0.0, true)));
+        }
+        let mut moved = false;
+        for (kind, p, v) in lives {
+            moved |= match kind {
+                FxKind::Source => self
+                    .fxc
+                    .source
+                    .as_mut()
+                    .is_some_and(|j| put_live(kind, j, p, v)),
+                FxKind::Seq => self
+                    .fxc
+                    .seq
+                    .as_mut()
+                    .is_some_and(|j| put_live(kind, j, p, v)),
+                FxKind::Notes => self
+                    .fxc
+                    .notes
+                    .as_mut()
+                    .is_some_and(|j| put_live(kind, j, p, v)),
+                FxKind::Bridge => match p.checked_sub(bridge::MACRO_IN).filter(|m| *m < 8) {
+                    Some(m) => {
+                        let was = std::mem::replace(&mut self.fxc.macros[m], v);
+                        (was - v).abs() > 1e-9
+                    }
+                    None => false,
+                },
+                FxKind::Bank => self
+                    .fxc
+                    .bank
+                    .as_mut()
+                    .is_some_and(|b| put_bank_live(b, p, v)),
+                _ => false,
+            };
+        }
+        moved
     }
 
     /// La banque globale relue seule.
@@ -2299,5 +2441,58 @@ mod tests {
         ));
         // Un parametre d'effet : le module le cherche dans la chaine.
         assert_eq!(knob_default(&Ctl::Knob("{A}#1".into())), None);
+    }
+
+    #[test]
+    fn a_played_value_lands_where_a_read_would_put_it() {
+        // CP Source : 0..1, brut et normalise.
+        let mut j = Js {
+            raw: vec![0.0; 8],
+            norm: vec![0.0; 8],
+            enabled: true,
+        };
+        assert!(put_live(FxKind::Source, &mut j, 3, 0.25));
+        assert_eq!((j.raw[3], j.norm[3]), (0.25, 0.25));
+        assert!(!put_live(FxKind::Source, &mut j, 3, 0.25), "rien de neuf");
+        assert!(
+            !put_live(FxKind::Source, &mut j, 99, 0.25),
+            "hors de la copie"
+        );
+        // Le sequenceur : les unites de son curseur (le swing 0..100, la
+        // transposition -24..24).
+        let mut s = Js {
+            raw: vec![0.0; 230],
+            norm: vec![0.0; 230],
+            enabled: true,
+        };
+        assert!(put_live(FxKind::Seq, &mut s, 4, 0.25));
+        assert!((s.raw[4] - 25.0).abs() < 1e-9);
+        assert!(put_live(FxKind::Seq, &mut s, 9, 0.75));
+        assert!((s.raw[9] - 12.0).abs() < 1e-9);
+        // Une enveloppe : des secondes, et la position du bouton comme
+        // `fxc_read_notes` la calcule.
+        let mut n = Js {
+            raw: vec![0.0; notes::COUNT_ENV],
+            norm: vec![0.0; notes::COUNT_ENV],
+            enabled: true,
+        };
+        let dec = notes::env_p(2, notes::E_DECAY);
+        assert!(put_live(FxKind::Notes, &mut n, dec, 0.5));
+        let secs = notes::env_from_norm(dec, 0.5);
+        assert!((n.raw[dec] - secs).abs() < 1e-12);
+        assert!((n.norm[dec] - notes::env_knob(dec, secs)).abs() < 1e-12);
+        // Un LFO : les champs que `fxc_read_bank` remplit.
+        let mut b = Bank {
+            slots: vec![Slot::default(); 8],
+            ext: true,
+        };
+        assert!(put_bank_live(&mut b, bank::rate(2), 0.5));
+        assert!((b.slots[1].rate_hz - 0.01 * 2000f64.sqrt()).abs() < 1e-9);
+        assert!(put_bank_live(&mut b, bank::curve(2), 0.75));
+        assert!((b.slots[1].curve - 0.5).abs() < 1e-12);
+        assert!(put_bank_live(&mut b, bank::slew(2), 0.5));
+        assert!((b.slots[1].slew_s - 0.5).abs() < 1e-12);
+        assert!(!put_bank_live(&mut b, bank::slew(2), 0.5), "rien de neuf");
+        assert!(!put_bank_live(&mut b, bank::on(2), 0.5), "pas un bouton");
     }
 }

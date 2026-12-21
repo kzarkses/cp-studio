@@ -2517,3 +2517,173 @@ fn a_double_click_on_the_pad_range_opens_it_fully() {
     assert_eq!(a[2], Some(Act::Reset(Ctl::GRange)), "{a:?}");
     assert!(!v.dragging());
 }
+
+/// Un reglage de CP Source qu'un LFO mene : a chaque image, seuls la source
+/// (`Data::src`) et la valeur jouee posee par le module dans la copie
+/// (`Data::source`) changent. Le bouton garde sa base, son point suit la
+/// source, le dessin de sa bande suit la valeur jouee ; seule une partie de
+/// la fenetre se repeint.
+#[test]
+fn a_modulated_source_knob_and_its_drawing_follow_every_frame() {
+    use cp_source::{PARAMS, p};
+    let mut w = world();
+    let mut ps = PState {
+        sel: true,
+        base: 0.5,
+        range: 0.5,
+        ..PState::default()
+    };
+    ps.add_source(1).unwrap();
+    w.t.params.insert(pkey("{SRC}", p::CUTOFF), ps);
+    let pl = plan(&w.t, &chain(), &Ctx::default());
+    let mut src = Js {
+        raw: PARAMS.iter().map(|(_, v)| *v).collect(),
+        norm: PARAMS.iter().map(|(_, v)| *v).collect(),
+        enabled: true,
+    };
+    let guids = Guids {
+        source: Some("{SRC}".into()),
+        ..Guids::default()
+    };
+    let th = Theme::dark(1.0);
+    let mut v = fx_view();
+    v.show_panel("source");
+    v.src_open = 0xff;
+    let k = Ctl::Js(SRC, p::CUTOFF);
+    let mut frames: Vec<(f64, Option<f64>, Vec<Look>)> = Vec::new();
+    for (i, lfo) in [0.2, 0.2, 0.8].into_iter().enumerate() {
+        w.src.insert(1, lfo);
+        // Ce que le module pose a chaque image : base + profondeur x ecart.
+        let live = 0.5 + 0.5 * (lfo - 0.5);
+        src.norm[p::CUTOFF] = live;
+        src.raw[p::CUTOFF] = live;
+        let d = Data {
+            source: Some(&src),
+            guids: guids.clone(),
+            ..data(&w, &pl)
+        };
+        v.layout(&d, &th, 1500.0, 820.0);
+        let (kv, dot) = match v
+            .items()
+            .iter()
+            .rev()
+            .find(|it| it.ctl == k)
+            .map(|it| &it.look)
+        {
+            Some(Look::Knob { v, live, .. }) => (*v, *live),
+            other => panic!("{other:?}"),
+        };
+        let disps = v
+            .items()
+            .iter()
+            .filter(|it| matches!(it.look, Look::Display(_)))
+            .map(|it| it.look.clone())
+            .collect();
+        frames.push((kv, dot, disps));
+        if i == 1 {
+            assert_eq!(
+                v.damage(),
+                Some(vec![]),
+                "rien n'a bouge : rien a repeindre"
+            );
+        }
+    }
+    let (a, b) = (&frames[1], &frames[2]);
+    assert_eq!(a.0, 0.5, "le bouton montre sa base");
+    assert_eq!(b.0, 0.5);
+    assert_ne!(a.1, b.1, "le point suit la source");
+    assert_ne!(a.2, b.2, "le dessin du filtre suit la valeur jouee");
+    let dmg = v.damage().expect("une partie seulement");
+    let area: f32 = dmg.iter().map(|r| r.w * r.h).sum();
+    assert!(area < 0.3 * 1500.0 * 820.0, "{area} {dmg:?}");
+}
+
+/// Deux reglages de CP Source menes par un LFO (CUTOFF, ATTACK), l'onglet
+/// Source devant : ce que coute une image (reconstruction, comparaison,
+/// dessin des zones abimees, comme le module les peint) quand seul le point
+/// des boutons suit la source (la copie relue au battement : l'ancienne
+/// cadence des dessins) et quand les dessins des bandes la suivent aussi (la
+/// valeur jouee posee a chaque image). Mesure ; `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn le_cout_d_une_image_de_source_modulee() {
+    use cp_source::{PARAMS, p};
+    let mut w = world();
+    for k in [p::CUTOFF, p::ATTACK] {
+        let mut ps = PState {
+            sel: true,
+            base: 0.5,
+            range: 0.5,
+            ..PState::default()
+        };
+        ps.add_source(1).unwrap();
+        w.t.params.insert(pkey("{SRC}", k), ps);
+    }
+    let pl = plan(&w.t, &chain(), &Ctx::default());
+    let guids = Guids {
+        source: Some("{SRC}".into()),
+        ..Guids::default()
+    };
+    for (sw, sh) in [(1500, 820), (2560, 1300)] {
+        for follow in [false, true] {
+            let mut b = Bench::new(sw, sh);
+            let mut v = fx_view();
+            v.show_panel("source");
+            v.src_open = 0xff;
+            let mut src = Js {
+                raw: PARAMS.iter().map(|(_, v)| *v).collect(),
+                norm: PARAMS.iter().map(|(_, v)| *v).collect(),
+                enabled: true,
+            };
+            let (mut sum, mut worst, mut share, mut fulls) = (0.0f64, 0.0f64, 0.0f64, 0);
+            let n = 40;
+            for i in 0..n + 2 {
+                let lfo = 0.5 + 0.5 * (i as f64 * 0.37).sin();
+                w.src.insert(1, lfo);
+                if follow {
+                    for k in [p::CUTOFF, p::ATTACK] {
+                        src.norm[k] = 0.5 + 0.5 * (lfo - 0.5);
+                        src.raw[k] = src.norm[k];
+                    }
+                }
+                let d = Data {
+                    source: Some(&src),
+                    guids: guids.clone(),
+                    ..data(&w, &pl)
+                };
+                let t0 = std::time::Instant::now();
+                v.layout(&d, &b.th, sw as f32, sh as f32);
+                v.layout_pop(&b.th, &mut b.t);
+                let dmg = v.damage();
+                let rects: Vec<R> = match &dmg {
+                    None => vec![R::new(0.0, 0.0, sw as f32, sh as f32)],
+                    Some(r) => r.clone(),
+                };
+                for r in &rects {
+                    let mut cv = Canvas::new(&mut b.s, &mut b.k);
+                    if cv.push_clip(r.x, r.y, r.w, r.h) {
+                        v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th);
+                    }
+                }
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                if i >= 2 {
+                    sum += ms;
+                    worst = worst.max(ms);
+                    share +=
+                        rects.iter().map(|r| (r.w * r.h) as f64).sum::<f64>() / (sw * sh) as f64;
+                    fulls += dmg.is_none() as usize;
+                }
+            }
+            println!(
+                "{sw}x{sh} {} : {:.2} ms en moyenne, {worst:.2} au pire, {:.1} % repeints, {fulls} images entieres",
+                if follow {
+                    "dessins a chaque image"
+                } else {
+                    "point seul"
+                },
+                sum / n as f64,
+                100.0 * share / n as f64
+            );
+        }
+    }
+}
