@@ -1,11 +1,12 @@
-//! « CP Source » sur la piste de la WorkStation : la poser, l'allumer, lui
-//! donner un son (deposer un WAV sur la fenetre, ou le fichier choisi dans le
+//! « CP Source » sur la piste de la WorkStation : la poser (le premier geste
+//! sur l'onglet Source la pose, puis s'applique), l'allumer, lui donner un
+//! son (deposer un WAV sur la fenetre, ou le fichier choisi dans le
 //! navigateur), la retirer. C'est un instrument du systeme
-//! (`FxKind::Source`), comme le Sound Gen : aucune liste d'effets ne la
-//! montre, ROLL ne la touche pas, Init la garde. Ses reglages passent par
-//! l'onglet Source (`Ctl::Js(SRC, p)`, lus avec les autres dans
-//! `fxc_read_values`) et restent modulables (le plan, l'adoption, les
-//! snapshots par genre).
+//! (`FxKind::Source`) : aucune liste d'effets ne la montre, ROLL ne la
+//! touche pas, Init la garde. Ses reglages passent par l'onglet Source
+//! (`Ctl::Js(SRC, p)`, lus au battement, ses sorties a chaque image) et
+//! restent modulables (le plan, l'adoption, les snapshots par genre). Une
+//! piste du Sound Gen se convertit (`fxc_convert`).
 
 use cp_fxc::model::split_pkey;
 use cp_fxc::slots::{FxKind, is_source};
@@ -31,33 +32,42 @@ impl App {
         self.fxc.chain.find(FxKind::Source)
     }
 
-    /// Pose CP Source (apres le sequenceur et les notes, la ou se pose le
-    /// Sound Gen) ; le Sound Gen, s'il joue, est range (son reglage reste
-    /// dans la piste). Rend son rang.
+    /// Pose CP Source apres le clavier, le sequenceur et les notes (le MIDI
+    /// qui les traverse arrive a l'instrument). Rend son rang.
     pub(crate) fn fxc_source_add(&mut self) -> Option<usize> {
         if let Some(fx) = self.fxc_source_fx() {
             return Some(fx);
-        }
-        let t = self.src_t()?;
-        if self.fxc.chain.find(FxKind::SoundGen).is_some() {
-            self.fxc_sg_toggle();
         }
         let at = self
             .fxc
             .chain
             .fx
             .iter()
-            .rposition(|f| matches!(f.kind, Some(FxKind::Seq) | Some(FxKind::Notes)))
+            .rposition(|f| {
+                matches!(
+                    f.kind,
+                    Some(FxKind::Keys) | Some(FxKind::Seq) | Some(FxKind::Notes)
+                )
+            })
             .map_or(0, |i| i + 1);
+        let fx = self.fxc_source_insert(at)?;
+        self.fxc.view.show_panel("source");
+        self.fxc.prefs_dirty = true;
+        self.fxc_read_values(true);
+        Some(fx)
+    }
+
+    /// Pose le plugin a la place `at` (sous l'un des noms que REAPER lui
+    /// connait). Rend son rang ; aucun : le plugin n'est pas installe (ou
+    /// REAPER ne l'a pas encore vu), c'est dit.
+    pub(crate) fn fxc_source_insert(&mut self, at: usize) -> Option<usize> {
+        let t = self.src_t()?;
         for name in NAMES {
             let Some(fx) = self.fxc_insert(name, Some(at)) else {
                 continue;
             };
             if is_source(&self.r.xc_fx_name(t, fx)) {
                 self.fxc_count("source_add");
-                self.fxc.view.show_panel("source");
-                self.fxc.prefs_dirty = true;
-                self.fxc_read_values(true);
                 return Some(fx);
             }
             // REAPER a pris un autre effet pour ce nom : on le retire.
@@ -132,7 +142,12 @@ impl App {
         self.r.xc_undo_end("WorkStation: remove CP Source");
     }
 
+    /// ON : allume ou eteint CP Source ; absente, le geste la pose (allumee).
     pub(crate) fn fxc_source_toggle(&mut self) {
+        if self.fxc_source_fx().is_none() {
+            self.fxc_source_add();
+            return;
+        }
         let (Some(t), Some(fx)) = (self.src_t(), self.fxc_source_fx()) else {
             return;
         };
@@ -148,8 +163,12 @@ impl App {
             .collect()
     }
 
-    /// « + Layer » allume la couche suivante ; « x » eteint B ou C.
+    /// « + Layer » allume la couche suivante (posant CP Source d'abord s'il
+    /// le faut) ; « x » eteint B ou C.
     pub(crate) fn fxc_source_layer(&mut self, off: Option<usize>) {
+        if off.is_none() && self.fxc_source_fx().is_none() {
+            self.fxc_source_add();
+        }
         let (Some(t), Some(fx)) = (self.src_t(), self.fxc_source_fx()) else {
             return;
         };
@@ -245,9 +264,72 @@ impl App {
     }
 }
 
+/// La forme d'un WAV pour la vue : la crete de chaque colonne (256 sur tout
+/// le fichier), rapportee a la plus haute (0..1). Vide : pas un WAV lisible
+/// (ou plus de 512 Mo). Lu sur le fil principal, une fois par chemin.
+pub(crate) fn wave_peaks(path: &str) -> Vec<f32> {
+    const COLS: usize = 256;
+    let small = std::fs::metadata(path).is_ok_and(|m| m.len() <= 512 << 20);
+    let Some(s) = small
+        .then(|| std::fs::read(path).ok())
+        .flatten()
+        .and_then(|b| cp_source::Sample::from_wav(&b))
+    else {
+        return Vec::new();
+    };
+    peaks_of(&s.data, s.channels.max(1), COLS)
+}
+
+/// Les cretes de `cols` colonnes d'un son entrelace, rapportees a la plus
+/// haute.
+fn peaks_of(data: &[f32], channels: usize, cols: usize) -> Vec<f32> {
+    let frames = data.len() / channels;
+    if frames == 0 || cols == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![0f32; cols];
+    for (f, fr) in data.chunks_exact(channels).enumerate() {
+        let c = f * cols / frames;
+        let m = fr.iter().fold(0f32, |a, x| a.max(x.abs()));
+        if m > out[c] {
+            out[c] = m;
+        }
+    }
+    let top = out.iter().copied().fold(0f32, f32::max);
+    if top > 1e-9 {
+        for v in out.iter_mut() {
+            *v = (*v / top).min(1.0);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use cp_fxc::slots::{FxKind, fx_kind, is_source};
+
+    #[test]
+    fn the_wave_of_a_sound_is_its_peak_per_column() {
+        // Stereo : une montee lineaire sur le canal gauche, le droit plus
+        // fort dans la derniere moitie.
+        let n = 1000;
+        let data: Vec<f32> = (0..n)
+            .flat_map(|i| {
+                let l = i as f32 / n as f32;
+                let r = if i >= n / 2 { 2.0 } else { 0.0 };
+                [l, -r]
+            })
+            .collect();
+        let p = super::peaks_of(&data, 2, 10);
+        assert_eq!(p.len(), 10);
+        // La moitie gauche : la rampe, rapportee a la crete (2).
+        assert!((p[0] - 0.099 / 2.0).abs() < 1e-3, "{p:?}");
+        assert!((p[4] - 0.499 / 2.0).abs() < 1e-3, "{p:?}");
+        // La droite : la crete.
+        assert!(p[5..].iter().all(|v| (*v - 1.0).abs() < 1e-6), "{p:?}");
+        assert!(super::peaks_of(&[], 1, 10).is_empty());
+        assert!(super::wave_peaks("Z:/nowhere/none.wav").is_empty());
+    }
 
     #[test]
     fn cp_source_is_a_hidden_system_instrument() {

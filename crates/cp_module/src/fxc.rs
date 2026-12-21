@@ -74,6 +74,18 @@ pub(crate) struct CPart {
     /// « CP Source » sur la piste : ses reglages, et le nom de son son.
     pub(crate) source: Option<Js>,
     pub(crate) source_samples: [String; cp_source::LAYERS],
+    /// Le chemin du son de chaque couche (lu dans la boite aux lettres que
+    /// le plugin garde) et sa forme : la crete par colonne, 0..1.
+    pub(crate) source_paths: [String; cp_source::LAYERS],
+    pub(crate) source_waves: [Vec<f32>; cp_source::LAYERS],
+    /// Les formes deja lues, par chemin (un fichier ne se relit pas).
+    pub(crate) wave_cache: BTreeMap<String, Vec<f32>>,
+    /// « FX Constellation - Notes » : ses curseurs (bruts, et la position de
+    /// chaque bouton : la loi de CP Source pour les temps des enveloppes).
+    pub(crate) notes: Option<Js>,
+    /// La piste montree porte un Sound Gen et pas CP Source : la conversion
+    /// attend (que REAPER s'arrete de jouer).
+    pub(crate) sg_convert: bool,
     pub(crate) macros: [f64; 8],
     pub(crate) src: BTreeMap<i32, f64>,
     pub(crate) roll: Settings,
@@ -90,8 +102,6 @@ pub(crate) struct CPart {
     /// Les noms des parametres, par effet (GUID, nombre de parametres).
     pub(crate) names: BTreeMap<(String, usize), Vec<(String, u8)>>,
     pub(crate) kb_note: Option<u8>,
-    /// La note du clavier a ete posee en mode Continuous (accrochee).
-    pub(crate) kb_cont: bool,
     pub(crate) morph: f64,
     /// Le prochain effet ajoute va hors de ROLL.
     pub(crate) next_detached: Option<usize>,
@@ -228,6 +238,11 @@ impl CPart {
             seq: None,
             source: None,
             source_samples: Default::default(),
+            source_paths: Default::default(),
+            source_waves: Default::default(),
+            wave_cache: BTreeMap::new(),
+            notes: None,
+            sg_convert: false,
             macros: [0.0; 8],
             src: BTreeMap::new(),
             roll,
@@ -239,7 +254,6 @@ impl CPart {
             scan: BTreeMap::new(),
             names: BTreeMap::new(),
             kb_note: None,
-            kb_cont: false,
             morph: 0.0,
             next_detached: None,
             refused: BTreeMap::new(),
@@ -483,6 +497,12 @@ impl App {
         self.fxc_calm_mailboxes();
         self.fxc_read_preset();
         let _ = t;
+        // Un Sound Gen sans CP Source : la piste se convertit (apres
+        // l'adoption, quand REAPER ne joue pas ; `fxc_sync_tick`).
+        use cp_fxc::slots::FxKind;
+        let c = &self.fxc.chain;
+        self.fxc.sg_convert =
+            c.find(FxKind::SoundGen).is_some() && c.find(FxKind::Source).is_none();
         self.fxc.links_dirty = true;
         self.fxc.view.mark();
     }
@@ -732,10 +752,8 @@ impl App {
                 &p.source_samples[1],
                 &p.source_samples[2],
             ],
-            // phase 3b : les cretes du son de chaque couche.
-            source_waves: [&[], &[], &[]],
-            // phase 3b : les curseurs du JSFX des notes (ENV 1-4).
-            notes: None,
+            source_waves: [&p.source_waves[0], &p.source_waves[1], &p.source_waves[2]],
+            notes: p.notes.as_ref(),
             macros: p.macros,
             preset: &p.t.preset,
             modified: p.preset_modified,
@@ -1201,6 +1219,7 @@ impl App {
             sg: g.sg,
             seq: g.seq,
             source: g.source,
+            notes: g.notes,
             bank: g.bank,
             bridge: g.bridge,
         }
@@ -1210,7 +1229,7 @@ impl App {
     pub(crate) fn fxc_state_line(&self) -> String {
         let p = &self.fxc;
         format!(
-            "open={} track={} tracked={} links={} fx={} bank={} mix={} sg={} seq={} pad={:.2},{:.2} nav={} stats={:?}",
+            "open={} track={} tracked={} links={} fx={} bank={} mix={} sg={} src={} notes={} seq={} pad={:.2},{:.2} nav={} stats={:?}",
             p.win.is_some() as u8,
             if p.guid.is_empty() { "-" } else { &p.guid },
             p.t.tracked_count(),
@@ -1219,6 +1238,8 @@ impl App {
             p.bank.is_some() as u8,
             p.chain.find(cp_fxc::slots::FxKind::Mix).is_some() as u8,
             p.sg.as_ref().is_some_and(|j| j.enabled) as u8,
+            p.source.as_ref().is_some_and(|j| j.enabled) as u8,
+            p.notes.is_some() as u8,
             p.seq.is_some() as u8,
             p.t.pad.x,
             p.t.pad.y,

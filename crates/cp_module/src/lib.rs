@@ -46,6 +46,7 @@ mod fxb;
 mod fxc;
 mod fxc_act;
 mod fxc_capture;
+mod fxc_convert;
 mod fxc_mods;
 mod fxc_settings;
 mod fxc_smooth;

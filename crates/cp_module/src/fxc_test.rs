@@ -2,12 +2,16 @@
 //! reaper-test`, phase Fxc). Une piste « CPC test » avec ReaEQ : suivre un
 //! parametre (le bridge arrive, le lien du pad aussi), bouger le pad, tirer
 //! une source (la banque arrive), une deuxieme (le Mod Mix arrive en tete,
-//! les liens suivent), ROLL, un preset enregistre puis rappele, le Sound
-//! Gen et le sequenceur poses puis retires.
+//! les liens suivent), ROLL, un preset enregistre puis rappele, le
+//! sequenceur pose puis retire. Puis la Source : un Sound Gen converti en CP
+//! Source, CP Source cachee et gardee par Init, le clavier en vrai MIDI (le
+//! JSFX Keys en tete, le JSFX Notes voit la note), un preset qui la rend
+//! telle quelle.
 
+use cp_fxc::convert::{SG_DEFAULTS, sg_to_source, sgi};
 use cp_fxc::model::pkey;
-use cp_fxc::slots::{FxKind, bank, bridge, mix};
-use cp_fxcview::{Act, Ctl};
+use cp_fxc::slots::{FxKind, bank, bridge, kbd, mix, notes, sg};
+use cp_fxcview::{Act, Ctl, panels};
 use cp_sys::fxc::Tk;
 use cp_ui::Mods;
 
@@ -15,6 +19,7 @@ use crate::{App, Place, SECTION};
 
 const TRACK: &str = "CPC test";
 const PRESET: &str = "CPC selftest";
+const PRESET_SRC: &str = "CPC selftest source";
 
 /// Une demi-seconde de la a 440 Hz, WAV 16 bits mono.
 fn selftest_tone() -> Vec<u8> {
@@ -121,6 +126,30 @@ impl App {
                     found.map_or(-1, |f| f as i64)
                 )
             }
+            "src_convert" => self.fxc_selftest_convert(),
+            "src_hidden" => self.fxc_selftest_hidden(),
+            "src_keys" => self.fxc_selftest_keys(),
+            "src_keys_check" => {
+                // La note jouee par le JSFX Keys, vue par le JSFX Notes (sa
+                // source NOTE ; 0 tant que rien n'est passe).
+                let note = match (self.fxc.tk, self.fxc.chain.find(FxKind::Notes)) {
+                    (Some(t), Some(n)) => r.xc_get_raw(t, n, 0).0,
+                    _ => -1.0,
+                };
+                format!("keys note={note:.4}")
+            }
+            "src_keys_off" => {
+                self.fxc_act(Act::Note(60, false));
+                let gate = match (self.fxc.tk, self.fxc.chain.find(FxKind::Keys)) {
+                    (Some(t), Some(k)) => r.xc_get_raw(t, k, kbd::GATE).0,
+                    _ => -1.0,
+                };
+                format!(
+                    "keys gate={gate:.0} held={}",
+                    self.fxc.kb_note.is_some() as u8
+                )
+            }
+            "src_preset" => self.fxc_selftest_src_preset(),
             "src_check" => match (self.fxc.tk, self.fxc_source_fx()) {
                 (Some(t), Some(fx)) => {
                     // Poser la Source montre son onglet : la suite du test
@@ -247,10 +276,12 @@ impl App {
     }
 
     fn fxc_selftest_clean(&mut self) -> String {
-        if let Some(p) =
-            crate::fxc_sync::preset_dir(&self.r).map(|d| d.join(cp_fxc::preset::file_name(PRESET)))
-        {
-            let _ = std::fs::remove_file(p);
+        for name in [PRESET, PRESET_SRC] {
+            if let Some(p) = crate::fxc_sync::preset_dir(&self.r)
+                .map(|d| d.join(cp_fxc::preset::file_name(name)))
+            {
+                let _ = std::fs::remove_file(p);
+            }
         }
         self.fxc_close(false);
         let r = self.r;
@@ -272,6 +303,301 @@ impl App {
             }
         }
         format!("cleaned {n}")
+    }
+
+    /// Le sequenceur est-il a sa place : apres le JSFX Keys, avant le JSFX
+    /// Notes et CP Source (ceux qui sont la) ?
+    fn fxc_selftest_seq_order(&self) -> bool {
+        let c = &self.fxc.chain;
+        let Some(s) = c.find(FxKind::Seq) else {
+            return false;
+        };
+        c.find(FxKind::Keys).is_none_or(|k| k < s)
+            && c.find(FxKind::Notes).is_none_or(|n| s < n)
+            && c.find(FxKind::Source).is_none_or(|x| s < x)
+    }
+
+    /// Un Sound Gen connu (Triggered + MIDI, OSC 1 scie a 220 Hz, OSC 2
+    /// relatif +7 demi-tons, LP 2000 Hz, attaque 0,1 s), son ENV 2 lache sur
+    /// ReaEQ ; la WorkStation arrive sur la piste : CP Source le remplace,
+    /// avec les valeurs de `cp_fxc::convert`, il part (range), et le lien de
+    /// ReaEQ lit l'ENV 2 du JSFX Notes.
+    fn fxc_selftest_convert(&mut self) -> String {
+        let r = self.r;
+        let Some(t) = self.fxc.tk.filter(|&t| r.xc_guid(t).is_some()) else {
+            return "conv FAIL no_track".into();
+        };
+        self.fxc_scan_chain();
+        // Une piste d'avant : ni CP Source ni JSFX Notes.
+        for k in [FxKind::Source, FxKind::Notes, FxKind::SoundGen] {
+            while let Some(i) = self.fxc.chain.find(k) {
+                r.xc_fx_delete(t, i);
+                self.fxc_scan_chain();
+            }
+        }
+        let eq_at = r.xc_fx_count(t);
+        if r.xc_fx_add(t, "ReaEQ", Some(eq_at)).is_none() {
+            return "conv FAIL ReaEQ".into();
+        }
+        let eq_guid = r.xc_fx_guid(t, eq_at).unwrap_or_default();
+        self.fxc_scan_chain();
+        let Some(sgfx) = self.fxc_insert(sg::ADD, Some(0)) else {
+            return "conv FAIL no_sound_gen".into();
+        };
+        let set = [
+            (sgi::MODE, 1.0),
+            (sgi::MIDI_MODE, 1.0),
+            (sgi::WAVE[0], 3.0),
+            (sgi::FREQ[0], 220.0),
+            (sgi::ON[1], 1.0),
+            (sgi::REL[1], 1.0),
+            (sgi::SEMI[1], 7.0),
+            (sgi::FILT_TYPE, 1.0),
+            (sgi::CUTOFF, 2000.0),
+            (sgi::ATTACK, 0.1),
+        ];
+        for (p, v) in set {
+            self.fxc_sg_set(t, sgfx, p, v);
+        }
+        // Ce que le Sound Gen tient, relu : la conversion attendue.
+        let raw = self.fxc_read_js(t, sgfx, true, true, None, &[]).raw;
+        let set_ok = set.iter().all(|&(p, v)| {
+            raw.get(p)
+                .is_some_and(|x| (x - v).abs() < 1e-4 * v.abs().max(1.0))
+        });
+        let want = sg_to_source(if raw.len() >= SG_DEFAULTS.len() {
+            &raw
+        } else {
+            &SG_DEFAULTS
+        });
+        // ENV 2 sur la premiere bande de ReaEQ : le Sound Gen la porte encore.
+        let k0 = pkey(&eq_guid, 0);
+        self.fxc_act(Act::Drop(202, Ctl::Knob(k0)));
+        self.fxc_sync_tick(false);
+        let eq = self.fxc.chain.index_of(&eq_guid).unwrap_or(99);
+        let pre = self.fxc_test_link(t, eq, 0);
+        let pre_ok = pre
+            == self
+                .fxc
+                .chain
+                .find(FxKind::SoundGen)
+                .map(|g| (g as i64, sg::ENV_OUT[1] as i64));
+        // La WorkStation arrive : la conversion attend le battement (REAPER a
+        // l'arret).
+        let guid = r.xc_guid(t).unwrap_or_default();
+        self.fxc_arrive(Some(t), guid);
+        let pending = self.fxc.sg_convert;
+        self.fxc_sync_tick(false);
+        self.fxc_sync_tick(false);
+        let src = self.fxc_source_fx();
+        let gone = self.fxc.chain.find(FxKind::SoundGen).is_none();
+        let parked = r
+            .xc_track_ext(t, crate::fxc_convert::SG_PARK)
+            .is_some_and(|s| s.contains(crate::fxc_convert::SG_CONVERTED));
+        let Some(sfx) = src else {
+            return format!(
+                "conv src=0 pending={} set={} pre_link={} sg_gone={}",
+                pending as u8, set_ok as u8, pre_ok as u8, gone as u8
+            );
+        };
+        let get = |p: usize| r.xc_get(t, sfx, p);
+        let bad: Vec<String> = want
+            .source
+            .iter()
+            .filter(|(i, v)| (get(*i) - v).abs() > 1e-5)
+            .map(|(i, v)| format!("{i}:{:.4}/{v:.4}", get(*i)))
+            .collect();
+        use cp_source::{Mode, g, layer_param, p as sp, pitch_st};
+        let a = |gi: usize| get(layer_param(0, gi));
+        let b = |gi: usize| get(layer_param(1, gi));
+        let known = Mode::of(a(g::MODE)) == Mode::Osc
+            && (a(g::SHAPE) - 2.0 / 3.0).abs() < 1e-6
+            && pitch_st(a(g::PITCH)) == -12.0
+            && get(sp::B_ON) >= 0.5
+            && pitch_st(b(g::PITCH)) == -5.0
+            && (get(sp::CUTOFF) - 100f64.ln() / 1000f64.ln()).abs() < 1e-6
+            && (get(sp::ATTACK) - cp_fxc::convert::time_v(0.1)).abs() < 1e-6
+            && cp_source::enum_index(sp::TRIGGER, get(sp::TRIGGER)) == Some(0);
+        let eq = self.fxc.chain.index_of(&eq_guid).unwrap_or(99);
+        let nfx = self.fxc.chain.find(FxKind::Notes);
+        let link_ok = nfx.is_some()
+            && self.fxc_test_link(t, eq, 0) == nfx.map(|n| (n as i64, notes::ENV_OUT[1] as i64));
+        let notes_ok = nfx.is_some_and(|n| {
+            want.notes
+                .iter()
+                .filter(|(i, _)| notes::env_of(*i).is_some_and(|(e, _)| e > 0))
+                .all(|(i, v)| (r.xc_get_raw(t, n, *i).0 - v).abs() < 1e-4)
+        });
+        // Le modele suit : ENV 2 sur ReaEQ, rien sur le Sound Gen parti.
+        let model_ok = self
+            .fxc
+            .t
+            .params
+            .get(&pkey(&eq_guid, 0))
+            .is_some_and(|ps| ps.srcs.iter().any(|s| s.slot == 202));
+        let all = set_ok
+            && pre_ok
+            && pending
+            && gone
+            && parked
+            && bad.is_empty()
+            && known
+            && link_ok
+            && notes_ok
+            && model_ok;
+        format!(
+            "conv ok={} src=1 pending={} set={} pre_link={} sg_gone={} parked={} values={} known={} env_link={} notes={} model={} bad={}",
+            all as u8,
+            pending as u8,
+            set_ok as u8,
+            pre_ok as u8,
+            gone as u8,
+            parked as u8,
+            bad.is_empty() as u8,
+            known as u8,
+            link_ok as u8,
+            notes_ok as u8,
+            model_ok as u8,
+            if bad.is_empty() {
+                "-".to_string()
+            } else {
+                bad.join(",")
+            }
+        )
+    }
+
+    /// CP Source, un instrument du systeme : aucune rangee de EFFECTS, hors
+    /// du pool de ROLL, gardee par Init.
+    fn fxc_selftest_hidden(&mut self) -> String {
+        let Some(fx) = self.fxc_source_fx() else {
+            return "hidden src=0".into();
+        };
+        let g = self.fxc.chain.fx[fx].guid.clone();
+        let in_rows = self.fxc.rows.iter().any(|r| r.guid == g);
+        let in_pool = self.fxc_pool().1.contains(&g);
+        self.fxc_init();
+        self.fxc_sync_tick(false);
+        let kept = self.fxc_source_fx().is_some();
+        format!(
+            "hidden src=1 rows={} pool={} kept={}",
+            in_rows as u8, in_pool as u8, kept as u8
+        )
+    }
+
+    /// Le clavier en vrai MIDI : une source NOTE sur CP Source pose le JSFX
+    /// Notes ; le sequenceur pose (CP Source passe en Notes) ; une touche
+    /// pose le JSFX Keys en tete, avant le sequenceur, et le tient.
+    fn fxc_selftest_keys(&mut self) -> String {
+        let r = self.r;
+        let (Some(t), Some(sfx)) = (self.fxc.tk, self.fxc_source_fx()) else {
+            return "keys src=0".into();
+        };
+        use cp_source::{enum_index, enum_value, p as sp};
+        // En bourdon : ajouter le sequenceur la repasse en Notes.
+        if let Some(v) = enum_value(sp::TRIGGER, 1) {
+            r.xc_set(t, sfx, sp::TRIGGER, v);
+        }
+        self.fxc_act(Act::Drop(231, Ctl::Js(panels::SRC, sp::RESO)));
+        self.fxc_sync_tick(false);
+        self.fxc_sync_tick(false);
+        self.fxc_act(Act::Click(Ctl::SeqAdd, Mods::default()));
+        self.fxc_sync_tick(false);
+        let trig = self
+            .fxc_source_fx()
+            .and_then(|s| enum_index(sp::TRIGGER, r.xc_get(t, s, sp::TRIGGER)));
+        let seq_order = self.fxc_selftest_seq_order();
+        self.fxc_act(Act::Note(60, true));
+        let c = &self.fxc.chain;
+        let at = |k: FxKind| c.find(k).map_or(-1, |i| i as i64);
+        let (keys, seq, nts, src) = (
+            at(FxKind::Keys),
+            at(FxKind::Seq),
+            at(FxKind::Notes),
+            at(FxKind::Source),
+        );
+        let order = keys >= 0 && keys < seq && seq < nts && nts < src;
+        let gate = c
+            .find(FxKind::Keys)
+            .map_or(-1.0, |k| r.xc_get_raw(t, k, kbd::GATE).0);
+        let note = c
+            .find(FxKind::Keys)
+            .map_or(-1.0, |k| r.xc_get_raw(t, k, kbd::NOTE).0);
+        format!(
+            "keys order={} seq_order={} trig_notes={} gate={gate:.0} key={note:.0} at={keys}/{seq}/{nts}/{src}",
+            order as u8,
+            seq_order as u8,
+            (trig == Some(0)) as u8
+        )
+    }
+
+    /// Un preset avec CP Source (et le clavier, le sequenceur, le JSFX
+    /// Notes) : enregistre, une valeur change, rappele : la meme chaine, les
+    /// memes valeurs de CP Source et des enveloppes.
+    fn fxc_selftest_src_preset(&mut self) -> String {
+        let r = self.r;
+        let Some(t) = self.fxc.tk else {
+            return "spre FAIL no_track".into();
+        };
+        let names = |r: &cp_sys::reaper::Reaper| -> Vec<String> {
+            (0..r.xc_fx_count(t)).map(|i| r.xc_fx_name(t, i)).collect()
+        };
+        // Les valeurs gardees de CP Source (sans celles qu'une source mene)
+        // et les reglages des enveloppes.
+        let values = |a: &App| -> Vec<(usize, f64)> {
+            let mut v = Vec::new();
+            if let Some(s) = a.fxc_source_fx() {
+                let g = a.fxc.chain.fx[s].guid.clone();
+                for p in (0..cp_source::N_PARAMS).filter(|&p| cp_source::is_saved(p)) {
+                    let led = a
+                        .fxc
+                        .t
+                        .params
+                        .get(&pkey(&g, p))
+                        .is_some_and(|ps| ps.sel && !ps.srcs.is_empty());
+                    if !led {
+                        v.push((p, a.r.xc_get(t, s, p)));
+                    }
+                }
+            }
+            if let Some(n) = a.fxc.chain.find(FxKind::Notes) {
+                for p in (0..notes::COUNT_ENV).filter(|&p| notes::is_env_setting(p)) {
+                    v.push((1000 + p, a.r.xc_get_raw(t, n, p).0));
+                }
+            }
+            v
+        };
+        let before_fx = names(&r);
+        let before = values(self);
+        self.fxc_save_preset(PRESET_SRC);
+        // Un reglage change avant le rappel : le preset le rend.
+        if let Some(s) = self.fxc_source_fx() {
+            r.xc_set(t, s, cp_source::p::DRIVE, 0.77);
+        }
+        self.fxc_load_preset(PRESET_SRC);
+        self.fxc_sync_tick(false);
+        let after_fx = names(&r);
+        let after = values(self);
+        let same_chain =
+            before_fx == after_fx && before_fx.iter().any(|n| cp_fxc::slots::is_source(n));
+        let bad: Vec<String> = before
+            .iter()
+            .zip(after.iter())
+            .filter(|(a, b)| a.0 != b.0 || (a.1 - b.1).abs() > 1e-5)
+            .map(|(a, b)| format!("{}:{:.4}/{:.4}", a.0, a.1, b.1))
+            .collect();
+        let same_values = before.len() == after.len() && !before.is_empty() && bad.is_empty();
+        self.fxc.view.show_panel("fx");
+        format!(
+            "spre chain={} values={} n={} bad={}",
+            same_chain as u8,
+            same_values as u8,
+            before.len(),
+            if bad.is_empty() {
+                "-".to_string()
+            } else {
+                bad.join(",")
+            }
+        )
     }
 
     /// La source d'un lien : (effet, parametre), ou -100 pour le MIDI.
@@ -618,33 +944,22 @@ impl App {
             names_after.join(",")
         ));
         ok &= preset_ok;
-        // 7. Le Sound Gen : pose, puis retire (son reglage reste dans la
-        //    piste).
-        self.fxc_sg_toggle();
-        self.fxc_sync_tick(false);
-        let sg_on = self.fxc.chain.find(FxKind::SoundGen).is_some();
-        self.fxc_sg_toggle();
-        self.fxc_sync_tick(false);
-        let sg_off = self.fxc.chain.find(FxKind::SoundGen).is_none();
-        let parked = r.xc_track_ext(t, "CP_FXC_SG_PARK").is_some();
-        out.push(format!(
-            "sg_on={} sg_off={} sg_park={}",
-            sg_on as u8, sg_off as u8, parked as u8
-        ));
-        ok &= sg_on && sg_off && parked;
-        // 8. Le sequenceur : en tete, puis retire.
+        // 8. Le sequenceur : apres le clavier, avant le JSFX Notes et CP
+        //    Source (quand ils sont la), puis retire.
         self.fxc_act(Act::Click(Ctl::SeqAdd, Mods::default()));
         self.fxc_sync_tick(false);
         let seq_at = self.fxc.chain.find(FxKind::Seq);
+        let seq_order = self.fxc_selftest_seq_order();
         self.fxc_act(Act::Click(Ctl::SeqRemove, Mods::default()));
         self.fxc_sync_tick(false);
         let seq_gone = self.fxc.chain.find(FxKind::Seq).is_none();
         out.push(format!(
-            "seq_at={} seq_removed={}",
+            "seq_at={} seq_order={} seq_removed={}",
             seq_at.map_or(-1, |i| i as i64),
+            seq_order as u8,
             seq_gone as u8
         ));
-        ok &= seq_at == Some(0) && seq_gone;
+        ok &= seq_at.is_some() && seq_order && seq_gone;
         // 8b. Init : la chaine de ROLL part, chaque lien a nous est relache
         //     (celui de la macro aussi, que le modele oublie).
         let bfx = self.fxc.chain.find(FxKind::Bridge);

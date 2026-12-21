@@ -2509,6 +2509,20 @@ fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
                 }
             }
             *live = Some((shown.base + sum).clamp(0.0, 1.0));
+            // Une enveloppe des notes : le modele et ses liens parlent le
+            // normalise de REAPER (lineaire sur les secondes), le bouton la
+            // loi de CP Source (`notes::env_knob`) ; la base, le point joue
+            // et les bords des anneaux passent de l'un a l'autre.
+            if let crate::Ctl::Js(crate::panels::NOTES, p) = &it.ctl {
+                use cp_fxc::slots::notes::{env_from_norm, env_knob};
+                let k = |lin: f64| env_knob(*p, env_from_norm(*p, lin));
+                *kv = k(*kv);
+                for r in rings.iter_mut() {
+                    r.lo = k(r.lo);
+                    r.hi = k(r.hi);
+                }
+                *live = live.map(k);
+            }
             let hover = match &v.hover {
                 Ctl::Tile(s) | Ctl::TileDot(s) => Some(*s),
                 _ => v.carry.map(|c| c.0),

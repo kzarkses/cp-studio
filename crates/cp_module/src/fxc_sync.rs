@@ -9,7 +9,7 @@ use cp_fxc::adopt::{ReadLink, adopt};
 use cp_fxc::links::{Chain, ChainFx, Ctx, LSrc, Link, plan};
 use cp_fxc::model::{Nav, pkey, split_pkey};
 use cp_fxc::slots::{
-    FxKind, bank, bridge, fx_kind, keys, mix, notes, seq, sg, short_fx_name, source_modulable,
+    FxKind, bank, bridge, fx_kind, kbd, keys, mix, notes, seq, sg, short_fx_name, source_modulable,
 };
 use cp_fxcview::{Bank, FxRow, Js, ParamRow, Slot};
 use cp_sys::fxc::Tk;
@@ -54,9 +54,10 @@ pub(crate) const FILES: [(&str, &str); 8] = [
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
-/// Ce qui bouge seul dans le Sound Gen (les enveloppes, la position de
-/// lecture) et dans le sequenceur (le pas, les sorties) : relu a chaque
-/// image, le reste au battement.
+/// Ce qui bouge seul dans le Sound Gen d'une piste d'avant sa conversion
+/// (les enveloppes, la position de lecture : la lecture d'avant, gardee pour
+/// ses sources 201..204) et dans le sequenceur (le pas, les sorties) : relu
+/// a chaque image, le reste au battement.
 const SG_OUTS: [usize; 5] = [31, 52, 63, 68, 73];
 const SEQ_OUTS: [usize; 10] = [12, 13, 14, 15, 16, 17, 18, 219, 220, 221];
 
@@ -85,9 +86,9 @@ pub(crate) fn install_jsfx(r: &Reaper, host: &HostRef) {
     }
 }
 
-/// Les curseurs courbes : `:log` (le brut est ln v) et `:sqr` (le brut est
-/// signe·√|v|).
-fn sg_shape(p: usize) -> u8 {
+/// Les curseurs courbes du Sound Gen (lu pour sa conversion) : `:log` (le
+/// brut est ln v) et `:sqr` (le brut est signe·√|v|).
+pub(crate) fn sg_shape(p: usize) -> u8 {
     match p {
         2 | 7 | 21 | 27 | 42 => 1,
         11 | 12 | 14 | 47 | 59 | 60 | 62 | 64 | 65 | 67 | 69 | 70 | 72 | 74 | 75 | 77 | 78 | 80
@@ -100,6 +101,16 @@ fn unshape(shape: u8, v: f64) -> f64 {
     match shape {
         1 => v.exp(),
         2 => v * v.abs(),
+        _ => v,
+    }
+}
+
+/// L'inverse de [`unshape`] : la valeur qu'on ecrit pour `v` (unites du
+/// JSFX).
+pub(crate) fn reshape(shape: u8, v: f64) -> f64 {
+    match shape {
+        1 => v.max(1e-12).ln(),
+        2 => v.signum() * v.abs().sqrt(),
         _ => v,
     }
 }
@@ -118,7 +129,9 @@ fn inner_name(k: FxKind) -> Option<&'static str> {
         FxKind::Seq => Some("Sequencer"),
         FxKind::Bank => Some("Modulators"),
         FxKind::Bridge => Some("Macros"),
-        FxKind::Mix | FxKind::Notes | FxKind::Keys | FxKind::Protected | FxKind::User => None,
+        // Les reglages des enveloppes ENV 1-4.
+        FxKind::Notes => Some("Envelopes"),
+        FxKind::Mix | FxKind::Keys | FxKind::Protected | FxKind::User => None,
     }
 }
 
@@ -401,7 +414,7 @@ impl App {
         b
     }
 
-    fn fxc_read_js(
+    pub(crate) fn fxc_read_js(
         &self,
         t: Tk,
         fx: usize,
@@ -437,6 +450,113 @@ impl App {
         j
     }
 
+    /// CP Source : chaque reglage va de 0 a 1 (le brut est le normalise).
+    /// `outs` : ses sorties seules (`cp_source::OUTPUTS`, a chaque image),
+    /// sinon tout le reste (au battement) ; une premiere lecture prend tout.
+    pub(crate) fn fxc_read_source(&self, t: Tk, fx: usize, prev: Option<&Js>, outs: bool) -> Js {
+        let r = self.r;
+        let np = r.xc_param_count(t, fx);
+        let mut j = prev.cloned().unwrap_or_default();
+        let all = j.raw.len() != np;
+        if all {
+            j.raw = vec![0.0; np];
+            j.norm = vec![0.0; np];
+        }
+        if all || !outs {
+            j.enabled = r.xc_fx_enabled(t, fx);
+        }
+        for p in 0..np {
+            if all || cp_source::is_output(p) == outs {
+                let v = r.xc_get(t, fx, p);
+                j.raw[p] = v;
+                j.norm[p] = v;
+            }
+        }
+        j
+    }
+
+    /// Le JSFX Notes : ses curseurs bruts (secondes pour les enveloppes) et
+    /// la position de chaque bouton (`notes::env_knob` : la loi de CP Source
+    /// pour les temps, sinon le normalise de REAPER). `full` : tout, sinon
+    /// ses sorties seules (les sources de note, les enveloppes).
+    pub(crate) fn fxc_read_notes(&self, t: Tk, fx: usize, prev: Option<&Js>, full: bool) -> Js {
+        let r = self.r;
+        let np = r.xc_param_count(t, fx);
+        let mut j = prev.cloned().unwrap_or_default();
+        let all = full || j.raw.len() != np;
+        if j.raw.len() != np {
+            j.raw = vec![0.0; np];
+            j.norm = vec![0.0; np];
+        }
+        if all {
+            j.enabled = r.xc_fx_enabled(t, fx);
+        }
+        let read = |p: usize, j: &mut Js| {
+            let v = r.xc_get_raw(t, fx, p).0;
+            j.raw[p] = v;
+            j.norm[p] = if notes::env_of(p).is_some() {
+                notes::env_knob(p, v)
+            } else {
+                r.xc_get(t, fx, p)
+            };
+        };
+        if all {
+            for p in 0..np {
+                read(p, &mut j);
+            }
+        } else {
+            for p in (0..4).chain(notes::ENV_OUT).filter(|&p| p < np) {
+                read(p, &mut j);
+            }
+        }
+        j
+    }
+
+    /// La forme du son de chaque couche de CP Source : son chemin est dans la
+    /// boite aux lettres que le plugin a lue (`slot_<n>.txt`), relu quand la
+    /// boite ou le nom du son change ; le WAV se lit une fois par chemin
+    /// (jamais a l'image).
+    fn fxc_update_waves(&mut self, t: Tk, sfx: Option<usize>) {
+        use cp_source::mailbox;
+        for l in 0..cp_source::LAYERS {
+            let name = self.fxc.source_samples[l].clone();
+            let slot = match sfx {
+                Some(fx) if !name.is_empty() => {
+                    mailbox::slot_of(self.r.xc_get(t, fx, mailbox::PARAMS[l]))
+                }
+                _ => 0,
+            };
+            let key = format!("{slot}|{name}");
+            if key == self.fxc.source_paths[l] {
+                continue;
+            }
+            self.fxc.source_paths[l] = key;
+            let path = if slot == 0 {
+                String::new()
+            } else {
+                std::fs::read_to_string(mailbox::path(slot))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default()
+            };
+            let wave = if path.is_empty() {
+                Vec::new()
+            } else if let Some(w) = self.fxc.wave_cache.get(&path) {
+                w.clone()
+            } else {
+                let w = crate::fxc_source::wave_peaks(&path);
+                if self.fxc.wave_cache.len() >= 32 {
+                    self.fxc.wave_cache.clear();
+                }
+                self.fxc.wave_cache.insert(path, w.clone());
+                w
+            };
+            if wave != self.fxc.source_waves[l] {
+                self.fxc.source_waves[l] = wave;
+                self.fxc.view.mark();
+            }
+        }
+    }
+
     /// Lit ce que la vue montre ; `full` : tout (sinon les sorties seules).
     /// La vue n'est marquee que si quelque chose a change (une automation,
     /// un reglage fait ailleurs, une source qui bouge).
@@ -452,6 +572,7 @@ impl App {
             self.fxc.macros,
             self.fxc.source.clone(),
             self.fxc.source_samples.clone(),
+            self.fxc.notes.clone(),
         );
         // Les banques.
         self.fxc.bank = chain.find(FxKind::Bank).map(|fx| {
@@ -478,11 +599,12 @@ impl App {
             let f = full || prev.is_none();
             self.fxc_read_js(t, fx, false, f, prev.as_ref(), &SEQ_OUTS)
         });
-        // CP Source : ses reglages (0..1) et le nom de son son.
+        // CP Source : ses reglages (0..1) au battement (ses sorties a chaque
+        // image) et le nom de son son.
         let sfx = chain.find(FxKind::Source);
         self.fxc.source = sfx.map(|fx| {
             let prev = self.fxc.source.take();
-            self.fxc_read_js(t, fx, false, true, prev.as_ref(), &[])
+            self.fxc_read_source(t, fx, prev.as_ref(), false)
         });
         // Le nom du son de chaque couche (le plugin le dit par le texte de sa
         // boite aux lettres).
@@ -490,6 +612,12 @@ impl App {
             sfx.map(|fx| r.xc_format(t, fx, cp_source::mailbox::PARAMS[l]))
                 .filter(|s| s != "-")
                 .unwrap_or_default()
+        });
+        self.fxc_update_waves(t, sfx);
+        // Le JSFX Notes : ses sources de note et ses enveloppes ENV 1-4.
+        self.fxc.notes = chain.find(FxKind::Notes).map(|fx| {
+            let prev = self.fxc.notes.take();
+            self.fxc_read_notes(t, fx, prev.as_ref(), true)
         });
         // Les macros et la position du pad.
         if let Some(bfx) = chain.find(FxKind::Bridge) {
@@ -506,6 +634,7 @@ impl App {
                 self.fxc.macros,
                 self.fxc.source.clone(),
                 self.fxc.source_samples.clone(),
+                self.fxc.notes.clone(),
             );
         changed |= self.fxc_collect_src(t);
         // Les parametres : la valeur jouee.
@@ -611,7 +740,14 @@ impl App {
                 src.insert(101 + i as i32, s.out);
             }
         }
-        if let Some(j) = &self.fxc.sg {
+        // Les enveloppes ENV 1-4 : le JSFX Notes ; un Sound Gen d'avant les
+        // porte tant que la piste n'a pas de JSFX Notes a enveloppes.
+        let env_notes = self.fxc.notes.as_ref().filter(|j| j.has(notes::ENV_OUT[3]));
+        if let Some(j) = env_notes {
+            for (i, p) in notes::ENV_OUT.iter().enumerate() {
+                src.insert(201 + i as i32, j.r(*p));
+            }
+        } else if let Some(j) = &self.fxc.sg {
             for (i, p) in sg::ENV_OUT.iter().enumerate() {
                 src.insert(201 + i as i32, j.r(*p));
             }
@@ -630,9 +766,9 @@ impl App {
             src.insert(-1, r.xc_get_raw(t, bfx, bridge::X_OUT).0);
             src.insert(-2, r.xc_get_raw(t, bfx, bridge::Y_OUT).0);
         }
-        if let Some(nfx) = chain.find(FxKind::Notes) {
+        if let Some(j) = &self.fxc.notes {
             for k in 0..4 {
-                src.insert(231 + k as i32, r.xc_get_raw(t, nfx, k).0);
+                src.insert(231 + k as i32, j.r(k));
             }
         }
         // Lissees pour l'ecran (celles des banques le sont a leur lecture ;
@@ -674,6 +810,27 @@ impl App {
             let full = prev.is_none();
             self.fxc.seq = Some(self.fxc_read_js(t, fx, false, full, prev.as_ref(), &SEQ_OUTS));
         }
+        if let Some(fx) = self.fxc.chain.find(FxKind::Notes) {
+            let prev = self.fxc.notes.take();
+            self.fxc.notes = Some(self.fxc_read_notes(t, fx, prev.as_ref(), false));
+        }
+        // CP Source : ses sorties (les voix qui sonnent, l'enveloppe d'ampli)
+        // allument PLAY et la ligne de l'AMP.
+        if let Some(fx) = self.fxc.chain.find(FxKind::Source) {
+            let outs = |j: &Js| cp_source::OUTPUTS.map(|p| j.n(p));
+            let before = self.fxc.source.as_ref().map(outs);
+            let prev = self.fxc.source.take();
+            let j = self.fxc_read_source(t, fx, prev.as_ref(), true);
+            let moved = before.is_none_or(|b| {
+                b.iter()
+                    .zip(outs(&j).iter())
+                    .any(|(a, c)| (a - c).abs() > 1e-4)
+            });
+            self.fxc.source = Some(j);
+            if moved {
+                self.fxc.view.mark();
+            }
+        }
         if self.fxc_collect_src(t) {
             self.fxc_relive();
             self.fxc.view.mark();
@@ -696,6 +853,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|b| b.slots.iter().any(|s| s.on))
             || c.find(FxKind::SoundGen).is_some()
+            || c.find(FxKind::Source).is_some()
             || c.find(FxKind::Seq).is_some()
             || c.find(FxKind::Notes).is_some()
             || c.find(FxKind::Bridge).is_some() && !self.fxc.plan.links.is_empty()
@@ -731,6 +889,20 @@ impl App {
                     self.fxc.src.insert(i as i32 + 1, s.out);
                 }
                 self.fxc.bank = Some(b);
+            }
+            FxKind::Notes => {
+                let prev = self.fxc.notes.take();
+                let j = self.fxc_read_notes(t, fx, prev.as_ref(), true);
+                if j.has(notes::ENV_OUT[3]) {
+                    for (i, p) in notes::ENV_OUT.iter().enumerate() {
+                        self.fxc_src_feed(201 + i as i32, j.r(*p));
+                    }
+                }
+                self.fxc.notes = Some(j);
+            }
+            FxKind::Source => {
+                let prev = self.fxc.source.take();
+                self.fxc.source = Some(self.fxc_read_source(t, fx, prev.as_ref(), false));
             }
             _ => {}
         }
@@ -1139,7 +1311,7 @@ impl App {
     // -----------------------------------------------------------------------
 
     /// Lit un lien.
-    fn fxc_cur(&self, t: Tk, fx: usize, p: usize) -> Cur {
+    pub(crate) fn fxc_cur(&self, t: Tk, fx: usize, p: usize) -> Cur {
         let r = self.r;
         let k = |s: &str| format!("param.{p}.{s}");
         let active = r.xc_cfg(t, fx, &k("plink.active")).as_deref() == Some("1");
@@ -1192,6 +1364,10 @@ impl App {
                 // CP Source, cachee mais menee : ses reglages, jamais ses
                 // boites aux lettres.
                 FxKind::Source => (0..f.nparams).filter(|&p| source_modulable(p)).collect(),
+                // Le JSFX Notes : les reglages de ses enveloppes.
+                FxKind::Notes => (0..f.nparams)
+                    .filter(|&p| notes::is_env_setting(p))
+                    .collect(),
                 FxKind::Mix => (16..80)
                     .chain(mix::dm_in(1)..=mix::dm_in(mix::VOICES))
                     .collect(),
@@ -1305,7 +1481,7 @@ impl App {
     }
 
     /// Relache un lien a nous : la valeur revient a sa base.
-    fn fxc_release(&self, t: Tk, fx: usize, p: usize, reset: bool) {
+    pub(crate) fn fxc_release(&self, t: Tk, fx: usize, p: usize, reset: bool) {
         let r = self.r;
         let k = |s: &str| format!("param.{p}.{s}");
         let base = parse(r.xc_cfg(t, fx, &k("mod.baseline")));
@@ -1324,7 +1500,7 @@ impl App {
     }
 
     /// Le lien existant est-il a nous ?
-    fn fxc_owned(&self, c: &Cur) -> bool {
+    pub(crate) fn fxc_owned(&self, c: &Cur) -> bool {
         if !c.active {
             return false;
         }
@@ -1531,38 +1707,32 @@ impl App {
             }
         }
         if p.notes_missing && !self.fxc.refused.contains_key(&format!("{guid}|notes")) {
-            let at = self.fxc.chain.find(FxKind::Seq).map_or(0, |i| i + 1);
-            if let Some(i) = self.fxc_insert(notes::ADD, Some(at)) {
-                if let (Some(t), Some(park)) = (
-                    self.fxc_tk(),
-                    self.fxc_tk()
-                        .and_then(|t| self.r.xc_track_ext(t, notes::PARK)),
-                ) {
-                    for (k, v) in park.split(',').enumerate() {
-                        if let (Ok(v), Some(p)) = (v.trim().parse::<f64>(), notes::parked(k)) {
-                            self.r.xc_set_raw(t, i, p, v);
-                        }
-                    }
-                    self.r.xc_set_track_ext(t, notes::PARK, "");
-                }
-            }
+            self.fxc_ensure_notes();
             self.fxc_count("notes");
             return true;
+        }
+        if p.notes_short
+            && !self
+                .fxc
+                .refused
+                .contains_key(&format!("{guid}|notes_short"))
+        {
+            // Une instance d'avant le bloc ENV 1-4 : refaite, comme le Mod
+            // Mix (ses reglages de note restent).
+            return self.fxc_rebuild_notes();
         }
         if p.notes_unused
             && !self
                 .fxc
                 .refused
                 .contains_key(&format!("{guid}|notes_unused"))
+            && !self.fxc_notes_tuned()
         {
             if let (Some(t), Some(i)) = (self.fxc_tk(), self.fxc.chain.find(FxKind::Notes)) {
-                let park: Vec<String> = (0..notes::PARK_LEN)
-                    .filter_map(notes::parked)
-                    .map(|k| format!("{:.6}", self.r.xc_get_raw(t, i, k).0))
-                    .collect();
+                let park = self.fxc_notes_park(t, i);
                 match self.fxc_retire(i) {
                     Ok(()) => {
-                        self.r.xc_set_track_ext(t, notes::PARK, &park.join(","));
+                        self.r.xc_set_track_ext(t, notes::PARK, &park);
                         return true;
                     }
                     Err(e) => {
@@ -1572,6 +1742,165 @@ impl App {
             }
         }
         false
+    }
+
+    /// Ce que la piste garde du JSFX Notes qu'on retire (`notes::PARK`).
+    fn fxc_notes_park(&self, t: Tk, i: usize) -> String {
+        let np = self.r.xc_param_count(t, i);
+        (0..notes::PARK_LEN)
+            .filter_map(notes::parked)
+            .filter(|&k| k < np)
+            .map(|k| format!("{:.6}", self.r.xc_get_raw(t, i, k).0))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// La place du JSFX Notes : apres le clavier et le sequenceur (le MIDI
+    /// qui les traverse), avant l'instrument.
+    pub(crate) fn fxc_notes_at(&self) -> usize {
+        self.fxc
+            .chain
+            .fx
+            .iter()
+            .rposition(|f| matches!(f.kind, Some(FxKind::Keys) | Some(FxKind::Seq)))
+            .map_or(0, |i| i + 1)
+    }
+
+    /// Le JSFX Notes de la piste (pose s'il manque, ses reglages ranges
+    /// rendus). Rend sa place.
+    pub(crate) fn fxc_ensure_notes(&mut self) -> Option<usize> {
+        if let Some(i) = self.fxc.chain.find(FxKind::Notes) {
+            return Some(i);
+        }
+        let at = self.fxc_notes_at();
+        let i = self.fxc_insert(notes::ADD, Some(at))?;
+        if let Some(t) = self.fxc_tk() {
+            if let Some(park) = self.r.xc_track_ext(t, notes::PARK) {
+                for (k, v) in park.split(',').enumerate() {
+                    if let (Ok(v), Some(p)) = (v.trim().parse::<f64>(), notes::parked(k)) {
+                        self.r.xc_set_raw(t, i, p, v);
+                    }
+                }
+                self.r.xc_set_track_ext(t, notes::PARK, "");
+            }
+            // ENV 1 copie l'ampli de CP Source tout de suite.
+            self.fxc_mirror_amp(true);
+        }
+        self.fxc_refresh_js(FxKind::Notes);
+        Some(i)
+    }
+
+    /// Un JSFX Notes d'avant le bloc des enveloppes (13 curseurs) : retire
+    /// (ses reglages de note gardes), puis pose neuf. Ses liens a nous (les
+    /// sources de note) se relachent d'abord ; le plan les refait.
+    pub(crate) fn fxc_rebuild_notes(&mut self) -> bool {
+        let guid = self.fxc.guid.clone();
+        let (Some(t), Some(i)) = (self.fxc_tk(), self.fxc.chain.find(FxKind::Notes)) else {
+            return false;
+        };
+        let park = self.fxc_notes_park(t, i);
+        let r = self.r;
+        for fx in 0..r.xc_fx_count(t) {
+            for p in 0..r.xc_param_count(t, fx) {
+                let c = self.fxc_cur(t, fx, p);
+                if c.active && c.effect == i as i32 {
+                    self.fxc_release(t, fx, p, false);
+                }
+            }
+        }
+        if let Err(e) = self.fxc_retire(i) {
+            self.fxc_say(format!("ENV 1-4 wait: the Notes JSFX stays ({e})"));
+            self.fxc.refused.insert(format!("{guid}|notes_short"), e);
+            return false;
+        }
+        r.xc_set_track_ext(t, notes::PARK, &park);
+        self.fxc_ensure_notes();
+        self.fxc_count("notes_rebuild");
+        self.fxc.links_dirty = true;
+        true
+    }
+
+    /// Un reglage d'enveloppe du JSFX Notes s'ecarte-t-il de son defaut
+    /// (ENV 1 aussi, sauf quand il copie l'ampli de CP Source) ? Une
+    /// enveloppe reglee garde son JSFX, meme sans lien.
+    fn fxc_notes_tuned(&self) -> bool {
+        let Some(j) = self.fxc.notes.as_ref().filter(|j| j.has(notes::ENV_OUT[3])) else {
+            return false;
+        };
+        let mirrored = self.fxc.chain.find(FxKind::Source).is_some();
+        (0..4).filter(|&e| !(e == 0 && mirrored)).any(|e| {
+            (0..notes::E_OUT).any(|k| {
+                let d = cp_fxcview::panels::env_default(e, k);
+                (j.r(notes::env_p(e, k)) - d).abs() > 1e-4 * d.abs().max(1.0)
+            })
+        })
+    }
+
+    /// ENV 1 copie l'ampli de CP Source (DLY, A, H, D, S, R, SYNC ;
+    /// `convert::amp_mirror`) quand elle est la : seulement ce qui differe,
+    /// jamais un reglage qu'une source mene. `now` : sans attendre la
+    /// lecture du battement (un JSFX Notes qu'on vient de poser).
+    pub(crate) fn fxc_mirror_amp(&mut self, now: bool) {
+        let (Some(t), Some(nfx), Some(sfx)) = (
+            self.fxc_tk(),
+            self.fxc.chain.find(FxKind::Notes),
+            self.fxc.chain.find(FxKind::Source),
+        ) else {
+            return;
+        };
+        let r = self.r;
+        if r.xc_param_count(t, nfx) <= notes::ENV_OUT[3] {
+            return;
+        }
+        let mut src: Vec<f64> = match (&self.fxc.source, now) {
+            (Some(j), false) => j.norm.clone(),
+            _ => (0..cp_source::p::AMP_SYNC + 1)
+                .map(|p| r.xc_get(t, sfx, p))
+                .collect(),
+        };
+        // Un reglage de l'ampli qu'une source mene : sa base (la valeur lue
+        // bouge avec la source ; ENV 1 ne la poursuit pas).
+        let sguid = self.fxc.chain.fx[sfx].guid.clone();
+        for p in cp_source::AMP_ENV {
+            if let Some(ps) = self
+                .fxc
+                .t
+                .params
+                .get(&pkey(&sguid, p))
+                .filter(|ps| ps.sel && !ps.srcs.is_empty())
+            {
+                if let Some(v) = src.get_mut(p) {
+                    *v = ps.base;
+                }
+            }
+        }
+        let nguid = self.fxc.chain.fx[nfx].guid.clone();
+        let mut wrote = false;
+        for (p, v) in cp_fxc::convert::amp_mirror(&src) {
+            let led = self
+                .fxc
+                .t
+                .params
+                .get(&pkey(&nguid, p))
+                .is_some_and(|ps| ps.sel && !ps.srcs.is_empty());
+            if led {
+                continue;
+            }
+            let cur = match (&self.fxc.notes, now) {
+                (Some(j), false) if j.has(p) => j.r(p),
+                _ => r.xc_get_raw(t, nfx, p).0,
+            };
+            if (cur - v).abs() > 1e-6 * v.abs().max(1.0) {
+                r.xc_set_raw(t, nfx, p, v);
+                wrote = true;
+            }
+        }
+        if wrote {
+            self.fxc_count("amp_mirror");
+            if let Some(j) = self.fxc.notes.take() {
+                self.fxc.notes = Some(self.fxc_read_notes(t, nfx, Some(&j), true));
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1666,7 +1995,17 @@ impl App {
             }
         }
         self.fxc_read_values(full);
-        self.fxc_keyboard_check_mode();
+        // Un Sound Gen sur la piste ou la WorkStation vient d'arriver : la
+        // conversion, REAPER a l'arret (un changement de chaine en jouant
+        // s'entendrait).
+        if self.fxc.sg_convert && !down && self.r.xc_play_state() & 5 == 0 {
+            self.fxc.sg_convert = false;
+            self.fxc_convert_sg(true);
+        }
+        // ENV 1 suit l'ampli de CP Source.
+        if !down {
+            self.fxc_mirror_amp(false);
+        }
         self.fxc_push_engine();
         // Le pad suit le bridge quand il marche ou qu'un axe est mene.
         let p = &self.fxc.t.pad;
@@ -1701,7 +2040,7 @@ impl App {
         } else if !down && self.fxc.ticks % 10 == 5 {
             // Ce que le plan demande a la chaine et qu'un geste a retarde.
             let p = &self.fxc.plan;
-            if (p.mix_missing || p.mix_unused || p.notes_missing || p.notes_unused)
+            if (p.mix_missing || p.mix_unused || p.notes_missing || p.notes_unused || p.notes_short)
                 && self.fxc_restructure()
             {
                 self.fxc_apply();
@@ -1714,35 +2053,48 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
-    // Le clavier de la fenetre (curseurs du Sound Gen, jamais du MIDI)
+    // Le clavier de la fenetre : du vrai MIDI, par le JSFX Keys en tete
     // -----------------------------------------------------------------------
 
-    pub(crate) fn fxc_keyboard(&mut self, note: Option<u8>) {
-        let Some(t) = self.fxc_tk() else { return };
-        let r = self.r;
-        if let Some(fx) = self.fxc.chain.find(FxKind::SoundGen) {
-            if r.xc_param_count(t, fx) >= 59 {
-                match note {
-                    Some(n) => {
-                        r.xc_set(t, fx, 57, (100.0 - 1.0) / 126.0);
-                        r.xc_set(t, fx, 55, n as f64 / 127.0);
-                        r.xc_set(t, fx, 56, 1.0);
-                    }
-                    None => {
-                        r.xc_set(t, fx, 56, 0.0);
-                    }
-                }
+    /// Le JSFX Keys, en tete de la chaine (avant le sequenceur) : pose a la
+    /// premiere touche. Rend sa place.
+    pub(crate) fn fxc_ensure_keys(&mut self) -> Option<usize> {
+        if let Some(i) = self.fxc.chain.find(FxKind::Keys) {
+            return Some(i);
+        }
+        let i = self.fxc_insert(kbd::ADD, Some(0))?;
+        if let Some(t) = self.fxc_tk() {
+            // Son canal, s'il a ete range.
+            if let Some(ch) = self
+                .r
+                .xc_track_ext(t, kbd::PARK)
+                .and_then(|s| s.trim().parse::<f64>().ok())
+            {
+                self.r.xc_set_raw(t, i, kbd::CHAN, ch.clamp(1.0, 16.0));
             }
         }
-        if let Some(fx) = self.fxc.chain.find(FxKind::Notes) {
+        self.fxc_count("keys");
+        Some(i)
+    }
+
+    /// Une touche tenue (`Some`) ou lachee : les curseurs du JSFX Keys, qui
+    /// en font une note MIDI. Lacher ne pose jamais le JSFX.
+    pub(crate) fn fxc_keyboard(&mut self, note: Option<u8>) {
+        let Some(t) = self.fxc_tk() else { return };
+        let fx = match note {
+            Some(_) => self.fxc_ensure_keys(),
+            None => self.fxc.chain.find(FxKind::Keys),
+        };
+        if let Some(fx) = fx {
+            let r = self.r;
             match note {
                 Some(n) => {
-                    r.xc_set_raw(t, fx, notes::KVEL, 100.0);
-                    r.xc_set_raw(t, fx, notes::KNOTE, n as f64);
-                    r.xc_set_raw(t, fx, notes::KGATE, 1.0);
+                    r.xc_set_raw(t, fx, kbd::VEL, 100.0);
+                    r.xc_set_raw(t, fx, kbd::NOTE, n as f64);
+                    r.xc_set_raw(t, fx, kbd::GATE, 1.0);
                 }
                 None => {
-                    r.xc_set_raw(t, fx, notes::KGATE, 0.0);
+                    r.xc_set_raw(t, fx, kbd::GATE, 0.0);
                 }
             }
         }
@@ -1750,53 +2102,14 @@ impl App {
         self.fxc.view.mark();
     }
 
-    /// Une touche du clavier de la fenetre. En Triggered, on la tient (un
-    /// glisser change la note sous la porte) ; en Continuous, un clic
-    /// accroche la note, un clic sur la meme la decroche, relacher ne fait
-    /// rien (comme l'ancienne version).
+    /// Une touche du clavier de la fenetre : tenue tant qu'on appuie (un
+    /// glisser change la note sous la porte : la fin de l'ancienne, puis la
+    /// nouvelle). CP Source en bourdon (Drone Pitch = Keys) la suit.
     pub(crate) fn fxc_key_gesture(&mut self, n: u8, on: bool) {
-        let cont = self.fxc_sg_continuous();
-        if !cont {
-            self.fxc_keyboard(on.then_some(n));
-            self.fxc.kb_cont = false;
-            return;
-        }
-        if !on {
-            return;
-        }
-        if self.fxc.kb_note == Some(n) {
-            self.fxc_keyboard(None);
-            return;
-        }
-        // Accrocher est le seul geste qui fait suivre le clavier au bourdon
-        // (« Notes »).
-        if let (Some(t), Some(fx)) = (self.fxc_tk(), self.fxc.chain.find(FxKind::SoundGen)) {
-            if self.r.xc_param_count(t, fx) > sg::CONT_NOTE
-                && self.r.xc_get_raw(t, fx, sg::CONT_NOTE).0 < 0.5
-            {
-                self.r.xc_set_raw(t, fx, sg::CONT_NOTE, 1.0);
-            }
-        }
-        self.fxc_keyboard(Some(n));
-        self.fxc.kb_cont = true;
-    }
-
-    /// Le Sound Gen est en mode Continuous (sans Sound Gen : non).
-    fn fxc_sg_continuous(&self) -> bool {
-        match (self.fxc_tk(), self.fxc.chain.find(FxKind::SoundGen)) {
-            (Some(t), Some(fx)) => self.r.xc_get_raw(t, fx, 0).0 < 0.5,
-            _ => false,
-        }
-    }
-
-    /// Un changement de mode lache la touche tenue ou accrochee.
-    pub(crate) fn fxc_keyboard_check_mode(&mut self) {
-        if self.fxc.kb_note.is_none() {
-            return;
-        }
-        let cont = self.fxc.sg.as_ref().is_some_and(|j| j.r(0) < 0.5);
-        if cont != self.fxc.kb_cont {
-            self.fxc_keyboard(None);
+        if on {
+            self.fxc_keyboard(Some(n));
+        } else {
+            self.fxc_keyboard_release();
         }
     }
 

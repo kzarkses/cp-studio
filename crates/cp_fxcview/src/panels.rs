@@ -113,7 +113,10 @@ pub fn env_default(e: usize, k: usize) -> f64 {
 }
 
 /// Les curseurs du JSFX des notes, ou leurs defauts tant qu'il n'a pas le
-/// bloc des enveloppes (la valeur normalisee : la course de ses bornes).
+/// bloc des enveloppes. La valeur « normalisee » d'un reglage d'enveloppe
+/// est la position de son bouton (`notes::env_knob` : la loi de CP Source
+/// pour les temps, qu'un temps court se regle ; le module la remplit de
+/// meme).
 pub(crate) fn notes_or_default<'a>(d: &Data<'a>) -> Cow<'a, Js> {
     if let Some(j) = d.notes.filter(|j| j.has(env_p(3, notes::E_OUT))) {
         return Cow::Borrowed(j);
@@ -124,10 +127,11 @@ pub(crate) fn notes_or_default<'a>(d: &Data<'a>) -> Cow<'a, Js> {
         enabled: false,
     };
     for e in 0..4 {
-        for (k, (lo, hi)) in ENV_RANGE.iter().enumerate() {
+        for k in 0..ENV_RANGE.len() {
+            let p = env_p(e, k);
             let raw = env_default(e, k);
-            j.raw[env_p(e, k)] = raw;
-            j.norm[env_p(e, k)] = ((raw - lo) / (hi - lo).max(1e-9)).clamp(0.0, 1.0);
+            j.raw[p] = raw;
+            j.norm[p] = notes::env_knob(p, raw);
         }
     }
     Cow::Owned(j)
