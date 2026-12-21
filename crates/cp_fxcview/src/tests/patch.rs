@@ -578,6 +578,23 @@ fn dragging_a_link_drops_through_the_usual_act() {
     });
     assert_eq!(a, Some(Act::Drop(1, Ctl::Knob(pkey("{C}", 0)))));
     assert!(v.pop.is_none());
+    // Un reglage de la Source passe par son bouton de toujours (`Js`) :
+    // le module y pose ce qu'il pose depuis le panneau.
+    v.layout(&d, &th, 1440.0, 880.0);
+    let s = v.patch.graph.node("src").unwrap();
+    let fine = pkey("{SRC}", cp_source::layer_x(0, cp_source::x::FINE));
+    let pi = s.param_port(&fine).unwrap();
+    let (tx, ty) = center(&v, &Ctl::PatchPort("src".into(), pi as u16));
+    press(&mut v, ox, oy);
+    v.event(&mv(ox + 30.0, oy + 30.0, none()));
+    v.event(&mv(tx, ty, none()));
+    assert_eq!(
+        release(&mut v, tx, ty),
+        Some(Act::Drop(
+            1,
+            Ctl::Js(SRC, cp_source::layer_x(0, cp_source::x::FINE))
+        ))
+    );
 }
 
 #[test]
@@ -883,6 +900,23 @@ fn patch_boards() {
     b.shot(&mut v, &d, "patch_1440_roll");
     v.patch.sel = Some(Sel::Cable(format!("m:{}:212", pkey("{A}", 2))));
     b.shot(&mut v, &d, "patch_1440_cable");
+    for (n, name) in [
+        ("pad", "pad"),
+        ("mac", "macros"),
+        ("notes", "notes"),
+        ("midi", "midi"),
+        ("out", "out"),
+        ("mod:1", "lfo"),
+    ] {
+        v.patch.sel = Some(Sel::Node(n.into()));
+        if n == "notes" {
+            v.sel_slot = 233;
+        }
+        if n == "mod:1" {
+            v.sel_slot = 1;
+        }
+        b.shot(&mut v, &d, &format!("patch_1440_{name}"));
+    }
     v.patch.sel = None;
     // Sa taille, sa disposition a lui.
     let mut b = Bench::new(1786, 1310);
@@ -894,6 +928,13 @@ fn patch_boards() {
     b.shot(&mut v, &d, "patch_1786");
     v.patch.sel = Some(Sel::Node("seq".into()));
     b.shot(&mut v, &d, "patch_1786_seq");
+    // Le zoom : tout suit (le texte, les traits, les ports).
+    v.patch.sel = None;
+    v.patch.zoom = 0.6;
+    b.shot(&mut v, &d, "patch_1786_z60");
+    v.patch.zoom = 1.5;
+    v.patch.pan = (380.0, 150.0);
+    b.shot(&mut v, &d, "patch_1786_z150");
     // Une piste presque vide : MIDI IN, la Source, OUT, les controles.
     let mut w2 = world();
     w2.t.params.clear();

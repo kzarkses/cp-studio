@@ -1897,7 +1897,10 @@ fn insp_body(
                     Some(h)
                 }
                 Kind::Pad => {
-                    let h = crate::build::left_zone(b, v, d, r, 0);
+                    // Le panneau du pad est fait pour une colonne : il
+                    // garde sa largeur.
+                    let pr = R::new(r.x, r.y, r.w.min(tk.s(300.0)), r.h);
+                    let h = crate::build::left_zone(b, v, d, pr, 0);
                     content[2] = h;
                     Some(h)
                 }
@@ -1940,7 +1943,20 @@ fn insp_body(
                     }
                     None
                 }
-                Kind::Out | Kind::Mod { slot: None, .. } => None,
+                Kind::Out => {
+                    // Le vu-metre en grand (la maquette : 64 x 112).
+                    let mh = (r.h - tk.s(16.0)).clamp(0.0, tk.s(112.0));
+                    b.push(
+                        R::new(r.x + tk.s(8.0), r.y + tk.s(8.0), tk.s(64.0), mh),
+                        Ctl::None,
+                        Look::Meter {
+                            peak: d.peak.unwrap_or(0.0),
+                        },
+                        "",
+                    );
+                    None
+                }
+                Kind::Mod { slot: None, .. } => None,
             }
         }
     }

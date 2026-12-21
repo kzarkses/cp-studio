@@ -418,6 +418,9 @@ pub struct Patch {
     pub graph: Graph,
     pub pal: Vec<crate::patch_build::PalFam>,
     pub cam: Cam,
+    /// Les effets internes de la piste (un lacher sur l'un de leurs
+    /// reglages passe par son bouton de toujours).
+    pub guids: crate::Guids,
     pub palette: R,
     pub inspector: R,
 }
@@ -442,6 +445,7 @@ impl Default for Patch {
             graph: Graph::default(),
             pal: Vec::new(),
             cam: Cam::default(),
+            guids: crate::Guids::default(),
             palette: R::default(),
             inspector: R::default(),
         }
@@ -1507,6 +1511,7 @@ impl View {
         let g = graph(d, self, &tk);
         self.patch.pal = crate::patch_build::palette(d, &g, &tk);
         self.patch.graph = g;
+        self.patch.guids = d.guids.clone();
         // Un choix qui n'existe plus s'oublie.
         let gone = match &self.patch.sel {
             Some(Sel::Node(n)) => self.patch.graph.node(n).is_none(),
@@ -1575,6 +1580,32 @@ impl View {
             px = n.x - m;
         }
         self.patch.pan = (px, py);
+    }
+
+    /// Le controle de toujours d'un parametre (cle du modele), pour un
+    /// lacher : un reglage de la Source, du sequenceur ou d'une enveloppe
+    /// (`Ctl::Js`), une macro ; sinon le bouton d'un effet (`Ctl::Knob`). Le
+    /// module y pose ce qu'il pose depuis les panneaux (la Source absente,
+    /// une portee moderee, « une source ne se mene pas »).
+    pub(crate) fn patch_drop_ctl(&self, key: &str) -> Ctl {
+        use crate::panels::{NOTES, SEQ, SRC};
+        let g = &self.patch.guids;
+        if let Some((gd, p)) = split_pkey(key) {
+            let is = |o: &Option<String>| o.as_deref() == Some(gd);
+            if is(&g.source) {
+                return Ctl::Js(SRC, p);
+            }
+            if is(&g.seq) {
+                return Ctl::Js(SEQ, p);
+            }
+            if is(&g.notes) {
+                return Ctl::Js(NOTES, p);
+            }
+            if is(&g.bridge) && (bridge::MACRO_IN..bridge::MACRO_IN + 8).contains(&p) {
+                return Ctl::Macro((p - bridge::MACRO_IN + 1) as u8);
+            }
+        }
+        Ctl::Knob(key.to_string())
     }
 
     /// Le cable choisi, son genre.
@@ -1740,7 +1771,7 @@ impl View {
             }
             Pick::Link(slot, keys) => {
                 let k = keys.get(i)?.clone();
-                Some(Act::Drop(slot, Ctl::Knob(k)))
+                Some(Act::Drop(slot, self.patch_drop_ctl(&k)))
             }
         }
     }
@@ -2093,7 +2124,8 @@ impl View {
                         .and_then(|nd| nd.ports.get(*p as usize))
                     {
                         if port.kind == PortKind::Param {
-                            return Some(Some(Act::Drop(*slot, Ctl::Knob(port.key.clone()))));
+                            let c = self.patch_drop_ctl(&port.key);
+                            return Some(Some(Act::Drop(*slot, c)));
                         }
                     }
                 }

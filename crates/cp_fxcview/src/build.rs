@@ -3476,8 +3476,12 @@ pub(crate) fn targets(b: &mut B, d: &Data, slot: i32, col: Color, r: R, y0: f32)
         let Some(i) = ps.index_of(slot) else {
             continue;
         };
-        let name = names.get(k.as_str()).copied().unwrap_or("?");
-        b.text(R::new(r.x, y, lw, bh), name, F::Label, c.text, Align::Left);
+        // Un reglage qu'aucune rangee ne nomme (la Source sans ses noms) :
+        // celui de sa table.
+        let name = names
+            .get(k.as_str())
+            .map_or_else(|| crate::patch::param_name(d, k), |n| n.to_string());
+        b.text(R::new(r.x, y, lw, bh), &name, F::Label, c.text, Align::Left);
         let dep = ps.span(i, 1.0);
         let fx = r.x + lw + tk.sp.x6;
         let fw = (r.right() - vw - tk.sp.x6 - fx).max(tk.s(20.0));
