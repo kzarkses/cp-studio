@@ -14,5 +14,8 @@ crate-type = ["cdylib"]
 cp_source = { path = "../cp_source" }
 cp_sys = { path = "../cp_sys" }
 
+[dev-dependencies]
+cp_shape = { path = "../cp_shape" }
+
 [lints]
 workspace = true

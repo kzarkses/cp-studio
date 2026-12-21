@@ -1217,3 +1217,392 @@ fn audio_rates_keep_their_phase_for_minutes() {
     // Le saw (1 -> 0) a cet instant : la valeur exacte.
     assert!(near(a.output(), 1.0 - exact(fa), 1e-6));
 }
+
+// ---------------------------------------------------------------------------
+// Le coeur partage et le rendu a l'echantillon (CP Source)
+// ---------------------------------------------------------------------------
+
+/// Le rendu a l'echantillon est exactement `advance(1)` puis `finish()` a
+/// chaque echantillon, pour chaque mode, calee ou libre, lissee, au hasard.
+#[test]
+fn render_is_advance_one_then_finish_at_every_sample() {
+    let mut shapes: Vec<Shape> = Preset::ALL.iter().map(|p| p.shape()).collect();
+    let mut fast = Preset::Sine.shape();
+    fast.sync = None;
+    fast.hz = 1000.0;
+    fast.random = 0.4;
+    fast.smooth = 0.7;
+    shapes.push(fast);
+    for (k, sh) in shapes.into_iter().enumerate() {
+        let mut a = Runner::new(sh.clone());
+        let mut b = Runner::new(sh.clone());
+        let mut out = vec![0.0; 300];
+        for blk in 0..12 {
+            let c = clock(blk >= 4, 1.0 + blk as f64 * 300.0 / 24000.0);
+            a.begin(&c);
+            b.begin(&c);
+            if blk == 2 || blk == 7 {
+                a.strike();
+                b.strike();
+            }
+            if blk == 5 {
+                a.release();
+                b.release();
+            }
+            a.render(&mut out);
+            for (i, &o) in out.iter().enumerate() {
+                b.advance(1);
+                b.finish();
+                assert_eq!(
+                    o.to_bits(),
+                    b.output().to_bits(),
+                    "forme {k} bloc {blk} ech {i}"
+                );
+            }
+        }
+    }
+}
+
+/// Le coeur sans forme : deux voix sur une meme forme courent chacune leur
+/// note ; un coureur seul fait pareil.
+#[test]
+fn two_cores_share_one_shape() {
+    let sh = adsr(200.0);
+    let mut r = Runner::new(sh.clone());
+    let mut v1 = Core::new(&sh);
+    let mut v2 = Core::new(&sh);
+    let c = clock(false, 0.0);
+    r.block(&c, 100, &[(10, Edge::Strike)]);
+    v1.block(&sh, &c, 100, &[(10, Edge::Strike)]);
+    v2.block(&sh, &c, 100, &[]);
+    assert_eq!(r.output(), v1.output());
+    assert_eq!(v2.state(), State::Rest);
+    assert!(v1.output() > 0.0);
+}
+
+/// Frapper au niveau d'une voix (le palier qui glisse) et au rang d'une
+/// note : le depart et le hasard suivent ; le relacher part du niveau donne.
+#[test]
+fn strike_and_release_at_a_level_and_a_rank() {
+    let sh = adsr(100.0);
+    let mut c = Core::new(&sh);
+    c.begin(&sh, &clock(false, 0.0));
+    c.strike_at(&sh, Some(0.5), Some(7.0));
+    assert_eq!(c.note_rank(), 7.0);
+    // L'attaque d'ADSR passe par 0,5 : la forme y part.
+    c.finish(&sh);
+    assert!(near(c.output(), 0.5, 1e-9), "{}", c.output());
+    c.advance(&sh, 2400);
+    c.release_at(&sh, 0.25);
+    c.finish(&sh);
+    assert!(near(c.output(), 0.25, 1e-9), "{}", c.output());
+    assert_eq!(c.state(), State::Release);
+    // Le hasard d'une boucle TRIGGER suit le rang donne.
+    let mut t = Preset::Sine.shape();
+    t.mode = Mode::Trigger;
+    t.random = 1.0;
+    let mut a = Core::new(&t);
+    let mut b = Core::new(&t);
+    a.begin(&t, &clock(false, 0.0));
+    b.begin(&t, &clock(false, 0.0));
+    a.strike_at(&t, None, Some(3.0));
+    for _ in 0..3 {
+        b.strike(&t);
+    }
+    a.advance(&t, 777);
+    b.advance(&t, 777);
+    a.finish(&t);
+    b.finish(&t);
+    assert_eq!(a.output(), b.output());
+}
+
+// ---------------------------------------------------------------------------
+// L'ampli en forme
+// ---------------------------------------------------------------------------
+
+fn times(dly: f64, atk: f64, hld: f64, dec: f64, sus: f64, rel: f64) -> amp::Times {
+    amp::Times {
+        dly,
+        atk,
+        hld,
+        dec,
+        sus,
+        rel,
+    }
+}
+
+/// La forme generee suit la loi de l'ampli : attaque lineaire, chute et
+/// relachement en `e^(-4 s / t)` a 1e-5 pres.
+#[test]
+fn the_generated_amp_follows_the_dahdsr_law() {
+    let t = times(0.01, 0.05, 0.02, 0.2, 0.4, 0.3);
+    let s = amp::free(&t);
+    let k = amp::k();
+    let total = 0.01 + 0.05 + 0.02 + (0.2 + 0.3) * k / 4.0;
+    assert!(near(s.ms, total * 1000.0, 1e-9));
+    assert_eq!((s.mode, s.bipolar, s.sync), (Mode::Sustain, false, None));
+    let at = |secs: f64| s.value_at(secs / total);
+    assert_eq!(at(0.005), 0.0, "le retard");
+    assert!(near(at(0.01 + 0.025), 0.5, 1e-9), "l'attaque lineaire");
+    assert!(near(at(0.07), 1.0, 1e-9), "le maintien");
+    for ms in [5.0, 40.0, 150.0] {
+        let want = 0.4 + 0.6 * (-4.0 * ms / 1000.0 / 0.2f64).exp();
+        assert!(
+            near(at(0.08 + ms / 1000.0), want, 1e-5),
+            "la chute a {ms} ms"
+        );
+    }
+    assert!(near(s.points()[s.sus].y, 0.4, 0.0));
+    let sec = amp::sections(&s);
+    assert_eq!(
+        sec,
+        amp::Sections {
+            delay: (0, 1),
+            attack: (1, 2),
+            hold: (2, 3),
+            decay: (3, 4),
+            release: (4, 5),
+        }
+    );
+    // Ses reglages se relisent.
+    let r = amp::read(&s);
+    for (a, b) in [
+        (r.dly, t.dly),
+        (r.atk, t.atk),
+        (r.hld, t.hld),
+        (r.dec, t.dec),
+        (r.sus, t.sus),
+        (r.rel, t.rel),
+    ] {
+        assert!(near(a, b, 1e-12), "{a} {b}");
+    }
+}
+
+/// Les raccourcis sur la forme generee la refont : `apply(generate(a), b)`
+/// est `generate(b)`, retard et maintien inseres ou retires.
+#[test]
+fn shortcuts_on_the_generated_shape_regenerate_it() {
+    let cases = [
+        times(0.0, 0.001, 0.0, 0.14, 0.7, 0.3),
+        times(0.1, 0.05, 0.02, 0.2, 0.5, 0.3),
+        times(0.0, 0.5, 0.3, 1.0, 0.0, 2.0),
+        times(0.2, 0.002, 0.0, 0.01, 1.0, 0.01),
+    ];
+    for a in cases {
+        for b in cases {
+            let got = amp::apply(&amp::free(&a), &b);
+            let want = amp::free(&b);
+            assert_eq!(got.len(), want.len(), "{a:?} -> {b:?}");
+            assert_eq!(got.sus, want.sus);
+            assert!(
+                near(got.ms, want.ms, 1e-9),
+                "{a:?} -> {b:?} {} {} {:?} {:?}",
+                got.ms,
+                want.ms,
+                got.points(),
+                want.points()
+            );
+            for (p, q) in got.points().iter().zip(want.points()) {
+                assert!(
+                    near(p.x, q.x, 1e-12) && near(p.y, q.y, 1e-15),
+                    "{p:?} {q:?}"
+                );
+                assert_eq!(p.seg, q.seg);
+            }
+        }
+    }
+}
+
+/// Une enveloppe dessinee garde ses points : chaque raccourci n'agit que sur
+/// sa section, ses points gardent leurs places relatives.
+#[test]
+fn shortcuts_on_a_drawn_envelope() {
+    // Une attaque a deux bosses, un maintien, une chute en deux temps, un
+    // relachement en deux temps.
+    let mut d = Shape::from_points(&[
+        Point::line(0.0, 0.0),
+        Point::curve(0.05, 0.6, 2.0),
+        Point::line(0.08, 0.3),
+        Point::line(0.15, 1.0),
+        Point::curve(0.25, 1.0, -3.0),
+        Point::line(0.35, 0.8),
+        Point::line(0.5, 0.5),
+        Point::curve(0.8, 0.2, -2.0),
+        Point::line(1.0, 0.0),
+    ]);
+    d.mode = Mode::Sustain;
+    d.sus = 6;
+    d.ms = 2000.0;
+    d.bipolar = false;
+    let sec = amp::sections(&d);
+    assert_eq!(sec.attack, (0, 3), "le sommet est le point le plus haut");
+    assert_eq!(sec.hold, (3, 4), "le plat apres le sommet");
+    assert_eq!(sec.decay, (4, 6));
+    assert_eq!(sec.release, (6, 8));
+    // Relue puis rendue : la meme forme.
+    let same = amp::apply(&d, &amp::read(&d));
+    for (p, q) in same.points().iter().zip(d.points()) {
+        assert!(near(p.x, q.x, 1e-12) && p.y == q.y && p.seg == q.seg);
+    }
+    assert!(near(same.ms, d.ms, 1e-9));
+    // A deux fois plus long : l'attaque dure 600 ms, ses bosses gardent leurs
+    // places relatives ; le reste garde ses durees.
+    let r = amp::read(&d);
+    let a2 = amp::apply(
+        &d,
+        &amp::Times {
+            atk: r.atk * 2.0,
+            ..r
+        },
+    );
+    assert!(near(a2.ms, d.ms + 300.0, 1e-9));
+    let xs = |s: &Shape, j: usize| s.points()[j].x * s.ms;
+    assert!(near(xs(&a2, 1) / xs(&a2, 3), 0.05 / 0.15, 1e-12));
+    assert!(near(xs(&a2, 3), 600.0, 1e-9));
+    assert!(near(xs(&a2, 6) - xs(&a2, 4), xs(&d, 6) - xs(&d, 4), 1e-9));
+    // S : le point SUSTAIN a 0,25, les points de la chute et du relachement
+    // a l'echelle (entre le sommet et lui, entre lui et la fin).
+    let s2 = amp::apply(&d, &amp::Times { sus: 0.25, ..r });
+    let y = |j: usize| s2.points()[j].y;
+    assert_eq!(y(6), 0.25);
+    assert!(near(
+        y(5),
+        1.0 + (0.8 - 1.0) * (0.25 - 1.0) / (0.5 - 1.0),
+        1e-12
+    ));
+    assert!(near(y(7), 0.2 * 0.25 / 0.5, 1e-12));
+    assert_eq!(
+        (y(3), y(4), y(8)),
+        (1.0, 1.0, 0.0),
+        "le sommet et la fin restent"
+    );
+    assert_eq!(y(1), 0.6, "l'attaque ne bouge pas");
+    // DLY insere une marche au debut ; H nul retire le plat.
+    let dh = amp::apply(
+        &d,
+        &amp::Times {
+            dly: 0.1,
+            hld: 0.0,
+            ..r
+        },
+    );
+    assert_eq!(dh.len(), d.len());
+    assert_eq!(dh.points()[0].seg, Seg::Step);
+    assert!(near(dh.points()[1].x * dh.ms, 100.0, 1e-9));
+    let sec = amp::sections(&dh);
+    assert_eq!(sec.hold.0, sec.hold.1, "plus de maintien");
+    assert_eq!(sec.sus(), dh.sus);
+    // R : le relachement seul.
+    let r2 = amp::apply(
+        &d,
+        &amp::Times {
+            rel: r.rel * 0.5,
+            ..r
+        },
+    );
+    assert!(near(r2.ms, 2000.0 - 0.5 * 1000.0 * 0.5 * 2.0, 1e-9));
+}
+
+/// La place d'une voix quand les temps changent : la meme part de la meme
+/// section.
+#[test]
+fn remap_keeps_the_part_of_the_section() {
+    let a = amp::free(&times(0.0, 0.1, 0.0, 0.2, 0.5, 0.3));
+    let b = amp::free(&times(0.0, 0.4, 0.0, 0.2, 0.5, 0.3));
+    // A mi-attaque de a : mi-attaque de b (la meme valeur).
+    let xa = 0.05 / (a.ms / 1000.0);
+    let xb = amp::remap(&a, &b, xa);
+    assert!(near(a.value_at(xa), 0.5, 1e-9));
+    assert!(near(b.value_at(xb), 0.5, 1e-9), "{}", b.value_at(xb));
+    // Au point SUSTAIN : au point SUSTAIN.
+    assert!(near(amp::remap(&a, &b, a.sus_x()), b.sus_x(), 1e-12));
+    assert_eq!(amp::remap(&a, &b, 1.0), 1.0);
+    assert_eq!(amp::max_after(&a, a.sus_x() + 1e-9), 0.0);
+}
+
+/// Le segment en cache rend au bit pres l'evaluation complete : chaque
+/// preset, au hasard, en boucle et en enveloppe, refrappe et relachee, des
+/// segments de longueur nulle, apres le dernier point.
+#[test]
+fn the_segment_cache_is_exact() {
+    let mut shapes: Vec<Shape> = Preset::ALL.iter().map(|p| p.shape()).collect();
+    for p in [Preset::Sine, Preset::ShSteps, Preset::Adsr, Preset::Pluck] {
+        let mut s = p.shape();
+        s.random = 0.6;
+        s.seed = 77;
+        if s.mode.loops() {
+            s.sync = None;
+            s.hz = 333.0;
+        }
+        shapes.push(s);
+    }
+    let mut z = Shape::from_points(&[
+        Point::line(0.0, 0.2),
+        Point::curve(0.3, 0.9, 5.0),
+        Point::sine(0.3, 0.1, -0.5),
+        Point::step(0.6, 0.7),
+        Point::line(0.6, 0.4),
+        Point::line(1.0, 0.0),
+    ]);
+    z.mode = Mode::OneShot;
+    z.ms = 3.0;
+    shapes.push(z);
+    for (k, sh) in shapes.iter().enumerate() {
+        let mut c = Core::new(sh);
+        for blk in 0..40 {
+            c.begin(sh, &clock(blk > 20, 0.25 + blk as f64 * 0.01));
+            if blk % 9 == 3 {
+                c.strike(sh);
+            }
+            if blk % 13 == 7 {
+                c.release(sh);
+            }
+            for i in 0..97 {
+                c.advance(sh, 1 + (i % 3));
+                let slow = c.raw(sh);
+                let fast = c.raw_cached(sh);
+                assert_eq!(slow.to_bits(), fast.to_bits(), "forme {k} bloc {blk} {i}");
+            }
+        }
+    }
+}
+
+/// Le cout du rendu a l'echantillon (`cargo test --release -p cp_shape --
+/// --ignored --nocapture bench`) : mesure le 21 decembre, 17 ns par
+/// echantillon pour un sinus a 1 kHz (un cosinus), 7 ns pour une scie tiree
+/// au hasard (le segment en cache et le chemin court), 1,5 ns pour un ampli
+/// tenu a son palier ; 50, 112 et 40 ns avec la seule evaluation complete.
+#[test]
+#[ignore]
+fn bench_render_cost() {
+    let mut out = vec![0.0; 32];
+    for (name, sh) in [
+        ("sine 1k", {
+            let mut s = Preset::Sine.shape();
+            s.sync = None;
+            s.hz = 1000.0;
+            s
+        }),
+        ("adsr", amp::free(&times(0.0, 0.05, 0.0, 0.3, 0.5, 0.3))),
+        ("saw rnd", {
+            let mut s = Preset::Ramp.shape();
+            s.sync = None;
+            s.hz = 500.0;
+            s.random = 0.5;
+            s
+        }),
+    ] {
+        let mut c = Core::new(&sh);
+        c.begin(&sh, &clock(false, 0.0));
+        c.strike(&sh);
+        let n = 48000 * 20;
+        let t0 = std::time::Instant::now();
+        let mut acc = 0.0;
+        for _ in 0..n / 32 {
+            c.render(&sh, &mut out);
+            acc += out[31];
+        }
+        let ns = t0.elapsed().as_nanos() as f64 / n as f64;
+        eprintln!("{name}: {ns:.1} ns/ech ({acc})");
+    }
+}

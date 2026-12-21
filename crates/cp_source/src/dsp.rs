@@ -211,6 +211,38 @@ pub(crate) fn drive(x: f64, d: f64) -> f64 {
     x + (t - x) * m
 }
 
+/// `2^x` sans appel de bibliotheque : `x = i + f`, `i` l'entier d'en
+/// dessous (par la conversion entiere, pas `floor`, un appel sans SSE4),
+/// `f` dans [0, 1[, `2^f` par sa serie au 11e ordre (erreur relative
+/// < 3e-11, soit 5e-8 cent), `2^i` pose dans l'exposant. Exact en 0 (rend 1).
+/// La hauteur a l'echantillon d'une voix modulee : un pas par echantillon et
+/// par couche.
+#[inline]
+pub(crate) fn exp2_fast(x: f64) -> f64 {
+    let x = x.clamp(-1000.0, 1000.0);
+    let t = x as i64;
+    let i = if (t as f64) > x { t - 1 } else { t };
+    let f = (x - i as f64) * std::f64::consts::LN_2;
+    // e^f, Horner.
+    let mut p = 1.0 / 39916800.0;
+    for c in [
+        1.0 / 3628800.0,
+        1.0 / 362880.0,
+        1.0 / 40320.0,
+        1.0 / 5040.0,
+        1.0 / 720.0,
+        1.0 / 120.0,
+        1.0 / 24.0,
+        1.0 / 6.0,
+        0.5,
+        1.0,
+        1.0,
+    ] {
+        p = p * f + c;
+    }
+    p * f64::from_bits(((i + 1023) as u64) << 52)
+}
+
 // ---------------------------------------------------------------------------
 // Le calage sur une gamme (le Sound Gen, `sg_mask` et `sg_snap`, au
 // caractere pres).
@@ -465,6 +497,18 @@ mod tests {
         let low = GTable::new(32000.0);
         let cap = (std::f64::consts::PI * 0.45).tan();
         assert!((low.at(CUT_OCT) - cap).abs() < 1e-9);
+    }
+
+    #[test]
+    fn exp2_fast_is_within_a_millionth_of_a_cent() {
+        assert_eq!(exp2_fast(0.0), 1.0);
+        let mut worst: f64 = 0.0;
+        for i in -40000..=40000 {
+            let x = i as f64 * 0.00025;
+            let r = exp2_fast(x) / x.exp2();
+            worst = worst.max((r.log2() * 1200.0).abs());
+        }
+        assert!(worst < 1e-6, "{worst} cent");
     }
 
     #[test]

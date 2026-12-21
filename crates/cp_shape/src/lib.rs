@@ -158,7 +158,24 @@
 //! aux lettres, les curseurs) : pendant un geste au plus toutes les 40 ms, et
 //! au relachement, qui fait le pas d'annulation de REAPER
 //! (`cp_module/src/fxc_shapes.rs`, `shape_draw`).
+//!
+//! # Dans CP Source : la modulation a la frequence audio (21 decembre)
+//!
+//! Un lien d'une forme vers un reglage de CP Source ne passe plus par le
+//! lien de REAPER (une valeur par bloc audio) : la forme court AUSSI dans
+//! CP Source, a l'echantillon, par le meme coureur. [`Runner`] est une forme
+//! et son ETAT ([`Core`]) : CP Source garde une forme par slot et un etat
+//! par voix (TRIGGER, ONE-SHOT et SUSTAIN repartent a la note de chaque
+//! voix). [`Core::render`] rend la sortie a chaque echantillon, exactement
+//! ce que `advance(1)` puis `finish()` y rendraient ; [`Core::strike_at`] et
+//! [`Core::release_at`] partent du niveau que la voix fait entendre, au rang
+//! de note donne (le hasard de la n-ieme note, comme la copie de la piste).
+//!
+//! L'enveloppe d'ampli de CP Source est une forme ([`amp`]) : generee de
+//! ses reglages DAHDSR a la loi exacte, ou dessinee, ses reglages devenant
+//! des raccourcis sur le dessin.
 
+pub mod amp;
 pub mod edit;
 pub mod jsfx;
 pub mod mailbox;
@@ -175,4 +192,4 @@ pub use model::{
     DIV_NAMES, Div, MAX_POINTS, Mode, Point, Seg, Shape, clamp01, curve_f, hash, sine_f, value_at,
 };
 pub use presets::Preset;
-pub use runner::{Clock, Edge, Gate, Runner, State, TICK};
+pub use runner::{Clock, Core, Edge, Gate, Runner, State, TICK};

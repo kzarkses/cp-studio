@@ -35,7 +35,11 @@
 
 use std::sync::Arc;
 
+use cp_shape::{Clock, Shape, amp};
+
 use crate::dsp::{self, CUT_OCT, Decimator, GTable, Rng, Smooth, TICK, Tables};
+use crate::modrt::{Amp, ModRt, VoiceMod};
+use crate::modu::{self, Dst, ROUTES, Table};
 use crate::sample::Sample;
 use crate::wavetable::{self, WtMips};
 use crate::{
@@ -63,8 +67,6 @@ const RESTART_S: f64 = 0.002;
 /// l'autre ; une note de l'accord d'avant rejouee dans ce delai continue
 /// sans refrappe. Passe ce delai, l'accord d'avant se relache.
 const CHORD_S: f64 = 0.04;
-/// Une voix qui relache s'eteint sous ce niveau (-100 dB, comme la v0.2).
-const ENV_END: f64 = 1e-5;
 /// Le budget d'harmoniques de la table d'ondes, par cycle par echantillon :
 /// a l'anti-repliement simple, ce qui se replie retombe au-dessus de 0,45 sr
 /// (21,6 kHz a 48 kHz) ; surechantillonne, au-dela de ce que le demi-bande
@@ -130,17 +132,6 @@ pub struct Outputs {
     pub peak: f64,
     /// Les voix actives / 16.
     pub voices: f64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
-    Delay,
-    Attack,
-    Hold,
-    /// La chute, puis le palier : la voix rejoint Sustain a la vitesse de la
-    /// chute (un Sustain qu'on tourne glisse au lieu de sauter).
-    Decay,
-    Release,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -225,9 +216,10 @@ struct Voice {
     /// Sa touche est enfoncee.
     held: bool,
     age: u64,
-    stage: Stage,
-    env: f64,
-    count: u32,
+    /// L'ampli : sa forme qui court, le niveau entendu.
+    amp: Amp,
+    /// Les formes de la modulation interne qui suivent les notes.
+    vm: VoiceMod,
     /// La hauteur jouee (demi-tons MIDI, le glide y vit) et sa cible.
     pitch: f64,
     target: f64,
@@ -256,9 +248,8 @@ impl Default for Voice {
             from_hold: false,
             held: false,
             age: 0,
-            stage: Stage::Release,
-            env: 0.0,
-            count: 0,
+            amp: Amp::default(),
+            vm: VoiceMod::default(),
             pitch: 60.0,
             target: 60.0,
             fade: 1.0,
@@ -353,14 +344,15 @@ struct Structure {
     aa: usize,
 }
 
-/// Les coefficients de l'enveloppe, par bloc.
-#[derive(Clone, Copy, Debug, Default)]
-struct EnvC {
-    atk: f64,
+/// L'ampli du moment : sa forme (generee des reglages DAHDSR, ou dessinee et
+/// menee par eux), le pole du palier (la vitesse de la chute : un Sustain
+/// qu'on tourne glisse) et celui du relacher (une forme finie qui tient un
+/// niveau apres le note-off).
+#[derive(Clone, Debug)]
+struct AmpC {
+    shape: Shape,
     dec: f64,
     rel: f64,
-    delay: u32,
-    hold: u32,
 }
 
 /// Ce qui depend du taux des generateurs (x1, ou x2 surechantillonne).
@@ -422,7 +414,19 @@ mod r {
     pub const CLICK: usize = ENV + 3;
     pub const MASTER: usize = ENV + 4;
     pub const DUCK: usize = ENV + 5;
-    pub const N: usize = ENV + 6;
+    /// L'interrupteur, le niveau et la balance (0..1) de chaque couche, pour
+    /// une voix qui les module (ils ne servent pas sans modulation).
+    const LAY: usize = ENV + 6;
+    pub const fn on(l: usize) -> usize {
+        LAY + 3 * l
+    }
+    pub const fn lev(l: usize) -> usize {
+        LAY + 3 * l + 1
+    }
+    pub const fn pan(l: usize) -> usize {
+        LAY + 3 * l + 2
+    }
+    pub const N: usize = LAY + 3 * crate::LAYERS;
 }
 
 /// Ce qu'une couche lit pendant un tick.
@@ -484,6 +488,7 @@ impl Default for LayCtl {
 }
 
 /// Un tick : ce qui glisse (debut et pas) et ce qui est pose.
+#[derive(Clone)]
 struct Ctx {
     n: usize,
     os: usize,
@@ -501,11 +506,12 @@ struct Ctx {
     root: usize,
     ftype: usize,
     aa: usize,
-    sus: f64,
     glide_k: f64,
     kk: f64,
-    env: EnvC,
     rc: RateC,
+    /// Le multiplicateur de hauteur de chaque couche a l'echantillon (une
+    /// voix modulee ; 1 sinon).
+    pmul: [f64; LAYERS],
     /// log2 du budget d'harmoniques a la note 69 (la table d'ondes).
     lam: f64,
     tabs: &'static Tables,
@@ -524,6 +530,8 @@ impl Ctx {
 struct Shared<'a> {
     gtab: &'a GTable,
     samples: &'a [Option<Arc<Sample>>; LAYERS],
+    amp: &'a AmpC,
+    md: &'a ModRt,
 }
 
 /// Le moteur : ses voix, ses reglages, ses sons charges.
@@ -573,8 +581,17 @@ pub struct Engine {
     lock: bool,
     gate_ph: f64,
     gate_open: bool,
-    envc: EnvC,
+    ampc: AmpC,
+    /// Le tempo et la mesure de l'ampli calcule (aucun : a refaire).
     env_key: Option<(u64, u64)>,
+    /// La modulation interne.
+    mrt: ModRt,
+    /// Le plan de la modulation est a refaire (le tempo a change).
+    mod_dirty: bool,
+    /// Le niveau de sortie passait dans les voix au tick d'avant.
+    level_pv: bool,
+    /// Les formes d'une voix pour le tick (une voix a la fois).
+    vbuf: Box<[[f64; TICK]; modu::SLOTS]>,
     rprev: [f64; r::N],
     rfresh: bool,
     out: Outputs,
@@ -624,8 +641,23 @@ impl Engine {
             lock: false,
             gate_ph: 0.0,
             gate_open: false,
-            envc: EnvC::default(),
+            ampc: AmpC {
+                shape: amp::free(&amp::Times {
+                    dly: 0.0,
+                    atk: 0.001,
+                    hld: 0.0,
+                    dec: 0.1,
+                    sus: 0.5,
+                    rel: 0.1,
+                }),
+                dec: 0.0,
+                rel: 0.0,
+            },
             env_key: None,
+            mrt: ModRt::new(sr),
+            mod_dirty: false,
+            level_pv: false,
+            vbuf: Box::new([[0.0; TICK]; modu::SLOTS]),
             rprev: [0.0; r::N],
             rfresh: true,
             out: Outputs::default(),
@@ -702,8 +734,8 @@ impl Engine {
     /// Les reglages du plugin, compares un par un : seuls ceux qui ont bouge
     /// passent par [`Engine::set_param`] (les sorties et les boites aux
     /// lettres ne sont pas des entrees).
-    pub fn sync(&mut self, vals: &[f64; N_PARAMS]) {
-        for (i, &v) in vals.iter().enumerate() {
+    pub fn sync(&mut self, vals: &[f64]) {
+        for (i, &v) in vals.iter().take(N_PARAMS).enumerate() {
             if !crate::is_output(i) && !crate::is_mailbox(i) && v != self.params[i] {
                 self.set_param(i, v);
             }
@@ -760,7 +792,13 @@ impl Engine {
                 let t = self.bend * bend_range_st(v);
                 self.sm[BEND].set(t);
             }
-            p::ATTACK | p::DECAY | p::RELEASE | p::AMP_DELAY | p::AMP_HOLD | p::AMP_SYNC => {
+            p::ATTACK
+            | p::DECAY
+            | p::SUSTAIN
+            | p::RELEASE
+            | p::AMP_DELAY
+            | p::AMP_HOLD
+            | p::AMP_SYNC => {
                 self.env_key = None;
             }
             _ => {}
@@ -794,6 +832,7 @@ impl Engine {
     pub fn set_transport(&mut self, t: Transport) {
         if t.tempo != self.tr.tempo || t.tsig != self.tr.tsig {
             self.env_key = None;
+            self.mod_dirty = true;
         }
         self.tr = t;
         if let Some(b) = t.beats {
@@ -864,7 +903,7 @@ impl Engine {
             .find(|&i| self.latch[i].is_some_and(|l| l.key == key))
             .map(|i| {
                 let v = &self.voices[i];
-                (i, v.age, v.env, v.pitch)
+                (i, v.age, v.amp.env, v.pitch)
             })
     }
 
@@ -874,6 +913,10 @@ impl Engine {
     /// Une note (MIDI ou CLAP).
     pub fn note_on(&mut self, key: u8, vel: f32) {
         let key = key.min(127);
+        // Le rang de cette note depuis le Play : le hasard des formes qui
+        // suivent les notes (la n-ieme note tire comme dans la copie de la
+        // piste).
+        self.mrt.rank += 1.0;
         self.deferred[(key / 64) as usize] &= !(1u64 << (key % 64));
         self.note_on_from(key, (vel as f64).clamp(0.0, 1.0), false);
     }
@@ -1136,7 +1179,8 @@ impl Engine {
         let v = &mut self.voices[i];
         if v.active {
             v.held = false;
-            v.stage = Stage::Release;
+            v.amp.release(&self.ampc.shape);
+            self.mrt.voice_release(&mut v.vm);
         }
     }
 
@@ -1182,7 +1226,7 @@ impl Engine {
         self.notes += 1;
         let seed = ((i as u64) << 40) ^ self.notes;
         let phase = bin(self.params[p::PHASE], 3);
-        let env = self.envc;
+        let clock = self.mod_clock();
         let geo: [(f64, f64); LAYERS] = std::array::from_fn(|l| self.read_start(l));
         let vg = 1.0 - vel_amp(&self.sm) * (1.0 - vel);
         let v = &mut self.voices[i];
@@ -1194,13 +1238,6 @@ impl Engine {
             from_hold,
             held: true,
             age: self.clock,
-            stage: if env.delay > 0 {
-                Stage::Delay
-            } else {
-                Stage::Attack
-            },
-            env: 0.0,
-            count: env.delay,
             pitch: glide_from.unwrap_or(key as f64),
             target: key as f64,
             vg: Smooth::at(vg),
@@ -1209,6 +1246,8 @@ impl Engine {
             rng: Rng::new(seed),
             ..Voice::default()
         };
+        v.amp.start(&self.ampc.shape, &clock);
+        self.mrt.voice_start(&mut v.vm);
         for (l, ls) in v.lay.iter_mut().enumerate() {
             for u in 0..MAX_UNISON {
                 ls.ph[u] = match phase {
@@ -1233,18 +1272,13 @@ impl Engine {
         }
         self.env_coefs();
         self.clock += 1;
-        let env = self.envc;
         let geo: [(f64, f64); LAYERS] = std::array::from_fn(|l| self.read_start(l));
         let v = &mut self.voices[i];
         v.age = self.clock;
         v.vel = vel;
         v.held = true;
-        v.stage = if env.delay > 0 {
-            Stage::Delay
-        } else {
-            Stage::Attack
-        };
-        v.count = env.delay;
+        v.amp.restrike(&self.ampc.shape);
+        self.mrt.voice_restrike(&mut v.vm);
         v.click = 0.0;
         for (l, ls) in v.lay.iter_mut().enumerate() {
             if !ls.done && ls.age > 0.0 {
@@ -1731,6 +1765,11 @@ impl Engine {
     // -----------------------------------------------------------------------
     // Le rendu.
 
+    /// L'AMPLI : sa forme, refaite quand un de ses reglages change (ou le
+    /// tempo, cale), ou qu'un ampli dessine arrive. Les temps sont ceux de
+    /// la v0.3 (le retard et le maintien en echantillons entiers) ; la forme
+    /// generee suit sa loi a 1e-5 pres (`cp_shape::amp`). Une voix qui sonne
+    /// garde sa place dans la nouvelle forme. Sans allocation.
     fn env_coefs(&mut self) {
         let tempo = self.tr.tempo();
         let key = (tempo.to_bits(), self.tr.bar_beats().to_bits());
@@ -1754,13 +1793,144 @@ impl Engine {
         let rl = t(p::RELEASE, 1, time_s).max(1e-4);
         let dl = t(p::AMP_DELAY, 0, dh_s);
         let hd = t(p::AMP_HOLD, 0, dh_s);
-        self.envc = EnvC {
-            atk: 1.0 / (a * sr),
-            dec: 1.0 - (-4.0 / (d * sr)).exp(),
-            rel: 1.0 - (-4.0 / (rl * sr)).exp(),
-            delay: (dl * sr).round() as u32,
-            hold: (hd * sr).round() as u32,
+        let mut times = amp::Times {
+            dly: (dl * sr).round() / sr,
+            atk: a,
+            hld: (hd * sr).round() / sr,
+            dec: d,
+            sus: pr[p::SUSTAIN],
+            rel: rl,
         };
+        let shape = match self.mrt.table.amp.as_ref() {
+            Some(drawn) => amp::apply(drawn, &times),
+            None => {
+                // La v0.3 atteint le sommet a un echantillon entier (la
+                // rampe y est bornee a 1) et chute a partir de lui : le reste
+                // de l'echantillon tient le sommet.
+                let at = a * sr;
+                times.hld += (at.ceil() - at) / sr;
+                amp::free(&times)
+            }
+        };
+        self.ampc.dec = 1.0 - (-4.0 / (d * sr)).exp();
+        self.ampc.rel = 1.0 - (-4.0 / (rl * sr)).exp();
+        if shape != self.ampc.shape {
+            let old = std::mem::replace(&mut self.ampc.shape, shape);
+            for v in self.voices.iter_mut().filter(|v| v.active) {
+                v.amp.reshape(&old, &self.ampc.shape);
+            }
+        }
+    }
+
+    /// La forme de l'ampli du moment (tests, l'interface a venir).
+    pub fn amp_shape(&self) -> &Shape {
+        &self.ampc.shape
+    }
+
+    // -----------------------------------------------------------------------
+    // La modulation interne.
+
+    /// UNE TABLE ARRIVE (une copie, sans allocation) : elle se pose tout de
+    /// suite, ou au debut du tick qui suit le fondu des routes qui changent.
+    pub fn set_mod_table(&mut self, t: &Table) {
+        // Aucune route a eteindre d'abord : elle se pose tout de suite (une
+        // note du meme bloc la trouve).
+        if self.mrt.offer(t) {
+            self.mod_settle();
+        }
+    }
+
+    /// La table qui joue.
+    pub fn mod_table(&self) -> &Table {
+        &self.mrt.table
+    }
+
+    /// La profondeur d'une route (son reglage 0..1), lissee, a l'echantillon
+    /// courant.
+    pub fn set_depth(&mut self, k: usize, v: f64) {
+        let v = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        self.mrt.set_depth(k, v);
+    }
+
+    /// Les profondeurs d'un coup, sans lissage (l'activation, un etat relu).
+    pub fn init_depths(&mut self, d: &[f64]) {
+        for (k, &v) in d.iter().take(ROUTES).enumerate() {
+            let v = if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            self.mrt.snap_depth(k, v);
+        }
+    }
+
+    /// Les profondeurs du plugin, comparees une par une.
+    pub fn sync_depths(&mut self, d: &[f64]) {
+        for (k, &v) in d.iter().take(ROUTES).enumerate() {
+            if v != self.mrt.raw_depth(k) {
+                self.set_depth(k, v);
+            }
+        }
+    }
+
+    /// La valeur de reglage d'une profondeur.
+    pub fn depth(&self, k: usize) -> f64 {
+        self.mrt.raw_depth(k)
+    }
+
+    /// Le transport tel que les formes le lisent (un transport sans position
+    /// fait courir les formes calees au tempo, sans se caler).
+    fn mod_clock(&self) -> Clock {
+        Clock {
+            srate: self.sr,
+            tempo: self.tr.tempo(),
+            bar: self.tr.bar_beats(),
+            playing: self.tr.playing && self.tr.beats.is_some(),
+            beat: self.beats,
+        }
+    }
+
+    /// Une table qui attendait se pose : le plan, les formes des voix, l'ampli
+    /// s'il a change.
+    fn mod_settle(&mut self) {
+        if !self.mrt.settle() {
+            return;
+        }
+        self.mrt.compile(self.tr.tempo(), self.tr.bar_beats());
+        self.mrt.reshape_globals();
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            self.mrt.voice_reshape(&mut v.vm);
+        }
+        if self.mrt.previous().amp != self.mrt.table.amp {
+            self.env_key = None;
+            self.env_coefs();
+        }
+    }
+
+    /// La valeur des formes d'un slot au dernier tick, par echantillon (les
+    /// tests) : globale, ou de la voix `v`.
+    #[cfg(test)]
+    pub(crate) fn mod_trace(&self, slot: usize, voice: Option<usize>) -> f64 {
+        match voice {
+            None => self.mrt.gbuf[slot][0],
+            Some(v) => self.voices[v].vm.prev[slot],
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mod_buf(&self, slot: usize) -> [f64; TICK] {
+        self.mrt.gbuf[slot]
+    }
+
+    /// Le niveau d'ampli de la voix `i` (tests).
+    #[cfg(test)]
+    pub(crate) fn env_of(&self, i: usize) -> Option<f64> {
+        let v = &self.voices[i];
+        v.active.then_some(v.amp.env)
     }
 
     /// Remplit `l` et `r` (ecrases). Aucune allocation.
@@ -1806,7 +1976,7 @@ impl Engine {
         let mut env: f64 = 0.0;
         let mut count = 0;
         for v in self.voices[..MAX_VOICES].iter().filter(|v| v.active) {
-            env = env.max(v.env * v.fade);
+            env = env.max(v.amp.env * v.fade);
             count += 1;
         }
         let blk = l.iter().chain(r.iter()).fold(0f32, |m, x| m.max(x.abs())) as f64;
@@ -1847,10 +2017,25 @@ impl Engine {
         for s in self.sm.iter_mut() {
             s.tick(kk);
         }
+        // La modulation interne : une table qui attend se pose, les formes
+        // globales avancent (meme sans voix : une boucle court toujours).
+        self.mod_settle();
+        if self.mod_dirty {
+            self.mod_dirty = false;
+            self.mrt.compile(self.tr.tempo(), self.tr.bar_beats());
+        }
+        let level_pv = self.mrt.level_pv;
+        {
+            let clock = self.mod_clock();
+            let sm = &self.sm;
+            let base = |i: usize| norm_of(sm, i);
+            self.mrt.tick(n, clock, kk, &base);
+        }
         if !self.voices.iter().any(|v| v.active) {
             // Rien ne sonne : la sortie est deja nulle, et le prochain tick
             // qui sonne repart des valeurs du moment, sans glissade.
             self.rfresh = true;
+            self.mrt.after_tick(n);
             return;
         }
         let mut c = self.ctx(n, kk);
@@ -1858,10 +2043,17 @@ impl Engine {
         let mut rn = [0.0; r::N];
         self.ramps(&c, &mut rn);
         rn[r::DUCK] = duck1;
-        if self.rfresh {
-            self.rprev = rn;
+        if self.rfresh || level_pv != self.level_pv {
+            // Le niveau passe dans les voices (ou en revient) : le gain de
+            // sortie saute avec lui, sans glisser (le produit ne bouge pas).
+            if !self.rfresh {
+                self.rprev[r::MASTER] = rn[r::MASTER];
+            } else {
+                self.rprev = rn;
+            }
             self.rprev[r::DUCK] = duck0;
             self.rfresh = false;
+            self.level_pv = level_pv;
         }
         self.rprev[r::DUCK] = duck0;
         for i in 0..r::N {
@@ -1870,9 +2062,17 @@ impl Engine {
         }
         self.rprev = rn;
         let live = |i: usize| c.r0[i] != 0.0 || rn[i] != 0.0;
-        let audible: [bool; LAYERS] =
-            std::array::from_fn(|l| live(r::at(l, r::GL)) || live(r::at(l, r::GR)));
-        let fm: [bool; LAYERS] = std::array::from_fn(|l| live(r::at(l, r::FM)));
+        // Une couche dont le niveau (ou la balance) est module, ou la FM,
+        // peut sonner meme a zero.
+        let md = &self.mrt;
+        let modded = |d: Dst| md.active() && md.dsts[..md.n_dsts].iter().any(|x| x.dst == d);
+        let audible: [bool; LAYERS] = std::array::from_fn(|l| {
+            live(r::at(l, r::GL))
+                || live(r::at(l, r::GR))
+                || ((modded(Dst::LayerLevel(l)) || modded(Dst::Pan(l))) && live(r::on(l)))
+        });
+        let fm: [bool; LAYERS] =
+            std::array::from_fn(|l| live(r::at(l, r::FM)) || modded(Dst::Fm(l)));
         c.audible = audible;
         c.needed[0] = audible[0];
         c.needed[1] = audible[1] || (c.needed[0] && fm[0]);
@@ -1882,10 +2082,12 @@ impl Engine {
         let sh = Shared {
             gtab: &self.gtab,
             samples: &self.samples,
+            amp: &self.ampc,
+            md: &self.mrt,
         };
         for v in self.voices.iter_mut() {
             if v.active {
-                render_voice(v, &c, &sh, &mut acc);
+                render_voice(v, &c, &sh, &mut acc, &mut self.vbuf);
             }
         }
         for s in 0..n {
@@ -1893,6 +2095,7 @@ impl Engine {
             out_l[s] = (acc[0][s] * g) as f32;
             out_r[s] = (acc[1][s] * g) as f32;
         }
+        self.mrt.after_tick(n);
     }
 
     /// Ce qui est pose pour le tick.
@@ -1956,15 +2159,14 @@ impl Engine {
             root: bin(pr[p::SCALE_ROOT], 12),
             ftype: self.cur.ftype,
             aa: self.cur.aa,
-            sus: pr[p::SUSTAIN],
             glide_k: if glide <= 0.0 {
                 1.0
             } else {
                 1.0 - (-(n as f64) / (glide * self.sr)).exp()
             },
             kk,
-            env: self.envc,
             rc,
+            pmul: [1.0; LAYERS],
             lam,
             tabs: self.tabs,
             wt: self.wt,
@@ -1982,6 +2184,9 @@ impl Engine {
             let br = if pan >= 0.0 { 1.0 } else { 1.0 + pan };
             rn[r::at(l, r::GL)] = level * bl;
             rn[r::at(l, r::GR)] = level * br;
+            rn[r::on(l)] = on;
+            rn[r::lev(l)] = sm(layer_param(l, g::LEVEL));
+            rn[r::pan(l)] = sm(layer_x(l, x::PAN));
             rn[r::at(l, r::SHAPE)] = sm(layer_param(l, g::SHAPE));
             rn[r::at(l, r::POS)] = sm(layer_param(l, g::POSITION));
             rn[r::at(l, r::WARP)] = sm(layer_param(l, g::WARP));
@@ -2011,7 +2216,9 @@ impl Engine {
         rn[r::K] = 2.0 - 1.98 * sm(p::RESO).clamp(0.0, 1.0);
         rn[r::DRIVE] = sm(p::DRIVE);
         rn[r::CLICK] = sm(p::CLICK);
-        rn[r::MASTER] = sm(p::LEVEL) * 0.5 * sm(AGAIN);
+        // Le niveau mene par la modulation interne passe dans chaque voix.
+        let level = if self.mrt.level_pv { 1.0 } else { sm(p::LEVEL) };
+        rn[r::MASTER] = level * 0.5 * sm(AGAIN);
     }
 }
 
@@ -2137,85 +2344,93 @@ fn vel_amp(sm: &[Smooth; N_SM]) -> f64 {
     sm[p::VEL_AMP].z
 }
 
+/// La valeur lissee d'un reglage, ramenee a 0..1 (la base d'une destination
+/// de la modulation interne) : l'inverse de [`domain`].
+fn norm_of(sm: &[Smooth; N_SM], i: usize) -> f64 {
+    let z = sm[i].z;
+    let v = match Dst::of(i) {
+        Some(Dst::Pitch(_)) => (z / 48.0 + 1.0) * 0.5,
+        Some(Dst::Fine(_)) => (z / 100.0 + 1.0) * 0.5,
+        Some(Dst::Fm(l)) => (z / fm_turns(l, 1.0)).max(0.0).sqrt(),
+        _ => z,
+    };
+    v.clamp(0.0, 1.0)
+}
+
 // ---------------------------------------------------------------------------
 // Le rendu d'une voix, pour un tick.
 
-fn render_voice(v: &mut Voice, c: &Ctx, sh: &Shared, acc: &mut [[f64; TICK]; 2]) {
-    let n = c.n;
+fn render_voice(
+    v: &mut Voice,
+    c0: &Ctx,
+    sh: &Shared,
+    acc: &mut [[f64; TICK]; 2],
+    vbuf: &mut [[f64; TICK]; modu::SLOTS],
+) {
+    let n = c0.n;
     // Le glide : un pole par tick (le Sound Gen, au bloc).
     if v.pitch != v.target {
-        v.pitch += (v.target - v.pitch) * c.glide_k;
+        v.pitch += (v.target - v.pitch) * c0.glide_k;
         if (v.target - v.pitch).abs() < 1e-4 {
             v.pitch = v.target;
         }
     }
     let fb_end =
-        c.cut_oct + c.key_track * (v.pitch - 69.0) / 12.0 + c.vel_cut * (v.vel - 1.0) * 4.0;
-    v.vg.set(1.0 - c.vel_amp * (1.0 - v.vel));
-    v.vg.tick(c.kk);
+        c0.cut_oct + c0.key_track * (v.pitch - 69.0) / 12.0 + c0.vel_cut * (v.vel - 1.0) * 4.0;
+    v.vg.set(1.0 - c0.vel_amp * (1.0 - v.vel));
+    v.vg.tick(c0.kk);
     if v.fresh {
         v.fb_prev = fb_end;
         v.vg_prev = v.vg.z;
     }
     let dfb = (fb_end - v.fb_prev) / n as f64;
     let dvg = (v.vg.z - v.vg_prev) / n as f64;
-    let nsub = (n * c.os) as f64;
+    let nsub = (n * c0.os) as f64;
+    // La modulation interne : les formes de la voix pour le tick, et sa copie
+    // du tick, que les routes menent a chaque echantillon.
+    let md = sh.md;
+    let mut sums = [0.0f64; ROUTES];
+    let mut own: Option<Ctx> = None;
+    if md.active() {
+        md.voice_tick(&mut v.vm, n, vbuf);
+        let mut o = c0.clone();
+        voice_prep(&mut o, md, vbuf, n, &mut sums);
+        own = Some(o);
+    }
+    // Un etat de filtre qui n'est plus un nombre, ou qui tombe dans les
+    // denormaux : a zero.
+    for st in v.ic.iter_mut().flatten() {
+        if !st.is_finite() || st.abs() < 1e-30 {
+            *st = 0.0;
+        }
+    }
     for l in 0..LAYERS {
-        if c.needed[l] {
-            layer_prep(v, l, c, sh, nsub);
+        if c0.needed[l] {
+            layer_prep(v, l, own.as_ref().unwrap_or(c0), sh, nsub);
         }
     }
     v.fresh = false;
     let (fb0, vg0) = (v.fb_prev, v.vg_prev);
     v.fb_prev = fb_end;
     v.vg_prev = v.vg.z;
-    let e = c.env;
-    let one_shot = (0..LAYERS).any(|l| c.audible[l] && c.lay[l].mode == Mode::Sample);
+    let one_shot = (0..LAYERS).any(|l| c0.audible[l] && c0.lay[l].mode == Mode::Sample);
+    let ampc = sh.amp;
+    // L'ampli du tick, d'un trait.
+    let mut envs = [0.0f64; TICK];
+    let alive = v
+        .amp
+        .render(&ampc.shape, ampc.dec, ampc.rel, &mut envs[..n]);
+    let mut done = false;
 
     for s in 0..n {
-        // L'enveloppe.
-        match v.stage {
-            Stage::Delay => {
-                if v.count <= 1 {
-                    v.stage = Stage::Attack;
-                } else {
-                    v.count -= 1;
-                }
-            }
-            Stage::Attack => {
-                v.env += e.atk;
-                if v.env >= 1.0 {
-                    v.env = 1.0;
-                    if e.hold > 0 {
-                        v.count = e.hold;
-                        v.stage = Stage::Hold;
-                    } else {
-                        v.stage = Stage::Decay;
-                    }
-                }
-            }
-            Stage::Hold => {
-                if v.count <= 1 {
-                    v.stage = Stage::Decay;
-                } else {
-                    v.count -= 1;
-                }
-            }
-            Stage::Decay => {
-                v.env += (c.sus - v.env) * e.dec;
-                if c.sus <= 0.0 && v.env < ENV_END {
-                    v.active = false;
-                    return;
-                }
-            }
-            Stage::Release => {
-                v.env -= v.env * e.rel;
-                if v.env < ENV_END {
-                    v.active = false;
-                    return;
-                }
-            }
-        }
+        // Les routes a cet echantillon : le niveau et la coupure de la voix,
+        // le reste dans sa copie du tick.
+        let (lev, cut) = match own.as_mut() {
+            Some(o) => voice_mods(o, md, vbuf, s, &mut sums),
+            None => (1.0, 0.0),
+        };
+        let c: &Ctx = own.as_ref().unwrap_or(c0);
+        let env = envs[s];
         // Les generateurs, au taux de base ou surechantillonnes.
         let (a, b) = if c.os == 2 {
             let (a0, b0) = gen_step(v, c, sh, s);
@@ -2230,21 +2445,23 @@ fn render_voice(v: &mut Voice, c: &Ctx, sh: &Shared, acc: &mut [[f64; TICK]; 2])
             let d = c.v(r::DRIVE, s);
             (dsp::drive(a, d), dsp::drive(b, d))
         };
-        // Tout ce qui jouait une fois a fini : la voix se relache.
+        // Tout ce qui jouait une fois a fini : la voix se relache (au bout
+        // du tick : elle ne sonne deja plus).
         if one_shot
-            && v.stage != Stage::Release
+            && !done
+            && !v.amp.rel
             && (0..LAYERS).all(|l| !c.audible[l] || c.lay[l].mode != Mode::Sample || v.lay[l].done)
             && (0..LAYERS).all(|l| !c.audible[l] || c.lay[l].mode == Mode::Sample)
         {
-            v.stage = Stage::Release;
+            done = true;
         }
         // Le filtre (TPT SVF), sa coupure en octaves.
-        let oct = fb0 + dfb * (s + 1) as f64 + c.v(r::ENV, s) * v.env;
+        let oct = fb0 + dfb * (s + 1) as f64 + c.v(r::ENV, s) * env + cut;
         let gg = sh.gtab.at(oct);
-        let k = c.v(r::K, s);
+        let k = c.v(r::K, s).clamp(0.01, 2.0);
         let (a, b) = filter(&mut v.ic, c.ftype, gg, k, a, b);
         // L'ampli.
-        let mut amp = v.env * (vg0 + dvg * (s + 1) as f64);
+        let mut amp = env * (vg0 + dvg * (s + 1) as f64) * lev;
         if v.fade_step > 0.0 {
             v.fade -= v.fade_step;
             if v.fade <= 0.0 {
@@ -2256,6 +2473,128 @@ fn render_voice(v: &mut Voice, c: &Ctx, sh: &Shared, acc: &mut [[f64; TICK]; 2])
         acc[0][s] += a * amp;
         acc[1][s] += b * amp;
     }
+    if done {
+        v.amp.release(&ampc.shape);
+    }
+    if !alive {
+        v.active = false;
+    }
+}
+
+/// La copie du tick d'une voix modulee : ce que les routes menent cesse de
+/// glisser (chaque echantillon le pose) ; la hauteur d'une couche calee sur
+/// sa gamme se module au rythme de controle (calee avant la gamme, comme en
+/// v0.3).
+fn voice_prep(
+    o: &mut Ctx,
+    md: &ModRt,
+    vbuf: &[[f64; TICK]; modu::SLOTS],
+    n: usize,
+    sums: &mut [f64; ROUTES],
+) {
+    let mut snap_mod = false;
+    for d in &md.dsts[..md.n_dsts] {
+        for i in dst_ramps(d.dst) {
+            o.rd[i] = 0.0;
+        }
+        if let Dst::Pitch(l) = d.dst {
+            snap_mod |= o.lay[l].snap && o.scale > 0;
+        }
+    }
+    if snap_mod {
+        md.sums(n - 1, vbuf, sums);
+        for (di, d) in md.dsts[..md.n_dsts].iter().enumerate() {
+            if let Dst::Pitch(l) = d.dst
+                && o.lay[l].snap
+                && o.scale > 0
+            {
+                let b = md.base(di, n - 1);
+                let u = (b + sums[di]).clamp(0.0, 1.0);
+                o.lay[l].pitch += 96.0 * (u - b);
+            }
+        }
+    }
+}
+
+/// Les valeurs glissantes qu'une destination remplace.
+fn dst_ramps(d: Dst) -> impl Iterator<Item = usize> {
+    let (a, b) = match d {
+        Dst::LayerLevel(l) | Dst::Pan(l) => (r::at(l, r::GL), Some(r::at(l, r::GR))),
+        Dst::Fm(l) => (r::at(l, r::FM), None),
+        Dst::Shape(l) => (r::at(l, r::SHAPE), None),
+        Dst::Position(l) => (r::at(l, r::POS), None),
+        Dst::Warp(l) => (r::at(l, r::WARP), None),
+        Dst::Noise(l) => (r::at(l, r::NOISE), None),
+        Dst::Color(l) => (r::at(l, r::COLOR), None),
+        Dst::Env => (r::ENV, None),
+        Dst::Reso => (r::K, None),
+        Dst::Drive => (r::DRIVE, None),
+        Dst::Click => (r::CLICK, None),
+        Dst::Level | Dst::Pitch(_) | Dst::Fine(_) | Dst::Cutoff => (usize::MAX, None),
+    };
+    [a].into_iter().chain(b).filter(|&i| i != usize::MAX)
+}
+
+/// LES ROUTES A UN ECHANTILLON pour une voix : chaque destination prend
+/// `clamp01(base + somme)` dans sa loi ; rend le niveau de la voix et le
+/// decalage de sa coupure (octaves).
+#[inline]
+fn voice_mods(
+    o: &mut Ctx,
+    md: &ModRt,
+    vbuf: &[[f64; TICK]; modu::SLOTS],
+    s: usize,
+    sums: &mut [f64; ROUTES],
+) -> (f64, f64) {
+    md.sums(s, vbuf, sums);
+    let mut lev = 1.0;
+    let mut cut = 0.0;
+    let mut pd = [0.0f64; LAYERS];
+    let mut ll: [Option<f64>; LAYERS] = [None; LAYERS];
+    let mut lp: [Option<f64>; LAYERS] = [None; LAYERS];
+    for (di, d) in md.dsts[..md.n_dsts].iter().enumerate() {
+        let b = md.base(di, s);
+        let u = (b + sums[di]).clamp(0.0, 1.0);
+        match d.dst {
+            Dst::Level => lev = u,
+            Dst::LayerLevel(l) => ll[l] = Some(u),
+            Dst::Pan(l) => lp[l] = Some(u),
+            Dst::Pitch(l) => {
+                if !(o.lay[l].snap && o.scale > 0) {
+                    pd[l] += 96.0 * (u - b);
+                }
+            }
+            Dst::Fine(l) => pd[l] += 2.0 * (u - b),
+            Dst::Fm(l) => o.r0[r::at(l, r::FM)] = fm_turns(l, u),
+            Dst::Cutoff => cut = CUT_OCT * (u - b),
+            Dst::Shape(l) => o.r0[r::at(l, r::SHAPE)] = u,
+            Dst::Position(l) => o.r0[r::at(l, r::POS)] = u,
+            Dst::Warp(l) => o.r0[r::at(l, r::WARP)] = u,
+            Dst::Noise(l) => o.r0[r::at(l, r::NOISE)] = u,
+            Dst::Color(l) => o.r0[r::at(l, r::COLOR)] = u,
+            Dst::Env => o.r0[r::ENV] = u * 0.5 * CUT_OCT,
+            Dst::Reso => o.r0[r::K] = 2.0 - 1.98 * u,
+            Dst::Drive => o.r0[r::DRIVE] = u,
+            Dst::Click => o.r0[r::CLICK] = u,
+        }
+    }
+    for l in 0..LAYERS {
+        if ll[l].is_some() || lp[l].is_some() {
+            let on = o.v(r::on(l), s);
+            let level = ll[l].unwrap_or_else(|| o.v(r::lev(l), s));
+            let pan = 2.0 * lp[l].unwrap_or_else(|| o.v(r::pan(l), s)) - 1.0;
+            let bl = if pan <= 0.0 { 1.0 } else { 1.0 - pan };
+            let br = if pan >= 0.0 { 1.0 } else { 1.0 + pan };
+            o.r0[r::at(l, r::GL)] = on * level * bl;
+            o.r0[r::at(l, r::GR)] = on * level * br;
+        }
+        o.pmul[l] = if pd[l] != 0.0 {
+            dsp::exp2_fast(pd[l] / 12.0)
+        } else {
+            1.0
+        };
+    }
+    (lev, cut)
 }
 
 /// Le filtre d'une voix : LP, LP24, BP, HP, Notch ou rien.
@@ -2396,11 +2735,13 @@ fn layer_step(v: &mut Voice, l: usize, c: &Ctx, sh: &Shared, s: usize, pm: f64) 
     let (mut x, mut y) = match lc.mode {
         Mode::Osc | Mode::Wavetable => osc_layer(&mut v.lay[l], lc, c, l, s, pm),
         Mode::Sample => match sh.samples[l].as_ref() {
-            Some(sm) if sm.frames() > 1 => sample_layer(&mut v.lay[l], lc, c, sm, pm),
+            Some(sm) if sm.frames() > 1 => sample_layer(&mut v.lay[l], lc, c, sm, pm, c.pmul[l]),
             _ => (0.0, 0.0),
         },
         Mode::Granular => match sh.samples[l].as_ref() {
-            Some(sm) if sm.frames() > 1 => grain_layer(&mut v.lay[l], &mut v.rng, c, sm, l, s),
+            Some(sm) if sm.frames() > 1 => {
+                grain_layer(&mut v.lay[l], &mut v.rng, c, sm, l, s, c.pmul[l])
+            }
             _ => (0.0, 0.0),
         },
     };
@@ -2438,9 +2779,16 @@ fn osc_layer(ls: &mut LayerState, lc: &LayCtl, c: &Ctx, l: usize, s: usize, pm: 
     let shape = c.v(r::at(l, r::SHAPE), s);
     let (pos, warp) = (c.v(r::at(l, r::POS), s), c.v(r::at(l, r::WARP), s));
     let (mut a, mut b) = (0.0, 0.0);
+    let pmul = c.pmul[l];
     for u in 0..lc.uni {
-        let inc = ls.inc[u];
-        ls.inc[u] = inc + ls.dinc[u];
+        let inc0 = ls.inc[u];
+        ls.inc[u] = inc0 + ls.dinc[u];
+        // La hauteur modulee a l'echantillon (bornee a la moitie d'un tour).
+        let inc = if pmul == 1.0 {
+            inc0
+        } else {
+            (inc0 * pmul).min(0.5)
+        };
         let ph = ls.ph[u];
         let (q, dq) = if pm != 0.0 {
             let q = (ph + pm).rem_euclid(1.0);
@@ -2558,8 +2906,15 @@ fn smp_adv(lc: &LayCtl, p: f64, r: f64) -> f64 {
 /// d'entree (1 ms), sa fin sans boucle (2 ms), l'ancienne lecture d'une note
 /// refrappee qui s'eteint en 2 ms.
 #[inline]
-fn sample_layer(ls: &mut LayerState, lc: &LayCtl, c: &Ctx, sm: &Sample, pm: f64) -> (f64, f64) {
-    let rate = ls.rate;
+fn sample_layer(
+    ls: &mut LayerState,
+    lc: &LayCtl,
+    c: &Ctx,
+    sm: &Sample,
+    pm: f64,
+    pmul: f64,
+) -> (f64, f64) {
+    let rate = if pmul == 1.0 { ls.rate } else { ls.rate * pmul };
     ls.rate += ls.drate;
     let rc = &c.rc;
     let pmf = pm * lc.smp_k;
@@ -2625,10 +2980,11 @@ fn grain_layer(
     sm: &Sample,
     l: usize,
     s: usize,
+    pmul: f64,
 ) -> (f64, f64) {
     let lc = &c.lay[l];
     let frames = lc.frames;
-    let rate = ls.rate;
+    let rate = if pmul == 1.0 { ls.rate } else { ls.rate * pmul };
     ls.rate += ls.drate;
     ls.next_grain -= 1.0;
     if ls.next_grain <= 0.0 {

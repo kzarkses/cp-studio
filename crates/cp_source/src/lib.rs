@@ -37,16 +37,42 @@
 //! rythme de controle, tous les 32 echantillons ; dans le tick, les valeurs
 //! glissent en ligne droite. Rien ne claque : un vol de voix, une frappe
 //! mono, un CC 120, un changement de mode ou de filtre passent par un fondu.
+//!
+//! # L'ampli est une forme (21 decembre)
+//!
+//! L'enveloppe d'ampli court dans chaque voix sur le coureur des formes
+//! (`cp_shape::Core`), a l'echantillon. Par defaut, sa forme vient des
+//! reglages DAHDSR a la loi exacte (`cp_shape::amp::free`) : le son par
+//! defaut est celui de la v0.3 a 4e-5 pres (`v03`, l'oracle des tests). Une
+//! forme dessinee arrive par la table de la modulation ([`modu::Table::amp`]) ;
+//! DLY, A, H, D, S, R en sont alors des raccourcis (`cp_shape::amp::apply`).
+//!
+//! # La modulation interne (21 decembre)
+//!
+//! Une forme de la piste liee a un reglage de CP Source court aussi DANS CP
+//! Source, a l'echantillon et par voix ([`modu`]) : modulation d'amplitude,
+//! de hauteur, d'index de FM et de coupure a la frequence audio. Le module
+//! l'y ecrit (une table par boite aux lettres, une profondeur par route en
+//! parametre) et garde le lien de REAPER a profondeur nulle. Le cout, pire cas
+//! (16 voix, 8 routes a 1 kHz par voix) : 12 % d'un coeur de plus que le meme
+//! son sans modulation. L'ampli en forme, lui : 16 voix pour 61 ms par
+//! seconde de son, contre 54 ms en v0.3.
 
 mod dsp;
 mod engine;
+mod modrt;
+pub mod modu;
 mod sample;
 mod wavetable;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_mod;
+#[cfg(test)]
 mod v02;
+#[cfg(test)]
+mod v03;
 
 pub use engine::{Engine, Outputs, Transport};
 pub use sample::Sample;
@@ -620,7 +646,8 @@ pub fn is_user(i: usize) -> bool {
 }
 
 /// Un reglage qu'un lien de modulation (REAPER) peut mener : tout
-/// [`is_saved`]. Une modulation de PITCH se pose sur [`link_target`].
+/// [`is_saved`]. Une modulation de PITCH se pose sur [`link_target`]. Ceux
+/// que la modulation interne sait mener a l'echantillon : [`modu::is_dst`].
 pub fn is_modulable(i: usize) -> bool {
     is_saved(i)
 }

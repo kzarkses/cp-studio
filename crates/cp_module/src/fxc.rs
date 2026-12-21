@@ -76,6 +76,13 @@ pub(crate) struct CPart {
     pub(crate) shape_box: u32,
     /// Le menage des boites des formes deja fait dans cette session.
     pub(crate) shape_swept: bool,
+    /// La modulation interne de CP Source (`fxc_srcmod.rs`) : sa table est a
+    /// refaire, la derniere ecrite (GUID de la piste, texte), sa derniere
+    /// boite, le manque de place deja dit.
+    pub(crate) srcmod_dirty: bool,
+    pub(crate) srcmod_text: Option<(String, String)>,
+    pub(crate) srcmod_box: u32,
+    pub(crate) srcmod_full_said: bool,
     /// La piste montree porte des modulateurs d'avant (la banque, les
     /// enveloppes ENV 1-4) : la migration vers les formes attend (que
     /// REAPER s'arrete de jouer).
@@ -260,6 +267,15 @@ impl CPart {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(1, |d| d.as_secs())
                 % 900_000) as u32,
+            srcmod_dirty: false,
+            srcmod_text: None,
+            // Comme celle des formes : une valeur qui change d'une session a
+            // l'autre (la boite du plugin n'est jamais la meme).
+            srcmod_box: (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |d| d.as_secs())
+                % 4000) as u32,
+            srcmod_full_said: false,
             shape_migrate: false,
             sg: None,
             seq: None,
