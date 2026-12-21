@@ -6,7 +6,10 @@
 //! rappele, le sequenceur pose puis retire. Puis la Source : un Sound Gen
 //! converti en CP Source (son ENV 2 devient une forme), CP Source cachee et
 //! gardee par Init, le clavier en vrai MIDI (le JSFX Keys en tete, le JSFX
-//! Notes voit la note), un preset qui la rend telle quelle.
+//! Notes voit la note), un preset qui la rend telle quelle. Enfin Init : une
+//! piste chargee de tout (un son, une forme sur CP Source et un lien sur son
+//! lien, l'ampli dessine, un pattern, ROLL, PATCH), Init la rend neuve,
+//! Init refait ne change rien, Ctrl+Z rend tout.
 
 use cp_fxc::convert::{SG_DEFAULTS, sg_to_source, sgi};
 use cp_fxc::model::pkey;
@@ -150,6 +153,13 @@ impl App {
                 )
             }
             "src_preset" => self.fxc_selftest_src_preset(),
+            // Init, le vrai : une piste chargee de tout, Init, tout est
+            // propre ; Ctrl+Z, tout revient.
+            "init_setup" => self.fxc_selftest_init_setup(),
+            "init_ready" => self.fxc_selftest_init_ready(),
+            "init_do" => self.fxc_selftest_init_do(),
+            "init_async" => self.fxc_selftest_init_async(),
+            "init_undo" => self.fxc_selftest_init_undo(),
             "src_check" => match (self.fxc.tk, self.fxc_source_fx()) {
                 (Some(t), Some(fx)) => {
                     // Poser la Source montre son onglet : la suite du test
@@ -1035,5 +1045,393 @@ impl App {
         out.push(format!("state={}", state_ok as u8));
         ok &= state_ok;
         format!("run {} {}", if ok { "OK" } else { "FAIL" }, out.join(" "))
+    }
+}
+
+/// Le sequenceur de l'auto-test d'Init : la longueur de TRIG, la hauteur du
+/// premier pas (des curseurs du pattern courant).
+const SEQ_LEN: usize = 36;
+const SEQ_PITCH: usize = 42;
+
+impl App {
+    fn fxc_selftest_init_track(&self) -> Option<(Tk, usize)> {
+        let t = self.fxc.tk.filter(|&t| self.r.xc_guid(t).is_some())?;
+        Some((t, self.fxc_source_fx()?))
+    }
+
+    /// Les liens a nous sur la piste.
+    fn fxc_selftest_owned_links(&self, t: Tk) -> usize {
+        let r = self.r;
+        (0..r.xc_fx_count(t))
+            .map(|fx| {
+                (0..r.xc_param_count(t, fx))
+                    .filter(|&p| self.fxc_owned(&self.fxc_cur(t, fx, p)))
+                    .count()
+            })
+            .sum()
+    }
+
+    /// Tout ce qu'Init touche, en texte (la chaine, les cles de la piste, les
+    /// reglages de CP Source, du sequenceur, du clavier, des macros et du
+    /// pad) : deux Init de suite doivent le laisser identique.
+    fn fxc_selftest_init_sig(&self, t: Tk) -> String {
+        use cp_fxc::slots::{keys, seq};
+        let r = self.r;
+        let mut s = String::new();
+        for i in 0..r.xc_fx_count(t) {
+            s.push_str(&format!(
+                "fx {} {} {}\n",
+                r.xc_fx_name(t, i),
+                r.xc_fx_guid(t, i).unwrap_or_default(),
+                r.xc_fx_enabled(t, i) as u8
+            ));
+        }
+        let kept = [
+            keys::STATE,
+            keys::DETACHED,
+            keys::LAST,
+            cp_fxc::srcmod::TRACK_KEY,
+        ];
+        for k in cp_fxc::init::CLEARED_KEYS.iter().chain(kept.iter()) {
+            s.push_str(&format!(
+                "{k}={}\n",
+                r.xc_track_ext(t, k).unwrap_or_default()
+            ));
+        }
+        let c = &self.fxc.chain;
+        if let Some(fx) = c.find(FxKind::Source) {
+            for p in (0..cp_source::modu::ALL).filter(|&p| !cp_source::is_output(p)) {
+                s.push_str(&format!("src {p} {:.6}\n", r.xc_get(t, fx, p)));
+            }
+        }
+        if let Some(fx) = c.find(FxKind::Seq) {
+            for p in (0..r.xc_param_count(t, fx)).filter(|p| !seq::INTERNAL.contains(p)) {
+                s.push_str(&format!("seq {p} {:.6}\n", r.xc_get_raw(t, fx, p).0));
+            }
+        }
+        if let Some(fx) = c.find(FxKind::Keys) {
+            for p in 0..kbd::COUNT {
+                s.push_str(&format!("keys {p} {:.6}\n", r.xc_get_raw(t, fx, p).0));
+            }
+        }
+        if let Some(fx) = c.find(FxKind::Bridge) {
+            for p in (bridge::MACRO_IN..bridge::MACRO_IN + 8).chain([bridge::X_POS, bridge::Y_POS])
+            {
+                s.push_str(&format!("bridge {p} {:.6}\n", r.xc_get_raw(t, fx, p).0));
+            }
+        }
+        s
+    }
+
+    /// LA PISTE CHARGEE : un effet du pool, CP Source et son son, deux
+    /// formes (l'une sur la coupure de CP Source, une route interne ;
+    /// l'autre sur la profondeur de ce lien), l'ampli dessine, le
+    /// sequenceur (une longueur, un pas, puis le pattern 4), un bouton
+    /// verrouille de ROLL et un tirage dans son histoire, une place de
+    /// PATCH et un parametre montre.
+    fn fxc_selftest_init_setup(&mut self) -> String {
+        use cp_fxc::mods::{Cat, TrackMods};
+        use cp_fxc::rollall::{Knob, key};
+        use cp_source::p as sp;
+        let r = self.r;
+        let Some(t) = self.fxc.tk.filter(|&t| r.xc_guid(t).is_some()) else {
+            return "iset FAIL no_track".into();
+        };
+        let guid = self.fxc.guid.clone();
+        self.fxc_scan_chain();
+        let eq = r.xc_fx_add(t, "ReaEQ", None).is_some();
+        self.fxc_scan_chain();
+        let wav = std::env::temp_dir().join("cp_selftest_tone.wav");
+        let _ = std::fs::write(&wav, selftest_tone());
+        self.fxc_source_load(&wav.to_string_lossy());
+        let Some(sfx) = self.fxc_source_fx() else {
+            return "iset FAIL no_source".into();
+        };
+        let sguid = self.fxc.chain.fx[sfx].guid.clone();
+        self.mods_add(Cat::Shape);
+        let a = self.fxc.view.sel_slot;
+        self.mods_add(Cat::Shape);
+        let b = self.fxc.view.sel_slot;
+        self.fxc_act(Act::Drop(a, Ctl::Js(panels::SRC, sp::CUTOFF)));
+        let k = pkey(&sguid, sp::CUTOFF);
+        if let Some(s) = self.fxc.t.param_mut(&k).srcs.get_mut(0) {
+            s.dmods.push(cp_fxc::model::Src::new(b, 0.3));
+        }
+        self.fxc_changed();
+        self.fxc_sync_tick(false);
+        self.fxc_sync_tick(false);
+        let internal = self.fxc.plan.internal.len();
+        if let Some(pr) = cp_fxc::srcamp::preset("Swell") {
+            self.amp_preset(pr);
+        }
+        if self.fxc.chain.find(FxKind::Seq).is_none() {
+            self.fxc_act(Act::Click(Ctl::SeqAdd, Mods::default()));
+        }
+        let seq = self.fxc.chain.find(FxKind::Seq);
+        if let Some(q) = seq {
+            r.xc_set_raw(t, q, SEQ_LEN, 8.0);
+            r.xc_set_raw(t, q, SEQ_PITCH, 5.0);
+            self.fxc_seq_request(1, 3);
+        }
+        self.fxc.t.rk.insert(
+            key::src(sp::DRIVE),
+            Knob {
+                include: Some(true),
+                lock: true,
+                lo: 0.2,
+                hi: 0.6,
+                amount: 0.5,
+            },
+        );
+        let snap = self.fxc_roll_snap(None);
+        self.fxc
+            .hist
+            .entry(guid.clone())
+            .or_default()
+            .push(None, snap);
+        self.fxc.view.patch.track = guid;
+        self.fxc.view.patch.place("src", 123.0, 45.0);
+        self.fxc.view.patch.expose(&k);
+        self.fxc_changed();
+        self.fxc_save_now();
+        self.fxc_sync_tick(false);
+        let shapes = TrackMods::from_text(
+            &r.xc_track_ext(t, cp_fxc::mods::TRACK_KEY)
+                .unwrap_or_default(),
+        )
+        .shape_count();
+        let amp = r
+            .xc_track_ext(t, cp_fxc::srcmod::AMP_KEY)
+            .is_some_and(|s| !s.is_empty());
+        format!(
+            "iset eq={} shapes={shapes} internal={internal} amp={} seq={} a={a} b={b}",
+            eq as u8,
+            amp as u8,
+            seq.is_some() as u8
+        )
+    }
+
+    /// La piste chargee est-elle prete (le plugin a lu son son et sa table,
+    /// le JSFX a change de pattern) ?
+    fn fxc_selftest_init_ready(&mut self) -> String {
+        use cp_source::{mailbox, modu};
+        let r = self.r;
+        let Some((t, sfx)) = self.fxc_selftest_init_track() else {
+            return "iready ready=0 src=0".into();
+        };
+        let sample = r.xc_format(t, sfx, mailbox::PARAM) == "cp_selftest_tone";
+        let routes = r.xc_format(t, sfx, modu::MAILBOX);
+        let routed = !routes.is_empty() && routes != "0 routes";
+        let pat = self.fxc.chain.find(FxKind::Seq).map_or(-1, |q| {
+            r.xc_get_raw(t, q, cp_fxc::slots::seq::PAT).0.round() as i64
+        });
+        format!(
+            "iready ready={} sample={} routes={} pat={pat}",
+            (sample && routed && pat == 3) as u8,
+            sample as u8,
+            routes.replace(' ', "_")
+        )
+    }
+
+    /// INIT sur la piste chargee (apres un point d'annulation) : le modele,
+    /// les cles, la chaine, les liens, le sequenceur, la vue, l'ampli.
+    fn fxc_selftest_init_do(&mut self) -> String {
+        use cp_fxc::init;
+        let r = self.r;
+        let Some((t, _)) = self.fxc_selftest_init_track() else {
+            return "idone src=0".into();
+        };
+        let guid = self.fxc.guid.clone();
+        self.fxc_save_now();
+        r.xc_undo_point("CPC test: before Init");
+        self.fxc_init();
+        self.fxc_sync_tick(false);
+        let label = r.xc_undo_label().replace(' ', "_");
+        let model = self.fxc.t == cp_fxc::model::Track::default() && self.fxc.own.list.is_empty();
+        let keys = init::CLEARED_KEYS
+            .iter()
+            .all(|k| r.xc_track_ext(t, k).unwrap_or_default().is_empty());
+        let c = &self.fxc.chain;
+        let gone = [FxKind::Shapes, FxKind::Notes, FxKind::Mix, FxKind::Bank]
+            .iter()
+            .all(|&k| c.find(k).is_none());
+        let kept = c.find(FxKind::Source).is_some() && c.find(FxKind::Seq).is_some();
+        let pool = self.fxc_pool().1.len();
+        let links = self.fxc_selftest_owned_links(t);
+        let seq_ok = self.fxc.chain.find(FxKind::Seq).is_some_and(|q| {
+            init::seq_writes(
+                crate::fxc_sync::own_sliders(crate::fxc_sync::JS_SEQ),
+                &|p| r.xc_get_raw(t, q, p).0,
+            )
+            .is_empty()
+        });
+        let v = &self.fxc.view;
+        let view = v.sel_slot == 0
+            && !v.big_open()
+            && v.pop.is_none()
+            && !v.patch.pos.iter().any(|(g, _)| *g == guid)
+            && !v.patch.exposed.iter().any(|(g, _)| *g == guid)
+            && !self.fxc.hist.contains_key(&guid);
+        let amp =
+            self.fxc.amp_drawn.is_none() && self.fxc.amp_preset == cp_fxc::srcamp::DEFAULT_PRESET;
+        format!(
+            "idone model={} keys={} gone={} kept={} pool={pool} links={links} seq={} view={} amp={} label={label}",
+            model as u8, keys as u8, gone as u8, kept as u8, seq_ok as u8, view as u8, amp as u8
+        )
+    }
+
+    /// Ce qu'Init demande et qui arrive au bloc ou au rappel suivant : le
+    /// son retire, la table vide, les profondeurs neutres, chaque reglage de
+    /// CP Source a son defaut, un seul pattern.
+    fn fxc_selftest_init_async(&mut self) -> String {
+        use cp_fxc::slots::seq;
+        use cp_source::{LAYERS, mailbox, modu};
+        let r = self.r;
+        let Some((t, sfx)) = self.fxc_selftest_init_track() else {
+            return "iasync ok=0 src=0".into();
+        };
+        let sounds = (0..LAYERS).all(|l| r.xc_format(t, sfx, mailbox::PARAMS[l]) == "-");
+        let routes = r.xc_format(t, sfx, modu::MAILBOX) == "0 routes";
+        let depths =
+            (0..modu::ROUTES).all(|k| (r.xc_get(t, sfx, modu::DEPTH0 + k) - 0.5).abs() < 1e-6);
+        let left = cp_fxc::init::source_writes(&|p| r.xc_get(t, sfx, p));
+        let table = r
+            .xc_track_ext(t, cp_fxc::srcmod::TRACK_KEY)
+            .and_then(|s| modu::Table::from_text(&s))
+            .is_none_or(|tb| tb.is_empty() && tb.amp.is_none());
+        let pat = self.fxc.chain.find(FxKind::Seq).is_some_and(|q| {
+            r.xc_get_raw(t, q, seq::PAT).0.round() == 0.0
+                && r.xc_get_raw(t, q, seq::MASK).0.round() == 1.0
+        });
+        let ok = sounds && routes && depths && left.is_empty() && table && pat;
+        format!(
+            "iasync ok={} sounds={} routes={} depths={} src={} left={} table={} pat={}",
+            ok as u8,
+            sounds as u8,
+            routes as u8,
+            depths as u8,
+            left.is_empty() as u8,
+            left.iter()
+                .map(|(p, _)| p.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            table as u8,
+            pat as u8
+        )
+    }
+
+    /// Init refait ne change rien ; puis Ctrl+Z (jusqu'avant le premier) rend
+    /// tout : le modele, les formes, le lien sur CP Source, l'ampli dessine,
+    /// le son, la table, les reglages, le pattern, l'effet du pool, et ce
+    /// que la vue avait oublie.
+    fn fxc_selftest_init_undo(&mut self) -> String {
+        use cp_fxc::mods::TrackMods;
+        use cp_fxc::rollall::key;
+        use cp_fxc::slots::seq;
+        use cp_source::{Mode, g, layer_param, mailbox, modu, p as sp};
+        let r = self.r;
+        let Some((t, _)) = self.fxc_selftest_init_track() else {
+            return "iundo src=0".into();
+        };
+        let guid = self.fxc.guid.clone();
+        let before = self.fxc_selftest_init_sig(t);
+        self.fxc_init();
+        self.fxc_sync_tick(false);
+        let after = self.fxc_selftest_init_sig(t);
+        let same = before == after;
+        let diff = before
+            .lines()
+            .zip(after.lines())
+            .find(|(a, b)| a != b)
+            .map_or("-".to_string(), |(a, b)| {
+                let d = format!("{a}/{b}");
+                d.split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join("_")
+                    .chars()
+                    .take(160)
+                    .collect()
+            });
+        // 40029 : annuler (le second Init, s'il a fait un pas, puis le
+        // premier).
+        for _ in 0..3 {
+            if !r.xc_undo_label().starts_with("WorkStation: Init") {
+                break;
+            }
+            r.main_on_command(40029);
+        }
+        let label = r.xc_undo_label().replace(' ', "_");
+        self.fxc_reload_if_changed();
+        self.fxc_scan_chain();
+        self.own_load();
+        self.mods_refresh_rows();
+        self.fxc_amp_read();
+        self.fxc_sync_tick(false);
+        let Some(sfx) = self.fxc_source_fx() else {
+            return format!("iundo same={} src=0 label={label}", same as u8);
+        };
+        let sguid = self.fxc.chain.fx[sfx].guid.clone();
+        let k = pkey(&sguid, sp::CUTOFF);
+        let model = self
+            .fxc
+            .t
+            .params
+            .get(&k)
+            .is_some_and(|ps| ps.srcs.first().is_some_and(|s| !s.dmods.is_empty()))
+            && self
+                .fxc
+                .t
+                .rk
+                .get(&key::src(sp::DRIVE))
+                .is_some_and(|kn| kn.lock);
+        let shapes = TrackMods::from_text(
+            &r.xc_track_ext(t, cp_fxc::mods::TRACK_KEY)
+                .unwrap_or_default(),
+        )
+        .shape_count()
+            == 2
+            && self.fxc.chain.find(FxKind::Shapes).is_some();
+        let link = self.fxc_test_link(t, sfx, sp::CUTOFF).is_some();
+        let amp = r
+            .xc_track_ext(t, cp_fxc::srcmod::AMP_KEY)
+            .is_some_and(|s| !s.is_empty())
+            && r.xc_track_ext(t, cp_fxc::srcamp::PRESET_KEY).as_deref() == Some("Swell");
+        let sound = r.xc_format(t, sfx, mailbox::PARAM) == "cp_selftest_tone";
+        let routes = r.xc_format(t, sfx, modu::MAILBOX);
+        let routed = !routes.is_empty() && routes != "0 routes";
+        let atk = cp_fxc::srcamp::preset("Swell").map_or(-1.0, |p| p.v[1]);
+        let src = Mode::of(r.xc_get(t, sfx, layer_param(0, g::MODE))) == Mode::Sample
+            && (r.xc_get(t, sfx, sp::ATTACK) - atk).abs() < 1e-3;
+        let seq_ok = self.fxc.chain.find(FxKind::Seq).is_some_and(|q| {
+            r.xc_get_raw(t, q, SEQ_LEN).0 == 8.0
+                && r.xc_get_raw(t, q, SEQ_PITCH).0 == 5.0
+                && r.xc_get_raw(t, q, seq::PAT).0.round() == 3.0
+        });
+        let pool = !self.fxc_pool().1.is_empty();
+        let v = &self.fxc.view;
+        let view = v
+            .patch
+            .pos
+            .iter()
+            .any(|(g, p)| *g == guid && p.iter().any(|(n, ..)| n == "src"))
+            && v.patch
+                .exposed
+                .iter()
+                .any(|(g, e)| *g == guid && e.contains(&k))
+            && self.fxc.hist.contains_key(&guid);
+        format!(
+            "iundo same={} label={label} model={} shapes={} link={} amp={} sound={} routes={} src={} seq={} pool={} view={} diff={diff}",
+            same as u8,
+            model as u8,
+            shapes as u8,
+            link as u8,
+            amp as u8,
+            sound as u8,
+            routed as u8,
+            src as u8,
+            seq_ok as u8,
+            pool as u8,
+            view as u8
+        )
     }
 }
