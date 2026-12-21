@@ -1788,6 +1788,8 @@ impl App {
             }
         }
         self.fxc.plan = p;
+        // La modulation interne de CP Source suit le plan.
+        self.fxc_srcmod();
     }
 
     /// Ce qui pose ou retire un effet interne : jamais pendant un geste.
@@ -2095,6 +2097,11 @@ impl App {
             if !down && self.fxc_restructure() {
                 self.fxc_apply();
             }
+        } else if self.fxc.srcmod_dirty || full {
+            // Une forme recrite (le grand editeur, une forme qui suit
+            // l'ampli, une automation de ses reglages) : la table de CP
+            // Source suit (rien ne s'ecrit si elle n'a pas change).
+            self.fxc_srcmod();
         } else if !down && self.fxc.ticks % 10 == 5 {
             // Ce que le plan demande a la chaine et qu'un geste a retarde.
             let p = &self.fxc.plan;

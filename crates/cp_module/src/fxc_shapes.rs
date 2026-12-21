@@ -217,6 +217,8 @@ impl App {
         if self.fxc.tk == Some(t) {
             self.fxc_read_shapes(true);
         }
+        // Sa copie dans CP Source (la modulation interne) suit.
+        self.srcmod_patch(t, n, s);
     }
 
     /// Les polarites des formes de la piste montree (vrai : unipolaire).
@@ -511,7 +513,25 @@ impl App {
         }
         let (num, den, tempo) = r.time_sig_at(0.0);
         let bar = cp_shape::Clock::bar_of(num as f64, den as f64);
-        let target = cp_fxc::migrate::env_shape(&Env::of_amp(&src), bar, tempo).shape;
+        let env = Env::of_amp(&src);
+        // L'ampli dessine de CP Source, ses reglages en raccourcis ; sinon la
+        // forme generee (la loi de l'ampli).
+        let target = match self.srcmod_amp(t) {
+            Some(drawn) => {
+                let (tm, synced) = cp_fxc::migrate::env_times(&env, bar);
+                let k = if synced { 60.0 / tempo.max(1.0) } else { 1.0 };
+                let times = cp_shape::amp::Times {
+                    dly: tm[0] * k,
+                    atk: tm[1] * k,
+                    hld: tm[2] * k,
+                    dec: tm[3] * k,
+                    sus: env.sus,
+                    rel: tm[4] * k,
+                };
+                cp_shape::amp::apply(&drawn, &times)
+            }
+            None => cp_fxc::migrate::env_shape(&env, bar, tempo).shape,
+        };
         let mut wrote = false;
         for (code, cur) in followers {
             let Some(n) = shapes::slot(code) else {
