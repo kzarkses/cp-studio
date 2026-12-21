@@ -832,6 +832,15 @@ enum Drag {
         y0: f32,
         moved: bool,
     },
+    /// La puce d'un pattern du sequenceur : un clic le joue ; au-dela de
+    /// 4 px, on le porte hors de la fenetre (le glisser commun : une case
+    /// libre de la Session en fait un clip MIDI).
+    Pattern {
+        k: u8,
+        x0: f32,
+        y0: f32,
+        moved: bool,
+    },
     Key(u8),
     /// Le curseur d'une barre de defilement : (zone, y de depart, defilement
     /// de depart, contenu par pixel de piste).
@@ -1313,6 +1322,15 @@ impl View {
     /// Une pastille de source est tiree (le module garde les images).
     pub fn carrying(&self) -> bool {
         self.carry.is_some()
+    }
+
+    /// Le pattern porte (0..15), une fois le seuil passe : le module le
+    /// promene vers les autres vues (`carry`).
+    pub fn pattern_carry(&self) -> Option<u8> {
+        match self.drag {
+            Some(Drag::Pattern { k, moved: true, .. }) => Some(k),
+            _ => None,
+        }
     }
 
     /// Le sillage et les sauts du pad, quoi qui le bouge (la souris, la
@@ -2182,6 +2200,15 @@ impl View {
                 self.drag = Some(Drag::Key(*n));
                 Some(Act::Note(*n, true))
             }
+            (Ctl::SeqPattern(k), _) => {
+                self.drag = Some(Drag::Pattern {
+                    k: *k,
+                    x0: x,
+                    y0: y,
+                    moved: false,
+                });
+                None
+            }
             (Ctl::FxHead(g), _) => {
                 self.drag = Some(Drag::FxHead {
                     guid: g.clone(),
@@ -2532,6 +2559,19 @@ impl View {
                 self.mark();
                 Some(Act::Changed)
             }
+            Drag::Pattern { k, x0, y0, moved } => {
+                if !moved && (x - x0).abs().max((y - y0).abs()) <= 4.0 * self.scale {
+                    return None;
+                }
+                self.drag = Some(Drag::Pattern {
+                    k,
+                    x0,
+                    y0,
+                    moved: true,
+                });
+                self.mark();
+                Some(Act::Changed)
+            }
             Drag::Press { .. } => None,
             Drag::Shape(g) => self.big_drag(g, x, y, mods, Instant::now()),
             Drag::Amp(g) => self.amp_drag(g, x, y, mods, Instant::now()),
@@ -2647,6 +2687,16 @@ impl View {
                     .map(|d| Act::MoveFx(guid, d))
             }
             Some(Drag::Paint { ctl, .. }) => Some(Act::End(ctl)),
+            // Porte, le pattern part avec le glisser commun (le module) ;
+            // sinon, un clic : il joue.
+            Some(Drag::Pattern { k, moved, .. }) => {
+                self.mark();
+                if moved {
+                    Some(Act::Changed)
+                } else {
+                    Some(Act::Click(Ctl::SeqPattern(k), mods))
+                }
+            }
             Some(Drag::Shape(_)) => self.big_end(),
             Some(Drag::Amp(g)) => self.amp_end(g),
             Some(Drag::Scroll { .. }) => {

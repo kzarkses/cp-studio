@@ -1,0 +1,208 @@
+//! La Session recoit ce qu'une autre vue porte (le glisser commun,
+//! `crate::carry`) : un pattern du sequenceur de la WorkStation devient un
+//! clip MIDI dans une case libre. Les notes sont celles qu'un tour du
+//! pattern joue, a la loi du JSFX (`cp_fxc::seqclip`).
+//!
+//! La case : la colonne de la piste du pattern si elle en a une, sinon celle
+//! sous la souris ; la scene sous la souris, ou la premiere libre en dessous
+//! (`View::landing`). Le menu d'une puce de pattern (« Send to Session ▸ »)
+//! passe par [`App::ses_free_slots`] et [`App::ses_put_pattern`].
+
+use cp_fxc::seqclip::{self, Pattern};
+use cp_fxc::slots::{FxKind, fx_kind};
+use cp_session::{Clip, Note};
+use cp_sessionview::Incoming;
+use cp_sys::fxc::Tk;
+
+use crate::App;
+use crate::carry::Payload;
+
+/// Les curseurs du sequenceur lus ici (0-base) : le canal MIDI, le pattern
+/// courant, le masque des patterns definis.
+const P_CHAN: usize = 11;
+const P_CUR: usize = 219;
+const P_MASK: usize = 220;
+
+impl App {
+    /// La Session prend cette charge : un pattern, s'il y a une colonne.
+    pub(crate) fn ses_takes(&self, p: &Payload) -> bool {
+        match p {
+            Payload::Pattern { .. } => self.ses.ses.cols.iter().any(|c| !c.held),
+            Payload::Plugins(_) => false,
+        }
+    }
+
+    /// La colonne de la piste d'un pattern, si elle en a une.
+    fn ses_home(&self, track: &str) -> Option<usize> {
+        self.ses
+            .ses
+            .col_of(track)
+            .filter(|&c| self.ses.ses.cols.get(c).is_some_and(|k| !k.held))
+    }
+
+    /// Une charge au-dessus de la Session (point de sa fenetre) : la case ou
+    /// elle arriverait s'eclaire, la pastille le dit.
+    pub(crate) fn ses_carry_over(&mut self, p: &Payload, x: f32, y: f32) {
+        let Payload::Pattern { track, k } = p else {
+            return;
+        };
+        let th = self.ses_theme();
+        let home = self.ses_home(track);
+        let cell = self.ses.view.landing(&self.ses.ses, &th, x, y, home);
+        let label = match cell {
+            Some((c, s)) => {
+                let name = self
+                    .ses
+                    .ses
+                    .cols
+                    .get(c)
+                    .map_or("", |c| c.track.name.as_str());
+                format!("Pattern {} \u{2192} {name} \u{00b7} {}", k + 1, s + 1)
+            }
+            None => format!("Pattern {}", k + 1),
+        };
+        let inc = Incoming { x, y, label, cell };
+        if self.ses.view.incoming.as_ref() != Some(&inc) {
+            self.ses.view.incoming = Some(inc);
+            self.ses.view.mark();
+            self.ses_kick();
+        }
+    }
+
+    pub(crate) fn ses_carry_leave(&mut self) {
+        if self.ses.view.incoming.take().is_some() {
+            self.ses.view.mark();
+            self.ses_kick();
+        }
+    }
+
+    /// Le lacher (point de la fenetre) : le pattern devient un clip dans la
+    /// case montree. Vrai : la Session l'a pris (meme pour dire non).
+    pub(crate) fn ses_carry_drop(&mut self, p: Payload, x: f32, y: f32) -> bool {
+        let Payload::Pattern { track, k } = p else {
+            return false;
+        };
+        let th = self.ses_theme();
+        let home = self.ses_home(&track);
+        match self.ses.view.landing(&self.ses.ses, &th, x, y, home) {
+            Some((col, scene)) => match self.ses_put_pattern(&track, k, col, scene) {
+                Ok(m) | Err(m) => self.ses_say(m),
+            },
+            None => self.ses_say("Drop the pattern on a Session column"),
+        }
+        self.ses_kick();
+        true
+    }
+
+    /// La colonne de la piste d'un pattern et ses scenes libres (le menu
+    /// « Send to Session ») ; la grille se lit d'abord si la Session n'est
+    /// pas ouverte. `None` : la piste n'est pas une colonne.
+    pub(crate) fn ses_free_slots(&mut self, track: &str) -> Option<(usize, Vec<usize>)> {
+        self.ses_project();
+        self.ses_refresh_tracks();
+        let col = self.ses_home(track)?;
+        let n = self.ses.ses.scenes;
+        let free = (0..n)
+            .filter(|&s| self.ses.ses.clip(col, s).is_none())
+            .collect();
+        Some((col, free))
+    }
+
+    /// Le pattern `k` du sequenceur de la piste et le canal MIDI ou il
+    /// joue : le pattern courant par ses curseurs (ce qui joue a l'instant),
+    /// les autres par ses donnees `@serialize` (le bloc `<JS_SER` de la
+    /// chaine : une extension ne lit pas la memoire d'un JSFX).
+    fn ses_seq_pattern(&self, t: Tk, k: usize) -> Result<(Pattern, u8), String> {
+        let r = self.r;
+        let fx = (0..r.xc_fx_count(t))
+            .find(|&i| fx_kind(&r.xc_fx_name(t, i)) == FxKind::Seq)
+            .ok_or("No sequencer on this track")?;
+        let raw = |p: usize| r.xc_get_raw(t, fx, p).0;
+        let chan = ((raw(P_CHAN) + 0.5).floor() as i32 - 1).clamp(0, 15) as u8;
+        let cur = (raw(P_CUR) + 0.5).floor().max(0.0) as usize;
+        if k == cur {
+            return Ok((Pattern::from_params(raw), chan));
+        }
+        let empty = || format!("Pattern {} is empty", k + 1);
+        let mask = raw(P_MASK).max(0.0) as u32;
+        if mask & (1 << k) == 0 {
+            return Err(empty());
+        }
+        let guid = r.xc_fx_guid(t, fx).ok_or_else(empty)?;
+        let chunk = r.xc_chunk(t).ok_or_else(empty)?;
+        let inner = cp_fxc::chain::chain_lines(&chunk);
+        let bank = cp_fxc::chain::js_ser(&inner, &guid)
+            .and_then(|s| seqclip::bank_of_ser(&s))
+            .ok_or_else(|| "The sequencer's patterns could not be read".to_string())?;
+        bank.pats
+            .get(k)
+            .cloned()
+            .flatten()
+            .map(|p| (p, chan))
+            .ok_or_else(empty)
+    }
+
+    /// Le pattern `k` (0-base) du sequenceur de la piste `track` devient un
+    /// clip MIDI dans la case libre (col, scene) : les notes d'un tour, sa
+    /// longueur, nomme « Pattern N ». Rend ce qu'il faut dire (pose ou non) :
+    /// l'appelant le dit dans sa vue.
+    pub(crate) fn ses_put_pattern(
+        &mut self,
+        track: &str,
+        k: u8,
+        col: usize,
+        scene: usize,
+    ) -> Result<String, String> {
+        let r = self.r;
+        let t = r
+            .xc_track(track)
+            .ok_or_else(|| "The pattern's track is gone".to_string())?;
+        let (pat, chan) = self.ses_seq_pattern(t, k as usize)?;
+        if self.ses.ses.cols.get(col).is_none_or(|c| c.held)
+            || self.ses.ses.clip(col, scene).is_some()
+        {
+            return Err("That slot is not free".into());
+        }
+        let out = seqclip::render(&pat, chan);
+        // La mesure du projet (la Session ne l'a peut-etre pas encore lue).
+        let (_, (num, den), _) = r.measure_at(r.cursor_position());
+        let qpb = num.max(1) as f64 * 4.0 / den.max(1) as f64;
+        let notes: Vec<Note> = out
+            .notes
+            .iter()
+            .map(|n| Note {
+                start: n.start,
+                len: n.len,
+                pitch: n.pitch,
+                vel: n.vel,
+                chan: n.chan,
+                prob: n.prob,
+                mute: false,
+            })
+            .collect();
+        let count = notes.len();
+        let id = self.ses.ses.fresh_id();
+        let mut c = Clip::midi(id, out.beats / qpb, notes);
+        c.name = format!("Pattern {}", k + 1);
+        self.ses.ses.put(col, scene, c);
+        self.ses.ses.sel = (col, scene);
+        let th = self.ses_theme();
+        self.ses.view.reveal(&th, col, scene);
+        let name = self
+            .ses
+            .ses
+            .cols
+            .get(col)
+            .map_or(String::new(), |c| c.track.name.clone());
+        // Fenetre fermee, la Session ne bat pas : elle s'enregistre ici.
+        if self.ses.win.is_none() {
+            self.ses_save_now();
+        }
+        self.ses.view.mark();
+        Ok(format!(
+            "Pattern {} \u{2192} {name} \u{00b7} scene {} ({count} notes)",
+            k + 1,
+            scene + 1
+        ))
+    }
+}

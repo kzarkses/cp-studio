@@ -1868,17 +1868,53 @@ impl App {
             Ctl::AmpPreset => self.amp_preset_menu(x, y),
             Ctl::SeqLane(l) => self.fxc_lane_menu(l, x, y),
             Ctl::SeqPattern(k) => {
+                // « Send to Session » : la colonne de la piste et ses cases
+                // libres (la grille se lit si la Session est fermee).
+                let track = self.fxc.guid.clone();
+                let slots = self.ses_free_slots(&track);
+                let send =
+                    match &slots {
+                        Some((_, free)) => {
+                            let mut v = vec![MenuEntry::item(10, "Next free slot"), MenuEntry::Sep];
+                            v.extend(free.iter().map(|&s| {
+                                MenuEntry::item(100 + s as u32, format!("Scene {}", s + 1))
+                            }));
+                            MenuEntry::Sub("Send to Session".into(), v)
+                        }
+                        None => MenuEntry::off("Send to Session (no Session column)"),
+                    };
                 let e = vec![
                     MenuEntry::off(format!("Pattern {}", k + 1)),
                     MenuEntry::item(1, "Copy to the current pattern"),
                     MenuEntry::item(2, "Clear"),
+                    MenuEntry::Sep,
+                    send,
                 ];
-                match self.fxc_popup(x, y, &e) {
+                let id = self.fxc_popup(x, y, &e);
+                match id {
                     1 => {
                         let cur = self.fxc.seq.as_ref().map_or(0, |j| j.r(219) as u32);
                         self.fxc_seq_request(2, (k as u32) * 16 + cur);
                     }
                     2 => self.fxc_seq_request(3, k as u32),
+                    10.. => {
+                        if let Some((col, free)) = slots {
+                            let scene = if id >= 100 {
+                                Some((id - 100) as usize)
+                            } else {
+                                free.first().copied()
+                            };
+                            if let Some(scene) = scene {
+                                match self.ses_put_pattern(&track, k, col, scene) {
+                                    Ok(m) => {
+                                        self.ses_say(m.clone());
+                                        self.fxc_say(m);
+                                    }
+                                    Err(m) => self.fxc_say(m),
+                                }
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -2118,6 +2154,7 @@ impl App {
     pub(crate) fn fxc_takes(&self, p: &crate::carry::Payload) -> bool {
         match p {
             crate::carry::Payload::Plugins(v) => !v.is_empty() && self.fxc_t().is_some(),
+            crate::carry::Payload::Pattern { .. } => false,
         }
     }
 
@@ -2149,7 +2186,9 @@ impl App {
     /// chaine). Dans ROLL, la post-insertion du navigateur s'applique ;
     /// dans DETACHED, ils arrivent detaches.
     pub(crate) fn fxc_carry_drop(&mut self, p: crate::carry::Payload, x: f32, y: f32) -> bool {
-        let crate::carry::Payload::Plugins(plugins) = p;
+        let crate::carry::Payload::Plugins(plugins) = p else {
+            return false;
+        };
         let Some(t) = self.fxc_t() else {
             return false;
         };

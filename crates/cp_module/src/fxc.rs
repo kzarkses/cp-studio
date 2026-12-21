@@ -1184,6 +1184,15 @@ impl App {
                     }
                 }
                 self.fxc_feed(Ev::Move { x, y, mods: md });
+                // Le glisser commun : un pattern porte hors de la fenetre
+                // allume la case de la Session ou il tomberait.
+                if let Some(k) = self.fxc.view.pattern_carry() {
+                    let (sx, sy) = ui::client_to_screen(hwnd, x as i32, y as i32);
+                    let track = self.fxc.guid.clone();
+                    self.carry_move(crate::carry::Payload::Pattern { track, k }, sx, sy);
+                } else if self.carrying_pattern() {
+                    self.carry_cancel();
+                }
                 Some(0)
             }
             msg::MOUSELEAVE => {
@@ -1231,7 +1240,22 @@ impl App {
                     msg::RBUTTONUP => Button::Right,
                     _ => Button::Middle,
                 };
+                let pattern = self.fxc.view.pattern_carry();
                 self.fxc_feed(Ev::Up { x, y, b, mods: md });
+                // Un pattern lache : la vue dessous le prend (une case de la
+                // Session) ; lache dans la fenetre, il ne part pas ; ailleurs,
+                // on dit ou le poser.
+                if pattern.is_some() {
+                    let (sx, sy) = ui::cursor_pos();
+                    if !self.carry_drop(sx, sy) {
+                        self.carry_cancel();
+                        if !ui::is_within(hwnd, ui::window_at(sx, sy)) {
+                            self.fxc_say(
+                                "Drop the pattern on the Session (or right-click it: Send to Session)",
+                            );
+                        }
+                    }
+                }
                 if !self.fxc.view.dragging() && ui::has_capture(hwnd) {
                     self.fxc.releasing = true;
                     ui::release_capture();
@@ -1242,6 +1266,9 @@ impl App {
             // La souris part ailleurs pendant un geste (un menu, une autre
             // fenetre, Alt+Tab) : le geste finit, rien ne reste tenu.
             0x0215 if !self.fxc.releasing && m.lp != hwnd.0 => {
+                if self.carrying_pattern() {
+                    self.carry_cancel();
+                }
                 if self.fxc.view.dragging() {
                     self.fxc.view.cancel();
                     for a in self.fxc.view.take_pending() {

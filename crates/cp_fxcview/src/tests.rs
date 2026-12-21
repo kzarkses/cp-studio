@@ -3388,3 +3388,41 @@ fn the_open_lane_boards() {
     v.toggle_focus(1);
     b.shot(&mut v, &d, "seq_lanes_ws1000");
 }
+
+/// La puce d'un pattern : un clic le joue ; glissee au-dela de 4 px, elle se
+/// porte (le glisser commun : le module la promene vers la Session), sa
+/// pastille suit la souris, et le lacher ne le joue pas.
+#[test]
+fn a_pattern_chip_plays_on_click_and_is_carried_on_drag() {
+    let w = world();
+    let seq = mock_seq();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        seq: Some(&seq),
+        ..data(&w, &p)
+    };
+    let mut b = Bench::new(1000, 640);
+    let mut v = seq_only();
+    v.layout(&d, &b.th, 1000.0, 640.0);
+    let r = rect(&v, &Ctl::SeqPattern(2));
+    assert_eq!(
+        click(&mut v, r.cx(), r.cy()),
+        Some(Act::Click(Ctl::SeqPattern(2), none()))
+    );
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    v.event(&mv(r.cx() + 3.0, r.cy(), none()));
+    assert_eq!(v.pattern_carry(), None, "under the threshold");
+    v.event(&mv(r.cx() + 260.0, r.cy() + 120.0, none()));
+    assert_eq!(v.pattern_carry(), Some(2));
+    b.shot(&mut v, &d, "pattern_porte");
+    assert_eq!(
+        v.event(&up(r.cx() + 260.0, r.cy() + 120.0, Button::Left, none())),
+        Some(Act::Changed)
+    );
+    assert_eq!(v.pattern_carry(), None);
+    // La fenetre perd la souris en route : rien ne reste porte.
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    v.event(&mv(r.cx() + 60.0, r.cy(), none()));
+    v.cancel();
+    assert_eq!(v.pattern_carry(), None);
+}

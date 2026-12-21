@@ -36,6 +36,7 @@ use cp_ui::pop::Pop;
 use crate::ask::Ask;
 
 mod mix;
+mod pattern;
 
 /// Le popover du panneau « Region and gain » (les autres sont des questions
 /// rejouees).
@@ -568,7 +569,7 @@ impl App {
         f(&mut self.ses.ses, &mut e)
     }
 
-    fn ses_say(&mut self, s: impl Into<String>) {
+    pub(crate) fn ses_say(&mut self, s: impl Into<String>) {
         self.ses.flash = Some((s.into(), Instant::now()));
         self.ses.view.mark();
     }
