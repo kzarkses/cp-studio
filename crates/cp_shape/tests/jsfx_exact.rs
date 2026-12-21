@@ -689,6 +689,95 @@ fn envelopes_play_the_same() {
     check(&eel, &sc);
 }
 
+/// Une enveloppe a retard (ENV d'avant, migree) : une marche au debut, une
+/// attaque, un maintien, une chute et un relacher exponentiels.
+fn delayed_env(ms: f64, sus_level: f64) -> Shape {
+    let k = -(1e5f64).ln();
+    let mut s = Shape::from_points(&[
+        Point::step(0.0, 0.0),
+        Point::line(0.1, 0.0),
+        Point::line(0.25, 1.0),
+        Point::curve(0.35, 1.0, k),
+        Point::curve(0.65, sus_level, k),
+        Point::line(1.0, 0.0),
+    ]);
+    s.mode = Mode::Sustain;
+    s.sus = 4;
+    s.ms = ms;
+    s.bipolar = false;
+    s.sync = None;
+    s
+}
+
+#[test]
+fn delays_held_and_peaks_kept_play_the_same() {
+    let eel = need_eelrun!();
+    let slots = vec![
+        (0, delayed_env(400.0, 0.6)),
+        (1, with(delayed_env(300.0, 0.3), |s| s.mode = Mode::OneShot)),
+        (
+            2,
+            with(delayed_env(250.0, 0.5), |s| {
+                s.random = 0.3;
+                s.seed = 9;
+            }),
+        ),
+        (
+            3,
+            with(delayed_env(500.0, 0.6), |s| s.sync = Div::from_name("1/2")),
+        ),
+        // Sans retard : une refrappe au sommet y reste.
+        (
+            4,
+            with(Preset::Adsr.shape(), |s| {
+                s.set_points(&[
+                    Point::line(0.0, 0.0),
+                    Point::line(0.2, 1.0),
+                    Point::curve(0.5, 1.0, -4.0),
+                    Point::curve(0.7, 0.5, -4.0),
+                    Point::line(1.0, 0.0),
+                ]);
+                s.sus = 3;
+                s.ms = 400.0;
+            }),
+        ),
+        // Le point SUSTAIN au bout du retard : pas de retard tenu.
+        (5, with(delayed_env(300.0, 0.6), |s| s.sus = 1)),
+    ];
+    let sc = Scenario {
+        name: "delays",
+        srate: 48000.0,
+        block: 96,
+        tempo: 120.0,
+        tsig: (4, 4),
+        slots,
+        evs: vec![
+            on(1000, 60, 100),
+            // Dans l'attaque, dans le maintien (au sommet), dans la chute.
+            on(5000, 61, 100),
+            on(9000, 62, 100),
+            on(14000, 63, 100),
+            off(20000, 60),
+            off(20000, 61),
+            off(20000, 62),
+            off(20000, 63),
+            // Dans le relacher, puis un relacher pendant le retard tenu.
+            on(24000, 64, 100),
+            off(24500, 64),
+            on(40000, 65, 100),
+            on(41000, 66, 100),
+            off(48000, 65),
+            off(48000, 66),
+            (57_600, Ev::Play(true, 0.0)),
+            on(60000, 67, 100),
+            on(62000, 67, 90),
+            off(70000, 67),
+        ],
+        frames: 96_000,
+    };
+    check(&eel, &sc);
+}
+
 #[test]
 fn random_and_play_restarts_play_the_same() {
     let eel = need_eelrun!();

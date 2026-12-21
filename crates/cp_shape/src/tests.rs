@@ -1063,3 +1063,48 @@ fn draws_and_values_agree() {
         assert_eq!(eval(s.points(), x, |j| d.y(&s, j)), s.value_in(x, 3.0, 8.0));
     }
 }
+
+#[test]
+fn a_delay_holds_the_current_level_then_the_attack_goes_on_from_it() {
+    // Le retard d'ENV : une marche a 0 (100 ms), une attaque lineaire de
+    // 100 ms, une chute ; refrappee a mi-chemin de la chute (niveau l), la
+    // forme tient l pendant tout le retard, puis l'attaque repart de l et
+    // atteint 1 apres (1 - l) x 100 ms.
+    let k = -(1e5f64).ln();
+    let mut s = Shape::from_points(&[
+        Point::step(0.0, 0.0),
+        Point::line(0.1, 0.0),
+        Point::line(0.2, 1.0),
+        Point::curve(0.2, 1.0, k),
+        Point::curve(0.6, 0.5, k),
+        Point::line(1.0, 0.0),
+    ]);
+    s.mode = Mode::Sustain;
+    s.sus = 4;
+    s.ms = 1000.0;
+    s.sync = None;
+    s.bipolar = false;
+    let mut r = Runner::new(s);
+    let c = clock(false, 0.0);
+    r.block(&c, 32, &[(0, Edge::Strike)]);
+    // 100 ms de retard, 100 ms d'attaque, puis 100 ms dans la chute.
+    run_stopped(&mut r, 48000 * 3 / 10 - 32, 32);
+    let l = r.output();
+    assert!(l > 0.5 && l < 0.99, "{l}");
+    r.block(&c, 32, &[(0, Edge::Strike)]);
+    // Le retard tient l (pas de retour a 0).
+    for _ in 0..140 {
+        r.block(&c, 32, &[]);
+        assert!(near(r.output(), l, 1e-12), "{} / {l}", r.output());
+    }
+    // Puis l'attaque part de l : 1 atteint apres (1 - l) x 100 ms.
+    run_stopped(&mut r, 4800 - 32 * 141, 32);
+    let need = ((1.0 - l) * 4800.0).floor() as u32;
+    run_stopped(&mut r, need - 64, 32);
+    assert!(r.output() < 1.0 && r.output() > l, "{}", r.output());
+    run_stopped(&mut r, 64, 64);
+    assert!(r.output() >= 0.9995, "{}", r.output());
+    // Une refrappe au sommet (la note court) y reste : pas de saut.
+    r.block(&c, 32, &[(0, Edge::Strike)]);
+    assert!(r.output() > 0.99, "{}", r.output());
+}

@@ -274,6 +274,9 @@ R_G = 6; R_D = 7; R_YE = 8; R_MODE = 9; R_INC = 10; R_A = 11; R_SM = 12;
 R_AMT = 13; R_NEU = 14; R_DIV = 15; R_LOCK = 16; R_XS = 17; R_OUT = 18;
 R_PHO = 19; R_ON = 20; R_CLOSED = 21; R_RND = 22; R_SEED = 23; R_WASP = 24;
 R_ERR = 25; R_BASE = 26; R_CNT = 27; R_SEG = 28;
+// Le retard tenu (cp_shape::Runner::delay_hold) : actif, le niveau tenu, le
+// saut de la position passe le point 1.
+R_HON = 29; R_HOLD = 30; R_SKIP = 31;
 // Le hasard : un premier sous 2^26 (s * s + ... reste un entier exact).
 P_MOD = 67108859;
 INV_P = 1 / P_MOD;
@@ -387,18 +390,23 @@ function place(i) local(r u) (
   );
 );
 
-// La valeur maintenant : tiree, mise a l'echelle apres un relacher.
+// La valeur maintenant : tiree, mise a l'echelle apres un relacher ; le
+// niveau tenu pendant un retard tenu.
 function rawnow(i) local(r v t xs) (
   r = RT + i * RSTR;
   place(i);
-  drawfor(i, pl_n, pl_c, pl_loop);
-  v = ev(pl_x);
-  r[R_MODE] > 2.5 && r[R_ST] > 2.5 ? (
-    xs = r[R_XS];
-    t = xs < 1 ? (pl_x - xs) / (1 - xs) : 1;
-    t = max(0, min(1, t));
-    v = r[R_YE] + (v - r[R_YE]) * r[R_G] + (1 - t) * r[R_D];
-    v = max(0, min(1, v));
+  r[R_HON] && r[R_ST] > 0.5 && r[R_ST] < 1.5 && pl_x < SER[i * SSTR + 8] ? (
+    v = r[R_HOLD];
+  ) : (
+    drawfor(i, pl_n, pl_c, pl_loop);
+    v = ev(pl_x);
+    r[R_MODE] > 2.5 && r[R_ST] > 2.5 ? (
+      xs = r[R_XS];
+      t = xs < 1 ? (pl_x - xs) / (1 - xs) : 1;
+      t = max(0, min(1, t));
+      v = r[R_YE] + (v - r[R_YE]) * r[R_G] + (1 - t) * r[R_D];
+      v = max(0, min(1, v));
+    );
   );
   v;
 );
@@ -453,7 +461,7 @@ function begin_slot(i) local(r sl md sy div sm edge inc) (
     r[R_ON] = 1;
     md = max(0, min(3, floor(slider(sl + 1) + 0.5)));
     md != r[R_MODE] ? (
-      r[R_ST] = 0; r[R_G] = 1; r[R_D] = 0;
+      r[R_ST] = 0; r[R_G] = 1; r[R_D] = 0; r[R_HON] = 0;
       md > 1.5 ? setpos(r, 0);
       r[R_MODE] = md;
     );
@@ -499,10 +507,13 @@ function smove(i, k) local(r p) (
   ) : r[R_ST] > 0.5 && r[R_ST] < 1.5 ? (
     r[R_CNT] += k;
     p = r[R_BASE] + r[R_INC] * r[R_CNT];
+    // Le retard tenu passe : la montee reprend la ou elle passe par le
+    // niveau tenu (la base ne bouge pas).
+    r[R_HON] && p >= SER[i * SSTR + 8] ? p += r[R_SKIP];
     r[R_MODE] < 2.5 ? (
-      p >= 1 ? ( setpos(r, 1); r[R_ST] = 4; ) : r[R_POS] = p;
+      p >= 1 ? ( setpos(r, 1); r[R_ST] = 4; r[R_HON] = 0; ) : r[R_POS] = p;
     ) : (
-      p >= r[R_XS] ? ( setpos(r, r[R_XS]); r[R_ST] = 2; ) : r[R_POS] = p;
+      p >= r[R_XS] ? ( setpos(r, r[R_XS]); r[R_ST] = 2; r[R_HON] = 0; ) : r[R_POS] = p;
     );
   ) : r[R_ST] > 2.5 && r[R_ST] < 3.5 ? (
     r[R_CNT] += k;
@@ -536,7 +547,8 @@ function sfinish(i) local(r o m) (
 );
 
 // Le depart d'une note neuve : la ou le premier segment passe par le niveau
-// courant l (strictement entre ses bouts), sinon 0.
+// courant l (apres son depart ; son bout aussi tant que la note court, en
+// course ou tenue), sinon 0.
 function legato(i, l) local(b r y0 y1 kd pr f t res a bb c0 c1 v) (
   b = SER + i * SSTR;
   r = RT + i * RSTR;
@@ -549,7 +561,7 @@ function legato(i, l) local(b r y0 y1 kd pr f t res a bb c0 c1 v) (
     pr = b[7];
     !(kd > 0.5 && kd < 1.5) && abs(y1 - y0) > 0.000000001 ? (
       f = (l - y0) / (y1 - y0);
-      f > 0 && f < 1 ? (
+      f > 0 && (f < 1 || (f <= 1 && r[R_ST] > 0.5 && r[R_ST] < 2.5)) ? (
         kd > 1.5 ? (
           a = max(0, -pr) * HALF_PI;
           bb = $pi - max(0, pr) * HALF_PI;
@@ -568,8 +580,43 @@ function legato(i, l) local(b r y0 y1 kd pr f t res a bb c0 c1 v) (
   res;
 );
 
+// Le retard tenu (cp_shape::Runner::delay_hold) : un premier segment en
+// marche, puis une montee qui passe par le niveau courant l ; le x ou elle y
+// passe, sinon -1.
+function dhold(i, l) local(b r y1 y2 kd pr f t res a bb c0 c1 v) (
+  b = SER + i * SSTR;
+  r = RT + i * RSTR;
+  res = -1;
+  b[1] >= 3 && b[6] > 0.5 && b[6] < 1.5 && !(b[10] > 0.5 && b[10] < 1.5)
+    && !(r[R_MODE] > 2.5 && b[2] < 2) ? (
+    drawfor(i, r[R_CURN], 0, 0);
+    y1 = ydraw(1);
+    y2 = ydraw(2);
+    kd = b[10];
+    pr = b[11];
+    abs(y2 - y1) > 0.000000001 ? (
+      f = (l - y1) / (y2 - y1);
+      f > 0 && (f < 1 || (f <= 1 && r[R_ST] > 0.5 && r[R_ST] < 2.5)) ? (
+        kd > 1.5 ? (
+          a = max(0, -pr) * HALF_PI;
+          bb = $pi - max(0, pr) * HALF_PI;
+          c0 = -cos(a);
+          c1 = -cos(bb);
+          v = max(-1, min(1, -(c0 + f * (c1 - c0))));
+          t = (acos(v) - a) / (bb - a);
+        ) : (
+          t = abs(pr) < 0.001 ? f : log(1 + f * (exp(pr) - 1)) / pr;
+        );
+        t = max(0, min(1, t));
+        res = b[8] + (b[12] - b[8]) * t;
+      );
+    );
+  );
+  res;
+);
+
 // Une note commence (cp_shape::Runner::strike).
-function sstrike(i) local(r md l p) (
+function sstrike(i) local(r md l p x) (
   r = RT + i * RSTR;
   md = r[R_MODE];
   md > 0.5 && md < 1.5 ? (
@@ -582,9 +629,16 @@ function sstrike(i) local(r md l p) (
     r[R_CURN] = r[R_NCNT];
     r[R_G] = 1;
     r[R_D] = 0;
+    r[R_HON] = 0;
     p = legato(i, l);
+    x = dhold(i, l);
+    x >= 0 ? (
+      r[R_HON] = 1;
+      r[R_HOLD] = l;
+      r[R_SKIP] = x - SER[i * SSTR + 8];
+    );
     r[R_ST] = 1;
-    md > 2.5 && p >= r[R_XS] ? ( p = r[R_XS]; r[R_ST] = 2; );
+    md > 2.5 && p >= r[R_XS] ? ( p = r[R_XS]; r[R_ST] = 2; r[R_HON] = 0; );
     setpos(r, p);
   );
 );
@@ -605,6 +659,7 @@ function srelease(i) local(r l ys ye) (
       r[R_D] = l - ys;
     );
     r[R_YE] = ye;
+    r[R_HON] = 0;
     setpos(r, r[R_XS]);
     r[R_ST] = r[R_XS] >= 1 ? 4 : 3;
   );

@@ -51,9 +51,12 @@
 //!   note (ou la pedale) dure ; au relacher, elle joue la fin.
 //! - Une note neuve en ONE-SHOT / SUSTAIN part du NIVEAU COURANT quand le
 //!   premier segment y passe (comme l'ampli de CP Source et ENV 1-4 du JSFX
-//!   Notes) ; un relacher avant le point SUSTAIN joue la fin depuis le niveau
-//!   atteint (mise a l'echelle : un relacher exponentiel reste exactement
-//!   celui d'ENV).
+//!   Notes) ; son bout compris tant que la note court (une refrappe au
+//!   sommet d'une attaque y reste). Un premier segment en MARCHE suivi d'une
+//!   montee (le retard d'une enveloppe) : la marche TIENT le niveau courant,
+//!   puis la montee repart de lui (le retard d'ENV refrappee). Un relacher
+//!   avant le point SUSTAIN joue la fin depuis le niveau atteint (mise a
+//!   l'echelle : un relacher exponentiel reste exactement celui d'ENV).
 //! - Le temps : la position avance a l'echantillon (une note agit a son
 //!   echantillon), calculee `base + pas x compte` (jamais par sommes : la
 //!   meme au bit pres quelle que soit la decoupe en blocs). Le lissage vit
@@ -141,11 +144,10 @@
 //!      totale `ms` = somme des etapes, les points aux bornes ; la chute et
 //!      le relachement sont des courbes k = -ln(1e5) ~ -11,51 sur 2,88 t (la
 //!      loi d'ENV a 1e-5 pres, son extinction comprise) ; le point SUSTAIN au
-//!      bout de la chute. La refrappe depuis le niveau courant et le relacher
-//!      exponentiel depuis le niveau atteint sont deja ceux d'ENV ; seul le
-//!      RETARD differe : ENV refrappee tient son niveau pendant le retard, une
-//!      forme dont le premier segment est une marche repart de 0. Le fondu de
-//!      5 ms de CC 120 devient un relacher.
+//!      bout de la chute. La refrappe depuis le niveau courant, le retard
+//!      tenu, la refrappe au sommet et le relacher exponentiel depuis le
+//!      niveau atteint sont ceux d'ENV. Le fondu de 5 ms de CC 120 devient
+//!      un relacher.
 //! 3. Les LIENS : chaque lien qui lit une sortie de la banque (`bank::out`)
 //!    ou d'ENV (`notes::env_p(n, 7)`) se recale sur `jsfx::param(slot,
 //!    Field::Out)` (et sa neutralite, `Field::Polarity`).
