@@ -655,6 +655,21 @@ pub mod seq {
     /// MOD A, MOD B : les sorties lues par les liens.
     pub const MOD_OUT: [usize; 2] = [16, 17];
     pub const PARK: &str = "CP_FXC_SEQ_PARK";
+    /// Le pattern courant (0..15), le masque des patterns definis, la
+    /// demande de pattern (`nonce·4096 + op·256 + arg`).
+    pub const PAT: usize = 219;
+    pub const MASK: usize = 220;
+    pub const REQ: usize = 222;
+    /// La demande « tout effacer » : seize patterns a leurs defauts, un seul
+    /// defini, le premier (`pt_resetall` du JSFX).
+    pub const OP_RESET: u32 = 6;
+    /// Les curseurs internes (la revision, les tetes, l'etat, les sorties, la
+    /// derniere note, la demande de des, le canal rapide, le pattern courant,
+    /// son masque, le suivant, la demande, le canal et le jeton des
+    /// patterns) : ni ranges quand le sequenceur part, ni remis par Init.
+    pub const INTERNAL: [usize; 15] = [
+        12, 13, 14, 15, 16, 17, 18, 19, 218, 219, 220, 221, 222, 225, 226,
+    ];
 }
 
 /// « FX Constellation - Sound Generator ».
@@ -693,22 +708,23 @@ pub enum FxKind {
     /// d'avant les formes.
     Bank,
     /// « FX Constellation - Shapes » : les formes de la piste, un effet du
-    /// systeme (jamais liste, jamais tire, garde par Init) dont les reglages
-    /// se menent.
+    /// systeme (jamais liste, jamais tire) dont les reglages se menent. Init
+    /// le retire avec les formes ([`crate::init`]).
     Shapes,
     Mix,
     Notes,
     /// « FX Constellation - Keys », le clavier de la fenetre en MIDI : un
     /// effet du systeme comme Notes (jamais liste, jamais tire, garde par
-    /// Init), sans reglage mene ni sortie.
+    /// Init, son canal remis), sans reglage mene ni sortie.
     Keys,
     Seq,
     SoundGen,
     /// « CP Source », l'instrument de la WorkStation (plugin CLAP) : un effet
     /// du systeme, comme le Sound Gen. Jamais liste (ni EFFECTS, ni la
     /// chaine du navigateur, ni la Session), jamais tire, contourne ni
-    /// deplace par ROLL, garde par Init et les presets v1 ; ses reglages se
-    /// menent (le plan, l'adoption), sauf ses boites aux lettres.
+    /// deplace par ROLL, gardee par Init (a ses defauts) et les presets v1 ;
+    /// ses reglages se menent (le plan, l'adoption), sauf ses boites aux
+    /// lettres.
     Source,
     /// Un effet protege (jamais liste ni deplace) : RS5K, et tout autre effet
     /// du systeme (`cp_fxlist::is_internal` : le kit CP Sampler, le synthe de

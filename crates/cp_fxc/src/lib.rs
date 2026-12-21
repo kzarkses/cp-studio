@@ -29,11 +29,14 @@
 //!   la Session), a la loi du JSFX.
 //! - [`house`] : les effets maison (le catalogue, leurs curseurs lus dans
 //!   leur texte, le device de chacun : ses boutons, sa queue, son affichage).
+//! - [`init`] : Init, la piste comme a la premiere visite (ce qu'elle
+//!   oublie, ce qu'elle garde, les defauts qu'elle reprend).
 
 pub mod adopt;
 pub mod chain;
 pub mod convert;
 pub mod house;
+pub mod init;
 pub mod jsfx;
 pub mod links;
 pub mod migrate;

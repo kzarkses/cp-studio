@@ -14,8 +14,9 @@ use crate::slots::FxKind;
 /// Un effet du pool ROLL, ce qu'Init retire aussi : un effet de
 /// l'utilisateur, hors de DETACHED. Un effet du systeme n'en est jamais
 /// (CP Source, le Sound Gen, le sequenceur, le kit...) : ROLL ne tire pas
-/// ses reglages, ne le contourne pas (BY), ne le deplace pas (OR), et Init
-/// le garde.
+/// ses reglages, ne le contourne pas (BY), ne le deplace pas (OR) ; Init ne
+/// retire que ceux qui ne servent plus (les formes, le JSFX Notes, le Mod
+/// Mix, la banque d'avant : [`crate::init`]).
 pub fn in_pool(kind: FxKind, guid: &str, detached: &[String]) -> bool {
     kind == FxKind::User && !detached.iter().any(|d| d == guid)
 }
