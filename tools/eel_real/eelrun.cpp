@@ -37,6 +37,14 @@
 //   print N...       ecrit les curseurs demandes
 //   dump FICHIER C   ecrit dans FICHIER les canaux 0..C-1 joues depuis le
 //                    debut (doubles entrelaces), a la fin
+//   gmem I V...      la memoire partagee (gmem) recoit V... des la case I
+//                    (ce qu'une extension ecrit par gmem_write)
+//   gprint I...      ecrit « gmem I = V » (%.17g) par case demandee
+//   mem I...         ecrit « mem I = V » (%.17g) par case de la memoire de
+//                    l'effet demandee (pour comprendre un ecart)
+//   opens            ecrit « opens init A slider B block C sample D
+//                    serialize E » : les `file_open` de chaque section
+//                    depuis le debut
 // La sortie : une ligne « slider N = V » par curseur demande, puis « ok ».
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +57,16 @@
 extern "C" {
 void NSEEL_HOSTSTUB_EnterMutex(void) {}
 void NSEEL_HOSTSTUB_LeaveMutex(void) {}
+// La case de gmem (nseel-ram.c ; declaree par ns-eel-int.h seulement).
+EEL_F * NSEEL_CGEN_CALL __NSEEL_RAMAllocGMEM(EEL_F ***blocks, unsigned int w);
+}
+
+// Une section, comptee (les fichiers qu'elle ouvre).
+static void run_sec(NSEEL_CODEHANDLE *h, int k) {
+  if (!h[k]) return;
+  host_section = k;
+  NSEEL_code_execute(h[k]);
+  host_section = -1;
 }
 
 static char *readall(const char *p) {
@@ -313,7 +331,7 @@ int main(int argc, char **argv) {
       else if (!strcmp(cmd, "set")) {
         sscanf(line, "%*s %ld %lf", &a, &v);
         if (a >= 1 && a <= 256) *slv[a] = v;
-        if (inited && h[1]) NSEEL_code_execute(h[1]);
+        if (inited) run_sec(h, 1);
       }
       else if (!strcmp(cmd, "note")) { sscanf(line, "%*s %ld %ld %ld", &a, &b, &c); evq_add(a, 0x90, (int)b, (int)c, 3); }
       else if (!strcmp(cmd, "off")) { sscanf(line, "%*s %ld %ld", &a, &b); evq_add(a, 0x80, (int)b, 0, 3); }
@@ -345,14 +363,14 @@ int main(int argc, char **argv) {
         char path[1024] = "";
         sscanf(line, "%*s %1023[^\r\n]", path);
         if (!inited) {
-          if (h[0]) NSEEL_code_execute(h[0]);
-          if (h[1]) NSEEL_code_execute(h[1]);
+          run_sec(h, 0);
+          run_sec(h, 1);
           inited = 1;
         }
         host_ser.n = 0; host_ser.pos = 0;
         if (!strcmp(cmd, "save")) {
           host_ser.mode = 1;
-          if (h[5]) NSEEL_code_execute(h[5]);
+          run_sec(h, 5);
           FILE *sf = fopen(path, "wb");
           if (sf) { fwrite(host_ser.buf, sizeof(double), (size_t)host_ser.n, sf); fclose(sf); }
           else printf("ERREUR save %s\n", path);
@@ -365,7 +383,7 @@ int main(int argc, char **argv) {
             fclose(sf);
           }
           host_ser.mode = 2;
-          if (h[5]) NSEEL_code_execute(h[5]);
+          run_sec(h, 5);
         }
         host_ser.mode = 0;
       }
@@ -378,6 +396,36 @@ int main(int argc, char **argv) {
         }
       }
       else if (!strcmp(cmd, "dump")) { sscanf(line, "%*s %1023s %d", dump_path, &nch_dump); }
+      else if (!strcmp(cmd, "gmem") || !strcmp(cmd, "gprint")) {
+        int put = !strcmp(cmd, "gmem");
+        char *q = line + strlen(cmd);
+        long idx = -1;
+        double x;
+        int n;
+        if (put && sscanf(q, "%ld%n", &idx, &n) == 1) q += n;
+        while (put ? sscanf(q, "%lf%n", &x, &n) == 1 : sscanf(q, "%ld%n", &idx, &n) == 1) {
+          q += n;
+          if (idx < 0) break;
+          EEL_F *g = __NSEEL_RAMAllocGMEM((EEL_F ***)&gram, (unsigned int)idx);
+          if (put) { *g = (EEL_F)x; idx++; }
+          else printf("gmem %ld = %.17g\n", idx, (double)*g);
+        }
+      }
+      else if (!strcmp(cmd, "mem")) {
+        char *q = line + strlen(cmd);
+        long idx;
+        int n;
+        while (sscanf(q, "%ld%n", &idx, &n) == 1) {
+          q += n;
+          int valid = 0;
+          EEL_F *p = idx >= 0 ? NSEEL_VM_getramptr(vm, (unsigned int)idx, &valid) : NULL;
+          printf("mem %ld = %.17g\n", idx, p && valid > 0 ? (double)*p : 0.0);
+        }
+      }
+      else if (!strcmp(cmd, "opens")) {
+        printf("opens init %ld slider %ld block %ld sample %ld serialize %ld\n",
+               host_opens[0], host_opens[1], host_opens[2], host_opens[3], host_opens[5]);
+      }
       else if (!strcmp(cmd, "print")) {
         char *q = line + strlen(cmd);
         int n;
@@ -390,8 +438,8 @@ int main(int argc, char **argv) {
       else if (!strcmp(cmd, "run")) {
         sscanf(line, "%*s %ld", &a);
         if (!inited) {
-          if (h[0]) NSEEL_code_execute(h[0]);
-          if (h[1]) NSEEL_code_execute(h[1]);
+          run_sec(h, 0);
+          run_sec(h, 1);
           inited = 1;
         }
         long end = frame + a;
@@ -404,10 +452,10 @@ int main(int argc, char **argv) {
           size_t k = 0;
           while (k < evq.size() && evq[k].t < frame + n) { blockq.push_back(evq[k]); k++; }
           evq.erase(evq.begin(), evq.begin() + k);
-          if (h[2]) NSEEL_code_execute(h[2]);
+          run_sec(h, 2);
           for (long s = 0; s < n; s++) {
             for (int ch = 0; ch < 16; ch++) *splv[ch] = 0;
-            if (h[3]) NSEEL_code_execute(h[3]);
+            run_sec(h, 3);
             for (int ch = 0; ch < 16; ch++) out.push_back((double)*splv[ch]);
           }
           frame += n;

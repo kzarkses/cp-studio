@@ -10,12 +10,22 @@ desc: FX Constellation - Shapes
 // La sortie de chaque slot est un curseur cache (« Shape n Out ») que les
 // liens de REAPER lisent.
 //
-// LES POINTS arrivent par une BOITE AUX LETTRES : CP Studio ecrit le texte de
-// la forme dans Data/CP_Studio/shapes/shape_<n>.txt puis pose n dans le
-// curseur « Points » du slot ; @block relit la boite quand n change. Les
-// points vivent aussi dans l'etat de l'effet (@serialize) : un projet rouvert
-// ou une annulation les retrouvent sans la boite. Une boite illisible garde
-// les points d'avant et leve le bit du slot dans « Mailbox errors ».
+// LES POINTS arrivent par le CANAL VIVANT (cp_shape::live) : la memoire
+// partagee gmem « CP_Studio_Shapes_1 ». Chaque instance prend une cle a son
+// premier @init (le compteur gmem[2]) et la montre dans « Live key » ; le
+// module lui donne une region (« Live region ») et y ecrit les points de
+// chaque slot, sa version en dernier, dans un de deux tampons. @block copie
+// un slot quand sa version change, et verifie apres la copie que le module
+// n'a pas recommence ce tampon ; une copie destinee a une autre cle se
+// laisse. Aucun fichier sur le fil audio. Les points vivent aussi dans
+// l'etat de l'effet (@serialize) : un projet rouvert ou une annulation les
+// retrouvent sans rien d'autre.
+//
+// LA BOITE AUX LETTRES, pour un REAPER qui n'offre pas gmem aux extensions :
+// le texte de la forme dans Data/CP_Studio/shapes/shape_<n>.txt, puis n dans
+// le curseur « Points » du slot ; @slider (jamais @block) relit la boite
+// quand n change. Une boite illisible garde les points d'avant et leve le
+// bit du slot dans « Mailbox errors ».
 //
 // LES MEMES CALCULS QUE cp_shape, DANS LE MEME ORDRE (cp_shape/src/model.rs,
 // runner.rs) : `tests/jsfx_exact.rs` joue cet effet par le vrai EEL2 et le
@@ -44,12 +54,16 @@ desc: FX Constellation - Shapes
 // LES CURSEURS (APPEND-ONLY, un _COUNT par bande, cp_shape::jsfx) :
 // slot s (0..15), champ k (0..12) a l'indice 13 s + k : on, mode, vitesse
 // (Hz), synchro, duree (ms), polarite, amount, lissage (ms), hasard, graine,
-// boite, sortie, tete. Puis l'indice 208 : les boites illisibles.
+// boite, sortie, tete. Puis l'indice 208 : les boites illisibles ; 209 : la
+// cle de l'instance ; 210 : sa region du canal vivant.
 // Pas de forme (`:log`, `:sqr`) : l'API lit et ecrit la valeur brute.
 //
-// TROIS FILS : @block sur le fil audio ; @serialize sur celui de l'interface
-// (il lit dans une zone d'attente, @block la reprend : jamais de forme a
-// moitie ecrite). Pas d'ecriture scientifique (1e-9 ne compile pas).
+// LES FILS : @block (et @slider) sur le fil audio ; @serialize sur celui de
+// l'interface (il lit dans une zone d'attente, @block la reprend : jamais de
+// forme a moitie ecrite ; ses variables sont a lui). Pas d'ecriture
+// scientifique (1e-9 ne compile pas). ⚠ `==` et `!=` d'EEL2 sont FLOUS (un
+// ecart sous 0,00001 compte pour egal) : entre deux nombres qui ne sont pas
+// des entiers, `===` et `!==` (le raccord d'un ecart de 6e-6 se perdait).
 // -----------------------------------------------------------------------------
 slider1:s1_on=0<0,1,1{Off,On}>Shape 1 On
 slider2:s1_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 1 Mode
@@ -260,8 +274,10 @@ slider206:s16_pts=0<0,1000000,1>-Shape 16 Points
 slider207:s16_out=0.5<0,1,0.0001>-Shape 16 Out
 slider208:s16_pho=0<0,1,0.0001>-Shape 16 Phase
 slider209:sh_err=0<0,65535,1>-Mailbox errors
+slider210:sh_key=0<0,1000000000,1>-Live key
+slider211:sh_region=0<0,1024,1>-Live region
 
-options:no_meter
+options:no_meter gmem=CP_Studio_Shapes_1
 
 @init
 ext_noinit = 1;
@@ -282,6 +298,7 @@ HK = RT + NS * RSTR;   // les touches enfoncees
 SK = HK + 128;         // celles que la pedale tient
 MB = SK + 128;         // un message MIDI
 TMP = MB + 256;        // les points d'une boite en lecture
+SCR = TMP + MAXP * 4;  // l'etat qu'ecrit @serialize (a lui seul)
 // Les champs du coureur (cp_shape::Runner).
 R_POS = 0; R_ST = 1; R_CURN = 2; R_NCNT = 3; R_S = 4; R_FRESH = 5;
 R_G = 6; R_D = 7; R_YE = 8; R_MODE = 9; R_INC = 10; R_A = 11; R_SM = 12;
@@ -295,7 +312,19 @@ R_HON = 29; R_HOLD = 30; R_SKIP = 31;
 // depuis son depart au debut du bloc, la sortie avant lissage a la fin du
 // bloc d'avant et si elle est connue, une forme neuve a raccorder.
 R_GL = 32; R_GLC = 33; R_O = 34; R_OOK = 35; R_JOIN = 36;
+// La derniere version du canal vivant vue pour ce slot.
+R_LSEEN = 37;
 GL_S = 0.02;
+// Le canal vivant (cp_shape::live) : l'en-tete, le compteur des cles, une
+// region (son en-tete, seize emplacements : version, marque « en cours »,
+// deux tampons de cle, nombre, sustain, phase et quatre nombres par point).
+G_HDR = 16;
+G_KEYS = 2;
+G_RHDR = 4;
+G_BUF = 4 + MAXP * 4;
+G_SLOT = 2 + 2 * G_BUF;
+G_REGION = G_RHDR + NS * G_SLOT;
+G_NREG = 1024;
 // Le hasard : un premier sous 2^26 (s * s + ... reste un entier exact).
 P_MOD = 67108859;
 INV_P = 1 / P_MOD;
@@ -489,8 +518,8 @@ function begin_slot(i) local(r sl md sy div sm edge inc neu sd jn o) (
     r[R_ON] = 1;
     // Le raccord qui court : son compte avance du bloc d'avant ; fini, il
     // s'eteint.
-    r[R_GL] != 0 ? r[R_GLC] += sh_prev;
-    r[R_GL] != 0 && r[R_GLC] >= sh_gn ? r[R_GL] = 0;
+    r[R_GL] !== 0 ? r[R_GLC] += sh_prev;
+    r[R_GL] !== 0 && r[R_GLC] >= sh_gn ? r[R_GL] = 0;
     md = max(0, min(3, floor(slider(sl + 1) + 0.5)));
     sy = floor(slider(sl + 3) + 0.5);
     div = sy >= 1 && sy <= 30 ? divbeats(sy) : 0;
@@ -499,7 +528,7 @@ function begin_slot(i) local(r sl md sy div sm edge inc neu sd jn o) (
     // Ce qui fait sauter la sortie : une forme neuve, un autre mode, une
     // autre division, une autre polarite, une autre graine.
     jn = r[R_OOK] && (r[R_JOIN] || (r[R_MODE] >= 0 && md != r[R_MODE])
-      || div != r[R_DIV] || neu != r[R_NEU] || sd != r[R_SEED]);
+      || div !== r[R_DIV] || neu !== r[R_NEU] || sd !== r[R_SEED]);
     r[R_JOIN] = 0;
     md != r[R_MODE] ? (
       r[R_ST] = 0; r[R_G] = 1; r[R_D] = 0; r[R_HON] = 0;
@@ -574,7 +603,7 @@ function stick(i) local(r o) (
   r = RT + i * RSTR;
   r[R_LOCK] ? setpos(r, (beat_position + sh_boff * sh_bps) / r[R_DIV]);
   o = r[R_NEU] + (rawnow(i) - r[R_NEU]) * r[R_AMT];
-  r[R_GL] != 0 ? o = sglide(r, o);
+  r[R_GL] !== 0 ? o = sglide(r, o);
   r[R_FRESH] ? (
     r[R_S] = o;
     r[R_FRESH] = 0;
@@ -588,7 +617,7 @@ function sfinish(i) local(r o m) (
   r = RT + i * RSTR;
   r[R_LOCK] ? setpos(r, (beat_position + sh_boff * sh_bps) / r[R_DIV]);
   o = r[R_NEU] + (rawnow(i) - r[R_NEU]) * r[R_AMT];
-  r[R_GL] != 0 ? o = sglide(r, o);
+  r[R_GL] !== 0 ? o = sglide(r, o);
   // Ce qui sortait (avant lissage, raccord compris) : le depart d'un raccord.
   r[R_O] = o;
   r[R_OOK] = 1;
@@ -797,17 +826,97 @@ function adv(n) local(k i) (
   );
 );
 
-// --- la boite aux lettres ----------------------------------------------------
-// Les points d'une forme : « p x y sorte reglage », « sus n », « phase v » ;
-// le reste du texte (les reglages, une version future) est ignore. Ramenes a
-// ce qu'ils peuvent etre comme cp_shape::Shape::validate : une forme valide
-// entre telle quelle.
-function load_box(i, v) local(h b cnt ok j x px y kd pr ph sus chg) (
+// --- des points neufs (cp_shape::Shape::validate) ---------------------------
+// Les cnt points de TMP, le point SUSTAIN mb_sus et la phase mb_ph, ramenes
+// a ce qu'ils peuvent etre comme cp_shape::Shape::validate (une forme valide
+// entre telle quelle) ; moins de deux points : rien ne change, le bit du
+// slot se leve.
+function put_points(i, cnt) local(b chg ok j x px y kd pr ph sus) (
   b = SER + i * SSTR;
   chg = 0;
+  ok = 0;
+  cnt >= 2 ? (
+    // Ce qui change (cp_shape::Core::reshape_from) : le nombre de points,
+    // chacun, le point SUSTAIN, la phase ; seule une forme qui change se
+    // raccorde.
+    chg = cnt != b[1];
+    j = 0;
+    px = 0;
+    loop(cnt,
+      // x croissants (le precedent avant d'etre pose a 0 ou 1, comme
+      // cp_shape::Shape::validate), le premier a 0, le dernier a 1.
+      x = max(0, min(1, TMP[j * 4]));
+      j > 0 ? x = max(x, px);
+      px = x;
+      j == 0 ? x = 0 : j == cnt - 1 ? x = 1;
+      y = max(0, min(1, TMP[j * 4 + 1]));
+      kd = floor(TMP[j * 4 + 2] + 0.5);
+      pr = TMP[j * 4 + 3];
+      kd > 1.5 ? (
+        kd = 2; pr = max(-1, min(1, pr));
+      ) : kd > 0.5 ? (
+        kd = 1; pr = 0;
+      ) : (
+        kd = 0; pr = max(-32, min(32, pr));
+      );
+      (x !== b[4 + j * 4] || y !== b[4 + j * 4 + 1] || kd !== b[4 + j * 4 + 2]
+        || pr !== b[4 + j * 4 + 3]) ? chg = 1;
+      b[4 + j * 4] = x;
+      b[4 + j * 4 + 1] = y;
+      b[4 + j * 4 + 2] = kd;
+      b[4 + j * 4 + 3] = pr;
+      j += 1;
+    );
+    b[1] = cnt;
+    sus = max(0, min(cnt - 1, floor(mb_sus + 0.5)));
+    sus != b[2] ? chg = 1;
+    b[2] = sus;
+    ph = mb_ph - floor(mb_ph);
+    ph < 0 || ph >= 1 ? ph = 0;
+    ph !== b[3] ? chg = 1;
+    b[3] = ph;
+    ok = 1;
+  );
+  RT[i * RSTR + R_ERR] = ok ? 0 : 1;
+  ok ? (
+    reshape(i);
+    chg ? RT[i * RSTR + R_JOIN] = 1;
+  );
+);
+
+// --- le canal vivant (cp_shape::live) ---------------------------------------
+// Le slot i de la region sh_rg : sa version changee, le tampon qu'elle
+// designe se copie, puis la marque « en cours » se relit : au-dela de la
+// version + 1, le module recrivait CE tampon pendant la copie, elle ne vaut
+// rien (le bloc suivant reessaie). Entiere, elle est vue ; elle ne s'applique
+// que si elle est destinee a cette instance (sa cle).
+function live_take(i) local(sb v b k n w j) (
+  sb = G_HDR + (sh_rg - 1) * G_REGION + G_RHDR + i * G_SLOT;
+  v = gmem[sb];
+  v >= 1 && v !== RT[i * RSTR + R_LSEEN] ? (
+    b = sb + 2 + (v - 2 * floor(v / 2)) * G_BUF;
+    k = gmem[b];
+    n = max(0, min(MAXP, floor(gmem[b + 1] + 0.5)));
+    mb_sus = gmem[b + 2];
+    mb_ph = gmem[b + 3];
+    j = 0;
+    loop(n * 4, TMP[j] = gmem[b + 4 + j]; j += 1; );
+    w = gmem[sb + 1];
+    w <= v + 1 ? (
+      RT[i * RSTR + R_LSEEN] = v;
+      k === zs_key ? put_points(i, n);
+    );
+  );
+);
+
+// --- la boite aux lettres (un REAPER sans gmem pour les extensions) ---------
+// Les points d'une forme : « p x y sorte reglage », « sus n », « phase v » ;
+// le reste du texte (les reglages, une version future) est ignore. Lue
+// seulement depuis @slider : jamais un fichier sur le chemin de chaque bloc.
+function load_box(i, v) local(h cnt) (
   sprintf(#mb_name, "CP_Studio/shapes/shape_%d.txt", v);
   h = file_open(#mb_name);
-  cnt = 0; ok = 0;
+  cnt = 0;
   mb_sus = 0; mb_ph = 0;
   h >= 0 ? (
     file_text(h);
@@ -829,56 +938,25 @@ function load_box(i, v) local(h b cnt ok j x px y kd pr ph sus chg) (
       );
     );
     file_close(h);
-    cnt >= 2 ? (
-      // Ce qui change (cp_shape::Core::reshape_from) : le nombre de points,
-      // chacun, le point SUSTAIN, la phase ; seule une forme qui change se
-      // raccorde.
-      chg = cnt != b[1];
-      j = 0;
-      px = 0;
-      loop(cnt,
-        // x croissants (le precedent avant d'etre pose a 0 ou 1, comme
-        // cp_shape::Shape::validate), le premier a 0, le dernier a 1.
-        x = max(0, min(1, TMP[j * 4]));
-        j > 0 ? x = max(x, px);
-        px = x;
-        j == 0 ? x = 0 : j == cnt - 1 ? x = 1;
-        y = max(0, min(1, TMP[j * 4 + 1]));
-        kd = floor(TMP[j * 4 + 2] + 0.5);
-        pr = TMP[j * 4 + 3];
-        kd > 1.5 ? (
-          kd = 2; pr = max(-1, min(1, pr));
-        ) : kd > 0.5 ? (
-          kd = 1; pr = 0;
-        ) : (
-          kd = 0; pr = max(-32, min(32, pr));
-        );
-        (x != b[4 + j * 4] || y != b[4 + j * 4 + 1] || kd != b[4 + j * 4 + 2]
-          || pr != b[4 + j * 4 + 3]) ? chg = 1;
-        b[4 + j * 4] = x;
-        b[4 + j * 4 + 1] = y;
-        b[4 + j * 4 + 2] = kd;
-        b[4 + j * 4 + 3] = pr;
-        j += 1;
-      );
-      b[1] = cnt;
-      sus = max(0, min(cnt - 1, floor(mb_sus + 0.5)));
-      sus != b[2] ? chg = 1;
-      b[2] = sus;
-      ph = mb_ph - floor(mb_ph);
-      ph < 0 || ph >= 1 ? ph = 0;
-      ph != b[3] ? chg = 1;
-      b[3] = ph;
-      ok = 1;
-    );
   );
-  // Lue ou non, cette valeur est vue : une boite absente ne se relit pas a
-  // chaque bloc (le module en ecrit une neuve a chaque changement).
-  b[0] = v;
-  RT[i * RSTR + R_ERR] = ok ? 0 : 1;
-  ok ? (
+  // Lue ou non, cette valeur est vue : une boite absente ne se relit pas
+  // (le module en ecrit une neuve a chaque changement).
+  SER[i * SSTR] = v;
+  put_points(i, cnt);
+);
+
+// Un etat relu (projet, annulation, preset) : les points de la zone
+// d'attente ; une forme qui court s'y raccorde (Ctrl+Z en jouant). Ce qui
+// avait ete mal lu avant ne l'est plus.
+function take_stage() local(i) (
+  zs_seen = zs_seq;
+  memcpy(SER, STAGE, SERLEN);
+  i = 0;
+  loop(NS,
     reshape(i);
-    chg ? RT[i * RSTR + R_JOIN] = 1;
+    RT[i * RSTR + R_JOIN] = 1;
+    RT[i * RSTR + R_ERR] = 0;
+    i += 1;
   );
 );
 
@@ -903,24 +981,43 @@ zs_first != 1 ? (
   sh_pedal = 0;
   sh_prev = 0;
   zs_seen = 0;
+  // La cle de cette instance dans le canal vivant : la suivante du compteur
+  // de la session (jamais celle d'une autre instance vivante).
+  zs_key = (gmem[G_KEYS] += 1);
+  sh_rg_seen = 0;
   zs_first = 1;
 );
+// La cle se montre (un etat relu ne la remet pas : @block la rend aussi).
+sh_key = zs_key;
 
-@block
-// Un etat relu (projet, annulation, preset) : les points de la zone
-// d'attente ; une forme qui court s'y raccorde (Ctrl+Z en jouant).
-zs_seq != zs_seen ? (
-  zs_seen = zs_seq;
-  memcpy(SER, STAGE, SERLEN);
-  i = 0;
-  loop(NS, reshape(i); RT[i * RSTR + R_JOIN] = 1; i += 1; );
-);
-// Les boites : une valeur neuve du curseur « Points » se relit.
+@slider
+// LA BOITE AUX LETTRES (un REAPER sans gmem pour les extensions) : une valeur
+// neuve du curseur « Points » se relit ICI, jamais dans @block. Un etat relu
+// en attente passe d'abord (une boite qu'il a deja lue ne se relit pas).
+zs_seq != zs_seen ? take_stage();
 i = 0;
 loop(NS,
   v = floor(slider(1 + i * NF + 10) + 0.5);
   v > 0 && v != SER[i * SSTR] ? load_box(i, v);
   i += 1;
+);
+
+@block
+// Un etat relu (projet, annulation, preset) : les points de la zone
+// d'attente ; une forme qui court s'y raccorde (Ctrl+Z en jouant).
+zs_seq != zs_seen ? take_stage();
+sh_key = zs_key;
+// LE CANAL VIVANT : une autre region, rien n'y est encore vu ; les slots
+// dont la version a change se copient (aucun fichier, aucune attente).
+sh_rg = floor(sh_region + 0.5);
+sh_rg != sh_rg_seen ? (
+  sh_rg_seen = sh_rg;
+  i = 0;
+  loop(NS, RT[i * RSTR + R_LSEEN] = 0; i += 1; );
+);
+sh_rg >= 1 && sh_rg <= G_NREG ? (
+  i = 0;
+  loop(NS, live_take(i); i += 1; );
 );
 // Le transport.
 sh_play = play_state & 1;
@@ -957,7 +1054,8 @@ sh_prev = samplesblock;
 
 @serialize
 // Les points de chaque slot et la boite lue. Relu : dans la zone d'attente,
-// @block la reprend (cet appel est sur le fil de l'interface).
+// @block la reprend (cet appel est sur le fil de l'interface : ses variables
+// sont a lui, il ne touche ni SER ni RT).
 file_avail(0) >= 0 ? (
   file_var(0, zs_ver);
   zs_ver >= 1 ? (
@@ -967,5 +1065,32 @@ file_avail(0) >= 0 ? (
 ) : (
   zs_ver = 1;
   file_var(0, zs_ver);
-  file_mem(0, SER, SERLEN);
+  // Ce que le canal vivant tient et que @block n'a pas encore pris (le pas
+  // d'annulation pose juste apres l'ecriture de la fin d'un geste) : l'etat
+  // le garde deja. Une copie recommencee pendant la lecture garde SER.
+  memcpy(SCR, SER, SERLEN);
+  sz_rg = floor(sh_region + 0.5);
+  sz_rg >= 1 && sz_rg <= G_NREG ? (
+    sz_i = 0;
+    loop(NS,
+      sz_sb = G_HDR + (sz_rg - 1) * G_REGION + G_RHDR + sz_i * G_SLOT;
+      sz_v = gmem[sz_sb];
+      sz_v >= 1 && sz_v !== RT[sz_i * RSTR + R_LSEEN] ? (
+        sz_b = sz_sb + 2 + (sz_v - 2 * floor(sz_v / 2)) * G_BUF;
+        sz_n = max(0, min(MAXP, floor(gmem[sz_b + 1] + 0.5)));
+        gmem[sz_b] === zs_key && sz_n >= 2 ? (
+          sz_d = SCR + sz_i * SSTR;
+          sz_d[1] = sz_n;
+          sz_d[2] = max(0, min(sz_n - 1, floor(gmem[sz_b + 2] + 0.5)));
+          sz_p = gmem[sz_b + 3] - floor(gmem[sz_b + 3]);
+          sz_d[3] = sz_p < 0 || sz_p >= 1 ? 0 : sz_p;
+          sz_j = 0;
+          loop(sz_n * 4, sz_d[4 + sz_j] = gmem[sz_b + 4 + sz_j]; sz_j += 1; );
+          gmem[sz_sb + 1] > sz_v + 1 ? memcpy(sz_d, SER + sz_i * SSTR, SSTR);
+        );
+      );
+      sz_i += 1;
+    );
+  );
+  file_mem(0, SCR, SERLEN);
 );
