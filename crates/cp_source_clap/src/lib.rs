@@ -16,25 +16,39 @@
 //! n'est libere sur le fil audio (le fil principal garde une copie de chacun,
 //! et ne lache que ceux que plus personne ne tient).
 //!
-//! L'etat « CPSRC3 » : une ligne `nom=valeur` par reglage enregistre (ni les
-//! boites aux lettres, ni les sorties, ni HOLD), puis `slot<l>` et `path<l>`
-//! par couche. CPSRC1 et CPSRC2 se relisent : tout reglage absent reprend son
-//! defaut (un etat v0.2 sonne comme en v0.2). L'accord accroche du bourdon
-//! Keys n'y est pas : un etat relu (projet, preset) le relache, le silence
-//! jusqu'a la prochaine note.
+//! LA MODULATION INTERNE (`cp_source::modu`) : 33 reglages apres les 128 du
+//! son. « Mod Table » (128) est la boite aux lettres de la table (le module
+//! ecrit `mod_<n>.txt`, puis donne `n` au reglage ; le fil principal la lit
+//! et la valide, hors du fil audio) ; « Depth 1 » a « Depth 32 » (129..160)
+//! sont les profondeurs des routes, des parametres CLAP comme les autres : a
+//! l'echantillon de leur evenement, automatisables, enregistres. La table
+//! passe au fil audio par une case essayee, avec son numero : le fil audio
+//! la COPIE dans le moteur (aucune allocation) et la laisse dans la case ;
+//! le fil principal seul la remplace et la libere.
+//!
+//! L'etat « CPSRC4 » : une ligne `nom=valeur` par reglage enregistre (ni les
+//! boites aux lettres, ni les sorties, ni HOLD ; les profondeurs oui), puis
+//! `slot<l>` et `path<l>` par couche, puis `modslot=<n>` et la table, chaque
+//! ligne precedee de `mod ` (un projet rouvert n'a besoin d'aucun fichier).
+//! CPSRC1, CPSRC2 et CPSRC3 se relisent : tout reglage absent reprend son
+//! defaut (un etat v0.2 sonne comme en v0.2), sans table (aucune route).
+//! L'accord accroche du bourdon Keys n'y est pas : un etat relu (projet,
+//! preset) le relache, le silence jusqu'a la prochaine note.
 
 use std::ffi::CStr;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex};
 
+use cp_source::modu::{self, Table};
 use cp_source::{
     Engine, LAYERS, N_PARAMS, OUTPUTS, PARAMS, Sample, Transport as SrcTransport, is_output,
     is_saved, mailbox, p, param_parse, param_text,
 };
 use cp_sys::clap::{ClapPlugin, Event, Events, HostRef, Param, Transport};
 
-const COUNT: usize = N_PARAMS;
+/// Les reglages du son, puis ceux de la modulation interne.
+const COUNT: usize = modu::ALL;
 
 const fn param_list() -> [Param; COUNT] {
     let mut out = [Param::unit(0, "", 0.0); COUNT];
@@ -52,7 +66,27 @@ const fn param_list() -> [Param; COUNT] {
         }
         i += 1;
     }
+    // La boite de la table (ne s'automatise pas), les profondeurs (0,5 :
+    // aucune).
+    out[modu::MAILBOX] = Param::unit(modu::MAILBOX as u32, modu::NAMES[0], 0.0);
+    out[modu::MAILBOX].automatable = false;
+    let mut k = 0;
+    while k < modu::ROUTES {
+        let id = modu::DEPTH0 + k;
+        out[id] = Param::unit(id as u32, modu::NAMES[1 + k], 0.5);
+        k += 1;
+    }
     out
+}
+
+/// Un reglage que l'etat garde : ceux du son ([`is_saved`]) et les
+/// profondeurs.
+fn saved(i: usize) -> bool {
+    if i < N_PARAMS {
+        is_saved(i)
+    } else {
+        modu::route_of(i).is_some()
+    }
 }
 
 static PARAM_LIST: [Param; COUNT] = param_list();
@@ -86,6 +120,15 @@ pub struct Source {
     seen: AtomicU32,
     /// La valeur des sorties deja dite a l'hote.
     sent: [AtomicU64; 3],
+    /// La table de la modulation pour le fil audio, et son numero (le fil
+    /// audio la copie et la laisse ; le fil principal la remplace).
+    mod_next: Mutex<(u32, Option<Box<Table>>)>,
+    /// Le numero de la derniere table copiee par le fil audio.
+    mod_seen: AtomicU32,
+    /// Le texte de la table (l'etat), et la boite deja lue.
+    mod_text: Mutex<String>,
+    mod_want: AtomicU32,
+    mod_loaded: AtomicU32,
 }
 
 impl Source {
@@ -136,8 +179,17 @@ impl Source {
                 self.want[l].store(n, Ordering::Relaxed);
                 self.host.request_callback();
             }
+        } else if i == modu::MAILBOX {
+            let n = mailbox::slot_of(v);
+            if n != 0 && n != self.mod_loaded.load(Ordering::Relaxed) {
+                self.mod_want.store(n, Ordering::Relaxed);
+                self.host.request_callback();
+            }
         } else if let Some(e) = e {
-            e.set_param(i, v);
+            match modu::route_of(i) {
+                Some(k) => e.set_depth(k, v),
+                None => e.set_param(i, v),
+            }
         }
         changed
     }
@@ -211,6 +263,36 @@ impl Source {
             .unwrap_or_default()
     }
 
+    /// UNE TABLE NEUVE (fil principal) : validee, gardee pour l'etat, posee
+    /// dans la case du fil audio avec un numero neuf (l'ancienne se libere
+    /// ici).
+    fn put_table(&self, text: &str) -> bool {
+        let Some(t) = Table::from_text(text) else {
+            return false;
+        };
+        if let Ok(mut m) = self.mod_text.lock() {
+            *m = t.to_text();
+        }
+        if let Ok(mut g) = self.mod_next.lock() {
+            g.0 = g.0.wrapping_add(1);
+            g.1 = Some(Box::new(t));
+        }
+        true
+    }
+
+    /// Le fil audio copie la table neuve dans le moteur (sans attendre : la
+    /// case occupee, le bloc suivant la prendra).
+    fn take_table(&self, e: &mut Engine) {
+        if let Ok(g) = self.mod_next.try_lock()
+            && g.0 != self.mod_seen.load(Ordering::Relaxed)
+        {
+            if let Some(t) = g.1.as_deref() {
+                e.set_mod_table(t);
+            }
+            self.mod_seen.store(g.0, Ordering::Relaxed);
+        }
+    }
+
     /// Les sorties du moteur : dans les atomiques, et poussees vers l'hote
     /// quand elles ont bouge (une fois par bloc au plus).
     fn publish(&self, ev: &Events, time: u32, outs: [f64; 3]) {
@@ -266,6 +348,11 @@ impl ClapPlugin for Source {
             generation: AtomicU32::new(0),
             seen: AtomicU32::new(0),
             sent: std::array::from_fn(|_| AtomicU64::new(0)),
+            mod_next: Mutex::new((0, None)),
+            mod_seen: AtomicU32::new(0),
+            mod_text: Mutex::new(String::new()),
+            mod_want: AtomicU32::new(0),
+            mod_loaded: AtomicU32::new(0),
         }
     }
 
@@ -276,7 +363,16 @@ impl ClapPlugin for Source {
                 e.set_sample(l, s.clone());
             }
         }
-        e.init_params(&self.snapshot());
+        let snap = self.snapshot();
+        let sound: [f64; N_PARAMS] = std::array::from_fn(|i| snap[i]);
+        e.init_params(&sound);
+        e.init_depths(&snap[modu::DEPTH0..]);
+        if let Ok(g) = self.mod_next.lock() {
+            if let Some(t) = g.1.as_deref() {
+                e.set_mod_table(t);
+            }
+            self.mod_seen.store(g.0, Ordering::Relaxed);
+        }
         if let Ok(mut g) = self.pending.lock() {
             *g = [None, None, None];
         }
@@ -327,11 +423,14 @@ impl ClapPlugin for Source {
         // s'oublie.
         e.set_transport(transport(ev.transport()));
         if let Some((vals, relu)) = self.consistent_snapshot() {
-            e.sync(&vals);
+            e.sync(&vals[..N_PARAMS]);
+            e.sync_depths(&vals[modu::DEPTH0..]);
             if self.seen.swap(relu, Ordering::Relaxed) != relu {
                 e.forget_latch();
             }
         }
+        // La table de la modulation, si une neuve attend.
+        self.take_table(e);
         let n = l.len().min(r.len());
         let mut at = 0;
         for i in 0..ev.len() {
@@ -358,6 +457,14 @@ impl ClapPlugin for Source {
     }
 
     fn on_main_thread(&self) {
+        let n = self.mod_want.swap(0, Ordering::Relaxed);
+        if n != 0 && n != self.mod_loaded.load(Ordering::Relaxed) {
+            let text = std::fs::read_to_string(modu::path(n)).unwrap_or_default();
+            if self.put_table(&text) {
+                self.mod_loaded.store(n, Ordering::Relaxed);
+                self.host.request_process();
+            }
+        }
         for layer in 0..LAYERS {
             let n = self.want[layer].swap(0, Ordering::Relaxed);
             if n != 0 && n != self.loaded[layer].load(Ordering::Relaxed) {
@@ -381,6 +488,18 @@ impl ClapPlugin for Source {
 
     fn param_text(&self, id: u32, v: f64) -> String {
         let i = id as usize;
+        if i == modu::MAILBOX {
+            let n = self
+                .mod_next
+                .lock()
+                .ok()
+                .and_then(|g| g.1.as_ref().map(|t| t.routes.iter().flatten().count()))
+                .unwrap_or(0);
+            return format!("{n} routes");
+        }
+        if modu::route_of(i).is_some() {
+            return format!("{:+.3}", modu::depth_of(v));
+        }
         match mailbox::layer_of(i) {
             Some(layer) => {
                 let name = self.file_name(layer);
@@ -391,7 +510,14 @@ impl ClapPlugin for Source {
     }
 
     fn param_parse(&self, id: u32, text: &str) -> Option<f64> {
-        param_parse(id as usize, text)
+        let i = id as usize;
+        if modu::route_of(i).is_some() {
+            return text.trim().parse::<f64>().ok().map(modu::depth_value);
+        }
+        if i >= N_PARAMS {
+            return None;
+        }
+        param_parse(i, text)
     }
 
     /// Les reglages arrives hors d'un `process` : dans les atomiques (le
@@ -411,9 +537,9 @@ impl ClapPlugin for Source {
     }
 
     fn save(&self) -> Vec<u8> {
-        let mut s = String::from("CPSRC3\n");
+        let mut s = String::from("CPSRC4\n");
         for (i, pm) in PARAM_LIST.iter().enumerate() {
-            if is_saved(i) {
+            if saved(i) {
                 s.push_str(&format!("{}={}\n", pm.name, self.value(i)));
             }
         }
@@ -425,6 +551,18 @@ impl ClapPlugin for Source {
             ));
             s.push_str(&format!("path{layer}={}\n", paths[layer]));
         }
+        // La table de la modulation, ligne par ligne.
+        s.push_str(&format!(
+            "modslot={}\n",
+            self.mod_loaded.load(Ordering::Relaxed)
+        ));
+        if let Ok(t) = self.mod_text.lock() {
+            for line in t.lines() {
+                s.push_str("mod ");
+                s.push_str(line);
+                s.push('\n');
+            }
+        }
         s.into_bytes()
     }
 
@@ -435,7 +573,7 @@ impl ClapPlugin for Source {
         let mut lines = text.lines();
         if !matches!(
             lines.next().map(str::trim),
-            Some("CPSRC1" | "CPSRC2" | "CPSRC3")
+            Some("CPSRC1" | "CPSRC2" | "CPSRC3" | "CPSRC4")
         ) {
             return false;
         }
@@ -444,15 +582,27 @@ impl ClapPlugin for Source {
         // de tout poser.
         self.generation.fetch_add(1, Ordering::Relaxed);
         fence(Ordering::Release);
-        for i in (0..COUNT).filter(|&i| is_saved(i)) {
+        for i in (0..COUNT).filter(|&i| saved(i)) {
             self.store(i, PARAM_LIST[i].default);
         }
         let mut paths: Layered<String> = Default::default();
         let mut slots = [0u32; LAYERS];
+        let mut table = String::new();
+        let mut mod_slot = 0u32;
         for line in lines {
+            // La table de la modulation (CPSRC4).
+            if let Some(rest) = line.strip_prefix("mod ") {
+                table.push_str(rest);
+                table.push('\n');
+                continue;
+            }
             let Some((k, v)) = line.split_once('=') else {
                 continue;
             };
+            if k == "modslot" {
+                mod_slot = v.trim().parse().unwrap_or(0);
+                continue;
+            }
             // « path » et « slot » sans numero : la couche A (CPSRC1).
             let layer_key = |base: &str| -> Option<usize> {
                 let rest = k.strip_prefix(base)?;
@@ -467,7 +617,7 @@ impl ClapPlugin for Source {
             } else if let Some(layer) = layer_key("slot") {
                 slots[layer] = v.trim().parse().unwrap_or(0);
             } else if let Some(i) = PARAM_LIST.iter().position(|pm| pm.name == k)
-                && is_saved(i)
+                && saved(i)
                 && let Ok(x) = v.trim().parse::<f64>()
             {
                 // Une cle inconnue (un etat plus recent) est ignoree.
@@ -485,7 +635,13 @@ impl ClapPlugin for Source {
             self.loaded[layer].store(n, Ordering::Relaxed);
             self.store(mailbox::PARAMS[layer], mailbox::value_of(n));
         }
+        self.mod_loaded.store(mod_slot, Ordering::Relaxed);
+        self.store(modu::MAILBOX, mailbox::value_of(mod_slot));
         self.generation.fetch_add(1, Ordering::Release);
+        // La table (aucune dans un etat d'avant : aucune route).
+        if table.is_empty() || !self.put_table(&table) {
+            self.put_table(&Table::default().to_text());
+        }
         // Les sons, hors de tout verrou du moteur : un chemin inchange ne se
         // relit pas.
         let cur = self.path.lock().map(|p| p.clone()).unwrap_or_default();
@@ -505,8 +661,49 @@ cp_sys::export_clap!(Source);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cp_shape::{Mode, Preset};
+    use cp_source::modu::{Route, To};
     use cp_source::{bins, enum_names, enum_value, g, layer_param, layer_x, x};
     use cp_sys::clap::{Bench, BenchEvent};
+
+    fn saved_param(i: usize) -> bool {
+        saved(i)
+    }
+
+    /// Une table : une boucle carree a `hz` sur le niveau.
+    fn am_table(hz: f64) -> Table {
+        let mut sh = Preset::Square.shape();
+        sh.mode = Mode::Loop;
+        sh.sync = None;
+        sh.hz = hz;
+        let mut t = Table::default();
+        t.slots[0] = Some(sh);
+        t.routes[0] = Some(Route {
+            slot: 0,
+            to: To::Param(p::LEVEL),
+            center: 0.5,
+        });
+        t
+    }
+
+    /// Le niveau le plus haut sur le plus bas, par fenetres de 600
+    /// echantillons (un quart de cycle a 20 Hz, cinq periodes et demie du la
+    /// 440) : pres de 1 pour un son tenu, bien plus sous une modulation
+    /// d'amplitude carree a 20 Hz.
+    fn swing(x: &[f32]) -> f64 {
+        let w: Vec<f64> = x.chunks(600).map(rms).collect();
+        let hi = w.iter().cloned().fold(0.0, f64::max);
+        let lo = w.iter().cloned().fold(f64::MAX, f64::min);
+        hi / lo.max(1e-9)
+    }
+
+    fn note(time: u32) -> BenchEvent {
+        BenchEvent::NoteOn {
+            time,
+            key: 69,
+            velocity: 1.0,
+        }
+    }
 
     fn rms(x: &[f32]) -> f64 {
         (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len().max(1) as f64).sqrt()
@@ -669,7 +866,7 @@ mod tests {
         assert!(rms(&l) > 0.01, "B joue son son : {}", rms(&l));
         let saved = String::from_utf8(b.save().unwrap()).unwrap();
         assert!(
-            saved.starts_with("CPSRC3")
+            saved.starts_with("CPSRC4")
                 && saved.contains("path1=")
                 && saved.contains("layer_b.wav"),
             "{saved}"
@@ -688,7 +885,7 @@ mod tests {
     }
 
     #[test]
-    fn cpsrc3_round_trips_and_old_states_load_with_defaults() {
+    fn cpsrc4_round_trips_and_old_states_load_with_defaults() {
         let b = Bench::<Source>::new(48000.0, 256).unwrap();
         let fine = layer_x(1, x::FINE);
         b.flush(&[
@@ -699,7 +896,7 @@ mod tests {
             param(p::CUTOFF, 0.5),
         ]);
         let saved = String::from_utf8(b.save().unwrap()).unwrap();
-        assert!(saved.starts_with("CPSRC3\n"), "{saved}");
+        assert!(saved.starts_with("CPSRC4\n"), "{saved}");
         assert!(saved.contains("Trigger=0.75") && saved.contains("B Fine=0.1234"));
         // Ni geste, ni sortie, ni boite aux lettres dans l'etat.
         for k in ["Hold=", "Env Out=", "Peak Out=", "Voices Out=", "Sample="] {
@@ -708,9 +905,9 @@ mod tests {
         assert!(saved.contains("\nAmp Hold="));
         let c = Bench::<Source>::new(44100.0, 256).unwrap();
         assert!(c.load(saved.as_bytes()));
-        for (i, (name, _)) in PARAMS.iter().enumerate() {
-            if is_saved(i) {
-                assert_eq!(c.value(i as u32), b.value(i as u32), "{name}");
+        for (i, pm) in PARAM_LIST.iter().enumerate() {
+            if saved_param(i) {
+                assert_eq!(c.value(i as u32), b.value(i as u32), "{}", pm.name);
             }
         }
         assert_eq!(c.value(p::HOLD as u32), Some(0.0));
@@ -775,7 +972,12 @@ mod tests {
         for (i, pm) in ps.iter().enumerate() {
             let out = (p::ENV_OUT..=p::VOICES_OUT).contains(&i);
             assert_eq!(pm.readonly(), out, "{}", pm.name);
-            assert_eq!(pm.automatable(), !out && i != p::HOLD, "{}", pm.name);
+            assert_eq!(
+                pm.automatable(),
+                !out && i != p::HOLD && i != modu::MAILBOX,
+                "{}",
+                pm.name
+            );
         }
         let _ = b.process(
             512,
@@ -939,5 +1141,99 @@ mod tests {
             }
         }
         assert_eq!(st, 4);
+    }
+
+    /// LA TABLE ARRIVE PAR SA BOITE et reste dans l'etat : un plugin neuf
+    /// qui relit l'etat l'entend, sans le fichier.
+    #[test]
+    fn the_mod_table_arrives_by_its_mailbox_and_stays_in_the_state() {
+        let n = 3555;
+        std::fs::create_dir_all(mailbox::dir()).unwrap();
+        std::fs::write(modu::path(n), am_table(20.0).to_text()).unwrap();
+        let b = Bench::<Source>::new(48000.0, 512).unwrap();
+        b.flush(&[param(p::SUSTAIN, 1.0)]);
+        assert_eq!(b.params().len(), N_PARAMS + modu::COUNT);
+        assert_eq!(b.params()[modu::DEPTH0].name, "Depth 1");
+        let plain = {
+            let c = Bench::<Source>::new(48000.0, 512).unwrap();
+            c.flush(&[param(p::SUSTAIN, 1.0)]);
+            c.process(512, &[note(0)]);
+            c.process(9600, &[]).0
+        };
+        let _ = b.process(
+            64,
+            &[
+                param(modu::MAILBOX, mailbox::value_of(n)),
+                param(modu::DEPTH0, modu::depth_value(1.0)),
+            ],
+        );
+        assert_eq!(b.callbacks(), 1);
+        b.main_thread();
+        assert_eq!(
+            b.text(modu::MAILBOX as u32, 0.0).as_deref(),
+            Some("1 routes")
+        );
+        assert_eq!(b.text(modu::DEPTH0 as u32, 0.75).as_deref(), Some("+1.000"));
+        b.process(512, &[note(0)]);
+        let modded = b.process(9600, &[]).0;
+        assert!(swing(&plain) < 1.2, "{}", swing(&plain));
+        assert!(swing(&modded) > 3.0, "{}", swing(&modded));
+        // L'etat garde la table et la profondeur ; le fichier disparu, un
+        // plugin neuf sonne pareil.
+        let saved = String::from_utf8(b.save().unwrap()).unwrap();
+        assert!(saved.contains("\nDepth 1=0.75\n"), "{saved}");
+        assert!(saved.contains("\nmod cpsrcmod 1\nmod slot 1\n"), "{saved}");
+        std::fs::remove_file(modu::path(n)).unwrap();
+        let c = Bench::<Source>::new(48000.0, 512).unwrap();
+        assert!(c.load(saved.as_bytes()));
+        assert_eq!(c.value(modu::DEPTH0 as u32), Some(0.75));
+        c.process(64, &[]);
+        c.process(512, &[note(0)]);
+        let again = c.process(9600, &[]).0;
+        assert!(swing(&again) > 3.0, "{}", swing(&again));
+        // L'etat relu se relit a l'identique.
+        assert_eq!(String::from_utf8(c.save().unwrap()).unwrap(), saved);
+        // Un etat d'avant (CPSRC3) : aucune table, les profondeurs a zero.
+        assert!(c.load(b"CPSRC3\nCutoff=0.4\nslot0=0\npath0=\n"));
+        assert_eq!(c.value(modu::DEPTH0 as u32), Some(0.5));
+        assert_eq!(
+            c.text(modu::MAILBOX as u32, 0.0).as_deref(),
+            Some("0 routes")
+        );
+        assert!(
+            !String::from_utf8(c.save().unwrap())
+                .unwrap()
+                .contains("mod route")
+        );
+    }
+
+    /// LA PROFONDEUR A L'ECHANTILLON : un evenement de profondeur au milieu
+    /// d'un bloc agit a son echantillon (avant lui, le son sans modulation).
+    #[test]
+    fn a_depth_event_acts_at_its_sample() {
+        let mk = || {
+            let b = Bench::<Source>::new(48000.0, 512).unwrap();
+            let n = 3556;
+            std::fs::create_dir_all(mailbox::dir()).unwrap();
+            std::fs::write(modu::path(n), am_table(300.0).to_text()).unwrap();
+            let _ = b.process(64, &[param(modu::MAILBOX, mailbox::value_of(n))]);
+            b.main_thread();
+            b.process(512, &[note(0)]);
+            b.process(2048, &[]);
+            b
+        };
+        let (a, b) = (mk(), mk());
+        let (la, _, _) = a.process(512, &[]);
+        let (lb, _, _) = b.process(
+            512,
+            &[BenchEvent::Param {
+                time: 300,
+                id: modu::DEPTH0 as u32,
+                value: modu::depth_value(1.0),
+            }],
+        );
+        assert_eq!(&la[..300], &lb[..300], "rien ne change avant l'echantillon");
+        let moved = (300..512).find(|&i| la[i] != lb[i]).unwrap();
+        assert!(moved <= 302, "{moved}");
     }
 }

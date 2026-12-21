@@ -215,6 +215,7 @@ dependencies = [
 name = "cp_source_clap"
 version = "0.1.0"
 dependencies = [
+ "cp_shape",
  "cp_source",
  "cp_sys",
 ]

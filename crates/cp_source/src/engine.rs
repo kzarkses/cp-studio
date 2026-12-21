@@ -731,8 +731,8 @@ impl Engine {
     /// Les reglages du plugin, compares un par un : seuls ceux qui ont bouge
     /// passent par [`Engine::set_param`] (les sorties et les boites aux
     /// lettres ne sont pas des entrees).
-    pub fn sync(&mut self, vals: &[f64; N_PARAMS]) {
-        for (i, &v) in vals.iter().enumerate() {
+    pub fn sync(&mut self, vals: &[f64]) {
+        for (i, &v) in vals.iter().take(N_PARAMS).enumerate() {
             if !crate::is_output(i) && !crate::is_mailbox(i) && v != self.params[i] {
                 self.set_param(i, v);
             }
