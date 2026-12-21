@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use cp_fxc::model::{MAX_SOURCES, Nav, PState, Pad, Track, pkey, split_pkey};
 use cp_fxc::preset::{Preset, Snapshot, file_name, next_snapshot_name};
 use cp_fxc::roll::{self, AXES, Axis, Settings};
+use cp_fxc::rollall;
 use cp_fxc::slots::{Band, FxKind, band_of, bank, bridge, keys, sg};
 use cp_fxcview::panels::{
     self, ARP_ORDERS, DIRS, KEYS, LANES, PAT_WHEN, RATES, ROOTS, SCALES, SEQ, SPEEDS,
@@ -84,7 +85,10 @@ pub(crate) fn decode_roll(t: &str) -> Option<Settings> {
         lfo_sync: b("ls", false),
         lfo_phase: b("lp", false),
         // ROLL partout : absent (des reglages d'avant), le defaut.
-        areas: m.get("areas").and_then(|v| v.parse().ok()).unwrap_or(d.areas),
+        areas: m
+            .get("areas")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d.areas),
         subs: m.get("subs").and_then(|v| v.parse().ok()).unwrap_or(d.subs),
         count: m
             .get("count")
@@ -539,8 +543,12 @@ impl App {
                         self.r.xc_end_edit(t, fx, p);
                     }
                 }
+                // Tourne a la main : « Lock what I touched » le verrouille.
+                self.fxc_roll_touched(&c);
                 self.fxc.dirty_at = Some(std::time::Instant::now());
             }
+            Act::Roll(op) => self.fxc_roll_op(&op),
+            Act::RollBack(i) => self.fxc_roll_back(i),
             Act::Reset(c) => self.fxc_reset(c),
             Act::Drop(slot, c) => self.fxc_drop(slot, c),
             Act::MapToggle(c) => self.fxc_map_toggle(c),
@@ -1782,6 +1790,27 @@ impl App {
                 self.fxc.prefs_dirty = true;
                 self.fxc.view.mark();
             }
+            // ROLL : tirer, ses reglages, les reglages tout faits.
+            Ctl::Roll => {
+                let cur = rollall::preset_of(&self.fxc.roll);
+                let mut e = vec![
+                    MenuEntry::item(1, "Roll now"),
+                    MenuEntry::item(2, "ROLL settings…"),
+                    MenuEntry::Sep,
+                ];
+                for (i, p) in rollall::PRESETS.iter().enumerate() {
+                    e.push(MenuEntry::check(10 + i as u32, p.label(), cur == Some(*p)));
+                }
+                match self.fxc_popup(x, y, &e) {
+                    1 => self.fxc_roll(None),
+                    2 => self.fxc.view.open_roll_settings(),
+                    i @ 10..=12 => {
+                        rollall::PRESETS[(i - 10) as usize].apply(&mut self.fxc.roll);
+                        self.fxc.prefs_dirty = true;
+                    }
+                    _ => {}
+                }
+            }
             Ctl::RollAxis(i) => {
                 let Some(&a) = AXES.get(i as usize) else {
                     return;
@@ -2332,13 +2361,31 @@ impl App {
         (keys, fx)
     }
 
-    /// Tous les axes armes (ou un seul).
+    /// Tous les axes armes et toute la portee (ou un seul axe), en UN pas
+    /// d'annulation ; le tirage entre dans l'histoire de la piste.
     pub(crate) fn fxc_roll(&mut self, only: Option<Axis>) {
         let Some(t) = self.fxc_t() else { return };
+        let guid = self.fxc.guid.clone();
+        // L'etat d'avant le premier tirage : le debut de l'histoire.
+        let first = self
+            .fxc
+            .hist
+            .get(&guid)
+            .is_none_or(|h| h.entries.is_empty());
+        let before = first.then(|| self.fxc_roll_snap(None));
+        let after = rollall::one_step(self, rollall::UNDO_ROLL, |app| app.fxc_roll_body(t, only));
+        self.fxc.hist.entry(guid).or_default().push(before, after);
+        self.fxc.view.mark();
+    }
+
+    /// Un tirage (dans le pas d'annulation ouvert) ; rend son instantane.
+    fn fxc_roll_body(&mut self, t: Tk, only: Option<Axis>) -> rollall::Snap {
         let s = self.fxc.roll.clone();
         let on = |a: Axis| only.map_or(s.is_armed(a), |o| o == a);
         let (pool, fxs) = self.fxc_pool();
-        self.r.xc_undo_begin();
+        // Un parametre verrouille, ou sorti de ROLL par son menu : aucun axe
+        // ne le touche.
+        let pool = rollall::axis_pool(&pool, &self.fxc.t);
         if on(Axis::Params) {
             roll::select(&mut self.fxc.t, &pool, &s, &mut self.fxc.rng);
             for k in &pool {
@@ -2369,12 +2416,16 @@ impl App {
         if on(Axis::Invert) {
             roll::invert(&mut self.fxc.t, &pool, &mut self.fxc.rng);
         }
-        if on(Axis::Bases) {
-            let out = roll::bases(&mut self.fxc.t, &pool, &s, &mut self.fxc.rng);
-            for (k, v) in out {
-                self.fxc_set_base(&k, v);
+        // B (la zone Effects) et toute la portee : chaque bouton par sa loi,
+        // son menu, l'intensite, le nombre, le mode (`rollall::plan`).
+        let fx_only = only == Some(Axis::Bases);
+        let vals = (only.is_none() || fx_only).then(|| {
+            let mut s2 = s.clone();
+            if fx_only {
+                s2.set_area(rollall::Area::Fx, true);
             }
-        }
+            self.fxc_roll_plan(t, &s2, fx_only)
+        });
         if on(Axis::Ranges) {
             roll::ranges(&mut self.fxc.t, &pool, &s, &mut self.fxc.rng);
         }
@@ -2402,7 +2453,7 @@ impl App {
             self.fxc_apply();
         }
         self.fxc_save_now();
-        self.r.xc_undo_end("FX Constellation: ROLL");
+        self.fxc_roll_snap(vals)
     }
 
     /// Un nouvel ordre pour les effets du pool (les autres ne bougent pas).
@@ -2415,13 +2466,21 @@ impl App {
             .filter(|g| r.xc_fx_index(t, g).is_some())
             .cloned()
             .collect();
+        let perm = roll::order(fxs.len(), &mut self.fxc.rng);
+        let order: Vec<String> = perm.iter().map(|&i| fxs[i].clone()).collect();
+        self.fxc_put_order(&fxs, &order);
+    }
+
+    /// Les effets `fxs` (du pool) reprennent leurs places dans l'ordre
+    /// `order` (les autres effets ne bougent pas) ; leurs liens suivent.
+    pub(crate) fn fxc_put_order(&mut self, fxs: &[String], order: &[String]) {
+        let Some(t) = self.fxc_t() else { return };
+        let r = self.r;
         let mut slots: Vec<usize> = fxs.iter().filter_map(|g| r.xc_fx_index(t, g)).collect();
         slots.sort();
-        if slots.len() != fxs.len() {
+        if slots.len() != fxs.len() || order.len() != fxs.len() {
             return;
         }
-        let perm = roll::order(fxs.len(), &mut self.fxc.rng);
-        let order: Vec<&String> = perm.iter().map(|&i| &fxs[i]).collect();
         let snap = self.fxc_snapshot_for_move(t);
         for (k, g) in order.iter().enumerate() {
             let dest = slots[k];

@@ -122,7 +122,7 @@ fn roll_rows(s: &Settings) -> Vec<Row> {
             s.base_max,
             span(s.base_min, s.base_max),
         ),
-        slider(R_INT, "Base intensity", s.intensity, pct(s.intensity)),
+        slider(R_INT, "Intensity", s.intensity, pct(s.intensity)),
         slider(R_BYP, "Bypass", s.bypass_pct, pct(s.bypass_pct)),
         slider(R_MOD, "Modulated", s.mod_prob, pct(s.mod_prob)),
         toggle(R_EXCL, "Exclusive X / Y", s.exclusive_xy),

@@ -27,6 +27,7 @@ pub mod panels;
 pub mod patch;
 mod patch_build;
 mod patch_draw;
+pub mod rollui;
 pub mod shapes;
 mod source;
 
@@ -231,6 +232,8 @@ pub struct Data<'a> {
     pub mods: &'a [ModRow],
     /// L'ampli de CP Source en forme (la bande AMP, [`amp`]).
     pub amp: AmpData<'a>,
+    /// Les derniers tirages de ROLL sur cette piste (la bande de l'histoire).
+    pub hist: Option<&'a cp_fxc::rollall::History>,
 }
 
 /// L'ampli de CP Source tel que la piste le tient (`cp_fxc::srcamp`) : ses
@@ -432,6 +435,17 @@ pub enum Ctl {
     GrainRoll,
     Roll,
     RollAxis(u8),
+    /// ROLL partout (`rollui`) : le reglage a cote de ROLL, le resume de la
+    /// portee (ils ouvrent les reglages), un tirage de l'histoire, une
+    /// rangee du menu d'un bouton (`rollui::row`), un controle des reglages
+    /// (`rollui::pop`), la carte d'un popover (vrai : le menu d'un bouton ;
+    /// elle garde la souris). La vue s'en charge.
+    RollGear,
+    RollScope,
+    RollHist(u8),
+    RollMenu(u8),
+    RollPop(u16),
+    RollCard(bool),
     Macro(u8),
     MacroDot(u8),
     // Le centre.
@@ -719,6 +733,12 @@ pub enum Act {
     Clip(String),
     /// Coller le presse-papiers dans la recherche.
     Paste,
+    /// ROLL partout : le menu d'un bouton ou les reglages de ROLL ont change
+    /// quelque chose (`cp_fxc::rollall::apply`).
+    Roll(cp_fxc::rollall::Op),
+    /// Revenir au tirage `i` de l'histoire (son instantane, un pas
+    /// d'annulation).
+    RollBack(usize),
     /// Le grand editeur ecrit la forme `slot` : ses points et son point
     /// SUSTAIN (par `cp_shape::edit`) ; `true` : la fin d'un geste, le pas
     /// d'annulation (sinon une ecriture du geste en cours, que le son suit).
@@ -897,6 +917,12 @@ enum Drag {
     },
     /// Un geste dans le puits de l'ampli (son brouillon : `amp`).
     Amp(amp::Grab),
+    /// Un curseur de ROLL (une borne de la portee d'un bouton, son montant,
+    /// l'intensite).
+    RollSlide {
+        what: rollui::Slide,
+        r: R,
+    },
 }
 
 impl View {
@@ -1048,6 +1074,8 @@ pub struct View {
     pub(crate) carry_hint: String,
     /// Le puits de la bande AMP (ses gestes, son dessin).
     pub amp: amp::AmpView,
+    /// ROLL partout : le menu d'un bouton, le popover des reglages.
+    pub(crate) roll: rollui::RollUi,
 }
 
 /// Les pistes dont la vue retient la voie ouverte.
@@ -1129,6 +1157,7 @@ impl View {
             tray: None,
             carry_hint: String::new(),
             amp: amp::AmpView::default(),
+            roll: rollui::RollUi::default(),
         }
     }
 
@@ -1240,6 +1269,7 @@ impl View {
         self.drag = None;
         self.carry = None;
         self.modpop = None;
+        self.roll.menu = None;
         self.zone_preview = None;
         self.pop = Some(p);
         self.mark();
@@ -1403,6 +1433,7 @@ impl View {
         }
         self.big_prepare(d, th, w, h);
         self.modpop_prepare(d);
+        self.roll_prepare(d);
         let (items, content) = build::build(self, d, th, w, h);
         self.prev = std::mem::replace(&mut self.items, items);
         self.content_h = content;
@@ -1430,6 +1461,7 @@ impl View {
         }
         // Le popover d'un bouton module : ferme si l'image ne l'a pas pose.
         self.modpop_after(d, th);
+        self.roll_after();
         let ov = self.overlay();
         self.prev_overlay = std::mem::replace(&mut self.drawn_overlay, ov);
         self.prev_dock_hot = std::mem::replace(&mut self.drawn_dock_hot, self.dock.hot);
@@ -1553,8 +1585,12 @@ impl View {
             };
         }
         let typing = self.search_focus || (self.patch.on && self.patch.find_focus);
-        // Echap ferme le popover d'un bouton module.
-        if !typing && vk_code == vk::ESCAPE && self.modpop.is_some() {
+        // Echap ferme le popover d'un bouton module, le menu d'un bouton, les
+        // reglages de ROLL.
+        if !typing
+            && vk_code == vk::ESCAPE
+            && (self.modpop.is_some() || self.roll.menu.is_some() || self.roll.settings)
+        {
             return KeyUse::Eat;
         }
         if !typing && self.patch.on && self.patch_wants_key(vk_code) && !m.ctrl && !m.alt {
@@ -1648,6 +1684,9 @@ impl View {
         let typing = self.search_focus || (self.patch.on && self.patch.find_focus);
         if !typing && vk_code == vk::ESCAPE && self.modpop.is_some() {
             self.close_mod_pop();
+            return Some(Act::Changed);
+        }
+        if !typing && vk_code == vk::ESCAPE && self.roll_close() {
             return Some(Act::Changed);
         }
         if self.patch.on && self.patch.find_focus {
@@ -1856,6 +1895,11 @@ impl View {
             self.cancel();
         }
         let c = self.hit(x, y);
+        // ROLL partout : ses popovers prennent l'appui ; un clic droit sur un
+        // bouton ouvre son menu.
+        if let Some(a) = self.roll_down(&c, x, y, b) {
+            return a;
+        }
         // Le popover d'un bouton module : un appui dedans l'epingle, ailleurs
         // le ferme (l'appui continue son chemin).
         self.modpop_press(&c, x, y, dbl);
@@ -2548,6 +2592,7 @@ impl View {
                 self.mark();
                 Some(Act::Changed)
             }
+            Drag::RollSlide { what, r } => self.roll_slide(what, r, x),
         }
     }
 
@@ -2654,6 +2699,7 @@ impl View {
                 Some(Act::Changed)
             }
             Some(Drag::Key(n)) => Some(Act::Note(n, false)),
+            Some(Drag::RollSlide { .. }) => Some(Act::Changed),
             Some(Drag::Press { ctl, mods }) => {
                 let here = self.hit(x, y);
                 // Une rangee de la palette lachee sur le champ : comme un
@@ -2727,6 +2773,10 @@ impl View {
             return Some(Act::Value(c, (a + 1.0) / 2.0));
         }
         if self.modpop.as_ref().is_some_and(|m| m.card.has(x, y)) {
+            return None;
+        }
+        // Les popovers de ROLL : rien ne defile dessous.
+        if matches!(c, Ctl::RollCard(_) | Ctl::RollMenu(_) | Ctl::RollPop(_)) {
             return None;
         }
         // Le grand editeur ouvert : seuls ses boutons tournent, rien ne
