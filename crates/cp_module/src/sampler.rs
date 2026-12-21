@@ -704,6 +704,10 @@ impl App {
             }
             Act::Help { x, y } => self.smp_help(x, y),
             Act::Browse { pad, dir } => self.smp_browse(pad, dir),
+            Act::PresetStep(..)
+            | Act::PresetSave(_)
+            | Act::PresetMenu { .. }
+            | Act::PresetContext { .. } => {}
         }
     }
 
@@ -1143,6 +1147,7 @@ impl App {
             wave,
             play_pos,
             msg: msg.as_deref(),
+            presets: Default::default(),
         };
         let (text, icons, th) = (&mut self.text, &mut self.icons, &w.theme);
         w.frame.paint(&damage, &mut self.scratch, |cv| {
@@ -1180,6 +1185,7 @@ impl App {
                 wave,
                 play_pos: None,
                 msg: msg.as_deref(),
+                presets: Default::default(),
             };
             view.event(&d, &th, &ev)
         };
@@ -1212,6 +1218,7 @@ impl App {
                 wave: None,
                 play_pos: None,
                 msg: None,
+                presets: Default::default(),
             };
             view.tip(&d)
         };
