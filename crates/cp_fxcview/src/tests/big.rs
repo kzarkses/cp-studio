@@ -800,7 +800,12 @@ fn the_big_editor_boards() {
         Ctl::ShapeHelp,
     ];
     for w in tools.windows(2) {
-        assert!(row(&w[0]).right() <= row(&w[1]).x, "{:?} / {:?}", w[0], w[1]);
+        assert!(
+            row(&w[0]).right() <= row(&w[1]).x,
+            "{:?} / {:?}",
+            w[0],
+            w[1]
+        );
     }
     let head = [
         Ctl::ShapeMode(3),
@@ -809,7 +814,12 @@ fn the_big_editor_boards() {
         Ctl::ShapeClose,
     ];
     for w in head.windows(2) {
-        assert!(row(&w[0]).right() <= row(&w[1]).x, "{:?} / {:?}", w[0], w[1]);
+        assert!(
+            row(&w[0]).right() <= row(&w[1]).x,
+            "{:?} / {:?}",
+            w[0],
+            w[1]
+        );
     }
     assert!(row(&Ctl::ShapeSeed).right() <= v.big.geo.card.right());
 }
