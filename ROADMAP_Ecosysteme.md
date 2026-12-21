@@ -419,9 +419,14 @@ Alt+clic vide) ; l'import d'un ancien kit.
   Constellation, Ctrl+Alt+X le navigateur, Z refait (`cp_sys::under` : une
   enveloppe, une piste ou un dossier, un item, une zone de razor), C refait
   (une grille de couleurs à la souris, pistes sinon items).
-- ☐ Le Sampler et Harmony ancrables comme les autres : nos onglets de
-  docker (`DockTabs`) dans leurs vues, `view_refs`, une branche chacun dans
-  `dock_tabs_tick` (la branche `_ =>` les enverrait dans le FX Browser).
+- ✅ (21/12, 344fb7b et 79e7c75) Le Sampler et Harmony ancrables comme les
+  autres : nos onglets de docker (`DockTabs`) dans leurs vues, une ligne
+  chacun dans `docking::DOCK_VIEWS` (la branche `_ =>` de `dock_tabs_tick`
+  est partie).
+- ✅ (21/12, c1354d3) Une croix sur chaque onglet de nos dockers (et le
+  bouton du milieu sur l'onglet) ferme la vue, au lacher, par la ligne de
+  son icone dans CP Transport (`tview::VIEW_OPS`) : la bande de REAPER
+  cachee, rien ne fermait une vue ancree.
 - ✅ (20/12, 3db428d) L'écoute du navigateur et d'Harmony passe par la piste
   choisie (sinon les sorties 1/2), le navigateur dit où.
 - ✅ (19/12, 601d8d2) Les effets maison `CP_FC_*.jsfx` dans le dépôt,
