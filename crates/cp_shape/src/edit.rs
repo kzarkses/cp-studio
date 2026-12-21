@@ -1,12 +1,39 @@
-//! L'edition, pour l'editeur a venir : les aimants (GRID X, SNAP Y), les
-//! points (poser, deplacer, enlever, couper), le pinceau, les retournements.
-//! Les gestes sont ceux de la maquette validee (`ShapeEditor.dc.html`) ;
-//! chaque geste garde la forme valide (x croissants, bouts a 0 et 1).
+//! L'edition, pour le grand editeur (`cp_fxcview::big`) : les aimants (GRID
+//! X, SNAP Y), les points (poser, deplacer, enlever, couper), les losanges
+//! (courber, redresser, marche <-> pente), le point SUSTAIN, le pinceau, les
+//! retournements. Les gestes sont ceux de la maquette validee
+//! (`ShapeEditor.dc.html`) ; chaque geste garde la forme valide (x
+//! croissants, bouts a 0 et 1).
 
-use crate::model::{MAX_POINTS, Point, Seg, Shape, clamp01};
+use crate::model::{K_LINEAR, MAX_POINTS, Point, Seg, Shape, clamp01, sine_f};
 
 /// L'ecart sous lequel un clic tombe sur un point existant (la maquette).
 pub const SAME_X: f64 = 0.002;
+
+/// La tension qu'un losange tire peut donner, au plus (la maquette).
+pub const BEND_MAX: f64 = 12.0;
+
+/// L'arc de sinus dont le milieu est a la part `f` : `sine_f(u, 0,5)` va de
+/// 0,707 (u = -1) a 0,293 (u = +1), en descendant ; par dichotomie, borne a
+/// -1 .. 1.
+fn sine_for(f: f64) -> f64 {
+    let (mut lo, mut hi) = (-1.0f64, 1.0f64);
+    if f >= sine_f(lo, 0.5) {
+        return lo;
+    }
+    if f <= sine_f(hi, 0.5) {
+        return hi;
+    }
+    for _ in 0..60 {
+        let m = 0.5 * (lo + hi);
+        if sine_f(m, 0.5) > f {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    0.5 * (lo + hi)
+}
 
 /// x cale sur `div` colonnes (0 : libre).
 pub fn snap_x(x: f64, div: u32) -> f64 {
@@ -229,6 +256,63 @@ impl Shape {
         }
         self.pts_mut(i).seg = seg.fixed();
         true
+    }
+
+    /// Le losange du segment `i` tire a la hauteur `y` : le milieu du segment
+    /// passe par elle (la maquette). Une courbe prend la tension k ou `f(0,5)`
+    /// vaut la part visee (`k = 2 ln(1 / f - 1)`, de -12 a 12) ; un arc de
+    /// sinus, son reglage u (le meme geste) ; une marche, un segment plat
+    /// (moins de 2 % de hauteur) : rien. La part est bornee a 3 .. 97 %.
+    pub fn bend(&mut self, i: usize, y: f64) -> bool {
+        let n = self.len();
+        if i + 1 >= n {
+            return false;
+        }
+        let (p, q) = (self.points()[i], self.points()[i + 1]);
+        let span = q.y - p.y;
+        if p.seg == Seg::Step || span.abs() < 0.02 {
+            return false;
+        }
+        let f = ((y - p.y) / span).clamp(0.03, 0.97);
+        let seg = match p.seg {
+            Seg::Sine(_) => Seg::Sine(sine_for(f)),
+            _ => Seg::Curve((2.0 * (1.0 / f - 1.0).ln()).clamp(-BEND_MAX, BEND_MAX)),
+        };
+        self.set_seg(i, seg)
+    }
+
+    /// Le double-clic sur un losange (la maquette) : une courbe (ou un arc)
+    /// redevient droite, une droite devient une marche, une marche redevient
+    /// droite.
+    pub fn cycle_seg(&mut self, i: usize) -> bool {
+        let Some(p) = self.points().get(i).copied() else {
+            return false;
+        };
+        let seg = match p.seg {
+            Seg::Curve(k) if k.abs() <= K_LINEAR => Seg::Step,
+            _ => Seg::LINE,
+        };
+        self.set_seg(i, seg)
+    }
+
+    /// Alt + clic sur un losange : marche <-> pente (droite).
+    pub fn toggle_step(&mut self, i: usize) -> bool {
+        let Some(p) = self.points().get(i).copied() else {
+            return false;
+        };
+        let seg = if p.seg == Seg::Step {
+            Seg::LINE
+        } else {
+            Seg::Step
+        };
+        self.set_seg(i, seg)
+    }
+
+    /// Le point SUSTAIN pose sur le point le plus proche de `x` (l'etiquette
+    /// tiree a la main). Rend son rang.
+    pub fn sus_to(&mut self, x: f64) -> usize {
+        self.sus = self.nearest_point(clamp01(x));
+        self.sus
     }
 
     /// Le pinceau : la case [x0, x1] devient une marche a la hauteur `y` ;

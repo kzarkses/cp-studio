@@ -905,6 +905,72 @@ fn flips_are_exact() {
     assert_eq!((c.len(), c.value_at(0.3)), (2, 0.5));
 }
 
+#[test]
+fn a_diamond_bends_its_segment_through_the_mouse() {
+    // Une courbe : son milieu passe par la hauteur visee.
+    let mut s = Preset::Saw.shape();
+    assert!(s.bend(0, 0.8));
+    let Seg::Curve(k) = s.points()[0].seg else {
+        panic!("{:?}", s.points()[0].seg)
+    };
+    // Le milieu reste pres du depart (1) : la courbe part lentement.
+    assert!(k > 0.0, "{k}");
+    assert!(near(s.value_at(0.5), 0.8, 1e-12));
+    // Bornee : 3 .. 97 % de la hauteur, la tension a 12 au plus.
+    assert!(s.bend(0, 5.0));
+    assert!(near(curve_f(s.points()[0].seg.param(), 0.5), 0.03, 1e-12));
+    assert!(s.points()[0].seg.param().abs() <= edit::BEND_MAX);
+    // Un arc de sinus : son reglage u, par le meme geste.
+    let mut w = Preset::Sine.shape();
+    assert!(w.bend(0, 0.5 + 0.5 * 0.6));
+    let Seg::Sine(u) = w.points()[0].seg else {
+        panic!()
+    };
+    assert!(near(sine_f(u, 0.5), 0.6, 1e-9), "{u}");
+    assert!(w.bend(0, 1.0));
+    assert_eq!(w.points()[0].seg, Seg::Sine(-1.0));
+    // Une marche, un segment plat : rien.
+    let mut q = Preset::Square.shape();
+    assert!(!q.bend(0, 0.3));
+    let mut f = Preset::Saw.shape();
+    f.set_points(&[Point::line(0.0, 0.5), Point::line(1.0, 0.51)]);
+    assert!(!f.bend(0, 0.9));
+}
+
+#[test]
+fn a_double_click_straightens_then_steps_and_alt_toggles() {
+    let mut s = Preset::Adsr.shape();
+    // Courbe -> droite -> marche -> droite.
+    assert!(s.cycle_seg(1));
+    assert_eq!(s.points()[1].seg, Seg::LINE);
+    assert!(s.cycle_seg(1));
+    assert_eq!(s.points()[1].seg, Seg::Step);
+    assert!(s.cycle_seg(1));
+    assert_eq!(s.points()[1].seg, Seg::LINE);
+    // Un arc redevient droit.
+    let mut w = Preset::Sine.shape();
+    assert!(w.cycle_seg(2));
+    assert_eq!(w.points()[2].seg, Seg::LINE);
+    // Alt : marche <-> pente.
+    assert!(s.toggle_step(0));
+    assert_eq!(s.points()[0].seg, Seg::Step);
+    assert!(s.toggle_step(0));
+    assert_eq!(s.points()[0].seg, Seg::LINE);
+    // Le dernier point n'a pas de segment.
+    assert!(!s.cycle_seg(s.len() - 1));
+    assert!(!s.toggle_step(s.len() - 1));
+}
+
+#[test]
+fn the_sustain_label_lands_on_the_nearest_point() {
+    let mut a = Preset::Adsr.shape();
+    assert_eq!(a.sus_to(0.15), 1);
+    assert_eq!(a.sus_x(), 0.12);
+    assert_eq!(a.sus_to(0.9), 3);
+    assert_eq!(a.sus_to(-3.0), 0);
+    assert_eq!(a.sus_to(0.38), 2);
+}
+
 // ---------------------------------------------------------------------------
 // Le texte, la boite, le JSFX
 // ---------------------------------------------------------------------------
