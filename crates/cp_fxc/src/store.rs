@@ -15,11 +15,17 @@
 //! fxonly {GUID}
 //! grain 0.16 0.16 {GUID}#3=0.4;{GUID}#5=0.7
 //! morph a {GUID}#3=0.4;{GUID}#5=0.7
+//! rk src:13 in=1 lock=0 lo=0.2 hi=0.8 amt=0.6
 //! ```
+//!
+//! Une ligne `rk` : ce que ROLL sait d'un bouton (`crate::rollall::Knob`) ;
+//! seuls les boutons touches en ont une. Un projet d'avant n'en a pas : ses
+//! parametres suivis se relisent tels quels.
 
 use std::collections::BTreeMap;
 
 use crate::model::{Grain, Morph, Nav, PState, Pad, Src, Track};
+use crate::rollall::Knob;
 use crate::slots::Pol;
 
 const HEADER: &str = "cps_fxc 1";
@@ -260,6 +266,49 @@ pub fn decode_param(rest: &str) -> Option<(String, PState)> {
     ))
 }
 
+/// Une ligne `rk` (sans le mot) : la cle, puis ce qui n'est pas le defaut.
+pub fn encode_knob(k: &str, n: &Knob) -> String {
+    let mut s = k.to_string();
+    if let Some(i) = n.include {
+        s.push_str(&format!(" in={}", b(i)));
+    }
+    if n.lock {
+        s.push_str(" lock=1");
+    }
+    if n.narrowed() {
+        s.push_str(&format!(" lo={} hi={}", f(n.lo), f(n.hi)));
+    }
+    if (n.amount - 1.0).abs() > 1e-9 {
+        s.push_str(&format!(" amt={}", f(n.amount)));
+    }
+    s
+}
+
+pub fn decode_knob(rest: &str) -> Option<(String, Knob)> {
+    let (k, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+    if k.is_empty() {
+        return None;
+    }
+    let m = kv(rest);
+    let d = Knob::default();
+    let num = |key: &str, def: f64| {
+        m.get(key)
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(def)
+            .clamp(0.0, 1.0)
+    };
+    Some((
+        k.to_string(),
+        Knob {
+            include: m.get("in").map(|v| *v == "1"),
+            lock: m.get("lock").is_some_and(|v| *v == "1"),
+            lo: num("lo", d.lo),
+            hi: num("hi", d.hi),
+            amount: num("amt", d.amount),
+        },
+    ))
+}
+
 /// Ce qui merite d'etre garde d'un parametre (un parametre jamais touche
 /// n'a pas de ligne).
 fn worth(p: &PState) -> bool {
@@ -305,6 +354,11 @@ pub fn encode(t: &Track) -> String {
     }
     if let Some(m) = &t.morph_b {
         out.push(format!("morph b {}", encode_map(m)));
+    }
+    for (k, n) in &t.rk {
+        if !n.is_default() && !k.contains(char::is_whitespace) {
+            out.push(format!("rk {}", encode_knob(k, n)));
+        }
     }
     out.join("\n")
 }
@@ -359,6 +413,13 @@ pub fn decode(s: &str) -> Option<Track> {
                     y,
                     values: decode_map(it.next().unwrap_or("")),
                 });
+            }
+            "rk" => {
+                if let Some((k, n)) = decode_knob(rest) {
+                    if !n.is_default() {
+                        t.rk.insert(k, n);
+                    }
+                }
             }
             "morph" => {
                 let (ab, m) = rest.split_once(' ').unwrap_or((rest, ""));

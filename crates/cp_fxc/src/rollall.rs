@@ -1,0 +1,1653 @@
+//! ROLL partout (la maquette `RollAll.dc.html`, validee) : chaque bouton de
+//! la WorkStation peut etre tire, pas seulement les parametres suivis des
+//! effets.
+//!
+//! - LA PORTEE : des zones (Effects, Source, Sequencer, Shapes, Macros, Pad,
+//!   Chain) et leurs parties ([`Area`], [`Sub`]). Effects est l'axe B de
+//!   ROLL, les parties de Chain sont les axes OR et BY : la pastille et le
+//!   popover tiennent le meme interrupteur (rien ne change pour qui ne
+//!   touchait qu'aux pastilles).
+//! - L'INTENSITE (jusqu'ou un tirage s'eloigne de la valeur actuelle, celle
+//!   de `Settings::intensity`), le NOMBRE de boutons par tirage, le MODE
+//!   (Variation, Fresh, Musical).
+//! - CHAQUE BOUTON ([`Knob`], par piste dans `Track::rk`, garde avec la
+//!   piste) : tire ou non, verrouille, sa portee (deux bornes) et son
+//!   montant. Un parametre d'effet garde le sens d'avant : il est tire s'il
+//!   est suivi (ou s'il est d'un effet maison), sauf avis contraire.
+//! - Musical cale sur les vraies lois : la gamme du sequenceur pour les
+//!   hauteurs, les divisions du tempo pour les temps, les cases d'une liste
+//!   (`cp_source::enum_value`). Une liste tombe toujours sur une case, un
+//!   interrupteur sur 0 ou 1, une division sur une vraie division, quel que
+//!   soit le mode ([`snap`]).
+//! - L'HISTOIRE : les cinq derniers tirages, chacun un instantane de tout ce
+//!   que ROLL peut toucher ([`History`]).
+//!
+//! Les cles des boutons ([`key`]) : un parametre d'effet garde la sienne
+//! (« {GUID}#indice ») ; les effets du systeme ont une cle sans GUID
+//! (« src:13 », « seq:4 », « shp:2:speed », « mac:3 », « pad:smooth ») : il
+//! n'y en a qu'un par piste, et la cle survit a CP Source retiree puis
+//! remise.
+
+use std::collections::BTreeMap;
+
+use cp_shape::{Div, Shape};
+
+use crate::model::{Pad, Track};
+use crate::roll::{AXES, Axis, Rng, Settings};
+use crate::slots::shapes::{Field, from_knob, knob};
+
+// ---------------------------------------------------------------------------
+// La portee
+// ---------------------------------------------------------------------------
+
+/// Une zone de la portee, dans l'ordre du popover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Area {
+    Fx,
+    Src,
+    Seq,
+    Shp,
+    Mac,
+    Pad,
+    Chain,
+}
+
+pub const AREAS: [Area; 7] = [
+    Area::Fx,
+    Area::Src,
+    Area::Seq,
+    Area::Shp,
+    Area::Mac,
+    Area::Pad,
+    Area::Chain,
+];
+
+impl Area {
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Area::Fx => "Effects",
+            Area::Src => "Source",
+            Area::Seq => "Sequencer",
+            Area::Shp => "Shapes",
+            Area::Mac => "Macros",
+            Area::Pad => "Pad",
+            Area::Chain => "Chain",
+        }
+    }
+
+    /// Le nom court du resume (« Effects · Source · Seq »).
+    pub fn short(self) -> &'static str {
+        match self {
+            Area::Seq => "Seq",
+            a => a.label(),
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            Area::Fx => "The knobs of our effects and the tracked params of other effects",
+            Area::Src => "The Source: its GEN, FILTER, AMP and PLAY bands",
+            Area::Seq => "The sequencer: its lane knobs, and the steps themselves",
+            Area::Shp => "The shapes: their points, their speed, their settings",
+            Area::Mac => "The eight macros",
+            Area::Pad => "The pad position and its knobs",
+            Area::Chain => "The FX chain: its order and bypasses",
+        }
+    }
+
+    /// Ses parties (aucune : la zone entiere).
+    pub fn subs(self) -> &'static [Sub] {
+        match self {
+            Area::Src => &[Sub::Gen, Sub::Filter, Sub::Amp, Sub::Play],
+            Area::Seq => &[Sub::Lanes, Sub::Steps],
+            Area::Shp => &[Sub::Points, Sub::Rate, Sub::Set],
+            Area::Chain => &[Sub::Order, Sub::Bypass],
+            _ => &[],
+        }
+    }
+}
+
+/// Une partie d'une zone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Sub {
+    Gen,
+    Filter,
+    Amp,
+    Play,
+    Lanes,
+    Steps,
+    Points,
+    Rate,
+    Set,
+    Order,
+    Bypass,
+}
+
+pub const SUBS: [Sub; 11] = [
+    Sub::Gen,
+    Sub::Filter,
+    Sub::Amp,
+    Sub::Play,
+    Sub::Lanes,
+    Sub::Steps,
+    Sub::Points,
+    Sub::Rate,
+    Sub::Set,
+    Sub::Order,
+    Sub::Bypass,
+];
+
+impl Sub {
+    pub const fn bit(self) -> u16 {
+        1 << self as u16
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Sub::Gen => "GEN",
+            Sub::Filter => "FILTER",
+            Sub::Amp => "AMP",
+            Sub::Play => "PLAY",
+            Sub::Lanes => "LANES",
+            Sub::Steps => "STEPS",
+            Sub::Points => "POINTS",
+            Sub::Rate => "RATE",
+            Sub::Set => "SETTINGS",
+            Sub::Order => "ORDER",
+            Sub::Bypass => "BYPASS",
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            Sub::Gen => "The GEN layers A-C",
+            Sub::Filter => "The FILTER band",
+            Sub::Amp => "The AMP envelope",
+            Sub::Play => "The PLAY band: voices, glide, gate, scale",
+            Sub::Lanes => "MUT, DICE, LO, HI of each lane, swing, transpose",
+            Sub::Steps => "The step values (by the DICE of each lane)",
+            Sub::Points => "The points of the shapes",
+            Sub::Rate => "The speed of the shapes",
+            Sub::Set => "Amount, smoothing, randomness",
+            Sub::Order => "Shuffle the order of the FX (the OR axis)",
+            Sub::Bypass => "Bypass FX at random (the BY axis)",
+        }
+    }
+
+    pub fn area(self) -> Area {
+        match self {
+            Sub::Gen | Sub::Filter | Sub::Amp | Sub::Play => Area::Src,
+            Sub::Lanes | Sub::Steps => Area::Seq,
+            Sub::Points | Sub::Rate | Sub::Set => Area::Shp,
+            Sub::Order | Sub::Bypass => Area::Chain,
+        }
+    }
+}
+
+/// Les parties allumees d'une ROLL neuve (la maquette) : GEN et FILTER de
+/// la Source, les voies et les pas du sequenceur, les points et la vitesse
+/// des formes. Leurs zones, elles, sont eteintes : rien ne change pour qui
+/// n'ouvre pas les reglages.
+pub const DEFAULT_SUBS: u16 = Sub::Gen.bit()
+    | Sub::Filter.bit()
+    | Sub::Lanes.bit()
+    | Sub::Steps.bit()
+    | Sub::Points.bit()
+    | Sub::Rate.bit();
+
+/// Comment un tirage bouge une valeur.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Autour de la valeur actuelle.
+    Variation,
+    /// N'importe ou dans la portee du bouton (l'intensite dit combien on
+    /// s'y rend).
+    Fresh,
+    /// Autour de la valeur, cale : la gamme, les divisions, les cases.
+    Musical,
+}
+
+pub const MODES: [Mode; 3] = [Mode::Variation, Mode::Fresh, Mode::Musical];
+
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Variation => "VARIATION",
+            Mode::Fresh => "FRESH",
+            Mode::Musical => "MUSICAL",
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            Mode::Variation => "Around the current value",
+            Mode::Fresh => "Anywhere in the knob's roll range",
+            Mode::Musical => "Snapped: the scale for pitches, divisions for times",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Mode::Variation => "var",
+            Mode::Fresh => "fresh",
+            Mode::Musical => "mus",
+        }
+    }
+
+    pub fn from_key(k: &str) -> Option<Mode> {
+        MODES.into_iter().find(|m| m.key() == k)
+    }
+}
+
+/// Les nombres de boutons par tirage (0 : tous ceux de la portee).
+pub const COUNTS: [usize; 5] = [2, 4, 8, 16, 0];
+
+impl Settings {
+    fn arm(&mut self, a: Axis, on: bool) {
+        if let Some(i) = AXES.iter().position(|&x| x == a) {
+            self.armed[i] = on;
+        }
+    }
+
+    /// Une zone allumee. Effects est l'axe B ; Chain, l'un de OR ou BY.
+    pub fn area_on(&self, a: Area) -> bool {
+        match a {
+            Area::Fx => self.is_armed(Axis::Bases),
+            Area::Chain => self.is_armed(Axis::Order) || self.is_armed(Axis::Bypass),
+            a => self.areas & (1 << a.index()) != 0,
+        }
+    }
+
+    /// Une partie allumee (sa zone a part). ORDER et BYPASS : les axes.
+    pub fn sub_on(&self, s: Sub) -> bool {
+        match s {
+            Sub::Order => self.is_armed(Axis::Order),
+            Sub::Bypass => self.is_armed(Axis::Bypass),
+            s => self.subs & s.bit() != 0,
+        }
+    }
+
+    /// Ce que ROLL tire : la zone allumee et, si elle en a, la partie.
+    pub fn scope_on(&self, a: Area, s: Option<Sub>) -> bool {
+        self.area_on(a) && s.is_none_or(|s| self.sub_on(s))
+    }
+
+    pub fn set_area(&mut self, a: Area, on: bool) {
+        match a {
+            Area::Fx => self.arm(Axis::Bases, on),
+            Area::Chain => {
+                self.arm(Axis::Order, on);
+                self.arm(Axis::Bypass, on);
+            }
+            a => {
+                if on {
+                    self.areas |= 1 << a.index();
+                } else {
+                    self.areas &= !(1 << a.index());
+                }
+            }
+        }
+    }
+
+    /// Une partie basculee ; l'allumer allume sa zone (la maquette).
+    pub fn toggle_sub(&mut self, s: Sub) {
+        let on = !self.sub_on(s);
+        match s {
+            Sub::Order => self.arm(Axis::Order, on),
+            Sub::Bypass => self.arm(Axis::Bypass, on),
+            s => {
+                self.subs ^= s.bit();
+                if on {
+                    self.set_area(s.area(), true);
+                }
+            }
+        }
+    }
+
+    /// « All » : chaque zone et chaque partie.
+    pub fn scope_all(&mut self) {
+        for a in AREAS {
+            self.set_area(a, true);
+        }
+        for s in SUBS {
+            if !self.sub_on(s) {
+                self.toggle_sub(s);
+            }
+        }
+    }
+
+    /// « None » : chaque zone eteinte (les parties restent).
+    pub fn scope_none(&mut self) {
+        for a in AREAS {
+            self.set_area(a, false);
+        }
+    }
+}
+
+/// Les trois reglages tout faits du popover (« PROTECT MY SOUND »).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset {
+    Gentle,
+    Wild,
+    Everything,
+}
+
+pub const PRESETS: [Preset; 3] = [Preset::Gentle, Preset::Wild, Preset::Everything];
+
+impl Preset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Preset::Gentle => "Gentle",
+            Preset::Wild => "Wild",
+            Preset::Everything => "Everything",
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            Preset::Gentle => "Gentle: the effects, the FILTER and the pad, a little at a time",
+            Preset::Wild => "Wild: almost everything, far, sixteen at a time",
+            Preset::Everything => "Everything: every knob, the chain order, full random",
+        }
+    }
+
+    /// (zones, parties, Effects, ORDER, BYPASS, intensite, nombre, mode).
+    #[allow(clippy::type_complexity)]
+    fn cfg(self) -> (&'static [Area], u16, bool, bool, bool, f64, usize, Mode) {
+        match self {
+            Preset::Gentle => (
+                &[Area::Src, Area::Seq, Area::Pad],
+                Sub::Filter.bit() | Sub::Lanes.bit(),
+                true,
+                false,
+                false,
+                0.15,
+                4,
+                Mode::Variation,
+            ),
+            Preset::Wild => (
+                &[Area::Src, Area::Seq, Area::Shp, Area::Mac, Area::Pad],
+                Sub::Gen.bit()
+                    | Sub::Filter.bit()
+                    | Sub::Amp.bit()
+                    | Sub::Lanes.bit()
+                    | Sub::Steps.bit()
+                    | Sub::Rate.bit()
+                    | Sub::Set.bit(),
+                true,
+                false,
+                true,
+                0.7,
+                16,
+                Mode::Fresh,
+            ),
+            Preset::Everything => (
+                &[Area::Src, Area::Seq, Area::Shp, Area::Mac, Area::Pad],
+                SUBS.iter()
+                    .filter(|s| !matches!(s, Sub::Order | Sub::Bypass))
+                    .fold(0, |a, s| a | s.bit()),
+                true,
+                true,
+                true,
+                1.0,
+                0,
+                Mode::Fresh,
+            ),
+        }
+    }
+
+    pub fn apply(self, s: &mut Settings) {
+        let (areas, subs, fx, order, bypass, intensity, count, mode) = self.cfg();
+        s.areas = areas.iter().fold(0, |a, x| a | (1 << x.index()));
+        s.subs = subs;
+        s.arm(Axis::Bases, fx);
+        s.arm(Axis::Order, order);
+        s.arm(Axis::Bypass, bypass);
+        s.intensity = intensity;
+        s.count = count;
+        s.mode = mode;
+    }
+
+    /// Les reglages sont exactement ceux-la.
+    pub fn matches(self, s: &Settings) -> bool {
+        let mut p = s.clone();
+        self.apply(&mut p);
+        let free = Sub::Order.bit() | Sub::Bypass.bit();
+        p.areas == s.areas
+            && p.subs & !free == s.subs & !free
+            && p.armed == s.armed
+            && (p.intensity - s.intensity).abs() < 1e-9
+            && p.count == s.count
+            && p.mode == s.mode
+    }
+}
+
+/// Le reglage tout fait que les reglages sont (aucun : « Custom »).
+pub fn preset_of(s: &Settings) -> Option<Preset> {
+    PRESETS.into_iter().find(|p| p.matches(s))
+}
+
+// ---------------------------------------------------------------------------
+// Chaque bouton
+// ---------------------------------------------------------------------------
+
+/// Ce que ROLL sait d'un bouton (le menu de chaque bouton).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Knob {
+    /// « Roll this » ; aucun : le defaut de sa sorte ([`default_in`]).
+    pub include: Option<bool>,
+    /// Jamais tire, quelle que soit la portee.
+    pub lock: bool,
+    /// La portee d'un tirage (0..1 du bouton).
+    pub lo: f64,
+    pub hi: f64,
+    /// Combien il bouge, rapporte a l'intensite (0..1).
+    pub amount: f64,
+}
+
+impl Default for Knob {
+    fn default() -> Knob {
+        Knob {
+            include: None,
+            lock: false,
+            lo: 0.0,
+            hi: 1.0,
+            amount: 1.0,
+        }
+    }
+}
+
+impl Knob {
+    pub fn is_default(&self) -> bool {
+        *self == Knob::default()
+    }
+
+    /// Une portee plus petite que toute la course (l'arc ambre du bouton).
+    pub fn narrowed(&self) -> bool {
+        self.lo > 0.001 || self.hi < 0.999
+    }
+
+    pub fn included(&self, default_in: bool) -> bool {
+        self.include.unwrap_or(default_in)
+    }
+
+    /// Tire par ROLL (s'il est dans la portee) : inclus et pas verrouille.
+    pub fn rolls(&self, default_in: bool) -> bool {
+        !self.lock && self.included(default_in)
+    }
+}
+
+/// Un bouton est-il tire quand rien n'a ete dit ? Un parametre d'effet : s'il
+/// est suivi ou d'un effet maison (le sens d'avant : ROLL tirait les
+/// parametres suivis) ; tout autre bouton, oui.
+pub fn default_in(key: &str, house: bool, tracked: bool) -> bool {
+    !key::is_fx(key) || house || tracked
+}
+
+impl Track {
+    /// Ce que ROLL sait du bouton `k` (le defaut s'il n'en sait rien).
+    pub fn knob(&self, k: &str) -> Knob {
+        self.rk.get(k).cloned().unwrap_or_default()
+    }
+
+    pub fn knob_mut(&mut self, k: &str) -> &mut Knob {
+        self.rk.entry(k.to_string()).or_default()
+    }
+
+    /// Un bouton revenu a son defaut n'a plus de ligne.
+    fn tidy_knob(&mut self, k: &str) {
+        if self.rk.get(k).is_some_and(Knob::is_default) {
+            self.rk.remove(k);
+        }
+    }
+}
+
+/// Les parametres d'effets que les axes de ROLL (P, XY, N, R, MO) peuvent
+/// toucher : ni verrouilles, ni sortis de ROLL par leur menu.
+pub fn axis_pool(pool: &[String], t: &Track) -> Vec<String> {
+    pool.iter()
+        .filter(|k| {
+            let n = t.knob(k);
+            !n.lock && n.include != Some(false)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Les sortes de bouton d'une forme (`Ctl::ShapeKnob` : 0..3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ShapeK {
+    /// La vitesse (LOOP, TRIGGER), la duree (ONE-SHOT, SUSTAIN) ou la
+    /// division.
+    Speed,
+    Amount,
+    Smooth,
+    Random,
+}
+
+pub const SHAPE_KS: [ShapeK; 4] = [
+    ShapeK::Speed,
+    ShapeK::Amount,
+    ShapeK::Smooth,
+    ShapeK::Random,
+];
+
+impl ShapeK {
+    pub fn of(k: u8) -> ShapeK {
+        SHAPE_KS[(k as usize).min(3)]
+    }
+    pub fn key(self) -> &'static str {
+        match self {
+            ShapeK::Speed => "speed",
+            ShapeK::Amount => "amount",
+            ShapeK::Smooth => "smooth",
+            ShapeK::Random => "random",
+        }
+    }
+}
+
+/// Les boutons du pad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PadK {
+    Smooth,
+    MaxSpeed,
+    WalkSpeed,
+    WalkJitter,
+    FigSpeed,
+    FigSize,
+    X,
+    Y,
+}
+
+pub const PAD_KS: [PadK; 8] = [
+    PadK::Smooth,
+    PadK::MaxSpeed,
+    PadK::WalkSpeed,
+    PadK::WalkJitter,
+    PadK::FigSpeed,
+    PadK::FigSize,
+    PadK::X,
+    PadK::Y,
+];
+
+impl PadK {
+    pub fn key(self) -> &'static str {
+        match self {
+            PadK::Smooth => "smooth",
+            PadK::MaxSpeed => "maxs",
+            PadK::WalkSpeed => "wspeed",
+            PadK::WalkJitter => "wjit",
+            PadK::FigSpeed => "fspeed",
+            PadK::FigSize => "fsize",
+            PadK::X => "x",
+            PadK::Y => "y",
+        }
+    }
+}
+
+/// La position (0..1) d'un bouton du pad : la loi du bouton de la vue.
+pub fn pad_get(p: &Pad, k: PadK) -> f64 {
+    match k {
+        PadK::Smooth => p.smooth,
+        PadK::MaxSpeed => (p.max_speed - 0.1) / 9.9,
+        PadK::WalkSpeed => (p.walk_speed - 0.1) / 9.9,
+        PadK::WalkJitter => p.walk_jitter,
+        PadK::FigSpeed => (p.fig_speed - 0.01) / 9.99,
+        PadK::FigSize => (p.fig_size - 0.1) / 0.9,
+        PadK::X => p.x,
+        PadK::Y => p.y,
+    }
+    .clamp(0.0, 1.0)
+}
+
+/// L'inverse de [`pad_get`] (la position x / y : l'ancre suit).
+pub fn pad_set(p: &mut Pad, k: PadK, v: f64) {
+    let v = v.clamp(0.0, 1.0);
+    match k {
+        PadK::Smooth => p.smooth = v,
+        PadK::MaxSpeed => p.max_speed = 0.1 + v * 9.9,
+        PadK::WalkSpeed => p.walk_speed = 0.1 + v * 9.9,
+        PadK::WalkJitter => p.walk_jitter = v,
+        PadK::FigSpeed => p.fig_speed = 0.01 + v * 9.99,
+        PadK::FigSize => p.fig_size = 0.1 + v * 0.9,
+        PadK::X => {
+            p.x = v;
+            p.ax = v;
+        }
+        PadK::Y => {
+            p.y = v;
+            p.ay = v;
+        }
+    }
+}
+
+/// Les cles des boutons.
+pub mod key {
+    use super::{PAD_KS, PadK, SHAPE_KS, ShapeK};
+
+    /// Ce qu'une cle nomme.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Key {
+        /// Un parametre d'effet (GUID, indice).
+        Fx(String, usize),
+        /// Un reglage de CP Source.
+        Src(usize),
+        /// Un bouton du sequenceur (son curseur).
+        Seq(usize),
+        /// Un pas du sequenceur (voie, pas).
+        Step(usize, usize),
+        /// Un bouton d'une forme (slot 1..16).
+        Shape(usize, ShapeK),
+        /// Les points d'une forme (slot 1..16).
+        Points(usize),
+        Mac(u8),
+        Pad(PadK),
+    }
+
+    pub fn is_fx(k: &str) -> bool {
+        k.starts_with('{')
+    }
+    pub fn src(p: usize) -> String {
+        format!("src:{p}")
+    }
+    pub fn seq(p: usize) -> String {
+        format!("seq:{p}")
+    }
+    pub fn step(l: usize, k: usize) -> String {
+        format!("seq:step:{l}:{k}")
+    }
+    pub fn shape(n: usize, k: ShapeK) -> String {
+        format!("shp:{n}:{}", k.key())
+    }
+    pub fn points(n: usize) -> String {
+        format!("shp:{n}:points")
+    }
+    pub fn mac(n: u8) -> String {
+        format!("mac:{n}")
+    }
+    pub fn pad(k: PadK) -> String {
+        format!("pad:{}", k.key())
+    }
+
+    pub fn parse(k: &str) -> Option<Key> {
+        if is_fx(k) {
+            let (g, i) = crate::model::split_pkey(k)?;
+            return Some(Key::Fx(g.to_string(), i));
+        }
+        let mut it = k.split(':');
+        let head = it.next()?;
+        let a = it.next()?;
+        let b = it.next();
+        let c = it.next();
+        Some(match (head, b, c) {
+            ("src", None, None) => Key::Src(a.parse().ok()?),
+            ("seq", None, None) => Key::Seq(a.parse().ok()?),
+            ("seq", Some(l), Some(s)) if a == "step" => Key::Step(l.parse().ok()?, s.parse().ok()?),
+            ("shp", Some("points"), None) => Key::Points(a.parse().ok()?),
+            ("shp", Some(f), None) => {
+                Key::Shape(a.parse().ok()?, *SHAPE_KS.iter().find(|s| s.key() == f)?)
+            }
+            ("mac", None, None) => Key::Mac(a.parse().ok()?),
+            ("pad", None, None) => Key::Pad(*PAD_KS.iter().find(|p| p.key() == a)?),
+            _ => return None,
+        })
+    }
+}
+
+/// La zone et la partie d'un bouton.
+pub fn place(k: &str) -> Option<(Area, Option<Sub>)> {
+    use key::Key;
+    Some(match key::parse(k)? {
+        Key::Fx(..) => (Area::Fx, None),
+        Key::Src(p) => (Area::Src, Some(src_sub(p))),
+        Key::Seq(_) => (Area::Seq, Some(Sub::Lanes)),
+        Key::Step(..) => (Area::Seq, Some(Sub::Steps)),
+        Key::Shape(_, ShapeK::Speed) => (Area::Shp, Some(Sub::Rate)),
+        Key::Shape(..) => (Area::Shp, Some(Sub::Set)),
+        Key::Points(_) => (Area::Shp, Some(Sub::Points)),
+        Key::Mac(_) => (Area::Mac, None),
+        Key::Pad(_) => (Area::Pad, None),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// CP Source : ses bandes, ses lois
+// ---------------------------------------------------------------------------
+
+/// La bande d'un reglage de CP Source (GEN, FILTER, AMP, PLAY).
+pub fn src_sub(i: usize) -> Sub {
+    use cp_source::{gen_of, p, x_of};
+    match i {
+        p::CUTOFF | p::RESO | p::DRIVE | p::ENV | p::FILTER_TYPE | p::KEY_TRACK | p::VEL_CUTOFF => {
+            Sub::Filter
+        }
+        p::ATTACK
+        | p::DECAY
+        | p::SUSTAIN
+        | p::RELEASE
+        | p::LEVEL
+        | p::AMP_DELAY
+        | p::AMP_HOLD
+        | p::AMP_SYNC
+        | p::VEL_AMP => Sub::Amp,
+        p::B_ON | p::C_ON => Sub::Gen,
+        i if gen_of(i).is_some() || x_of(i).is_some() => Sub::Gen,
+        _ => Sub::Play,
+    }
+}
+
+/// Un reglage de CP Source que ROLL tire : un reglage de l'utilisateur
+/// (`cp_source::is_user` : ni sortie, ni boite aux lettres, ni geste, ni la
+/// piste d'atterrissage de hauteur), sauf la structure de l'instrument (le
+/// mode d'une couche, une couche allumee, Notes ou Drone, l'anti-repliement)
+/// : un tirage ne fait pas taire le son.
+pub fn src_rollable(i: usize) -> bool {
+    use cp_source::{g, gen_of, is_user, p};
+    is_user(i)
+        && !gen_of(i).is_some_and(|(_, gi)| gi == g::MODE)
+        && !matches!(i, p::B_ON | p::C_ON | p::TRIGGER | p::ANTI_ALIAS)
+}
+
+/// La loi d'un reglage de CP Source.
+pub fn src_law(i: usize) -> Law {
+    use cp_source::{bins, g, gen_of, is_toggle, p, steps, x, x_of};
+    if is_toggle(i) {
+        return Law::Toggle;
+    }
+    if let Some(n) = bins(i) {
+        return Law::Bins(n);
+    }
+    if gen_of(i).is_some_and(|(_, gi)| gi == g::PITCH) {
+        return Law::Semis {
+            n: 49,
+            st0: -24,
+            abs: false,
+        };
+    }
+    if x_of(i).is_some_and(|(_, k)| k == x::BASE) || i == p::DRONE_NOTE {
+        return Law::Semis {
+            n: 128,
+            st0: 0,
+            abs: true,
+        };
+    }
+    if let Some(n) = steps(i) {
+        return Law::Steps(n);
+    }
+    match i {
+        p::ATTACK | p::DECAY | p::RELEASE => Law::Time(Time::SrcTime),
+        p::AMP_DELAY | p::AMP_HOLD | p::GLIDE => Law::Time(Time::SrcDh),
+        p::GATE_RATE => Law::Time(Time::GateHz),
+        _ => Law::Cont,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Les lois et le calage
+// ---------------------------------------------------------------------------
+
+/// Ce qu'une valeur de bouton (0..1) veut dire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Law {
+    Cont,
+    /// 0 ou 1.
+    Toggle,
+    /// Une liste de `n` cases : la case k s'ecrit `(k + 0.5) / n`.
+    Bins(usize),
+    /// `n` valeurs entieres : la k-ieme s'ecrit `k / (n - 1)`.
+    Steps(usize),
+    /// `n` demi-tons entiers (`k / (n - 1)` vaut `st0 + k`) ; `abs` : une
+    /// note (la gamme avec sa tonique), sinon un intervalle.
+    Semis {
+        n: usize,
+        st0: i32,
+        abs: bool,
+    },
+    /// Les 30 divisions de la synchro d'une forme (`cp_shape::Div`) : la case
+    /// k (la division k + 1) s'ecrit `(k + 0.5) / 30`.
+    Divs,
+    /// Un temps, par sa loi : Musical le cale sur une division du tempo.
+    Time(Time),
+}
+
+/// Les lois de temps : ce qu'une position de bouton dure, en secondes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Time {
+    /// Attaque, chute, relachement de CP Source (`cp_source::time_s`).
+    SrcTime,
+    /// Retard, maintien, glide de CP Source (`cp_source::dh_s`).
+    SrcDh,
+    /// La porte libre de CP Source : sa periode (`cp_source::gate_hz`).
+    GateHz,
+    /// La vitesse libre d'une forme : sa periode.
+    ShapeHz,
+    /// La duree libre d'une forme.
+    ShapeMs,
+}
+
+impl Time {
+    pub fn secs(self, v: f64) -> f64 {
+        match self {
+            Time::SrcTime => cp_source::time_s(v),
+            Time::SrcDh => cp_source::dh_s(v),
+            Time::GateHz => 1.0 / cp_source::gate_hz(v).max(1e-9),
+            Time::ShapeHz => 1.0 / from_knob(Field::Rate, v).max(1e-9),
+            Time::ShapeMs => from_knob(Field::Time, v) / 1000.0,
+        }
+    }
+}
+
+/// Ce que Musical connait de la piste : la gamme du sequenceur (les demi-tons
+/// au-dessus de la tonique qui sont des degres), sa tonique, le tempo et la
+/// mesure (en noires).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ctx {
+    pub degrees: Vec<i32>,
+    pub root: i32,
+    pub bpm: f64,
+    pub bar: f64,
+}
+
+impl Default for Ctx {
+    /// Do majeur, 120, 4/4.
+    fn default() -> Ctx {
+        Ctx {
+            degrees: vec![0, 2, 4, 5, 7, 9, 11],
+            root: 0,
+            bpm: 120.0,
+            bar: 4.0,
+        }
+    }
+}
+
+impl Ctx {
+    /// Ce demi-ton est-il un degre ? Une note se lit depuis la tonique, un
+    /// intervalle depuis zero.
+    pub fn in_scale(&self, st: i32, abs: bool) -> bool {
+        let r = if abs { st - self.root } else { st }.rem_euclid(12);
+        self.degrees.is_empty() || self.degrees.contains(&r)
+    }
+
+    /// Les divisions droites du tempo (1/64 a 8 mesures), en secondes.
+    pub fn divisions(&self) -> Vec<f64> {
+        let q = 60.0 / self.bpm.max(1.0);
+        (1..=Div::COUNT)
+            .filter(|i| (i - 1) % 3 == 0)
+            .filter_map(Div::new)
+            .map(|d| d.beats(self.bar) * q)
+            .collect()
+    }
+}
+
+/// La plus proche de `v` parmi `cands` qui tombent dans [lo, hi] ; aucune
+/// dedans : la plus proche du milieu de la portee (une liste tombe toujours
+/// sur une case).
+fn pick(cands: &[f64], v: f64, lo: f64, hi: f64) -> f64 {
+    let near = |it: &mut dyn Iterator<Item = f64>, x: f64| {
+        it.min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()))
+    };
+    let eps = 1e-9;
+    near(
+        &mut cands
+            .iter()
+            .copied()
+            .filter(|c| *c >= lo - eps && *c <= hi + eps),
+        v,
+    )
+    .or_else(|| near(&mut cands.iter().copied(), (lo + hi) / 2.0))
+    .unwrap_or(v)
+}
+
+/// La position ou un temps dure `secs` (la loi est monotone), si la portee
+/// la contient.
+fn solve(t: Time, secs: f64, lo: f64, hi: f64) -> Option<f64> {
+    let (a, b) = (t.secs(lo), t.secs(hi));
+    if secs < a.min(b) || secs > a.max(b) {
+        return None;
+    }
+    let up = b >= a;
+    let (mut x0, mut x1) = (lo, hi);
+    for _ in 0..60 {
+        let m = (x0 + x1) / 2.0;
+        if (t.secs(m) < secs) == up {
+            x0 = m;
+        } else {
+            x1 = m;
+        }
+    }
+    Some((x0 + x1) / 2.0)
+}
+
+/// La valeur que `v` devient, dans [lo, hi], par la loi de son bouton : une
+/// liste sur une case, un interrupteur sur 0 ou 1, des entiers sur un
+/// entier, une division sur une division ; `musical` : une hauteur sur la
+/// gamme, un temps sur une division du tempo, une division droite.
+pub fn snap(law: Law, v: f64, lo: f64, hi: f64, musical: bool, ctx: &Ctx) -> f64 {
+    let (lo, hi) = (lo.min(hi).clamp(0.0, 1.0), lo.max(hi).clamp(0.0, 1.0));
+    let v = v.clamp(lo, hi);
+    match law {
+        Law::Cont => v,
+        Law::Toggle => pick(&[0.0, 1.0], v, lo, hi),
+        Law::Bins(n) => {
+            let n = n.max(1);
+            let c: Vec<f64> = (0..n).map(|k| (k as f64 + 0.5) / n as f64).collect();
+            pick(&c, v, lo, hi)
+        }
+        Law::Steps(n) => {
+            let d = n.max(2) as f64 - 1.0;
+            let c: Vec<f64> = (0..n.max(2)).map(|k| k as f64 / d).collect();
+            pick(&c, v, lo, hi)
+        }
+        Law::Semis { n, st0, abs } => {
+            let d = n.max(2) as f64 - 1.0;
+            let all: Vec<(i32, f64)> = (0..n.max(2))
+                .map(|k| (st0 + k as i32, k as f64 / d))
+                .collect();
+            let inside = |c: &f64| *c >= lo - 1e-9 && *c <= hi + 1e-9;
+            let scale: Vec<f64> = all
+                .iter()
+                .filter(|(st, c)| ctx.in_scale(*st, abs) && inside(c))
+                .map(|x| x.1)
+                .collect();
+            if musical && !scale.is_empty() {
+                pick(&scale, v, lo, hi)
+            } else {
+                let c: Vec<f64> = all.iter().map(|x| x.1).collect();
+                pick(&c, v, lo, hi)
+            }
+        }
+        Law::Divs => {
+            let c: Vec<f64> = (0..Div::COUNT as usize)
+                .filter(|k| !musical || k % 3 == 0)
+                .map(|k| (k as f64 + 0.5) / Div::COUNT as f64)
+                .collect();
+            pick(&c, v, lo, hi)
+        }
+        Law::Time(t) => {
+            if !musical {
+                return v;
+            }
+            let c: Vec<f64> = ctx
+                .divisions()
+                .into_iter()
+                .filter_map(|s| solve(t, s, lo, hi))
+                .collect();
+            if c.is_empty() { v } else { pick(&c, v, lo, hi) }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Un tirage
+// ---------------------------------------------------------------------------
+
+/// Un bouton qu'un tirage peut prendre.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cand {
+    pub key: String,
+    pub area: Area,
+    pub sub: Option<Sub>,
+    /// Sa valeur (0..1 du bouton).
+    pub v: f64,
+    pub law: Law,
+    /// Tire quand rien n'a ete dit ([`default_in`]).
+    pub default_in: bool,
+    /// Une borne de plus que la sienne (la course des bases des effets).
+    pub span: (f64, f64),
+}
+
+impl Cand {
+    pub fn new(key: impl Into<String>, v: f64, law: Law) -> Cand {
+        let key = key.into();
+        let (area, sub) = place(&key).unwrap_or((Area::Fx, None));
+        Cand {
+            key,
+            area,
+            sub,
+            v: v.clamp(0.0, 1.0),
+            law,
+            default_in: true,
+            span: (0.0, 1.0),
+        }
+    }
+}
+
+/// Le bouton est-il tire par ce tirage (la portee, son menu) ?
+pub fn eligible(c: &Cand, t: &Track, s: &Settings) -> bool {
+    s.scope_on(c.area, c.sub) && t.knob(&c.key).rolls(c.default_in)
+}
+
+/// La portee d'un bouton : la sienne, dans sa borne de plus.
+fn bounds(c: &Cand, k: &Knob) -> (f64, f64) {
+    let (a, b) = (k.lo.min(k.hi), k.lo.max(k.hi));
+    let (sa, sb) = (c.span.0.min(c.span.1), c.span.0.max(c.span.1));
+    let (lo, hi) = (a.max(sa), b.min(sb));
+    if lo <= hi { (lo, hi) } else { (a, b) }
+}
+
+/// Ce qu'un bouton devient : autour de sa valeur (Variation, Musical), ou
+/// vers un point de sa portee (Fresh), d'autant que l'intensite fois son
+/// montant ; puis borne et cale ([`snap`]).
+pub fn roll_value(c: &Cand, k: &Knob, s: &Settings, ctx: &Ctx, rng: &mut Rng) -> f64 {
+    let (lo, hi) = bounds(c, k);
+    let a = (s.intensity * k.amount).clamp(0.0, 1.0);
+    let raw = match s.mode {
+        Mode::Fresh => c.v + (lo + rng.f() * (hi - lo) - c.v) * a,
+        Mode::Variation | Mode::Musical => c.v + (rng.f() * 2.0 - 1.0) * 0.5 * a * (hi - lo),
+    };
+    snap(c.law, raw, lo, hi, s.mode == Mode::Musical, ctx)
+}
+
+/// Les boutons d'un tirage : ceux de la portee, au hasard, autant que le
+/// nombre le dit ; ce que chacun devient.
+pub fn roll_knobs(
+    cands: &[Cand],
+    t: &Track,
+    s: &Settings,
+    ctx: &Ctx,
+    rng: &mut Rng,
+) -> Vec<(String, f64)> {
+    let mut live: Vec<&Cand> = cands.iter().filter(|c| eligible(c, t, s)).collect();
+    rng.shuffle(&mut live);
+    let n = if s.count == 0 {
+        live.len()
+    } else {
+        s.count.min(live.len())
+    };
+    live.into_iter()
+        .take(n)
+        .map(|c| (c.key.clone(), roll_value(c, &t.knob(&c.key), s, ctx, rng)))
+        .collect()
+}
+
+/// Une voie du sequenceur, pour ses pas (les lois de `cp_fxcview::panels`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lane {
+    pub l: usize,
+    /// Les pas joues (bruts).
+    pub vals: Vec<f64>,
+    /// La portee d'un tirage (brute) : LO et HI de la voie ; une voie a
+    /// interrupteurs : `hi` est sa densite (la part des pas allumes).
+    pub lo: f64,
+    pub hi: f64,
+    /// DICE (0..1) : jusqu'ou ROLL emmene les pas vers un nouveau tirage.
+    pub dice: f64,
+    pub bools: bool,
+    pub int: bool,
+}
+
+/// Les pas d'un tirage : (voie, pas, valeur brute). Chaque pas a sa chance
+/// d'etre tire (plus l'intensite est grande, plus il y en a) ; il va vers
+/// un nouveau tirage d'autant que l'intensite fois le DICE de sa voie, dans
+/// LO..HI, entier ou interrupteur comme sa voie.
+pub fn roll_steps(lanes: &[Lane], s: &Settings, rng: &mut Rng) -> Vec<(usize, usize, f64)> {
+    let p = 0.25 * s.intensity + 0.05;
+    let mut out = Vec::new();
+    for lane in lanes {
+        let a = (s.intensity * lane.dice).clamp(0.0, 1.0);
+        if a <= 0.0 {
+            continue;
+        }
+        let (lo, hi) = (lane.lo.min(lane.hi), lane.lo.max(lane.hi));
+        for (k, &v) in lane.vals.iter().enumerate() {
+            if !rng.chance(p) {
+                continue;
+            }
+            let nv = if lane.bools {
+                if !rng.chance(a) {
+                    continue;
+                }
+                if rng.chance(lane.hi.clamp(0.0, 1.0)) {
+                    1.0
+                } else {
+                    0.0
+                }
+            } else {
+                let t = match s.mode {
+                    Mode::Fresh => v + (lo + rng.f() * (hi - lo) - v) * a,
+                    _ => v + (rng.f() * 2.0 - 1.0) * 0.5 * a * (hi - lo),
+                };
+                let t = t.clamp(lo, hi);
+                if lane.int {
+                    t.round().clamp(lo.ceil(), hi.floor().max(lo.ceil()))
+                } else {
+                    t
+                }
+            };
+            if (nv - v).abs() > 1e-9 {
+                out.push((lane.l, k, nv));
+            }
+        }
+    }
+    out
+}
+
+/// Les boutons d'une forme (slot `n`) : sa vitesse (ou sa duree, ou sa
+/// division), amount, le lissage, le hasard, en position de bouton.
+pub fn shape_cands(n: usize, s: &Shape) -> Vec<Cand> {
+    let speed = match s.sync {
+        Some(d) => Cand::new(
+            key::shape(n, ShapeK::Speed),
+            (d.index() as f64 - 0.5) / Div::COUNT as f64,
+            Law::Divs,
+        ),
+        None if s.mode.loops() => Cand::new(
+            key::shape(n, ShapeK::Speed),
+            knob(Field::Rate, s.hz),
+            Law::Time(Time::ShapeHz),
+        ),
+        None => Cand::new(
+            key::shape(n, ShapeK::Speed),
+            knob(Field::Time, s.ms),
+            Law::Time(Time::ShapeMs),
+        ),
+    };
+    vec![
+        speed,
+        Cand::new(
+            key::shape(n, ShapeK::Amount),
+            knob(Field::Amount, s.amount),
+            Law::Cont,
+        ),
+        Cand::new(
+            key::shape(n, ShapeK::Smooth),
+            knob(Field::Smooth, s.smooth),
+            Law::Cont,
+        ),
+        Cand::new(
+            key::shape(n, ShapeK::Random),
+            knob(Field::Random, s.random),
+            Law::Cont,
+        ),
+    ]
+}
+
+/// Un bouton d'une forme pose a la position `v`.
+pub fn shape_apply(s: &mut Shape, k: ShapeK, v: f64) {
+    let v = v.clamp(0.0, 1.0);
+    match k {
+        ShapeK::Speed => match s.sync {
+            Some(_) => {
+                let i = ((v * Div::COUNT as f64).floor() as u8).min(Div::COUNT - 1) + 1;
+                s.sync = Div::new(i).or(s.sync);
+            }
+            None if s.mode.loops() => s.hz = from_knob(Field::Rate, v),
+            None => s.ms = from_knob(Field::Time, v),
+        },
+        ShapeK::Amount => s.amount = from_knob(Field::Amount, v),
+        ShapeK::Smooth => s.smooth = from_knob(Field::Smooth, v),
+        ShapeK::Random => s.random = from_knob(Field::Random, v),
+    }
+    s.validate();
+}
+
+/// Les points d'une forme tires (la « variation » de leurs hauteurs) : les
+/// deux bouts restent. Rend vrai si un point a bouge.
+pub fn roll_points(s: &mut Shape, st: &Settings, rng: &mut Rng) -> bool {
+    let mut pts = s.points().to_vec();
+    let n = pts.len();
+    if n < 3 {
+        return false;
+    }
+    let a = st.intensity.clamp(0.0, 1.0);
+    let mut moved = false;
+    for p in pts.iter_mut().take(n - 1).skip(1) {
+        let y = match st.mode {
+            Mode::Fresh => p.y + (rng.f() - p.y) * a,
+            _ => p.y + (rng.f() * 2.0 - 1.0) * 0.5 * a,
+        }
+        .clamp(0.0, 1.0);
+        if (y - p.y).abs() > 1e-9 {
+            p.y = y;
+            moved = true;
+        }
+    }
+    if moved {
+        s.set_points(&pts);
+        s.validate();
+    }
+    moved
+}
+
+/// Tout ce qu'un tirage peut prendre sur une piste (le module le lit de
+/// REAPER, la vue de ses donnees).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct World {
+    /// Les boutons (les effets, CP Source, le sequenceur, les formes, les
+    /// macros, les boutons du pad).
+    pub knobs: Vec<Cand>,
+    pub lanes: Vec<Lane>,
+    /// Les formes de la piste (slot 1..16).
+    pub shapes: Vec<(usize, Shape)>,
+    /// Le pad (sa position se tire dans sa zone).
+    pub pad: Option<Pad>,
+    /// Les effets du pool (BYPASS en compte un par effet, ORDER un).
+    pub chain: usize,
+}
+
+/// Ce qu'un tirage change.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    /// Les boutons (cle, position) ; ceux des formes sont dans `shapes`.
+    pub knobs: Vec<(String, f64)>,
+    /// Les pas (voie, pas, valeur brute).
+    pub steps: Vec<(usize, usize, f64)>,
+    /// Les formes changees (slot, forme).
+    pub shapes: Vec<(usize, Shape)>,
+    /// La nouvelle position du pad.
+    pub pad: Option<(f64, f64)>,
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self.knobs.is_empty()
+            && self.steps.is_empty()
+            && self.shapes.is_empty()
+            && self.pad.is_none()
+    }
+}
+
+/// La position du pad tiree dans sa zone (ses boutons X et Y : leur menu).
+fn roll_pad(p: &Pad, t: &Track, s: &Settings, ctx: &Ctx, rng: &mut Rng) -> Option<(f64, f64)> {
+    let z = p.zone_ordered();
+    let mut out = (p.x, p.y);
+    let mut moved = false;
+    for (k, v, span) in [(PadK::X, p.x, (z[0], z[1])), (PadK::Y, p.y, (z[2], z[3]))] {
+        let c = Cand {
+            span,
+            ..Cand::new(key::pad(k), v, Law::Cont)
+        };
+        let kn = t.knob(&c.key);
+        if !kn.rolls(true) {
+            continue;
+        }
+        let nv = roll_value(&c, &kn, s, ctx, rng);
+        if k == PadK::X {
+            out.0 = nv;
+        } else {
+            out.1 = nv;
+        }
+        moved = true;
+    }
+    moved.then_some(out)
+}
+
+/// Un tirage entier : les boutons de la portee (le nombre, l'intensite, le
+/// mode, le menu de chacun), les pas, les points des formes, le pad.
+/// `fx_only` : seulement la zone Effects (l'axe B tire seul).
+pub fn plan(w: &World, t: &Track, s: &Settings, ctx: &Ctx, rng: &mut Rng, fx_only: bool) -> Plan {
+    let cands: Vec<Cand> = w
+        .knobs
+        .iter()
+        .filter(|c| !fx_only || c.area == Area::Fx)
+        .cloned()
+        .collect();
+    let rolled = roll_knobs(&cands, t, s, ctx, rng);
+    let mut out = Plan::default();
+    let mut by_shape: BTreeMap<usize, Vec<(ShapeK, f64)>> = BTreeMap::new();
+    for (k, v) in rolled {
+        match key::parse(&k) {
+            Some(key::Key::Shape(n, sk)) => by_shape.entry(n).or_default().push((sk, v)),
+            _ => out.knobs.push((k, v)),
+        }
+    }
+    if fx_only {
+        return out;
+    }
+    let points = s.scope_on(Area::Shp, Some(Sub::Points));
+    for (n, sh) in &w.shapes {
+        let mut s2 = sh.clone();
+        for (sk, v) in by_shape.get(n).into_iter().flatten() {
+            shape_apply(&mut s2, *sk, *v);
+        }
+        if points && t.knob(&key::points(*n)).rolls(true) {
+            roll_points(&mut s2, s, rng);
+        }
+        if s2 != *sh {
+            out.shapes.push((*n, s2));
+        }
+    }
+    if s.scope_on(Area::Seq, Some(Sub::Steps)) {
+        out.steps = roll_steps(&w.lanes, s, rng);
+    }
+    if s.scope_on(Area::Pad, None) {
+        if let Some(p) = &w.pad {
+            out.pad = roll_pad(p, t, s, ctx, rng);
+        }
+    }
+    out
+}
+
+/// Combien de choses chaque zone tire (le popover), en comptant ses parties
+/// allumees : des boutons, des pas, des points.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Count {
+    pub per_area: [usize; 7],
+    /// Dans la portee (les zones allumees).
+    pub total: usize,
+}
+
+impl Count {
+    /// Combien un tirage en prend (« 4 / 37 »).
+    pub fn per_roll(&self, s: &Settings) -> usize {
+        if s.count == 0 {
+            self.total
+        } else {
+            s.count.min(self.total)
+        }
+    }
+}
+
+pub fn count(w: &World, t: &Track, s: &Settings) -> Count {
+    let mut c = Count::default();
+    for k in &w.knobs {
+        if k.sub.is_none_or(|x| s.sub_on(x)) && t.knob(&k.key).rolls(k.default_in) {
+            c.per_area[k.area.index()] += 1;
+        }
+    }
+    if s.sub_on(Sub::Steps) {
+        c.per_area[Area::Seq.index()] += w
+            .lanes
+            .iter()
+            .filter(|l| l.dice > 0.0)
+            .map(|l| l.vals.len())
+            .sum::<usize>();
+    }
+    if s.sub_on(Sub::Points) {
+        c.per_area[Area::Shp.index()] += w
+            .shapes
+            .iter()
+            .filter(|(n, _)| t.knob(&key::points(*n)).rolls(true))
+            .map(|(_, sh)| sh.points().len().saturating_sub(2))
+            .sum::<usize>();
+    }
+    if w.pad.is_some() {
+        c.per_area[Area::Pad.index()] += [PadK::X, PadK::Y]
+            .iter()
+            .filter(|k| t.knob(&key::pad(**k)).rolls(true))
+            .count();
+    }
+    if s.sub_on(Sub::Order) && w.chain > 1 {
+        c.per_area[Area::Chain.index()] += 1;
+    }
+    if s.sub_on(Sub::Bypass) {
+        c.per_area[Area::Chain.index()] += w.chain;
+    }
+    c.total = AREAS
+        .iter()
+        .filter(|a| s.area_on(**a))
+        .map(|a| c.per_area[a.index()])
+        .sum();
+    c
+}
+
+// ---------------------------------------------------------------------------
+// Les gestes du menu et du popover
+// ---------------------------------------------------------------------------
+
+/// Un changement venu du menu d'un bouton ou des reglages de ROLL.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    /// « Roll this » bascule (le defaut de sa sorte : [`default_in`]).
+    Include {
+        key: String,
+        default_in: bool,
+    },
+    Lock(String),
+    Range {
+        key: String,
+        lo: f64,
+        hi: f64,
+    },
+    Amount {
+        key: String,
+        v: f64,
+    },
+    /// Une zone allumee ou eteinte, une partie basculee, tout, rien.
+    Area(Area),
+    Sub(Sub),
+    All,
+    None,
+    Intensity(f64),
+    Count(usize),
+    Mode(Mode),
+    Preset(Preset),
+    LockTouched,
+}
+
+/// Ce qu'un changement touche : la piste (son etat se garde avec elle) ou
+/// les reglages (des preferences).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Changed {
+    Track,
+    Settings,
+}
+
+pub fn apply(op: &Op, t: &mut Track, s: &mut Settings) -> Changed {
+    match op {
+        Op::Include { key, default_in } => {
+            let on = t.knob(key).included(*default_in);
+            t.knob_mut(key).include = (!on != *default_in).then_some(!on);
+            t.tidy_knob(key);
+            Changed::Track
+        }
+        Op::Lock(key) => {
+            let k = t.knob_mut(key);
+            k.lock = !k.lock;
+            t.tidy_knob(key);
+            Changed::Track
+        }
+        Op::Range { key, lo, hi } => {
+            let k = t.knob_mut(key);
+            let (a, b) = (lo.min(*hi).clamp(0.0, 1.0), lo.max(*hi).clamp(0.0, 1.0));
+            k.lo = (a * 1000.0).round() / 1000.0;
+            k.hi = (b * 1000.0).round() / 1000.0;
+            t.tidy_knob(key);
+            Changed::Track
+        }
+        Op::Amount { key, v } => {
+            t.knob_mut(key).amount = (v.clamp(0.0, 1.0) * 20.0).round() / 20.0;
+            t.tidy_knob(key);
+            Changed::Track
+        }
+        Op::Area(a) => {
+            let on = s.area_on(*a);
+            s.set_area(*a, !on);
+            Changed::Settings
+        }
+        Op::Sub(x) => {
+            s.toggle_sub(*x);
+            Changed::Settings
+        }
+        Op::All => {
+            s.scope_all();
+            Changed::Settings
+        }
+        Op::None => {
+            s.scope_none();
+            Changed::Settings
+        }
+        Op::Intensity(v) => {
+            s.intensity = (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+            Changed::Settings
+        }
+        Op::Count(n) => {
+            s.count = *n;
+            Changed::Settings
+        }
+        Op::Mode(m) => {
+            s.mode = *m;
+            Changed::Settings
+        }
+        Op::Preset(p) => {
+            p.apply(s);
+            Changed::Settings
+        }
+        Op::LockTouched => {
+            s.lock_touched = !s.lock_touched;
+            Changed::Settings
+        }
+    }
+}
+
+/// Un bouton tourne a la main : avec « Lock what I touched », il se
+/// verrouille (jusqu'a ce qu'on le deverrouille dans son menu). Rend vrai si
+/// la piste change.
+pub fn touched(t: &mut Track, key: &str, s: &Settings) -> bool {
+    if !s.lock_touched || t.knob(key).lock {
+        return false;
+    }
+    t.knob_mut(key).lock = true;
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Un pas d'annulation
+// ---------------------------------------------------------------------------
+
+/// Le pas d'annulation de REAPER, vu d'ici (le module l'ouvre et le ferme).
+pub trait Undo {
+    fn undo_begin(&mut self);
+    fn undo_end(&mut self, label: &str);
+}
+
+pub const UNDO_ROLL: &str = "FX Constellation: ROLL";
+pub const UNDO_BACK: &str = "FX Constellation: back to a roll";
+
+/// `f` dans UN pas d'annulation : un tirage entier (les axes, les boutons,
+/// les pas, les formes, le pad, l'etat garde) s'annule d'un seul Ctrl+Z.
+pub fn one_step<U: Undo, T>(u: &mut U, label: &str, f: impl FnOnce(&mut U) -> T) -> T {
+    u.undo_begin();
+    let out = f(u);
+    u.undo_end(label);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// L'histoire
+// ---------------------------------------------------------------------------
+
+/// Les tirages que la bande garde.
+pub const HISTORY: usize = 5;
+
+/// Tout ce que ROLL peut toucher sur une piste, a un instant.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snap {
+    /// Chaque bouton et chaque pas (cle -> 0..1 ; un pas : sa valeur brute).
+    pub vals: BTreeMap<String, f64>,
+    /// Le modele de la piste (`store::encode`) : les parametres suivis,
+    /// leurs bases, portees, axes et sources, le pad.
+    pub model: String,
+    /// Les formes de la piste (source -> `mods::shape_line`).
+    pub shapes: BTreeMap<i32, String>,
+    /// L'ordre des effets du pool (GUID), et ceux qui sont contournes.
+    pub order: Vec<String>,
+    pub bypassed: Vec<String>,
+}
+
+/// Un tirage de l'histoire : son numero, ce qu'il a laisse.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub n: u32,
+    pub snap: Snap,
+}
+
+/// Les derniers tirages d'une piste. Revenir a l'un d'eux reecrit son
+/// instantane (en un pas d'annulation) : ni l'annulation de REAPER (elle
+/// defait aussi les gestes faits entre deux tirages, et ne revient plus en
+/// avant apres un nouveau geste), ni les snapshots nommes (ils ne gardent
+/// que les parametres suivis, pas les valeurs libres, les pas ni CP Source).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct History {
+    pub entries: Vec<Entry>,
+    /// Celui ou l'on est.
+    pub cur: usize,
+    next: u32,
+}
+
+impl History {
+    /// Un tirage fait : `before` (l'etat d'avant, garde seulement au premier
+    /// tirage, numero 0) puis `after`. Un tirage fait depuis un tirage
+    /// d'avant oublie ceux qui le suivaient (comme un navigateur).
+    pub fn push(&mut self, before: Option<Snap>, after: Snap) {
+        if self.entries.is_empty() {
+            if let Some(b) = before {
+                self.entries.push(Entry {
+                    n: self.next,
+                    snap: b,
+                });
+                self.next += 1;
+            }
+        } else {
+            self.entries.truncate(self.cur + 1);
+        }
+        self.next = self.next.max(1);
+        self.entries.push(Entry {
+            n: self.next,
+            snap: after,
+        });
+        self.next += 1;
+        while self.entries.len() > HISTORY {
+            self.entries.remove(0);
+        }
+        self.cur = self.entries.len() - 1;
+    }
+
+    /// Revenir au tirage `i` : son instantane.
+    pub fn pick(&mut self, i: usize) -> Option<&Snap> {
+        let e = self.entries.get(i)?;
+        self.cur = i;
+        Some(&e.snap)
+    }
+
+    pub fn current(&self) -> Option<&Entry> {
+        self.entries.get(self.cur)
+    }
+
+    /// L'empreinte d'un tirage (ses barres) : les huit premieres valeurs qui
+    /// different d'un tirage a l'autre.
+    pub fn finger(&self, i: usize) -> [f32; 8] {
+        let mut out = [0.0f32; 8];
+        let Some(e) = self.entries.get(i) else {
+            return out;
+        };
+        let mut keys: Vec<&String> = Vec::new();
+        if let Some(first) = self.entries.first() {
+            for k in first.snap.vals.keys() {
+                let v0 = first.snap.vals[k];
+                let moves = self
+                    .entries
+                    .iter()
+                    .any(|e| e.snap.vals.get(k).is_some_and(|v| (v - v0).abs() > 1e-9));
+                if moves && !key::parse(k).is_some_and(|x| matches!(x, key::Key::Step(..))) {
+                    keys.push(k);
+                }
+                if keys.len() == 8 {
+                    break;
+                }
+            }
+        }
+        for (j, k) in keys.iter().enumerate() {
+            out[j] = e.snap.vals.get(*k).copied().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
+        }
+        out
+    }
+}
+
+/// Ce qu'il faut ecrire pour revenir a `to` depuis les valeurs `now` : les
+/// valeurs qui different.
+pub fn writes(now: &BTreeMap<String, f64>, to: &Snap) -> Vec<(String, f64)> {
+    to.vals
+        .iter()
+        .filter(|(k, v)| now.get(*k).is_none_or(|n| (n - **v).abs() > 1e-9))
+        .map(|(k, v)| (k.clone(), *v))
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "rollall_tests.rs"]
+mod tests;

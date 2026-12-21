@@ -20,6 +20,7 @@ mod big;
 mod fxpopup;
 mod modpop;
 mod patch;
+mod roll;
 
 struct Bench {
     s: Surface,
@@ -239,6 +240,7 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
         capture: 2,
         mods: &w.mods,
         amp: AmpData::default(),
+        hist: None,
     }
 }
 

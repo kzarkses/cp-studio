@@ -157,6 +157,17 @@ pub struct Settings {
     pub lfo_rate: bool,
     pub lfo_sync: bool,
     pub lfo_phase: bool,
+    /// ROLL partout (`crate::rollall`) : les zones allumees hors Effects et
+    /// Chain (qui sont les axes B, OR et BY), un bit par `Area::index`.
+    pub areas: u8,
+    /// Les parties allumees, un bit par `Sub::bit` (ORDER et BYPASS : les
+    /// axes).
+    pub subs: u16,
+    /// Les boutons par tirage (0 : tous ceux de la portee).
+    pub count: usize,
+    pub mode: crate::rollall::Mode,
+    /// Un bouton tourne a la main se verrouille.
+    pub lock_touched: bool,
 }
 
 impl Default for Settings {
@@ -178,6 +189,11 @@ impl Default for Settings {
             lfo_rate: true,
             lfo_sync: false,
             lfo_phase: false,
+            areas: 0,
+            subs: crate::rollall::DEFAULT_SUBS,
+            count: 0,
+            mode: crate::rollall::Mode::Variation,
+            lock_touched: false,
         }
     }
 }

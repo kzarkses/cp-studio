@@ -115,6 +115,9 @@ pub(crate) struct CPart {
     pub(crate) src: BTreeMap<i32, f64>,
     pub(crate) roll: Settings,
     pub(crate) rng: Rng,
+    /// Les derniers tirages de ROLL, par piste (GUID) : la bande de
+    /// l'histoire, le temps de la session (`fxc_roll.rs`).
+    pub(crate) hist: BTreeMap<String, cp_fxc::rollall::History>,
     /// Les liens sont a refaire (la passe attend que la souris soit levee
     /// pour ce qui restructure la chaine).
     pub(crate) links_dirty: bool,
@@ -301,6 +304,7 @@ impl CPart {
             src: BTreeMap::new(),
             roll,
             rng: Rng::new(seed),
+            hist: BTreeMap::new(),
             links_dirty: false,
             flash: None,
             ticks: 0,
@@ -851,6 +855,7 @@ impl App {
                 preset: &p.amp_preset,
                 tempo: p.amp_tempo,
             },
+            hist: p.hist.get(&p.guid),
         };
         view.layout(&d, &th, w, h);
         self.fxc.view = view;

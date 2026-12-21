@@ -1376,6 +1376,7 @@ impl View {
             }
             Look::Elbow { arrow } => crate::modpop::draw_elbow(cv, tk, r, *arrow),
             Look::ModRange(rl) => crate::modpop::draw_range(cv, tk, r, rl),
+            Look::Roll(l) => crate::rollui::draw(cv, text, icons, tk, r, l, hov),
             Look::DropChip { label, color } => {
                 let hot = self
                     .carry

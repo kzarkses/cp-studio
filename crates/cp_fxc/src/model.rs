@@ -333,6 +333,10 @@ pub struct Track {
     pub grains: Vec<Grain>,
     pub morph_a: Option<Morph>,
     pub morph_b: Option<Morph>,
+    /// Ce que ROLL sait de chaque bouton (`crate::rollall::Knob`) : tire ou
+    /// non, verrouille, sa portee, son montant. Seuls les boutons touches
+    /// ont une entree.
+    pub rk: BTreeMap<String, crate::rollall::Knob>,
 }
 
 impl Track {
@@ -471,6 +475,11 @@ impl Track {
             .retain(|k, _| split_pkey(k).is_some_and(|(g, _)| alive(g)));
         self.fx_random_max.retain(|g, _| alive(g));
         self.fx_tracked_only.retain(|g, _| alive(g));
+        // Les boutons des effets partis ; ceux du systeme (sans GUID)
+        // restent.
+        self.rk.retain(|k, _| {
+            !crate::rollall::key::is_fx(k) || split_pkey(k).is_some_and(|(g, _)| alive(g))
+        });
     }
 
     /// Les boites aux lettres de CP Source (`source` : son GUID) ne se menent

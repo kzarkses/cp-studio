@@ -8,7 +8,6 @@
 use cp_fxc::links::mod_window;
 use cp_fxc::model::{FIGURES, Nav, PState, WALK_SYNCS};
 use cp_fxc::mods::{self, Cat};
-use cp_fxc::roll::AXES;
 use cp_fxc::slots::{Band, band_of, color, long_label, short_label, source_center};
 use cp_gfx::text::Align;
 use cp_gfx::{Color, rgb};
@@ -488,6 +487,9 @@ pub enum Look {
     },
     /// RANGE du popover.
     ModRange(Box<crate::modpop::RangeLook>),
+    /// ROLL partout : les marques d'un bouton, le menu d'un bouton, les
+    /// reglages, la zone ROLL du Pad (`rollui::RLook`).
+    Roll(Box<crate::rollui::RLook>),
     /// Une puce ou lacher une pastille (un lien du bouton vise) : son point,
     /// « Shape 1 · 35 % ».
     DropChip {
@@ -1006,6 +1008,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
         }
         dress_internal(&mut b.items, v, d, th);
         crate::modpop::overlay(&mut b, v, d, w, h);
+        crate::rollui::overlay(&mut b, v, d, w, h);
         toast(&mut b, d, h - foot);
         value_bubble(&mut b, v, d, w, h);
         return (b.items, content);
@@ -1114,7 +1117,9 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
         crate::big::overlay(&mut b, v, d, w, h);
     }
     dress_internal(&mut b.items, v, d, th);
+    crate::rollui::marks(&mut b.items, v, d, &tk);
     crate::modpop::overlay(&mut b, v, d, w, h);
+    crate::rollui::overlay(&mut b, v, d, w, h);
     toast(&mut b, d, h - foot);
     value_bubble(&mut b, v, d, w, h);
     (b.items, content)
@@ -1902,42 +1907,9 @@ pub(crate) fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
             );
             y += mh + gap;
         }
-        // ROLL : 30 px d'accent, 12 / 700 espace ; ses huit axes dessous.
-        let rollh = tk.h.xl;
-        b.button_ex(
-            R::new(ix, y, iw, rollh),
-            Ctl::Roll,
-            "ROLL",
-            None,
-            true,
-            true,
-            Tone::Accent,
-            &format!(
-                "Roll every armed axis ({} of 8 armed)",
-                d.roll.armed_count()
-            ),
-        );
-        y += rollh + gap;
-        let ag = tk.sp.x3;
-        let aw = ((iw - 3.0 * ag) / 4.0).floor();
-        let ah = mh;
-        for (i, a) in AXES.iter().enumerate() {
-            b.chip_k(
-                R::new(
-                    ix + (aw + ag) * (i % 4) as f32,
-                    y + (ah + ag) * (i / 4) as f32,
-                    aw,
-                    ah,
-                ),
-                Ctl::RollAxis(i as u8),
-                a.chip(),
-                d.roll.armed[i],
-                true,
-                Chip::Axis,
-                &format!("{} — click to arm, right-click: roll it now, arm", a.tip()),
-            );
-        }
-        y += 2.0 * ah + ag + cp;
+        // ROLL et son reglage, ses huit axes, le resume de la portee,
+        // l'histoire des tirages (la maquette RollAll).
+        y = crate::rollui::pad_area(b, v, d, ix, iw, y) + cp;
     } else {
         // Les macros (la maquette) : 4 / 8 px dedans, des boutons de 54 x 58
         // qui passent a la ligne, 2 px entre eux.
@@ -1980,7 +1952,7 @@ pub(crate) fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                     dim: false,
                 },
                 &format!(
-                    "{name}  {:.0} %\nRight-click: rename · drag the dot onto a knob to modulate it",
+                    "{name}  {:.0} %\nRight-click: its ROLL menu · the dot: drag onto a knob to modulate it, right-click to rename",
                     d.macros[i] * 100.0
                 ),
             );
