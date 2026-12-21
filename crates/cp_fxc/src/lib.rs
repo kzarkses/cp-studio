@@ -11,10 +11,13 @@
 //! - [`pad`] : le mode granulaire, la marche et les figures (pour
 //!   l'affichage) ;
 //! - [`preset`] : les presets et snapshots ;
-//! - [`chain`] : la chaine d'une piste en texte (le rappel exact).
+//! - [`chain`] : la chaine d'une piste en texte (le rappel exact) ;
+//! - [`convert`] : une piste du Sound Gen convertie en CP Source (et en
+//!   enveloppes du JSFX Notes).
 
 pub mod adopt;
 pub mod chain;
+pub mod convert;
 pub mod links;
 pub mod model;
 pub mod mods;
@@ -24,5 +27,7 @@ pub mod roll;
 pub mod slots;
 pub mod store;
 
+#[cfg(test)]
+mod convert_tests;
 #[cfg(test)]
 mod tests;
