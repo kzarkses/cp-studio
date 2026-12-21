@@ -534,7 +534,12 @@ impl View {
 
     /// Un bouton que le pad peut mener (Link to pad X / Y).
     fn pad_linkable(&self, c: &Ctl) -> bool {
-        !matches!(c, Ctl::PadField(_)) && (matches!(c, Ctl::Knob(_)) || self.linkable(c))
+        match c {
+            Ctl::Knob(_) | Ctl::Macro(_) | Ctl::ShapeKnob(_) => true,
+            Ctl::Js(SEQ, p) => crate::seq_modulable(*p),
+            Ctl::Js(SRC, p) => cp_source::is_modulable(*p),
+            _ => false,
+        }
     }
 
     fn pop_press(&mut self, i: u16, x: f32) -> Option<Act> {
@@ -654,6 +659,9 @@ pub enum RLook {
     Mark {
         size: f32,
         mini: bool,
+        /// Les marques dans le coin de gauche (celui de droite porte la
+        /// pastille d'une macro).
+        left: bool,
         dice: Option<Color>,
         lock: bool,
         range: Option<(f64, f64)>,
@@ -803,6 +811,7 @@ pub(crate) fn draw(
         RLook::Mark {
             size,
             mini,
+            left,
             dice: dc,
             lock: lk,
             range,
@@ -841,6 +850,8 @@ pub(crate) fn draw(
                     r.y - tk.s(3.0),
                     Some(c.panel),
                 )
+            } else if *left {
+                (tk.s(9.0), r.x + tk.s(3.0), r.y + tk.s(1.0), None)
             } else {
                 (tk.s(9.0), r.right() - tk.s(12.0), r.y + tk.s(1.0), None)
             };
@@ -1385,6 +1396,7 @@ fn mark_of(
     Some(RLook::Mark {
         size,
         mini,
+        left: matches!(key::parse(k), Some(key::Key::Mac(_))),
         dice,
         lock: kn.lock,
         range,

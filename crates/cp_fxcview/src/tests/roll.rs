@@ -114,6 +114,15 @@ fn every_knob_kind_has_the_same_roll_menu() {
             v.layout(&d, &th, 1500.0, 820.0);
             let rows = menu_rows(&v);
             assert_eq!(rows, MENU_ROWS.to_vec(), "{panel} {c:?}");
+            // Le pad peut mener un parametre, une macro, un reglage de forme
+            // ; pas un reglage du pad lui-meme.
+            if matches!(
+                c,
+                Ctl::Knob(_) | Ctl::Macro(_) | Ctl::ShapeKnob(_) | Ctl::PadField(_)
+            ) {
+                let (_, _, pad_on) = menu_row(&v, row::PAD_X);
+                assert_eq!(pad_on, !matches!(c, Ctl::PadField(_)), "{c:?}");
+            }
             let kind = knob_kind(&c);
             if !seen.contains_key(kind) {
                 seen.insert(kind, c.clone());
