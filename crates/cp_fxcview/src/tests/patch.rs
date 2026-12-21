@@ -1094,3 +1094,64 @@ fn a_right_click_opens_the_usual_menus() {
     let f = v.patch.cam.field;
     assert_eq!(right(&mut v, (f.right() - 30.0, f.y + 20.0)), None);
 }
+
+/// Les places du graphe de la maquette (`--ignored --nocapture`) : a
+/// comparer aux nombres de `Patch.dc.html`.
+#[test]
+#[ignore]
+fn print_the_mock_places() {
+    let w = mock_world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let src = mock_source();
+    let d = Data {
+        source: Some(&src),
+        guids: mock_guids(),
+        ..data(&w, &p_)
+    };
+    let th = his_theme();
+    let mut v = patch_view();
+    v.layout(&d, &th, 1440.0, 880.0);
+    for n in &v.patch.graph.nodes {
+        eprintln!(
+            "{:10} x {:6.0} y {:6.0} w {:4.0} h {:4.0}",
+            n.id, n.x, n.y, n.w, n.h
+        );
+    }
+    eprintln!(
+        "field {:?} pan {:?} zoom {}",
+        v.patch.cam.field, v.patch.pan, v.patch.zoom
+    );
+}
+
+#[test]
+fn a_patch_frame_costs_little() {
+    let w = mock_world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let src = mock_source();
+    let d = Data {
+        source: Some(&src),
+        guids: mock_guids(),
+        ..data(&w, &p_)
+    };
+    let mut b = Bench::new(1786, 1310);
+    b.th = his_theme();
+    let mut v = patch_view();
+    // Une premiere image (les glyphes et les icones se mettent en cache).
+    b.shot(&mut v, &d, "patch_perf");
+    let n = 20;
+    let t0 = std::time::Instant::now();
+    for _ in 0..n {
+        v.layout(&d, &b.th, 1786.0, 1310.0);
+    }
+    let build = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    let t0 = std::time::Instant::now();
+    for _ in 0..n {
+        v.layout(&d, &b.th, 1786.0, 1310.0);
+        let mut cv = Canvas::new(&mut b.s, &mut b.k);
+        v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th);
+    }
+    let full = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    eprintln!("PATCH : construire {build:.2} ms, image complete {full:.2} ms");
+    // En test (non optimise), large : la vraie mesure est dans REAPER.
+    assert!(build < 50.0 && full < 300.0, "{build} {full}");
+}

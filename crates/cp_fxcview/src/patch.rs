@@ -581,17 +581,17 @@ pub fn owner(d: &Data, key: &str) -> Option<String> {
 /// Le nom d'un parametre : celui de sa rangee, sinon celui de CP Source,
 /// sinon son rang.
 pub fn param_name(d: &Data, key: &str) -> String {
-    if let Some(n) = d
-        .named_rows()
-        .flat_map(|f| f.params.iter())
-        .find(|p| p.key == key)
-        .map(|p| p.name.clone())
-    {
-        return n;
-    }
     let Some((g, p)) = split_pkey(key) else {
         return key.to_string();
     };
+    // Sa rangee d'abord (par le GUID : un effet peut en avoir des milliers).
+    if let Some(n) = d
+        .named_rows()
+        .find(|f| f.guid == g)
+        .and_then(|f| f.params.iter().find(|q| q.index == p))
+    {
+        return n.name.clone();
+    }
     if d.guids.source.as_deref() == Some(g) {
         if let Some((n, _)) = cp_source::PARAMS.get(p) {
             return n.to_string();
@@ -864,7 +864,7 @@ pub(crate) fn graph(d: &Data, v: &View, tk: &Tokens) -> Graph {
         let draws = matches!(house, Some(House::Filter | House::Eq3));
         let names = ls
             .iter()
-            .map(|l| tw(tk, F::Label, &l.name) + 74.0)
+            .map(|l| tw(tk, F::Label, &l.name) + 69.0)
             .fold(0.0f32, f32::max);
         let head = tw(tk, F::LabelBold, &title) + tw(tk, F::Small, &sub) + 44.0;
         let w = if draws {
@@ -1283,10 +1283,14 @@ pub(crate) fn auto_layout(g: &mut Graph) {
         // Le bas a 84 au-dessus du couloir du haut (la maquette : 136).
         n.y = wt - 84.0 - n.h;
     }
-    // Dessous : sous la Source, dans l'ordre.
+    // Dessous : sous la Source, dans l'ordre ; ROLL un peu a l'ecart (la
+    // maquette : 28 puis 80).
     let x0 = g.node("src").map_or(14.0, |n| n.x + 14.0);
     let mut x = x0;
     for n in g.nodes.iter_mut().filter(|n| n.row == Row::Bottom) {
+        if matches!(n.kind, Kind::Roll) {
+            x += 52.0;
+        }
         n.x = x;
         n.y = wb + 52.0;
         x += n.w + 28.0;
@@ -1418,7 +1422,7 @@ pub fn fit(g: &Graph, field: R, scale: f32, cap: f32) -> (f32, (f32, f32)) {
     let Some(b) = g.bounds() else {
         return (1.0, (0.0, 0.0));
     };
-    let m = 24.0;
+    let m = 12.0;
     let s = scale.max(0.1);
     let zoom = (field.w / ((b.w + 2.0 * m) * s))
         .min(field.h / ((b.h + 2.0 * m) * s))
@@ -1986,6 +1990,9 @@ impl View {
             Kind::Fx { guid, .. } => {
                 Some(Act::Click(Ctl::FxVerb(guid.clone(), 0), Mods::default()))
             }
+            // Un global sans copie sur cette piste : l'y poser (le clic de
+            // sa tuile dans le panneau).
+            Kind::Mod { slot: None, id } => Some(Act::Click(Ctl::ModTile(*id), Mods::default())),
             _ => {
                 let id = id.to_string();
                 self.patch_select_node(&id);

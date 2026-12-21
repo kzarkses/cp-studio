@@ -1720,7 +1720,7 @@ fn insp_head(v: &View, d: &Data, accent: Color) -> (Color, String, String, Strin
                     )],
                 )
             }
-            Kind::Mod { slot, .. } => {
+            Kind::Mod { slot, id } => {
                 let outs: Vec<String> = g
                     .cables
                     .iter()
@@ -1733,6 +1733,17 @@ fn insp_head(v: &View, d: &Data, accent: Color) -> (Color, String, String, Strin
                     Some(Band::Lfo(_)) if !global => "LFO",
                     _ => "Global LFO",
                 };
+                // Un global sans copie ici : le poser (le geste de sa tuile).
+                let buttons: Buttons = if slot.is_none() {
+                    vec![(
+                        Ctl::ModTile(*id),
+                        "Use here",
+                        Icon::Plus,
+                        "Not on this track yet: use it here",
+                    )]
+                } else {
+                    Vec::new()
+                };
                 (
                     n.dot,
                     n.title.clone(),
@@ -1742,7 +1753,7 @@ fn insp_head(v: &View, d: &Data, accent: Color) -> (Color, String, String, Strin
                     } else {
                         outs.join("\n")
                     },
-                    Vec::new(),
+                    buttons,
                 )
             }
             Kind::Roll => {
@@ -1823,7 +1834,7 @@ fn insp_head(v: &View, d: &Data, accent: Color) -> (Color, String, String, Strin
     }
     let links = g.cables.iter().filter(|c| c.kind.has_depth()).count();
     (
-        cp_gfx::rgb(0xe8, 0x6f, 0x4f),
+        accent,
         d.track.unwrap_or("").to_string(),
         format!("Track · {}", many(links, "link")),
         format!(
