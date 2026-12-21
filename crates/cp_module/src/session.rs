@@ -35,9 +35,13 @@ use cp_ui::pop::Pop;
 
 use crate::ask::Ask;
 
+mod mix;
+
 /// Le popover du panneau « Region and gain » (les autres sont des questions
 /// rejouees).
 const POP_REGION: u32 = 2;
+/// Le panneau d'un envoi (`mix`).
+const POP_SEND: u32 = 3;
 use cp_sys::win::{self, Hwnd, WinMsg};
 use cp_ui::{Button, Ev, Theme};
 
@@ -463,6 +467,8 @@ pub(crate) struct SPart {
     pub ask: crate::ask::Asker<Act>,
     /// La case dont le panneau « Region and gain » est ouvert.
     region: Option<(usize, usize)>,
+    /// L'envoi (colonne, rang) dont le panneau est ouvert.
+    send_pop: Option<(usize, usize)>,
     pub ses: Session,
     pub view: View,
     pub win: Option<SWin>,
@@ -524,6 +530,7 @@ impl SPart {
             strip_fx: Vec::new(),
             ask: Default::default(),
             region: None,
+            send_pop: None,
             proj: None,
             state_seen: i32::MIN,
             saved: 0,
@@ -1078,6 +1085,8 @@ impl App {
         if let Act::Pop(ctx, out) = a {
             if ctx == POP_REGION {
                 self.ses_region_out(out);
+            } else if ctx == POP_SEND {
+                self.ses_send_out(out);
             } else if out == cp_ui::pop::Out::Closed {
                 self.ses.ask.cancel();
             } else if let Some(g) = self.ses.ask.answer(&out) {
@@ -1135,6 +1144,13 @@ impl App {
                     r.select_only_track(&c.track.guid.clone());
                 }
                 self.ses.ses.sel.0 = col;
+            }
+            Act::ToggleTrack(col) => {
+                if let Some(t) = self.ses_tk(col) {
+                    let on = r.xc_track_value(t, "I_SELECTED") != 0.0;
+                    r.xc_set_track_value(t, "I_SELECTED", if on { 0.0 } else { 1.0 });
+                }
+                self.ses_strips(false);
             }
             Act::Rename(col) => self.ses_rename_track(col),
             Act::MoveTrack { from, to } => self.ses_move_track(from, to),
@@ -1350,17 +1366,8 @@ impl App {
                 }
                 self.ses_strips(false);
             }
-            Act::Solo { col, exclusive } => {
-                if let Some(g) = self.ses_guid(col) {
-                    let s = r.track_value(&g, "I_SOLO").unwrap_or(0.0);
-                    if exclusive {
-                        r.set_all_tracks_value("I_SOLO", 0.0);
-                    }
-                    r.set_track_value(&g, "I_SOLO", if s != 0.0 && !exclusive { 0.0 } else { 2.0 });
-                    r.undo_point("CP Session: solo");
-                }
-                self.ses_strips(false);
-            }
+            Act::Solo { col, how } => self.ses_solo(col, how),
+            Act::FaderMenu { col, x, y } => self.ses_fader_menu(col, x, y),
             Act::AutoMenu { col, x, y } => self.ses_auto_menu(col, x, y),
             Act::InputMenu { col, x, y } => self.ses_input_menu(col, x, y),
             Act::MidiOutMenu { col, x, y } => self.ses_midi_out_menu(col, x, y),
@@ -1372,11 +1379,13 @@ impl App {
                 }
                 self.ses_strips(false);
             }
-            Act::OpenFx { col, fx } => {
-                if let Some(g) = self.ses_guid(col) {
-                    r.track_fx_show(&g, fx as i32);
-                }
-            }
+            Act::OpenFx { col, fx } => self.ses_fx_open(col, fx),
+            Act::FxBypass { col, fx } => self.ses_fx_bypass(col, fx),
+            Act::FxRemove { col, fx } => self.ses_fx_remove(col, fx),
+            Act::FxMove { from, to, copy } => self.ses_fx_move(from, to, copy),
+            Act::SendOpen { col, k, x, y } => self.ses_send_open(col, k, x, y),
+            Act::SendMenu { col, k, x, y } => self.ses_send_menu(col, k, x, y),
+            Act::Sidechain { col, dest, fx } => self.ses_sidechain(col, dest, fx),
             Act::FxMenu { col, fx, x, y } => self.ses_fx_menu(col, fx, x, y),
             Act::OpenChain(col) => {
                 if let Some(g) = self.ses_guid(col) {
@@ -2738,6 +2747,12 @@ impl App {
             "Cell: click to edit, drag to move (Ctrl: copy), Alt+click: erase",
             "Drag a cell out of the window: into the arrangement",
             "Scene triangle: launch the row (Ctrl: keep the others)",
+            "Effect, click: open its window",
+            "Effect, Ctrl+click: bypass; Alt+click: remove",
+            "Effect, drag: move it (Ctrl: copy)",
+            "Send, click: settings; Ctrl+click: mute; Alt+click: remove",
+            "Strip output, drag: a send; onto an effect: sidechain 3/4",
+            "Wheel: scenes; Alt: columns; Shift, Ctrl: zoom",
             "Arrows: choose a cell; Enter: launch; Shift+Enter: scene and next",
             "Ctrl+Enter: scene, keep the others; Delete: erase; Ctrl+Z: restore",
             "Ctrl+Shift+I: capture the playing clips into an empty scene",

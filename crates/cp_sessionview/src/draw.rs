@@ -63,7 +63,7 @@ impl View {
         // Les onglets de la vue ancree, par-dessus le pied de la ligne
         // d'etat.
         self.dock.draw(cv, text, th, w, h, self.grabbing_handle());
-        self.draw_ghost(cv, text, th, ses, &l);
+        self.draw_ghost(cv, text, th, ses, strips, &l);
         // Un popover ouvert : par-dessus tout.
         if let Some(p) = self.pop.as_mut() {
             p.layout(th, text, w, h);
@@ -811,7 +811,9 @@ impl View {
                         );
                     }
                     Part::Pan => {
-                        let pw = l.col_w - 2.0 * pad;
+                        // Le pan s'arrete sous les boutons du fader : la
+                        // sortie a sa droite.
+                        let pw = l.col_w - pad - (22.0 * s).round() - (3.0 * s).round();
                         cv.fill_rect(x + pad, y + ph * 0.5 - 1.0, pw, 2.0, th.seam);
                         let cx = x + pad + pw * 0.5;
                         let px = cx + (st.pan as f32) * pw * 0.5;
@@ -828,18 +830,86 @@ impl View {
                     _ => {}
                 }
             }
-            // Une ligne d'envoi vide portee : la colonne visee s'eclaire.
-            if self.send_drag().is_some_and(|from| from != i)
-                && self.col_under(ses, th, self.mouse.0, self.mouse.1) == Some(i)
+            // La sortie : une prise ronde a droite du pan (on la porte).
+            if let Some(&(_, py, ph)) = self
+                .strip_rows(l, st.fx.len(), st.sends.len())
+                .iter()
+                .find(|r| r.0 == Part::Pan)
             {
-                cv.stroke_rect(
-                    x + 0.5,
-                    l.mixer_y + 0.5,
-                    l.col_w - 1.0,
-                    l.mixer_h - 1.0,
-                    (2.0 * s).round(),
-                    th.accent,
-                );
+                let hv = self.hover == Hit::Strip(i, Part::Out) || self.route_drag() == Some(i);
+                let bw = (22.0 * s).round();
+                let cx = x + l.col_w - bw * 0.5 - pad * 0.5;
+                let cy = l.mixer_y + py + ph * 0.5;
+                let r = (ph * 0.5 - 1.0).max(3.0);
+                let c = if hv { th.accent } else { th.text_faint };
+                cv.stroke_circle(cx, cy, r - 0.5, 1.0, c);
+                cv.fill_circle(cx, cy, (r * 0.4).max(1.5), c);
+            }
+            // La sortie portee : la colonne visee s'eclaire ; sur un effet,
+            // sa rangee (un sidechain).
+            if let Some(from) = self.route_drag() {
+                match self.route_target(ses, th, from, self.mouse.0, self.mouse.1) {
+                    Some((c, None)) if c == i => {
+                        cv.stroke_rect(
+                            x + 0.5,
+                            l.mixer_y + 0.5,
+                            l.col_w - 1.0,
+                            l.mixer_h - 1.0,
+                            (2.0 * s).round(),
+                            th.accent,
+                        );
+                    }
+                    Some((c, Some(k))) if c == i => {
+                        if let Some(&(_, py, ph)) = self
+                            .strip_rows(l, st.fx.len(), st.sends.len())
+                            .iter()
+                            .find(|r| r.0 == Part::Fx(k))
+                        {
+                            let y = l.mixer_y + py;
+                            cv.fill_rect(x + pad, y, l.col_w - 2.0 * pad, ph, th.accent.fade(0.25));
+                            cv.stroke_rect(
+                                x + pad + 0.5,
+                                y + 0.5,
+                                l.col_w - 2.0 * pad - 1.0,
+                                ph - 1.0,
+                                (2.0 * s).round(),
+                                th.accent,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // Un effet porte : un trait a la place ou il arriverait.
+            if self.fx_drag().is_some() {
+                if let Some((c, at)) = self.fx_target(ses, th, self.mouse.0, self.mouse.1) {
+                    if c == i {
+                        let rows = self.strip_rows(l, st.fx.len(), st.sends.len());
+                        let y = match at {
+                            Some(k) => rows.iter().find(|r| r.0 == Part::Fx(k)).map(|r| r.1),
+                            None => rows
+                                .iter()
+                                .filter(|r| matches!(r.0, Part::Fx(_)))
+                                .map(|r| r.1 + r.2 + 1.0)
+                                .fold(None, |a: Option<f32>, b| Some(a.map_or(b, |a| a.max(b))))
+                                .or_else(|| {
+                                    rows.iter()
+                                        .find(|r| matches!(r.0, Part::FxEmpty(_)))
+                                        .map(|r| r.1)
+                                }),
+                        };
+                        if let Some(y) = y {
+                            let t = (2.0 * s).round();
+                            cv.fill_rect(
+                                x + pad,
+                                (l.mixer_y + y - t * 0.5).round(),
+                                l.col_w - 2.0 * pad,
+                                t,
+                                th.accent,
+                            );
+                        }
+                    }
+                }
             }
         }
         cv.pop_clip();
@@ -1085,6 +1155,7 @@ impl View {
         text: &mut TextCache,
         th: &Theme,
         ses: &Session,
+        strips: &[Strip],
         l: &Layout,
     ) {
         let s = l.s;
@@ -1116,34 +1187,118 @@ impl View {
                 );
             }
         }
-        if self.send_drag().is_some() {
+        // Une pastille sous la souris : ce qu'on porte, et ou ca va.
+        let mut label: Option<String> = None;
+        if let Some(from) = self.route_drag() {
             let (mx, my) = self.mouse;
-            let label = "Send";
-            let w = text.measure(th.font_small(), label) + (14.0 * s).round();
-            let h = (18.0 * s).round();
-            let (x, y) = (mx + (8.0 * s).round(), my - h * 0.5);
-            cv.fill_round_rect(x, y, w, h, (3.0 * s).round(), th.panel.mix(th.text, 0.1));
-            cv.stroke_round_rect(
-                x + 0.5,
-                y + 0.5,
-                w - 1.0,
-                h - 1.0,
-                (3.0 * s).round(),
-                1.0,
-                th.accent,
-            );
-            text.draw_in(
-                cv,
-                th.font_small(),
-                x,
-                y,
-                w,
-                h,
-                label,
-                th.text,
-                Align::Center,
-            );
+            label = Some(match self.route_target(ses, th, from, mx, my) {
+                Some((c, Some(k))) => {
+                    let fx = strips
+                        .get(c)
+                        .and_then(|st| st.fx.get(k))
+                        .map_or("FX", |f| f.0.as_str());
+                    format!("Sidechain \u{2192} {fx}")
+                }
+                Some((c, None)) => {
+                    let name = ses.cols.get(c).map_or("", |c| c.track.name.as_str());
+                    format!("Send \u{2192} {name}")
+                }
+                None => "Send".into(),
+            });
         }
+        if let Some((col, fx, copy)) = self.fx_drag() {
+            let name = strips
+                .get(col)
+                .and_then(|st| st.fx.get(fx))
+                .map_or("FX", |f| f.0.as_str());
+            label = Some(if copy {
+                format!("+ {name}")
+            } else {
+                name.to_string()
+            });
+        }
+        if let Some(inc) = &self.incoming {
+            // Une charge d'une autre vue (un pattern) : la case ou elle
+            // arriverait s'eclaire.
+            if let Some((c, sc)) = inc.cell {
+                if let (Some(cx), Some(cy)) = (self.col_x(l, c), self.row_y(l, sc)) {
+                    let (w, h) = (l.col_w, l.cell_h - 2.0);
+                    cv.fill_round_rect(cx, cy + 1.0, w, h, (3.0 * s).round(), th.accent.fade(0.3));
+                    cv.stroke_round_rect(
+                        cx + 0.5,
+                        cy + 1.5,
+                        w - 1.0,
+                        h - 1.0,
+                        (3.0 * s).round(),
+                        (2.0 * s).round(),
+                        th.accent,
+                    );
+                }
+            }
+            self.pill(cv, text, th, l, inc.x, inc.y, &inc.label);
+        }
+        if let Some(label) = label {
+            let (mx, my) = self.mouse;
+            self.pill(cv, text, th, l, mx, my, &label);
+        }
+        self.draw_cell_ghost(cv, text, th, ses, l);
+    }
+
+    /// Une pastille en haut a droite de la souris : ce qu'on porte.
+    fn pill(
+        &self,
+        cv: &mut Canvas<'_>,
+        text: &mut TextCache,
+        th: &Theme,
+        l: &Layout,
+        mx: f32,
+        my: f32,
+        label: &str,
+    ) {
+        let s = l.s;
+        let w = text.measure(th.font_small(), label) + (14.0 * s).round();
+        let h = (18.0 * s).round();
+        // Elle reste dans la fenetre (a gauche de la souris pres du bord).
+        let x = if mx + (8.0 * s).round() + w > l.w {
+            (mx - (8.0 * s).round() - w).max(0.0)
+        } else {
+            mx + (8.0 * s).round()
+        };
+        // Au-dessus de la souris : la cible visee reste visible.
+        let y = (my - h - (6.0 * s).round()).clamp(0.0, (l.h - h).max(0.0));
+        cv.fill_round_rect(x, y, w, h, (3.0 * s).round(), th.panel.mix(th.text, 0.1));
+        cv.stroke_round_rect(
+            x + 0.5,
+            y + 0.5,
+            w - 1.0,
+            h - 1.0,
+            (3.0 * s).round(),
+            1.0,
+            th.accent,
+        );
+        text.draw_in(
+            cv,
+            th.font_small(),
+            x,
+            y,
+            w,
+            h,
+            label,
+            th.text,
+            Align::Center,
+        );
+    }
+
+    /// Le fantome d'une case portee.
+    fn draw_cell_ghost(
+        &self,
+        cv: &mut Canvas<'_>,
+        text: &mut TextCache,
+        th: &Theme,
+        ses: &Session,
+        l: &Layout,
+    ) {
+        let s = l.s;
         if let Some((col, scene, copy)) = self.cell_drag() {
             let Some(clip) = ses.clip(col, scene) else {
                 return;
