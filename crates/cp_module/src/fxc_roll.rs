@@ -11,14 +11,26 @@
 //! des qu'un nouveau geste est fait. Revenir a un tirage reecrit ce qui
 //! differe, en UN pas d'annulation (Ctrl+Z le defait) ; ce que ROLL sait de
 //! chaque bouton (verrous, portees) reste tel quel. L'histoire vit le temps
-//! de la session, par piste.
+//! de la session, par piste. L'instantane garde les liens de chaque bouton
+//! (CP Source, le sequenceur, les formes, les macros : leurs profondeurs,
+//! polarites, liens sur liens), qui suit le pad et ses axes, les sources du
+//! pad ; le retour refait les liens et la table de la modulation interne de
+//! CP Source (`fxc_apply`).
+//!
+//! LA MODULATION ([`App::fxc_roll_mod`], `cp_fxc::rollmod`) : MO, XY, N et R
+//! sur les parametres d'effets suivis (leur loi d'avant) et sur chaque bouton
+//! de la portee, apres les valeurs. Avec « Lock what I touched », un geste a
+//! la main sur des liens verrouille son bouton ([`App::fxc_roll_watch`]).
 
 use std::collections::BTreeMap;
 
+use cp_fxc::model::PState;
+use cp_fxc::roll::{self, Axis};
 use cp_fxc::rollall::{self, PadK, Snap, Undo, World, key, key::Key};
+use cp_fxc::rollmod;
 use cp_fxc::slots::{FxKind, shapes};
 use cp_fxcview::panels::{SEQ, SRC, lane_base};
-use cp_fxcview::{Ctl, rollui};
+use cp_fxcview::{Act, Ctl, rollui};
 use cp_sys::fxc::Tk;
 
 use crate::App;
@@ -65,6 +77,7 @@ impl App {
         let s = &p.roll;
         let span = (s.base_min.min(s.base_max), s.base_min.max(s.base_max));
         let bridge = p.chain.find(FxKind::Bridge).is_some();
+        let guids = self.fxc_guids();
         rollui::world(
             &rollui::Inputs {
                 t: &p.t,
@@ -74,6 +87,7 @@ impl App {
                 mods: &p.mods_rows,
                 macros: bridge.then_some(p.macros),
                 span,
+                guids: &guids,
             },
             &|k| p.unlinkable.contains(k),
         )
@@ -302,6 +316,135 @@ impl App {
             self.fxc_apply();
         }
         self.fxc_save_now();
+    }
+
+    /// MO, XY, N, R (apres les valeurs) : les parametres d'effets suivis du
+    /// pool (`pool`, leur loi d'avant, `roll`) et chaque bouton de la portee
+    /// (`rollmod`). Une piste sans forme en recoit une si MO lie et que les
+    /// formes sont dans la portee ; les sources posees s'allument.
+    pub(crate) fn fxc_roll_mod(
+        &mut self,
+        s: &roll::Settings,
+        pool: &[String],
+        on: &dyn Fn(Axis) -> bool,
+    ) {
+        if ![Axis::Mods, Axis::Xy, Axis::Invert, Axis::Ranges]
+            .into_iter()
+            .any(on)
+        {
+            return;
+        }
+        let ctx = self.fxc_roll_ctx();
+        let mut w = self.fxc_roll_world();
+        if on(Axis::Mods) && s.mod_prob > 0.0 {
+            if rollmod::wants_shape(&w, s) && self.fxc_roll_new_shape(s) {
+                w = self.fxc_roll_world();
+            }
+            let reads = self.fxc_roll_reads(&w, s);
+            let read = |k: &str| reads.get(k).copied().unwrap_or(0.5);
+            let mo = rollmod::mods(&mut self.fxc.t, pool, &w, s, &ctx, &mut self.fxc.rng, &read);
+            for slot in &mo.slots {
+                self.fxc_arm(*slot);
+            }
+            if mo.empty {
+                self.fxc_say("MO: no shape to link on this track");
+            }
+        } else if on(Axis::Mods) {
+            // « Modulated » a 0 (son defaut) : MO ne lie rien, et le dit.
+            self.fxc_say("MO: Modulated is 0 % (Settings, ROLL)");
+        }
+        if on(Axis::Xy) {
+            roll::xy(&mut self.fxc.t, pool, s.exclusive_xy, &mut self.fxc.rng);
+            let reads = self.fxc_roll_reads(&w, s);
+            let read = |k: &str| reads.get(k).copied().unwrap_or(0.5);
+            rollmod::xy(&mut self.fxc.t, &w, s, &ctx, &mut self.fxc.rng, &read);
+        }
+        if on(Axis::Invert) {
+            roll::invert(&mut self.fxc.t, pool, &mut self.fxc.rng);
+            rollmod::invert(&mut self.fxc.t, &w, s, &mut self.fxc.rng);
+        }
+        if on(Axis::Ranges) {
+            rollmod::ranges(&mut self.fxc.t, pool, &w, s, &ctx, &mut self.fxc.rng);
+        }
+    }
+
+    /// La valeur de chaque parametre que la modulation peut prendre (la base
+    /// d'un bouton qui commence a suivre le pad ou une source).
+    fn fxc_roll_reads(&self, w: &World, s: &roll::Settings) -> BTreeMap<String, f64> {
+        rollmod::targets(w, &self.fxc.t, s)
+            .into_iter()
+            .map(|x| {
+                let v = self.fxc_read_norm(&x.mkey);
+                (x.mkey, v)
+            })
+            .collect()
+    }
+
+    /// Une forme pour MO sur une piste qui n'en a pas : une boucle tiree
+    /// (`roll::roll_slot`, les reglages « Modulators ») dans le premier slot
+    /// libre. Rend vrai si elle est posee.
+    fn fxc_roll_new_shape(&mut self, s: &roll::Settings) -> bool {
+        let Some(t) = self.roll_t() else { return false };
+        if self.fxc_ensure_shapes().is_none() {
+            return false;
+        }
+        let map = self.mods_map(t);
+        self.own_load();
+        let free = (1..=shapes::SLOTS)
+            .find(|&n| map.id_of(n as u8).is_none() && !self.fxc.own.has(shapes::code(n)));
+        let Some(n) = free else { return false };
+        let rr = roll::roll_slot(s, &mut self.fxc.rng);
+        self.fxc_roll_shape(n as u8, &rr);
+        self.fxc_count("roll_new_shape");
+        true
+    }
+
+    /// Un geste qui peut changer des liens a la main (« Lock what I
+    /// touched » allume) : les parametres d'avant, a comparer apres.
+    pub(crate) fn fxc_roll_watch(&self, a: &Act) -> Option<BTreeMap<String, PState>> {
+        if !self.fxc.roll.lock_touched {
+            return None;
+        }
+        let links = match a {
+            Act::Drop(..) | Act::MapToggle(_) | Act::Depth(..) => true,
+            Act::Value(c, _) | Act::Reset(c) => {
+                matches!(c, Ctl::LinkDepth(..) | Ctl::DmodDepth(..))
+            }
+            Act::Click(c, _) => matches!(
+                c,
+                Ctl::Sel(_)
+                    | Ctl::Knob(_)
+                    | Ctl::Chip(..)
+                    | Ctl::Src(_)
+                    | Ctl::LinkRemove(..)
+                    | Ctl::DmodRemove(..)
+                    | Ctl::LinkPol(..)
+                    | Ctl::DmodPol(..)
+            ),
+            Act::Menu(c, ..) => {
+                matches!(c, Ctl::Knob(_) | Ctl::Src(_) | Ctl::Sel(_) | Ctl::Chip(..))
+            }
+            _ => false,
+        };
+        links.then(|| self.fxc.t.params.clone())
+    }
+
+    /// Apres un geste a la main : chaque bouton dont les liens ont change se
+    /// verrouille (« Lock what I touched »), MO et XY ne le reprennent plus.
+    pub(crate) fn fxc_roll_touched_links(&mut self, before: &BTreeMap<String, PState>) {
+        let changed = rollmod::mod_changed(before, &self.fxc.t.params);
+        if changed.is_empty() {
+            return;
+        }
+        let g = self.fxc_guids();
+        let mut any = false;
+        for k in changed.iter().filter_map(|m| rollui::roll_key_of(m, &g)) {
+            any |= rollall::touched(&mut self.fxc.t, &k, &self.fxc.roll);
+        }
+        if any {
+            self.fxc.dirty_at = Some(std::time::Instant::now());
+            self.fxc.view.mark();
+        }
     }
 
     /// Un bouton tourne a la main : « Lock what I touched » le verrouille.
