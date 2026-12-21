@@ -28,7 +28,7 @@ use crate::App;
 pub(crate) fn encode_roll(s: &Settings) -> String {
     let armed: String = s.armed.iter().map(|&a| if a { '1' } else { '0' }).collect();
     format!(
-        "armed={armed} min={} max={} by={} mo={} ex={} rmin={} rmax={} int={} bmin={} bmax={} lfo={} lsh={} lr={} ls={} lp={}",
+        "armed={armed} min={} max={} by={} mo={} ex={} rmin={} rmax={} int={} bmin={} bmax={} lfo={} lsh={} lr={} ls={} lp={} areas={} subs={} count={} mode={} lt={}",
         s.random_min,
         s.random_max,
         s.bypass_pct,
@@ -43,7 +43,12 @@ pub(crate) fn encode_roll(s: &Settings) -> String {
         s.lfo_shape as u8,
         s.lfo_rate as u8,
         s.lfo_sync as u8,
-        s.lfo_phase as u8
+        s.lfo_phase as u8,
+        s.areas,
+        s.subs,
+        s.count,
+        s.mode.key(),
+        s.lock_touched as u8
     )
 }
 
@@ -78,6 +83,19 @@ pub(crate) fn decode_roll(t: &str) -> Option<Settings> {
         lfo_rate: b("lr", true),
         lfo_sync: b("ls", false),
         lfo_phase: b("lp", false),
+        // ROLL partout : absent (des reglages d'avant), le defaut.
+        areas: m.get("areas").and_then(|v| v.parse().ok()).unwrap_or(d.areas),
+        subs: m.get("subs").and_then(|v| v.parse().ok()).unwrap_or(d.subs),
+        count: m
+            .get("count")
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|n| cp_fxc::rollall::COUNTS.contains(n))
+            .unwrap_or(d.count),
+        mode: m
+            .get("mode")
+            .and_then(|v| cp_fxc::rollall::Mode::from_key(v))
+            .unwrap_or(d.mode),
+        lock_touched: b("lt", d.lock_touched),
     })
 }
 
@@ -4029,6 +4047,26 @@ mod tests {
         // Une voie qui n'existe pas, un morceau sans GUID : ignores.
         decode_view("seqopen={A}:12,:3,{B}:x,{C}:4", &mut w);
         assert_eq!(w.seq_focus, vec![("{C}".to_string(), 4)]);
+    }
+
+    /// Les reglages de ROLL partout (la portee, le nombre, le mode, « Lock
+    /// what I touched ») passent un redemarrage ; des reglages d'avant se
+    /// relisent avec les defauts (les zones neuves eteintes).
+    #[test]
+    fn roll_settings_survive_a_restart() {
+        use cp_fxc::rollall::{Area, Mode, Preset, Sub};
+        let mut s = Settings::default();
+        Preset::Wild.apply(&mut s);
+        s.toggle_sub(Sub::Order);
+        s.mode = Mode::Musical;
+        s.lock_touched = true;
+        let back = decode_roll(&encode_roll(&s)).unwrap();
+        assert_eq!(back, s);
+        let old = decode_roll("armed=01111110 min=3 max=8 int=0.3").unwrap();
+        assert_eq!(old, Settings::default());
+        assert!(old.area_on(Area::Fx) && !old.area_on(Area::Src));
+        // Un nombre qui n'est pas une case du popover : le defaut.
+        assert_eq!(decode_roll("count=7").unwrap().count, 0);
     }
 
     /// PATCH, ses places tirees et ses parametres montres (par piste)

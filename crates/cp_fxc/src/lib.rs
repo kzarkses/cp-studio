@@ -8,6 +8,8 @@
 //! - [`adopt`] : le modele refait depuis les liens d'un projet ;
 //! - [`store`] : l'etat d'une piste en texte ;
 //! - [`roll`] : ROLL, le randomiseur ;
+//! - [`rollall`] : ROLL partout (chaque bouton de la WorkStation, la
+//!   portee, le menu de chaque bouton, l'histoire des tirages) ;
 //! - [`pad`] : le mode granulaire, la marche et les figures (pour
 //!   l'affichage) ;
 //! - [`preset`] : les presets et snapshots ;
@@ -36,6 +38,7 @@ pub mod mods_old;
 pub mod pad;
 pub mod preset;
 pub mod roll;
+pub mod rollall;
 pub mod slots;
 pub mod srcamp;
 pub mod srcmod;
