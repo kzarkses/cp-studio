@@ -758,10 +758,12 @@ pub fn is_source(name: &str) -> bool {
 }
 
 /// Un reglage de CP Source qu'une source peut mener (le plan, l'adoption) :
-/// tous, sauf les boites aux lettres de ses sons (une valeur menee ferait
-/// charger un autre son ; l'onglet Source ne les montre pas).
+/// tous ceux du son, sauf les boites aux lettres de ses sons (une valeur
+/// menee ferait charger un autre son ; l'onglet Source ne les montre pas) ;
+/// jamais ceux de la modulation interne (la table, les profondeurs : le
+/// module les ecrit).
 pub fn source_modulable(p: usize) -> bool {
-    cp_source::mailbox::layer_of(p).is_none()
+    p < cp_source::N_PARAMS && cp_source::mailbox::layer_of(p).is_none()
 }
 
 /// Le nom court d'un effet : sans « VST3: », sans parentheses, 25 signes.

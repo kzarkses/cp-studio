@@ -17,7 +17,9 @@
 //! - [`migrate`] : les LFO de la banque et les enveloppes ENV 1-4 d'avant
 //!   deviennent des formes (`cp_shape`), au meme son ;
 //! - [`jsfx`] : les curseurs d'un JSFX lus dans son texte (leur defaut, leur
-//!   course, leur forme).
+//!   course, leur forme) ;
+//! - [`srcmod`] : la table de la modulation interne de CP Source, faite du
+//!   plan (les formes qui courent dans CP Source, a l'echantillon).
 
 pub mod adopt;
 pub mod chain;
@@ -32,6 +34,7 @@ pub mod pad;
 pub mod preset;
 pub mod roll;
 pub mod slots;
+pub mod srcmod;
 pub mod store;
 
 #[cfg(test)]

@@ -15,6 +15,21 @@
 //!   tient sa profondeur et son neutre.
 //! - Un axe du pad mene par une source : le lien va sur `x_pos` / `y_pos`,
 //!   inscrit dans la zone (`scale = largeur`, `baseline = bord bas`).
+//!
+//! LA MODULATION INTERNE DE CP SOURCE (21 decembre) : une source d'un reglage
+//! de CP Source que la modulation interne sait mener (`cp_source::modu::Dst`)
+//! est INTERNE quand c'est une forme (301..316) dont les reglages ne sont pas
+//! menes par des liens, et que tout ce qui mene sa profondeur l'est aussi :
+//! elle court dans CP Source, a l'echantillon ([`Plan::internal`], ecrit par
+//! le module dans la table de CP Source, `crate::srcmod`). Les autres sources
+//! du reglage restent a REAPER (un lien seul ou un bus, comme avant). Un
+//! reglage dont toutes les sources sont internes garde UN LIEN DE PROFONDEUR
+//! NULLE (`scale 0`) vers la sortie de sa premiere forme : REAPER n'y ajoute
+//! rien (la modulation n'est jamais appliquee deux fois), mais le lien porte
+//! toujours la base (`mod.baseline`), l'anneau du bouton et la poignee de
+//! profondeur passent par le meme modele, et retirer la source le relache
+//! comme avant (la valeur revient a sa base). Le pad qui roule sur un reglage
+//! le garde entier a REAPER.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -92,6 +107,23 @@ pub struct Link {
     pub baseline: f64,
 }
 
+/// Une route de la modulation interne de CP Source : la forme du slot
+/// `slot` (1..16) vers le reglage `param` de CP Source (l'effet `fx`), ou
+/// vers la profondeur de la route `parent` (son rang dans
+/// [`Plan::internal`], toujours plus bas).
+#[derive(Clone, Debug, PartialEq)]
+pub struct IRoute {
+    pub fx: usize,
+    pub param: usize,
+    pub slot: usize,
+    /// La profondeur (la portee du modele ; bornee a -1..1 dans un bus, 0
+    /// pour une source contournee).
+    pub depth: f64,
+    /// Le neutre (la polarite du lien, sinon celle de la forme).
+    pub center: f64,
+    pub parent: Option<usize>,
+}
+
 /// Une valeur brute a ecrire (les profondeurs et neutres du bus).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Raw {
@@ -129,6 +161,11 @@ pub struct Plan {
     pub pad_link_y: bool,
     /// Les parametres dont l'axe du pad attend (pas de place sur un bus).
     pub standby: BTreeSet<String>,
+    /// La modulation interne de CP Source : ses routes, dans l'ordre (une
+    /// route menee avant celles qui la menent).
+    pub internal: Vec<IRoute>,
+    /// Les parametres de CP Source modules en interne (cle du modele).
+    pub internal_keys: BTreeSet<String>,
 }
 
 /// Ou lire une source, et son neutre.
@@ -319,10 +356,42 @@ pub fn plan(t: &Track, chain: &Chain, ctx: &Ctx) -> Plan {
     let pad_rides = |ps: &crate::model::PState| {
         want_pad && !ps.srcs.is_empty() && ps.srcs.len() < 4 && (ps.x || ps.y)
     };
+
+    // LA MODULATION INTERNE : les sources internes de chaque reglage de CP
+    // Source, et ce qui reste a REAPER (voir le module).
+    let shapes_fx = chain
+        .find(FxKind::Shapes)
+        .filter(|&f| chain.np(f) >= shapes::COUNT);
+    let driven = driven_shapes(t, chain);
+    let mut rest: BTreeMap<String, crate::model::PState> = BTreeMap::new();
+    let mut inner: Vec<(usize, usize, String, Vec<usize>)> = Vec::new();
+    if shapes_fx.is_some() {
+        for &(fx, param, k) in &keys {
+            let ps = &t.params[k];
+            // Un CP Source d'avant la table (128 reglages) : tout reste a
+            // REAPER (un lien de profondeur nulle y ferait taire la source).
+            if chain.kind(fx) != FxKind::Source
+                || chain.np(fx) < cp_source::modu::ALL
+                || !cp_source::modu::is_dst(param)
+                || pad_rides(ps)
+            {
+                continue;
+            }
+            let ins: Vec<usize> = (0..ps.srcs.len())
+                .filter(|&i| internal_src(&ps.srcs[i], &driven))
+                .collect();
+            if ins.is_empty() {
+                continue;
+            }
+            rest.insert(k.clone(), reaper_part(ps, &ins));
+            inner.push((fx, param, k.clone(), ins));
+        }
+    }
+    let ps_of = |k: &String| rest.get(k).unwrap_or(&t.params[k]);
     let mut want_bus: Vec<&String> = Vec::new();
     let mut riders: Vec<&String> = Vec::new();
     for (_, _, k) in &keys {
-        let ps = &t.params[*k];
+        let ps = ps_of(k);
         if ps.srcs.len() >= 2 || ps.srcs.iter().any(|s| !s.dmods.is_empty()) {
             want_bus.push(k);
         } else if pad_rides(ps) {
@@ -373,7 +442,28 @@ pub fn plan(t: &Track, chain: &Chain, ctx: &Ctx) -> Plan {
 
     let mut nodes: Vec<Node> = Vec::new();
     for &(fx, param, k) in &keys {
-        let ps = &t.params[k];
+        let ps = ps_of(k);
+        // Toutes ses sources sont internes : un lien de profondeur nulle
+        // garde la base (la modulation est dans CP Source).
+        if ps.srcs.is_empty()
+            && let Some((_, _, _, ins)) = inner.iter().find(|x| &x.2 == k)
+        {
+            let full = &t.params[k];
+            if let (Some(sfx), Some(n)) = (shapes_fx, shapes::slot(full.srcs[ins[0]].slot)) {
+                p.links.push(Link {
+                    fx,
+                    param,
+                    src: LSrc::Fx {
+                        fx: sfx,
+                        param: shapes::out(n),
+                    },
+                    offset: 0.0,
+                    scale: 0.0,
+                    baseline: full.base,
+                });
+            }
+            continue;
+        }
         if ps.srcs.is_empty() {
             // Le pad seul.
             if !want_pad {
@@ -624,6 +714,36 @@ pub fn plan(t: &Track, chain: &Chain, ctx: &Ctx) -> Plan {
         }
     }
 
+    // Les routes internes : chaque source interne, puis ce qui mene sa
+    // profondeur (en profondeur).
+    for (fx, param, k, ins) in &inner {
+        let ps = &t.params[k];
+        let bus = ins.len() >= 2 || ins.iter().any(|&i| !ps.srcs[i].dmods.is_empty());
+        for &i in ins {
+            let s = &ps.srcs[i];
+            let Some(n) = shapes::slot(s.slot) else {
+                continue;
+            };
+            let Some(r) = resolve(s.slot, chain, ctx, &mut p) else {
+                continue;
+            };
+            let d = ps.span_eff(i, g);
+            let id = p.internal.len();
+            p.internal.push(IRoute {
+                fx: *fx,
+                param: *param,
+                slot: n,
+                depth: if bus { d.clamp(-1.0, 1.0) } else { d },
+                center: link_center(&r, s.pol),
+                parent: None,
+            });
+            for dm in &s.dmods {
+                inner_depth(&mut p, chain, ctx, dm, *fx, *param, id, s.off, g);
+            }
+        }
+        p.internal_keys.insert(k.clone());
+    }
+
     // Le JSFX Notes est voulu par une source de note ou une enveloppe (des
     // liens, des liens sur des liens, les axes du pad), ou par un de ses
     // reglages mene. Une enveloppe seule ne le reclame pas tant qu'un Sound
@@ -692,6 +812,97 @@ fn depth_node(nodes: &mut Vec<Node>, dm: &crate::model::Src, tgt: Tgt, dead: boo
     });
     for c in &dm.dmods {
         depth_node(nodes, c, Tgt::Node(id), dead, g);
+    }
+}
+
+/// Les slots de formes (1..16) dont un reglage est mene par un lien : leur
+/// copie dans CP Source ne l'entendrait pas, ils restent a REAPER.
+fn driven_shapes(t: &Track, chain: &Chain) -> [bool; shapes::SLOTS + 1] {
+    let mut d = [false; shapes::SLOTS + 1];
+    let Some(g) = chain
+        .find(FxKind::Shapes)
+        .and_then(|i| chain.fx.get(i))
+        .map(|f| f.guid.clone())
+    else {
+        return d;
+    };
+    for (k, ps) in &t.params {
+        if !ps.sel || ps.srcs.is_empty() {
+            continue;
+        }
+        if let Some((kg, i)) = split_pkey(k)
+            && kg == g
+            && let Some((n, _)) = shapes::field_of(i)
+        {
+            d[n + 1] = true;
+        }
+    }
+    d
+}
+
+/// Une source qui court dans CP Source : une forme non menee, et tout ce
+/// qui mene sa profondeur aussi.
+fn internal_src(s: &crate::model::Src, driven: &[bool; shapes::SLOTS + 1]) -> bool {
+    shapes::slot(s.slot).is_some_and(|n| !driven[n])
+        && s.dmods.iter().all(|d| internal_src(d, driven))
+}
+
+/// Ce qui reste a REAPER d'un reglage dont les sources `ins` sont internes :
+/// les autres sources, la premiere portant sa profondeur dans la portee.
+fn reaper_part(ps: &crate::model::PState, ins: &[usize]) -> crate::model::PState {
+    let mut r = ps.clone();
+    let keep: Vec<usize> = (0..ps.srcs.len()).filter(|i| !ins.contains(i)).collect();
+    r.srcs = keep.iter().map(|&i| ps.srcs[i].clone()).collect();
+    if let Some(&j) = keep.first() {
+        // La portee d'une source est `range` pour la premiere, `depth`
+        // pour les autres (en unites du geste).
+        let d = if j == 0 {
+            ps.range * if ps.inv { -1.0 } else { 1.0 }
+        } else {
+            ps.srcs[j].depth
+        };
+        r.range = d.abs().min(1.0);
+        r.inv = d < 0.0;
+    }
+    r
+}
+
+/// Une route interne pour `dm`, qui mene la profondeur de la route `parent`,
+/// puis celles qui la menent.
+#[allow(clippy::too_many_arguments)]
+fn inner_depth(
+    p: &mut Plan,
+    chain: &Chain,
+    ctx: &Ctx,
+    dm: &crate::model::Src,
+    fx: usize,
+    param: usize,
+    parent: usize,
+    dead: bool,
+    g: f64,
+) {
+    let dead = dead || dm.off;
+    let Some(n) = shapes::slot(dm.slot) else {
+        return;
+    };
+    let Some(r) = resolve(dm.slot, chain, ctx, p) else {
+        return;
+    };
+    let id = p.internal.len();
+    p.internal.push(IRoute {
+        fx,
+        param,
+        slot: n,
+        depth: if dead {
+            0.0
+        } else {
+            (dm.depth * g).clamp(-1.0, 1.0)
+        },
+        center: link_center(&r, dm.pol),
+        parent: Some(parent),
+    });
+    for c in &dm.dmods {
+        inner_depth(p, chain, ctx, c, fx, param, id, dead, g);
     }
 }
 
