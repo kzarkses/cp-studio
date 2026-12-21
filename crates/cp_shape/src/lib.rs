@@ -117,48 +117,38 @@
 //! CC 123, MIDI, recherche du segment) sont toutes attrapees. Le cout, pire
 //! cas (16 slots de 64 points tires, lisses) : 0,85 % d'un coeur.
 //!
-//! # Ce que l'etape 2 doit faire (le cablage dans la WorkStation)
+//! # Dans la WorkStation (l'etape 2, 21 decembre)
 //!
-//! 1. Installer le JSFX (`cp_module/src/fxc_sync.rs`, `FILES`) et le poser
-//!    sur une piste qui a des modulateurs (a la place de `CP_Mod LFO`, et du
-//!    bloc ENV du JSFX Notes, qui garde ses sources de note NOTE, VEL, RAND,
-//!    OCT). Ecrire les boites (le dossier se cree), un `n` neuf par ecriture.
-//! 2. MIGRER, au meme son :
-//!    - un slot LFO de la banque (forme, vitesse, synchro, phase, lissage,
-//!      courbe, mode, polarite, pas, graine) devient une forme : Sine /
-//!      Triangle / Saw up (Ramp) / Saw down (Saw) / Square (la largeur
-//!      `0,5 + courbe x 0,45` en marches) / Steps (n marches de `pas / 63`)
-//!      en LOOP ; Random / S&H en marches tirees (random 1, la graine
-//!      gardee) ; la phase dans `phase` ; la synchro d'avant (1/16 .. 32
-//!      bars, mesure de 4 noires) vers la division la plus proche (16 et 32
-//!      mesures n'existent pas ici : `hz` au tempo, ou 8 bars) ; « One-shot »
-//!      et « Loop resync » d'avant repartaient au Play : ici, TRIGGER mene
-//!      par les notes (pas d'equivalent exact du « One-shot » d'avant, une
-//!      fois par Play). Le lissage d'avant (constante t / 3 par bloc)
-//!      devient `smooth` = 1000 t / 3 ms. La courbe (`v^(2^(3 c))`) ne se
-//!      reprend exactement que sur des formes faites de droites (la tension
-//!      par segment l'approche). La mesure d'avant valait 4 noires quelle que
-//!      soit la signature ; ici « bar » suit la signature.
-//!    - ENV n (retard, attaque lineaire, maintien, chute et relachement de
-//!      constante t / 4, palier, synchro) devient une forme SUSTAIN : la duree
-//!      totale `ms` = somme des etapes, les points aux bornes ; la chute et
-//!      le relachement sont des courbes k = -ln(1e5) ~ -11,51 sur 2,88 t (la
-//!      loi d'ENV a 1e-5 pres, son extinction comprise) ; le point SUSTAIN au
-//!      bout de la chute. La refrappe depuis le niveau courant, le retard
-//!      tenu, la refrappe au sommet et le relacher exponentiel depuis le
-//!      niveau atteint sont ceux d'ENV. Le fondu de 5 ms de CC 120 devient
-//!      un relacher.
-//! 3. Les LIENS : chaque lien qui lit une sortie de la banque (`bank::out`)
-//!    ou d'ENV (`notes::env_p(n, 7)`) se recale sur `jsfx::param(slot,
-//!    Field::Out)` (et sa neutralite, `Field::Polarity`).
-//! 4. La liste des modulateurs de la piste (`cp_fxc/src/mods.rs`,
-//!    `TrackMods` : LFO 1..8, ENV 201..204) devient une liste de formes : un
-//!    modulateur = un slot du JSFX Shapes, son nom, sa couleur, sa forme (le
-//!    texte, pour l'editeur). Les globaux (`Mods`) deviennent des formes
-//!    LOOP calees dont les copies portent la meme graine.
-//! 5. Les questions ouvertes : le canal rapide (gmem `CP_FXC_FAST`, 32
-//!    echantillons) de la banque n'est pas repris (le Sound Gen qui le lisait
-//!    est converti en CP Source) ; le Sequenceur reste a part.
+//! - Le JSFX est le moteur des modulateurs d'une piste : pose apres le
+//!   clavier de la fenetre (Keys), le sequenceur et le JSFX Notes, avant
+//!   l'instrument (ses formes suivent les notes qui y arrivent). Le module
+//!   ecrit les points par la boite aux lettres, les reglages par les
+//!   curseurs ; il lit a chaque image la sortie et la tete des formes
+//!   allumees (`cp_module/src/fxc_shapes.rs`).
+//! - Une forme du slot n est la source `300 + n` (`cp_fxc::slots::shapes`) ;
+//!   un lien lit son curseur « Out » ; ses reglages continus (vitesse, duree,
+//!   amount, lissage, hasard) se menent.
+//! - Les modulateurs d'une piste sont une liste de formes
+//!   (`cp_fxc::mods::TrackMods`, `P_EXT:CPS_SHAPES`) ; les globaux, des
+//!   boucles du projet copiees dans chaque piste qui s'en sert, meme forme et
+//!   meme graine (leur numero) : la meme valeur partout.
+//! - LA MIGRATION, au meme son (`cp_fxc::migrate`, `cp_fxc::mods::to_shapes`)
+//!   : chaque LFO de la banque `CP_Mod LFO` devient une boucle (presets
+//!   exacts, phase, synchro vers la division de meme duree), chaque ENV 1-4
+//!   une forme SUSTAIN (le retard tenu, la refrappe au sommet et le relacher
+//!   exponentiel d'ENV sont des regles du coureur) ; les liens suivent par la
+//!   table de la piste (`CPS_SHAPE_FROM`), qui sert aussi aux instantanes
+//!   d'avant. Mesure contre les JSFX d'avant joues par le vrai EEL2 :
+//!   `cp_fxc/tests/migrate_exact.rs`.
+//! - Pas repris : le canal rapide (gmem `CP_FXC_FAST`) de la banque ; le
+//!   S&H d'un autre LFO (du bruit) ; « une fois par Play » (TRIGGER).
+//!
+//! # Ce que l'etape 3 fera
+//!
+//! Le grand editeur (`project/ShapeEditor.dc.html`) : les points, les
+//! courbes, le pinceau, la grille, les aimants (`edit` les tient deja), le
+//! point SUSTAIN deplace a la main ; le bouton d'agrandissement de l'editeur
+//! compact l'ouvrira.
 
 pub mod edit;
 pub mod jsfx;
