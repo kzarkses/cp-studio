@@ -741,9 +741,11 @@ impl App {
         self.fxc.own = res.own.clone();
         self.own_save();
         self.mods_set_map(t, &res.map);
+        // Une source reprise ici remplace sa paire d'avant (sa forme d'alors
+        // n'est plus tenue) : la table ne garde jamais un slot perime.
         let mut codes = CodeMap::from_text(&r.xc_track_ext(t, mods::CODES_KEY).unwrap_or_default());
         for &(a, b) in &res.codes.pairs {
-            codes.add(a, b);
+            codes.set(a, b);
         }
         r.xc_set_track_ext(t, mods::CODES_KEY, &codes.to_text());
         // 5. Le modele : les liens suivent la table ; les reglages de la

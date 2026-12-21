@@ -6,27 +6,39 @@
 //! battement suivant), ou quand un preset rend un Sound Gen (dans le pas
 //! d'annulation du preset) :
 //! 1. les reglages bruts du Sound Gen (sans leur forme) donnent ceux de CP
-//!    Source et des enveloppes ENV 1-4 du JSFX Notes ;
+//!    Source et la loi de ses enveloppes ENV 2-4 ;
 //! 2. CP Source se pose a la place du Sound Gen, allumee comme lui ;
-//! 3. le JSFX Notes se pose si une enveloppe est menee (sinon ses reglages
-//!    vont dans son rangement, `notes::PARK`) ;
-//! 4. le MODELE suit avant que rien ne l'elague : chaque reglage mene du
-//!    Sound Gen part sur sa cible, ses profondeurs a l'echelle ;
-//! 5. les liens se refont (ENV vers le JSFX Notes), ceux du Sound Gen se
-//!    relachent ; le Sound Gen se range (`CP_FXC_SG_PARK`, marque
-//!    « converted ») et quitte la chaine -- une automation le garde,
-//!    contourne ;
-//! 6. le son du sample (le chemin est dans ses donnees `@serialize`) passe a
+//! 3. le MODELE suit avant que rien ne l'elague : chaque reglage mene du
+//!    Sound Gen part sur sa cible, ses profondeurs a l'echelle (un temps
+//!    d'enveloppe mene se perd, dit : la forme le dessine) ;
+//! 4. LES ENVELOPPES DEVIENNENT DES FORMES (le JSFX Shapes, pose) : ENV 2-4
+//!    lues par un lien (ou un snapshot du preset) ou reglees loin de leur
+//!    defaut, une forme SUSTAIN chacune, la loi exacte ; ENV 1 lue par un
+//!    lien, la forme qui suit l'ampli ; leurs liens (profondeur, polarite,
+//!    liens sur liens) passent sur la sortie de leur forme (201..204 vers
+//!    301..316, la table de la piste `mods::CODES_KEY`) ;
+//! 5. le JSFX Notes ne se pose que pour ses sources de note (NOTE, VEL,
+//!    RAND, OCT) : les enveloppes n'y vivent plus ;
+//! 6. les liens se refont, ceux du Sound Gen se relachent ; le Sound Gen se
+//!    range (`CP_FXC_SG_PARK`, marque « converted ») et quitte la chaine --
+//!    une automation le garde, contourne ;
+//! 7. le son du sample (le chemin est dans ses donnees `@serialize`) passe a
 //!    CP Source par sa boite aux lettres.
 //!
 //! Ctrl+Z rend le Sound Gen, ses reglages et ses liens. La piste n'est pas
-//! reconvertie tant que la WorkStation ne la quitte pas.
+//! reconvertie tant que la WorkStation ne la quitte pas ; une conversion
+//! refaite (un preset v1 rappele deux fois) reecrit les formes qu'elle a
+//! deja faites, a leur place.
 
 use std::collections::BTreeMap;
 
-use cp_fxc::convert::{Target, remap_sg_model, sg_sample_path, sg_to_source, sgi};
-use cp_fxc::model::{Src, Track};
-use cp_fxc::slots::{Band, FxKind, band_of, notes};
+use cp_fxc::convert::{
+    Target, remap_sg_model, sg_env_shapes, sg_envs, sg_sample_path, sg_to_source, sgi,
+};
+use cp_fxc::migrate::CodeMap;
+use cp_fxc::mods::{self, OldEnv};
+use cp_fxc::mods_old;
+use cp_fxc::slots::{Band, FxKind, band_of};
 use cp_sys::fxc::Tk;
 
 use crate::App;
@@ -39,45 +51,48 @@ pub(crate) const SG_CONVERTED: &str = "converted=1";
 /// parte : rien ne reste fige sur une valeur.
 const SG_OUTS: [usize; 5] = [31, 52, 63, 68, 73];
 
-/// Une enveloppe ENV 1-4 mene-t-elle quelque chose (un lien, un lien sur un
-/// lien, un axe du pad) ?
-fn env_led(t: &Track) -> bool {
-    fn walk(s: &Src) -> bool {
-        matches!(band_of(s.slot), Some(Band::Env(_))) || s.dmods.iter().any(walk)
-    }
-    [t.pad.src_x, t.pad.src_y]
-        .iter()
-        .any(|&s| matches!(band_of(s), Some(Band::Env(_))))
-        || t.params
-            .values()
-            .filter(|p| p.sel)
-            .any(|p| p.srcs.iter().any(walk))
+/// Une source de note (NOTE, VEL, RAND, OCT) parmi des sources lues : elle
+/// seule demande le JSFX Notes.
+fn reads_notes(used: &[i32]) -> bool {
+    used.iter()
+        .any(|&c| matches!(band_of(c), Some(Band::Note(_))))
 }
 
 impl App {
     /// La conversion de la piste montree (son Sound Gen vers CP Source).
     /// `own_undo` : son propre pas d'annulation (sinon celui de l'appelant,
-    /// un preset). Rend vrai si CP Source joue a la place du Sound Gen.
-    pub(crate) fn fxc_convert_sg(&mut self, own_undo: bool) -> bool {
-        let Some(t) = self.fxc.tk.filter(|&t| self.r.xc_guid(t).is_some()) else {
-            return false;
-        };
-        let Some(sgfx) = self.fxc.chain.find(FxKind::SoundGen) else {
-            return false;
-        };
+    /// un preset). `also` : des sources que la piste lira encore (son preset
+    /// et ses snapshots, `cp_fxc::preset::preset_sources`) : leurs
+    /// enveloppes deviennent des formes elles aussi. Rend, si CP Source joue
+    /// a la place du Sound Gen, la table des enveloppes devenues formes
+    /// (201..204 vers 301..316) : un modele pose apres (un preset v1) s'y
+    /// recale.
+    pub(crate) fn fxc_convert_sg(&mut self, own_undo: bool, also: &[i32]) -> Option<CodeMap> {
+        let t = self.fxc.tk.filter(|&t| self.r.xc_guid(t).is_some())?;
+        let sgfx = self.fxc.chain.find(FxKind::SoundGen)?;
         self.fxc.sg_convert = false;
         let r = self.r;
         if own_undo {
             r.xc_undo_begin();
         }
-        let done = self.fxc_convert_body(t, sgfx);
+        let done = self.fxc_convert_body(t, sgfx, also);
         if own_undo {
             r.xc_undo_end("WorkStation: Sound Gen → Source");
         }
         done
     }
 
-    fn fxc_convert_body(&mut self, t: Tk, sgfx: usize) -> bool {
+    /// Les sources que lisent le preset de la piste montree et ses
+    /// snapshots.
+    pub(crate) fn fxc_preset_sources(&self) -> Vec<i32> {
+        self.fxc
+            .preset
+            .as_ref()
+            .map(cp_fxc::preset::preset_sources)
+            .unwrap_or_default()
+    }
+
+    fn fxc_convert_body(&mut self, t: Tk, sgfx: usize, also: &[i32]) -> Option<CodeMap> {
         let r = self.r;
         let sg_guid = self.fxc.chain.fx[sgfx].guid.clone();
         let sg_on = r.xc_fx_enabled(t, sgfx);
@@ -106,98 +121,55 @@ impl App {
         //    preset v1 a laissee), allumee comme lui.
         let src = match self.fxc_source_fx() {
             Some(fx) => fx,
-            None => match self.fxc_source_insert(sgfx) {
-                Some(fx) => fx,
-                None => return false,
-            },
+            None => self.fxc_source_insert(sgfx)?,
         };
         for &(i, v) in &conv.source {
             r.xc_set(t, src, i, v);
         }
         r.xc_fx_set_enabled(t, src, sg_on);
         let src_guid = self.fxc.chain.fx[src].guid.clone();
-        // 3. Le JSFX Notes : pose si une enveloppe est menee, ou si un reglage
-        //    d'enveloppe du Sound Gen etait mene ; sinon ses reglages vont
-        //    dans son rangement (sa prochaine pose les rend).
-        let sg_env_led = self.fxc.t.params.iter().any(|(k, ps)| {
-            cp_fxc::model::split_pkey(k).is_some_and(|(g, i)| {
-                g == sg_guid
-                    && matches!(cp_fxc::convert::sg_param_target(i), Target::Notes(_))
-                    && ((ps.sel && !ps.srcs.is_empty()) || ps.pad_drives())
-            })
-        });
-        let want_notes =
-            self.fxc.chain.find(FxKind::Notes).is_some() || env_led(&self.fxc.t) || sg_env_led;
-        let nfx = if want_notes {
-            if self
-                .fxc
-                .chain
-                .find(FxKind::Notes)
-                .is_some_and(|i| r.xc_param_count(t, i) <= notes::ENV_OUT[3])
-            {
-                self.fxc_rebuild_notes();
-            }
-            self.fxc_ensure_notes()
-        } else {
-            None
-        };
-        match nfx {
-            Some(n) => {
-                for &(i, v) in &conv.notes {
-                    r.xc_set_raw(t, n, i, v);
-                }
-            }
-            None => {
-                let have: Vec<Option<f64>> = r
-                    .xc_track_ext(t, notes::PARK)
-                    .unwrap_or_default()
-                    .split(',')
-                    .map(|v| v.trim().parse::<f64>().ok())
-                    .collect();
-                let list: Vec<String> = (0..notes::PARK_LEN)
-                    .map(|k| {
-                        let p = notes::parked(k).unwrap_or(0);
-                        let v = conv
-                            .notes
-                            .iter()
-                            .find(|(i, _)| *i == p)
-                            .map(|e| e.1)
-                            .or_else(|| have.get(k).copied().flatten())
-                            .unwrap_or_else(|| match notes::env_of(p) {
-                                Some((e, f)) => cp_fxcview::panels::env_default(e, f),
-                                None => notes::NOTE_SET_DEFAULTS.get(k).copied().unwrap_or(0.0),
-                            });
-                        format!("{v:.6}")
-                    })
-                    .collect();
-                r.xc_set_track_ext(t, notes::PARK, &list.join(","));
-            }
-        }
-        let notes_guid = self
-            .fxc
-            .chain
-            .find(FxKind::Notes)
-            .map(|i| self.fxc.chain.fx[i].guid.clone());
-        // 4. Le modele, avant que rien ne l'elague : chaque reglage mene part
+        // 3. Le modele, avant que rien ne l'elague : chaque reglage mene part
         //    sur sa cible, sa base est la valeur convertie.
         let src_vals: BTreeMap<usize, f64> = conv.source.iter().copied().collect();
-        let notes_vals: BTreeMap<usize, f64> = conv.notes.iter().copied().collect();
         let base = |tg: Target| match tg {
             Target::Source(j) => src_vals
                 .get(&j)
                 .copied()
                 .unwrap_or_else(|| cp_source::PARAMS.get(j).map_or(0.5, |d| d.1)),
-            Target::Notes(j) => notes::env_norm(j, notes_vals.get(&j).copied().unwrap_or(0.0)),
             Target::Drop => 0.5,
         };
-        let moved = remap_sg_model(
-            &mut self.fxc.t.params,
-            &sg_guid,
-            &src_guid,
-            notes_guid.as_deref(),
-            &base,
+        let moved = remap_sg_model(&mut self.fxc.t.params, &sg_guid, &src_guid, &base);
+        for (j, _) in moved.env_times.iter().enumerate().filter(|e| *e.1) {
+            conv.lost.push(format!(
+                "ENV {}: a modulated time is released (the shape draws it)",
+                j + 2
+            ));
+        }
+        // 4. Les enveloppes deviennent des formes ; leurs liens lisent la
+        //    sortie de leur forme.
+        let mut used = mods::used_sources(&self.fxc.t);
+        used.extend_from_slice(also);
+        let old_own = mods_old::TrackMods::from_text(
+            &r.xc_track_ext(t, mods_old::TRACK_KEY).unwrap_or_default(),
         );
-        // 5. Les liens : les enveloppes lisent le JSFX Notes, les liens a nous
+        let envs = sg_envs(&conv, &used, &|c| old_own.get(c).map(|m| m.name.clone()));
+        let made = if envs.is_empty() {
+            CodeMap::default()
+        } else if self.fxc_ensure_shapes().is_some() {
+            self.fxc_convert_envs(t, &envs, &mut conv.lost)
+        } else {
+            conv.lost
+                .push("envelopes: the Shapes effect could not be added".into());
+            CodeMap::default()
+        };
+        made.apply(&mut self.fxc.t);
+        // 5. Le JSFX Notes, pour ses sources de note seulement.
+        if self.fxc.chain.find(FxKind::Notes).is_none()
+            && (reads_notes(&used) || self.fxc.own.wants_notes())
+        {
+            self.fxc_ensure_notes();
+        }
+        // 6. Les liens : les enveloppes lisent leurs formes, les liens a nous
         //    sur le Sound Gen se relachent ; puis il part.
         self.fxc_calm_mailboxes();
         self.fxc_changed();
@@ -232,7 +204,7 @@ impl App {
         if self.fxc_restructure() {
             self.fxc_apply();
         }
-        // 6. Le son du sample : la meme matiere pour chaque couche qui le
+        // 7. Le son du sample : la meme matiere pour chaque couche qui le
         //    jouait.
         if let Some(p) = &path {
             for l in (0..cp_source::LAYERS)
@@ -245,8 +217,10 @@ impl App {
         self.fxc_save_now();
         self.fxc_count("sg_convert");
         let mut log = format!(
-            "FX Constellation : Sound Gen converti en CP Source ({} reglage(s) mene(s) portes, {} perdu(s))",
-            moved.moved, moved.dropped
+            "FX Constellation : Sound Gen converti en CP Source ({} reglage(s) mene(s) portes, {} perdu(s), {} enveloppe(s) en forme)",
+            moved.moved,
+            moved.dropped,
+            made.pairs.len()
         );
         if moved.dropped > 0 {
             conv.lost
@@ -264,7 +238,38 @@ impl App {
                 conv.lost.len()
             )),
         }
-        true
+        Some(made)
+    }
+
+    /// Les formes des enveloppes (`envs`) dans le JSFX Shapes de la piste :
+    /// ecrites (points par la boite aux lettres, reglages, allumees), tenues
+    /// par la piste, la table des numeros mise a jour. Rend les numeros
+    /// recales par cette conversion.
+    fn fxc_convert_envs(&mut self, t: Tk, envs: &[OldEnv], lost: &mut Vec<String>) -> CodeMap {
+        let r = self.r;
+        let Some(fx) = self.fxc.chain.find(FxKind::Shapes) else {
+            return CodeMap::default();
+        };
+        let (num, den, tempo) = r.time_sig_at(0.0);
+        let bar = cp_shape::Clock::bar_of(num as f64, den as f64);
+        let done = CodeMap::from_text(&r.xc_track_ext(t, mods::CODES_KEY).unwrap_or_default());
+        self.own_load();
+        let map = self.mods_map(t);
+        let busy = self.shapes_lit(t, fx);
+        let res = sg_env_shapes(envs, &done, &self.fxc.own, &map, &busy, bar, tempo);
+        for (n, s, on) in &res.write {
+            self.shape_put(t, fx, *n as usize, s, true, Some(*on));
+        }
+        self.fxc.own = res.own;
+        self.own_save();
+        let mut codes = done;
+        for &(a, b) in &res.codes.pairs {
+            codes.set(a, b);
+        }
+        r.xc_set_track_ext(t, mods::CODES_KEY, &codes.to_text());
+        lost.extend(res.approx);
+        self.mods_refresh_rows();
+        res.codes
     }
 
     /// Le chemin du sample d'un Sound Gen : dans ses donnees `@serialize`,
@@ -286,28 +291,14 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use cp_fxc::model::{PState, Src, Track, pkey};
-
     #[test]
-    fn an_envelope_that_leads_wants_the_notes_jsfx() {
-        let mut t = Track::default();
-        assert!(!super::env_led(&t));
-        let mut ps = PState {
-            sel: true,
-            ..PState::default()
-        };
-        ps.srcs.push(Src::new(3, 0.5));
-        t.params.insert(pkey("{A}", 1), ps.clone());
-        assert!(!super::env_led(&t));
-        // Une enveloppe sur la profondeur d'un lien.
-        ps.srcs[0].dmods.push(Src::new(203, 0.2));
-        t.params.insert(pkey("{A}", 1), ps.clone());
-        assert!(super::env_led(&t));
-        // Un parametre relache ne compte pas.
-        t.params.get_mut(&pkey("{A}", 1)).unwrap().sel = false;
-        assert!(!super::env_led(&t));
-        // Un axe du pad mene par ENV 2.
-        t.pad.src_x = 202;
-        assert!(super::env_led(&t));
+    fn only_a_note_source_wants_the_notes_jsfx() {
+        assert!(!super::reads_notes(&[]));
+        // Une forme, une macro, une enveloppe d'avant : non.
+        assert!(!super::reads_notes(&[3, 202, 211, 301]));
+        // NOTE, VEL, RAND, OCT : oui.
+        for c in 231..=234 {
+            assert!(super::reads_notes(&[301, c]), "{c}");
+        }
     }
 }

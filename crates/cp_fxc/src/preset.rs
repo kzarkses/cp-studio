@@ -476,10 +476,11 @@ pub fn internal_restore(t: &mut Track, fx: &Internals, int: &BTreeMap<(String, u
 
 /// [`internal_restore`], et un reglage du Sound Gen (« sg ») sur une piste
 /// convertie (CP Source, plus de Sound Gen) : il part sur sa cible de CP
-/// Source ou du JSFX Notes (`convert::sg_param_target`), ses profondeurs a
-/// l'echelle ; sa base est la valeur que la cible a (`base(genre, curseur)`,
-/// « source » ou « notes »), sinon la sienne. Une piste qui garde son Sound
-/// Gen (contourne) le lui rend.
+/// Source (`convert::sg_param_target`), ses profondeurs a l'echelle ; sa
+/// base est la valeur que la cible a (`base(genre, curseur)`, « source »),
+/// sinon la sienne. Un temps d'une enveloppe ENV 2-4 ne va nulle part (sa
+/// forme le dessine). Une piste qui garde son Sound Gen (contourne) le lui
+/// rend.
 pub fn internal_restore_with(
     t: &mut Track,
     fx: &Internals,
@@ -496,7 +497,6 @@ pub fn internal_restore_with(
         if kind == "sg" && fx.sg.is_none() {
             let (k2, j) = match sg_param_target(*i) {
                 Target::Source(j) => ("source", j),
-                Target::Notes(j) => ("notes", j),
                 Target::Drop => continue,
             };
             let Some(g) = guid(k2) else { continue };
@@ -512,6 +512,49 @@ pub fn internal_restore_with(
             t.params.insert(pkey(g, *i), ps.clone());
         }
     }
+}
+
+/// Les sources qu'un preset lit : les liens des parametres suivis (ses
+/// effets, ses reglages internes, ceux de ses snapshots, liens sur liens
+/// compris) et les axes de ses pads. Triees, sans doublon. (Une conversion
+/// du Sound Gen en fait les formes des enveloppes qu'il lira.)
+pub fn preset_sources(p: &Preset) -> Vec<i32> {
+    fn walk(s: &crate::model::Src, out: &mut Vec<i32>) {
+        out.push(s.slot);
+        for d in &s.dmods {
+            walk(d, out);
+        }
+    }
+    fn state(ps: &PState, out: &mut Vec<i32>) {
+        if ps.sel {
+            for s in &ps.srcs {
+                walk(s, out);
+            }
+        }
+    }
+    // Un axe du pad a 0 n'est mene par rien.
+    fn axes(pad: &Pad, out: &mut Vec<i32>) {
+        out.extend([pad.src_x, pad.src_y].into_iter().filter(|&c| c != 0));
+    }
+    let mut out = Vec::new();
+    for f in &p.fx {
+        for (_, ps) in f.params.values() {
+            state(ps, &mut out);
+        }
+    }
+    for ps in p.internal.values() {
+        state(ps, &mut out);
+    }
+    axes(&p.pad, &mut out);
+    for s in p.snapshots.values() {
+        for ps in s.params.values().chain(s.internal.values()) {
+            state(ps, &mut out);
+        }
+        axes(&s.pad, &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Un snapshot d'avant le 2026-12-20 rangeait CP Source comme un effet de

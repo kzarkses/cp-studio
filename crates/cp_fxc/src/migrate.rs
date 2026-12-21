@@ -614,6 +614,16 @@ impl CodeMap {
         }
     }
 
+    /// Pose une paire : elle remplace celle du meme numero d'avant (une
+    /// forme refaite dans un autre slot ; la table d'une piste ne doit pas
+    /// garder l'ancien).
+    pub fn set(&mut self, from: i32, to: i32) {
+        match self.pairs.iter_mut().find(|p| p.0 == from) {
+            Some(p) => p.1 = to,
+            None => self.pairs.push((from, to)),
+        }
+    }
+
     /// Recale chaque lien de la piste (liens, liens sur liens, axes du pad).
     /// Rend le nombre de liens recales.
     pub fn apply(&self, t: &mut Track) -> usize {

@@ -1,7 +1,9 @@
 //! Une piste du Sound Gen convertie en CP Source : les reglages du Sound Gen
 //! (le JSFX « FX Constellation - Sound Generator », valeurs brutes) donnent
-//! ceux de CP Source (normalises, 0..1) et ceux des enveloppes ENV 1-4 du
-//! JSFX Notes (bruts, en secondes). Pur : le module lit, appelle, ecrit.
+//! ceux de CP Source (normalises, 0..1), et ses enveloppes ENV 2-4 des
+//! formes SUSTAIN de la piste (`cp_shape`, la loi exacte de
+//! `migrate::env_shape`, sans detour par un JSFX). Pur : le module lit,
+//! appelle, ecrit.
 //!
 //! LE MEME SON. Chaque loi est celle du code, des deux cotes :
 //! - la hauteur : le Sound Gen joue `69 + 12 log2(f / 440) - fine + pm` (+ la
@@ -10,7 +12,8 @@
 //!   oscillateurs relatifs ;
 //! - l'ampli : attaque lineaire des deux cotes ; la chute et le relachement
 //!   du Sound Gen ont une constante de t/5, ceux de CP Source t/4 : les temps
-//!   deviennent `0,8 t` (l'ampli ET les enveloppes ENV 2-4) ;
+//!   deviennent `0,8 t` (l'ampli ET les enveloppes ENV 2-4, dont les formes
+//!   tirent leur loi) ;
 //! - la largeur `w` cents (gauche f/2^(w/1200), droite f 2^(w/1200)) : un
 //!   unisson de 2 voix, Detune `w / 50`, Spread 1 (exact jusqu'a 50 cents) ;
 //! - le gain : une couche de CP Source sort a `1,4 / sqrt(2) = 0,98995` par
@@ -30,19 +33,25 @@ use cp_source::{
     time_s, x,
 };
 
+use crate::migrate::{CodeMap, Env, env_shape};
 use crate::model::{MAX_SOURCES, PState, pkey, split_pkey};
-use crate::slots::notes;
+use crate::mods::{Mods, OldEnv, SlotMap, ToShapes, TrackMods, to_shapes};
+use crate::slots::{notes, shapes};
 
 /// Ce qu'une conversion donne.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SgConversion {
     /// Reglage de CP Source -> valeur normalisee (0..1) : tous ceux que l'etat
     /// garde (`cp_source::is_saved`).
     pub source: Vec<(usize, f64)>,
-    /// Curseur du JSFX Notes -> valeur BRUTE (secondes, palier, case de
-    /// synchro) : les reglages des quatre enveloppes (ENV 1 = la copie de
-    /// l'ampli converti).
-    pub notes: Vec<(usize, f64)>,
+    /// L'ampli converti, en enveloppe : la loi de la forme qui le suit
+    /// (« follow AMP », l'ENV 1 d'avant).
+    pub amp: Env,
+    /// ENV 2-4 du Sound Gen (rang 0..2), en enveloppes (secondes, palier,
+    /// division) : la loi de leurs formes SUSTAIN (`migrate::env_shape`).
+    pub envs: [Env; 3],
+    /// ENV 2-4 s'ecartent-elles des defauts du Sound Gen ?
+    pub tuned: [bool; 3],
     /// Ce qui ne passe pas, ou seulement a peu pres (en anglais).
     pub lost: Vec<String>,
 }
@@ -52,9 +61,8 @@ pub struct SgConversion {
 pub enum Target {
     /// Un reglage de CP Source.
     Source(usize),
-    /// Un curseur du JSFX Notes (les reglages des enveloppes ENV 2-4).
-    Notes(usize),
-    /// Rien ne l'accueille : le lien se perd.
+    /// Rien ne l'accueille : le lien se perd (les temps des enveloppes
+    /// ENV 2-4 aussi : leur forme les dessine, aucun curseur ne les porte).
     Drop,
 }
 
@@ -141,6 +149,25 @@ pub mod sgi {
     pub fn env_sync(j: usize) -> usize {
         79 + 3 * j
     }
+}
+
+/// L'enveloppe ENV n (2..4) d'un reglage du Sound Gen (son retard, son
+/// attaque, son maintien, sa chute, son palier, son relachement, sa
+/// synchro) ; aucune pour un autre reglage.
+pub fn sg_env_of(sg_index: usize) -> Option<u8> {
+    (0..3).find_map(|j| {
+        [
+            sgi::env_delay(j),
+            sgi::env_attack(j),
+            sgi::env_hold(j),
+            sgi::env_decay(j),
+            sgi::env_sustain(j),
+            sgi::env_release(j),
+            sgi::env_sync(j),
+        ]
+        .contains(&sg_index)
+        .then_some(j as u8 + 2)
+    })
 }
 
 /// Le nombre de curseurs du Sound Gen.
@@ -556,10 +583,9 @@ pub fn sg_to_source(sg_raw: &[f64]) -> SgConversion {
         }
     }
 
-    // --- ENV 2-4 : le JSFX Notes, en secondes.
-    let mut nt: Vec<(usize, f64)> = amp_mirror(&v).to_vec();
-    for j in 0..3 {
-        let n = j + 1;
+    // --- ENV 2-4 : des enveloppes (secondes, palier, division), la loi de
+    //     leurs formes. Les memes bornes que les enveloppes d'avant.
+    let envs: [Env; 3] = std::array::from_fn(|j| {
         let sy = idx(sgi::env_sync(j), 7);
         let (a, dc, s, rl) = (
             r(sgi::env_attack(j)),
@@ -569,53 +595,169 @@ pub fn sg_to_source(sg_raw: &[f64]) -> SgConversion {
         );
         let (dl, hd) = (r(sgi::env_delay(j)), r(sgi::env_hold(j)));
         let t = |s: f64| s.clamp(0.001, 5.0);
-        let vals = if sy == 0 {
-            [
-                dl.clamp(0.0, 2.0),
-                t(a),
-                hd.clamp(0.0, 2.0),
-                t(0.8 * dc),
-                s,
-                t(0.8 * rl),
-                0.0,
-            ]
+        if sy == 0 {
+            Env {
+                dly: dl.clamp(0.0, 2.0),
+                atk: t(a),
+                hld: hd.clamp(0.0, 2.0),
+                dec: t(0.8 * dc),
+                sus: s,
+                rel: t(0.8 * rl),
+                sync: 0,
+            }
         } else {
             let (kd, ed) = steps_08(sg_steps(dc, 2.0, 1));
             let (kr, er) = steps_08(sg_steps(rl, 5.0, 1));
             if !(ed && er) {
-                lost.push(format!("ENV {}: synced decay/release rounded", n + 1));
+                lost.push(format!("ENV {}: synced decay/release rounded", j + 2));
             }
             let st = |k: usize| k as f64 / 16.0;
-            [
-                dh_s(st(sg_steps(dl, 2.0, 0))),
-                t(time_s(st(sg_steps(a, 2.0, 1)))),
-                dh_s(st(sg_steps(hd, 2.0, 0))),
-                t(time_s(st(kd))),
-                s,
-                t(time_s(st(kr))),
-                SYNC_MAP[sy] as f64,
-            ]
-        };
-        for (k, val) in vals.into_iter().enumerate() {
-            nt.push((notes::env_p(n, k), val));
+            Env {
+                dly: dh_s(st(sg_steps(dl, 2.0, 0))),
+                atk: t(time_s(st(sg_steps(a, 2.0, 1)))),
+                hld: dh_s(st(sg_steps(hd, 2.0, 0))),
+                dec: t(time_s(st(kd))),
+                sus: s,
+                rel: t(time_s(st(kr))),
+                sync: SYNC_MAP[sy] as u8,
+            }
         }
-    }
+    });
+    // Une enveloppe reglee (un reglage loin de son defaut) devient une forme
+    // meme sans lien : son reglage ne se perd pas.
+    let tuned: [bool; 3] = std::array::from_fn(|j| {
+        [
+            sgi::env_delay(j),
+            sgi::env_attack(j),
+            sgi::env_hold(j),
+            sgi::env_decay(j),
+            sgi::env_sustain(j),
+            sgi::env_release(j),
+            sgi::env_sync(j),
+        ]
+        .iter()
+        .any(|&i| (r(i) - SG_DEFAULTS[i]).abs() > 1e-6 * SG_DEFAULTS[i].abs().max(1.0))
+    });
 
     SgConversion {
         source: (0..N_PARAMS)
             .filter(|&i| is_saved(i))
             .map(|i| (i, v[i]))
             .collect(),
-        notes: nt,
+        amp: Env::of_amp(&v),
+        envs,
+        tuned,
         lost,
+    }
+}
+
+/// LES ENVELOPPES QUI DEVIENNENT DES FORMES, au meme son : ENV 1 (l'ampli
+/// converti, que sa forme suit) si une source la lit ; ENV 2-4 si une source
+/// les lit, si elles s'ecartent des defauts du Sound Gen ([`SgConversion::tuned`])
+/// ou si la piste d'avant les nommait. `used` : les sources que la piste lit
+/// (ses liens, ses axes du pad, ceux de ses snapshots) ; `name` : le nom
+/// d'avant d'une source 201..204.
+pub fn sg_envs(
+    c: &SgConversion,
+    used: &[i32],
+    name: &dyn Fn(i32) -> Option<String>,
+) -> Vec<OldEnv> {
+    let mut out = Vec::new();
+    let amp_name = name(201);
+    if used.contains(&201) || amp_name.is_some() {
+        out.push(OldEnv {
+            n: 1,
+            env: c.amp,
+            name: amp_name,
+            follow_amp: true,
+        });
+    }
+    for j in 0..3 {
+        let code = 202 + j as i32;
+        let nm = name(code);
+        if used.contains(&code) || c.tuned[j] || nm.is_some() {
+            out.push(OldEnv {
+                n: j as u8 + 2,
+                env: c.envs[j],
+                name: nm,
+                follow_amp: false,
+            });
+        }
+    }
+    out
+}
+
+/// LES FORMES DES ENVELOPPES d'une piste convertie (`envs`, de [`sg_envs`]) :
+/// une forme SUSTAIN chacune, la loi exacte (`migrate::env_shape`), nommee
+/// « ENV n » (ou de son nom d'avant), et la table des numeros (201..204 vers
+/// 301..316) qui recale leurs liens. IDEMPOTENTE : une enveloppe qu'une
+/// conversion a deja faite (la table `done` de la piste la mene a une forme
+/// que la piste tient encore) se reecrit dans son slot ; les autres prennent
+/// un slot libre (ni a `own`, ni a `map`, ni dans `busy`). `bar`, `tempo` :
+/// ceux du projet.
+pub fn sg_env_shapes(
+    envs: &[OldEnv],
+    done: &CodeMap,
+    own: &TrackMods,
+    map: &SlotMap,
+    busy: &[u8],
+    bar: f64,
+    tempo: f64,
+) -> ToShapes {
+    let mut own = own.clone();
+    let mut write = Vec::new();
+    let mut codes = CodeMap::default();
+    let mut approx = Vec::new();
+    let mut fresh = Vec::new();
+    for e in envs {
+        let old = 200 + e.n as i32;
+        let to = done.map(old);
+        let slot = shapes::slot(to).filter(|_| to != old && own.shape(to).is_some());
+        let Some(n) = slot else {
+            fresh.push(e.clone());
+            continue;
+        };
+        let c = env_shape(&e.env, bar, tempo);
+        let who = own.get(to).map_or_else(String::new, |m| m.name.clone());
+        approx.extend(c.approx.iter().map(|a| format!("{who}: {a}")));
+        own.set_shape(to, c.shape.clone(), false);
+        if let Some(m) = own.get_mut(to) {
+            m.follow_amp = e.follow_amp;
+        }
+        write.push((n as u8, c.shape, true));
+        codes.add(old, to);
+    }
+    let res = to_shapes(
+        &[],
+        &fresh,
+        &[],
+        &Mods::default(),
+        &own,
+        map,
+        busy,
+        bar,
+        tempo,
+    );
+    write.extend(res.write);
+    for &(a, b) in &res.codes.pairs {
+        codes.add(a, b);
+    }
+    approx.extend(res.approx);
+    ToShapes {
+        own: res.own,
+        map: res.map,
+        codes,
+        write,
+        approx,
     }
 }
 
 /// Ou vont les liens d'un reglage du Sound Gen mene par une source. Les
 /// listes et interrupteurs sans equivalent sur la meme course (formes
-/// d'onde, type de filtre, synchros, gammes...) ne vont nulle part.
+/// d'onde, type de filtre, synchros, gammes...) ne vont nulle part, ni les
+/// temps des enveloppes ENV 2-4 : leur forme les dessine ([`sg_env_of`]).
 pub fn sg_param_target(sg_index: usize) -> Target {
-    use Target::{Drop, Notes, Source};
+    use Target::{Drop, Source};
     let osc = |a: &[usize; 3]| a.iter().position(|&i| i == sg_index);
     if let Some(l) = osc(&sgi::FREQ).or_else(|| osc(&sgi::PM)) {
         return Source(layer_x(l, x::PITCH_MOD));
@@ -643,19 +785,6 @@ pub fn sg_param_target(sg_index: usize) -> Target {
     }
     if let Some(l) = osc(&sgi::ON) {
         return cp_source::layer_on(l).map_or(Drop, Source);
-    }
-    for j in 0..3 {
-        let n = j + 1;
-        let to = |k: usize| Notes(notes::env_p(n, k));
-        match sg_index {
-            i if i == sgi::env_delay(j) => return to(notes::E_DELAY),
-            i if i == sgi::env_attack(j) => return to(notes::E_ATTACK),
-            i if i == sgi::env_hold(j) => return to(notes::E_HOLD),
-            i if i == sgi::env_decay(j) => return to(notes::E_DECAY),
-            i if i == sgi::env_sustain(j) => return to(notes::E_SUSTAIN),
-            i if i == sgi::env_release(j) => return to(notes::E_RELEASE),
-            _ => {}
-        }
     }
     match sg_index {
         sgi::AMPLITUDE => Source(p::LEVEL),
@@ -742,26 +871,27 @@ pub fn sg_remap_state(ps: &PState, sg_index: usize, base: f64) -> PState {
 /// Ce que le modele d'une piste convertie est devenu.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Remapped {
-    /// Les reglages menes portes sur CP Source ou le JSFX Notes.
+    /// Les reglages menes portes sur CP Source.
     pub moved: usize,
     /// Ceux que rien n'accueille (leurs liens se perdent).
     pub dropped: usize,
+    /// ENV 2..4 (rang 0..2) : un de leurs temps etait mene (il se perd, la
+    /// forme le dessine).
+    pub env_times: [bool; 3],
 }
 
 /// Le modele d'une piste dont le Sound Gen (`sg`, son GUID) devient CP Source
 /// (`src`) : chaque reglage mene « {sg}#i » part sur sa cible
-/// ([`sg_param_target`]) -- « {src}#j », ou « {notes}#j » pour les reglages
-/// des enveloppes (sans JSFX Notes : perdu) --, ses profondeurs a l'echelle,
-/// sa base donnee par `base` (la valeur convertie de la cible, normalisee
-/// comme REAPER la lit). Deux reglages vers la meme cible (la frequence et
-/// le decalage d'un oscillateur) : le premier garde sa base, les sources du
+/// ([`sg_param_target`]), « {src}#j », ses profondeurs a l'echelle, sa base
+/// donnee par `base` (la valeur convertie de la cible, normalisee comme
+/// REAPER la lit). Deux reglages vers la meme cible (la frequence et le
+/// decalage d'un oscillateur) : le premier garde sa base, les sources du
 /// second s'ajoutent (quatre au plus). Les cles du Sound Gen quittent le
 /// modele, menees ou non.
 pub fn remap_sg_model(
     params: &mut std::collections::BTreeMap<String, PState>,
     sg: &str,
     src: &str,
-    notes: Option<&str>,
     base: &dyn Fn(Target) -> f64,
 ) -> Remapped {
     let mut out = Remapped::default();
@@ -784,11 +914,13 @@ pub fn remap_sg_model(
         let tgt = sg_param_target(i);
         let dest = match tgt {
             Target::Source(j) => Some(pkey(src, j)),
-            Target::Notes(j) => notes.map(|n| pkey(n, j)),
             Target::Drop => None,
         };
         let Some(dest) = dest else {
             out.dropped += 1;
+            if let Some(n) = sg_env_of(i) {
+                out.env_times[(n - 2) as usize] = true;
+            }
             continue;
         };
         let moved = sg_remap_state(&ps, i, base(tgt));
@@ -818,9 +950,9 @@ pub fn remap_sg_model(
 /// Le facteur d'une profondeur de lien (en unites normalisees) quand la
 /// course differe : la meme excursion de l'autre cote. Exact pour les lois
 /// lineaires (hauteur, cents, balance, coupure, gate...) ; pour les temps
-/// (racine du Sound Gen contre cube de CP Source, ou secondes lineaires du
-/// JSFX Notes), la course entiere du Sound Gen sur la meme duree. 1 quand le
-/// reglage ne va nulle part. Le module borne le resultat a +-1.
+/// (racine du Sound Gen contre cube de CP Source), la course entiere du
+/// Sound Gen sur la meme duree. 1 quand le reglage ne va nulle part. Le
+/// module borne le resultat a +-1.
 pub fn sg_depth_scale(sg_index: usize) -> f64 {
     let osc = |a: &[usize; 3]| a.contains(&sg_index);
     // Une unite de CP Source : 96 demi-tons de Pitch Mod, 200 cents de Fine.
@@ -844,17 +976,6 @@ pub fn sg_depth_scale(sg_index: usize) -> f64 {
     }
     if osc(&sgi::COLOR) {
         return -0.5;
-    }
-    for j in 0..3 {
-        if sg_index == sgi::env_attack(j) {
-            return (2.0 - 0.001) / (5.0 - 0.001);
-        }
-        if sg_index == sgi::env_decay(j) {
-            return (0.8 * 2.0 - 0.001) / (5.0 - 0.001);
-        }
-        if sg_index == sgi::env_release(j) {
-            return (0.8 * 5.0 - 0.001) / (5.0 - 0.001);
-        }
     }
     match sg_index {
         sgi::AMPLITUDE => 1.0 / (0.5 * LAYER_GAIN),

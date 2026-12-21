@@ -2048,7 +2048,8 @@ impl App {
         // s'entendrait).
         if self.fxc.sg_convert && !down && self.r.xc_play_state() & 5 == 0 {
             self.fxc.sg_convert = false;
-            self.fxc_convert_sg(true);
+            let also = self.fxc_preset_sources();
+            self.fxc_convert_sg(true, &also);
         }
         // Des modulateurs d'avant : la migration vers les formes, REAPER a
         // l'arret (apres la conversion du Sound Gen, qui fait ses ENV).

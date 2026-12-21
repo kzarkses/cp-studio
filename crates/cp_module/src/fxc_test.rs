@@ -1,12 +1,12 @@
 //! L'auto-test de FX Constellation dans le vrai REAPER (`cargo xtask
 //! reaper-test`, phase Fxc). Une piste « CPC test » avec ReaEQ : suivre un
 //! parametre (le bridge arrive, le lien du pad aussi), bouger le pad, tirer
-//! une source (la banque arrive), une deuxieme (le Mod Mix arrive en tete,
-//! les liens suivent), ROLL, un preset enregistre puis rappele, le
-//! sequenceur pose puis retire. Puis la Source : un Sound Gen converti en CP
-//! Source, CP Source cachee et gardee par Init, le clavier en vrai MIDI (le
-//! JSFX Keys en tete, le JSFX Notes voit la note), un preset qui la rend
-//! telle quelle.
+//! une forme (le JSFX des formes arrive), une deuxieme source (le Mod Mix
+//! arrive en tete, les liens suivent), ROLL, un preset enregistre puis
+//! rappele, le sequenceur pose puis retire. Puis la Source : un Sound Gen
+//! converti en CP Source (son ENV 2 devient une forme), CP Source cachee et
+//! gardee par Init, le clavier en vrai MIDI (le JSFX Keys en tete, le JSFX
+//! Notes voit la note), un preset qui la rend telle quelle.
 
 use cp_fxc::convert::{SG_DEFAULTS, sg_to_source, sgi};
 use cp_fxc::model::pkey;
@@ -320,9 +320,10 @@ impl App {
     /// Un Sound Gen connu (Triggered + MIDI, OSC 1 scie a 220 Hz, OSC 2
     /// relatif +7 demi-tons, LP 2000 Hz, attaque 0,1 s), son ENV 2 lache sur
     /// ReaEQ ; la WorkStation arrive sur la piste : CP Source le remplace,
-    /// avec les valeurs de `cp_fxc::convert`, il part (range), son ENV 2
-    /// devient une forme SUSTAIN (la migration vers les formes suit la
-    /// conversion), et le lien de ReaEQ lit la sortie de la forme.
+    /// avec les valeurs de `cp_fxc::convert`, il part (range), la conversion
+    /// fait de son ENV 2 une forme SUSTAIN a la loi exacte (sans passer par
+    /// le JSFX Notes, qui ne se pose pas), et le lien de ReaEQ lit la sortie
+    /// de la forme.
     fn fxc_selftest_convert(&mut self) -> String {
         let r = self.r;
         let Some(t) = self.fxc.tk.filter(|&t| r.xc_guid(t).is_some()) else {
@@ -433,24 +434,19 @@ impl App {
             }
             _ => false,
         };
-        // Sa forme : celle de la loi d'ENV 2 telle que la conversion l'a
-        // faite.
-        let env2: Vec<f64> = (0..notes::E_OUT)
-            .map(|k| {
-                let p = notes::env_p(1, k);
-                want.notes
-                    .iter()
-                    .find(|(i, _)| *i == p)
-                    .map_or(cp_fxcview::panels::env_default(1, k), |e| e.1)
-            })
-            .collect();
+        // Sa forme : la loi d'ENV 2 du Sound Gen, EXACTE (aucun curseur ne
+        // l'arrondit entre la conversion et la forme), et pas de JSFX Notes
+        // (aucune source de note ici : les enveloppes n'y vivent plus).
         let (num, den, tempo) = r.time_sig_at(0.0);
         let bar = cp_shape::Clock::bar_of(num as f64, den as f64);
-        let law = cp_fxc::migrate::env_shape(&cp_fxc::migrate::Env::from_raw(&env2), bar, tempo);
-        let notes_ok =
-            self.fxc.own.shape(code).is_some_and(|s| {
-                s.points() == law.shape.points() && s.mode == cp_shape::Mode::Sustain
-            });
+        let law = cp_fxc::migrate::env_shape(&want.envs[0], bar, tempo).shape;
+        let no_notes = self.fxc.chain.find(FxKind::Notes).is_none();
+        let notes_ok = no_notes
+            && self
+                .fxc
+                .own
+                .shape(code)
+                .is_some_and(|s| *s == law && s.mode == cp_shape::Mode::Sustain);
         // Le modele suit : la forme sur ReaEQ, rien sur le Sound Gen parti.
         let model_ok = self
             .fxc
@@ -469,7 +465,7 @@ impl App {
             && notes_ok
             && model_ok;
         format!(
-            "conv ok={} src=1 pending={} set={} pre_link={} sg_gone={} parked={} values={} known={} env_link={} notes={} model={} bad={}",
+            "conv ok={} src=1 pending={} set={} pre_link={} sg_gone={} parked={} values={} known={} env_link={} notes={} no_notes_fx={} model={} bad={}",
             all as u8,
             pending as u8,
             set_ok as u8,
@@ -480,6 +476,7 @@ impl App {
             known as u8,
             link_ok as u8,
             notes_ok as u8,
+            no_notes as u8,
             model_ok as u8,
             if bad.is_empty() {
                 "-".to_string()

@@ -3152,10 +3152,12 @@ impl App {
         self.fxc.last_saved.clear();
         self.fxc_arrive(Some(t), guid);
         // Un preset qui rend un Sound Gen : converti dans le meme pas
-        // d'annulation.
+        // d'annulation (les enveloppes que lisent le preset et ses
+        // snapshots deviennent des formes).
         if self.fxc.sg_convert {
             self.fxc.sg_convert = false;
-            self.fxc_convert_sg(false);
+            let also = self.fxc_preset_sources();
+            self.fxc_convert_sg(false, &also);
         }
         r.xc_undo_end(&format!("Load FX Constellation preset: {name}"));
         self.fxc_count("preset_load");
@@ -3219,8 +3221,9 @@ impl App {
         r.xc_set_track_ext(t, keys::DETACHED, &detached.join(" "));
         self.fxc_scan_chain();
         // Le Sound Gen d'un preset v1 : pose avec ses reglages le temps de
-        // passer par la conversion (CP Source, les enveloppes du JSFX Notes),
-        // dans le meme pas d'annulation.
+        // passer par la conversion (CP Source, les formes des enveloppes que
+        // le preset lit), dans le meme pas d'annulation.
+        let mut env_codes = None;
         if let Some((on, vals)) = &p.sg {
             let fx = match self.fxc.chain.find(FxKind::SoundGen) {
                 Some(fx) => Some(fx),
@@ -3236,7 +3239,7 @@ impl App {
                     }
                 }
                 r.xc_fx_set_enabled(t, fx, *on);
-                self.fxc_convert_sg(false);
+                env_codes = self.fxc_convert_sg(false, &cp_fxc::preset::preset_sources(&p));
             }
         }
         if let Some(vals) = &p.seq {
@@ -3273,6 +3276,11 @@ impl App {
         self.fxc.t.params = model;
         self.fxc_internal_restore(&p.internal);
         self.fxc.t.pad = p.pad.clone();
+        // Son modele, pose apres la conversion : ses liens sur ENV 1-4
+        // lisent les formes qu'elle vient d'en faire.
+        if let Some(c) = &env_codes {
+            c.apply(&mut self.fxc.t);
+        }
         self.fxc.pad_target = None;
         self.fxc.t.macro_names = p.macro_names.clone();
         self.fxc.t.preset = name.to_string();
@@ -3693,14 +3701,13 @@ impl App {
         }
         let fx = self.fxc_internals();
         // Un reglage du Sound Gen sur une piste convertie : sa base est la
-        // valeur que sa cible a (CP Source, le JSFX Notes), lue d'abord.
+        // valeur que sa cible a (CP Source), lue d'abord.
         let mut vals: BTreeMap<(&'static str, usize), f64> = BTreeMap::new();
         if let Some(t) = self.fxc_t() {
             use cp_fxc::convert::{Target, sg_param_target};
             for (_, i) in int.keys().filter(|(k, _)| k == "sg") {
                 let (kind, fk, j) = match sg_param_target(*i) {
                     Target::Source(j) => ("source", FxKind::Source, j),
-                    Target::Notes(j) => ("notes", FxKind::Notes, j),
                     Target::Drop => continue,
                 };
                 if let Some(f) = self.fxc.chain.find(fk) {

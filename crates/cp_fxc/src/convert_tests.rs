@@ -9,8 +9,9 @@ use cp_source::{
 
 use crate::convert::{
     SG_COUNT, SG_DEFAULTS, SYNC_MAP, SgConversion, Target, amp_mirror, dh_v, sg_depth_scale,
-    sg_param_target, sg_to_source, sgi, time_v,
+    sg_env_of, sg_param_target, sg_to_source, sgi, time_v,
 };
+use crate::migrate::Env;
 use crate::slots::{kbd, notes};
 
 fn sg() -> Vec<f64> {
@@ -27,12 +28,20 @@ fn src(c: &SgConversion) -> [f64; N_PARAMS] {
     v
 }
 
+/// Un champ (`notes::E_DELAY`..`E_SYNC`) d'une enveloppe convertie : ENV 1
+/// (`n` 0, l'ampli) ou ENV 2-4 (`n` 1..3).
 fn nt(c: &SgConversion, n: usize, k: usize) -> f64 {
-    c.notes
-        .iter()
-        .find(|(i, _)| *i == notes::env_p(n, k))
-        .map(|e| e.1)
-        .unwrap_or_else(|| panic!("ENV {} champ {k} absent", n + 1))
+    let e = if n == 0 { c.amp } else { c.envs[n - 1] };
+    match k {
+        notes::E_DELAY => e.dly,
+        notes::E_ATTACK => e.atk,
+        notes::E_HOLD => e.hld,
+        notes::E_DECAY => e.dec,
+        notes::E_SUSTAIN => e.sus,
+        notes::E_RELEASE => e.rel,
+        notes::E_SYNC => e.sync as f64,
+        _ => panic!("ENV {} champ {k} absent", n + 1),
+    }
 }
 
 #[track_caller]
@@ -137,7 +146,8 @@ fn the_defaults_play_the_default_sound_gen() {
     // Le gain : 0,5 d'amplitude = Level 1 (a 0,09 dB pres, sous le seuil).
     assert_eq!(v[p::LEVEL], 1.0);
     near(v[p::ENV], 0.0, 0.0);
-    // ENV 2-4 : l'ADSR par defaut du Sound Gen, chute et relachement x 0,8.
+    // ENV 2-4 : l'ADSR par defaut du Sound Gen, chute et relachement x 0,8 ;
+    // a leurs defauts, elles ne demandent pas de forme d'elles-memes.
     for n in 1..4 {
         near(nt(&c, n, notes::E_ATTACK), 0.01, 1e-12);
         near(nt(&c, n, notes::E_DECAY), 0.08, 1e-12);
@@ -145,20 +155,17 @@ fn the_defaults_play_the_default_sound_gen() {
         near(nt(&c, n, notes::E_RELEASE), 0.16, 1e-12);
         assert_eq!(nt(&c, n, notes::E_SYNC), 0.0);
     }
-    // ENV 1 : la copie de l'ampli converti.
-    for (i, val) in amp_mirror(&v) {
-        assert!(c.notes.contains(&(i, val)), "ENV 1 {i}");
-    }
+    assert_eq!(c.tuned, [false; 3]);
+    // ENV 1 : l'ampli converti, en enveloppe.
+    assert_eq!(c.amp, Env::of_amp(&v));
     near(nt(&c, 0, notes::E_DECAY), 0.08, 1e-12);
     // Tout l'etat de CP Source, rien d'autre (ni sorties, ni HOLD, ni
-    // boites aux lettres) ; 28 reglages d'enveloppe, jamais une sortie.
+    // boites aux lettres).
     assert!(c.source.iter().all(|&(i, _)| cp_source::is_saved(i)));
     assert_eq!(
         c.source.len(),
         (0..N_PARAMS).filter(|&i| cp_source::is_saved(i)).count()
     );
-    assert_eq!(c.notes.len(), 28);
-    assert!(c.notes.iter().all(|&(i, _)| notes::is_env_setting(i)));
     assert!(c.source.iter().all(|&(_, x)| (0.0..=1.0).contains(&x)));
 }
 
@@ -375,7 +382,7 @@ fn filter_level_click_and_the_rest() {
 }
 
 #[test]
-fn envelopes_two_to_four_go_to_the_notes_jsfx() {
+fn envelopes_two_to_four_keep_their_law() {
     let mut s = sg();
     // ENV 2 libre.
     s[sgi::env_delay(0)] = 0.05;
@@ -415,12 +422,21 @@ fn envelopes_two_to_four_go_to_the_notes_jsfx() {
     assert_eq!(nt(&c, 3, notes::E_SYNC), 1.0, "1/32");
     assert_eq!(AMP_SYNC_NAMES[1], "1/32");
     assert!(!lost(&c, "ENV 2"));
-    // Tout dans les bornes du JSFX.
-    for &(i, val) in &c.notes {
-        let (_, k) = notes::env_of(i).unwrap();
-        let (lo, hi) = notes::ENV_RANGE[k];
-        assert!((lo..=hi).contains(&val), "{i} = {val}");
+    // Chacune reglee loin de son defaut : une forme, meme sans lien.
+    assert_eq!(c.tuned, [true; 3]);
+    // Dans les bornes des enveloppes d'avant.
+    for n in 1..4 {
+        for k in 0..notes::E_OUT {
+            let (lo, hi) = notes::ENV_RANGE[k];
+            let val = nt(&c, n, k);
+            assert!((lo..=hi).contains(&val), "ENV {} {k} = {val}", n + 1);
+        }
     }
+    // Un seul reglage change suffit (la synchro d'ENV 4, ici) ; les autres
+    // restent a leur defaut.
+    let mut s = sg();
+    s[sgi::env_sync(2)] = 1.0;
+    assert_eq!(sg_to_source(&s).tuned, [false, false, true]);
 }
 
 #[test]
@@ -439,7 +455,7 @@ fn a_synced_amp_keeps_its_divisions() {
     assert_eq!(cp_source::env_steps(v[p::RELEASE], 1), 4);
     assert_eq!(cp_source::env_steps(v[p::AMP_DELAY], 0), 1);
     assert!(c.lost.is_empty(), "{:?}", c.lost);
-    // ENV 1 du JSFX Notes : les memes pas.
+    // ENV 1 (l'ampli, que sa forme suit) : les memes pas.
     assert_eq!(nt(&c, 0, notes::E_SYNC), 2.0);
     assert_eq!((16.0 * time_v(nt(&c, 0, notes::E_ATTACK))).round(), 4.0);
     // L'ADSR coupee : une porte franche.
@@ -494,7 +510,7 @@ fn the_sample_region_starts_where_the_sound_gen_started() {
 
 #[test]
 fn modulated_knobs_find_their_place_and_depth() {
-    use Target::{Drop, Notes, Source};
+    use Target::{Drop, Source};
     // PITCH : sur Pitch Mod, la meme excursion en demi-tons.
     for l in 0..3 {
         assert_eq!(
@@ -553,16 +569,25 @@ fn modulated_knobs_find_their_place_and_depth() {
     );
     assert_eq!(sg_param_target(sgi::POLY), Source(p::POLY));
     near(sg_depth_scale(sgi::POLY), 7.0 / 15.0, 0.0);
-    // ENV 2-4 : leurs reglages dans le JSFX Notes ; les sorties, la synchro,
-    // les gestes, les sorties de mesure : nulle part.
-    assert_eq!(
-        sg_param_target(sgi::env_attack(0)),
-        Notes(notes::env_p(1, notes::E_ATTACK))
-    );
-    assert_eq!(
-        sg_param_target(sgi::env_hold(2)),
-        Notes(notes::env_p(3, notes::E_HOLD))
-    );
+    // ENV 2-4 : leurs temps ne vont nulle part (leur forme les dessine),
+    // dits par leur enveloppe ; les sorties, les gestes, les sorties de
+    // mesure : nulle part non plus.
+    for j in 0..3 {
+        for i in [
+            sgi::env_delay(j),
+            sgi::env_attack(j),
+            sgi::env_hold(j),
+            sgi::env_decay(j),
+            sgi::env_sustain(j),
+            sgi::env_release(j),
+            sgi::env_sync(j),
+        ] {
+            assert_eq!(sg_param_target(i), Drop, "{i}");
+            assert_eq!(sg_env_of(i), Some(j as u8 + 2), "{i}");
+        }
+    }
+    assert_eq!(sg_env_of(sgi::ATTACK), None);
+    assert_eq!(sg_env_of(63), None, "la sortie d'ENV 2");
     for i in [
         31,
         52,
@@ -585,7 +610,6 @@ fn modulated_knobs_find_their_place_and_depth() {
     for i in 0..SG_COUNT {
         match sg_param_target(i) {
             Source(t) => assert!(cp_source::is_modulable(t), "{i} -> {t}"),
-            Notes(t) => assert!(notes::is_env_setting(t), "{i} -> {t}"),
             Drop => {}
         }
     }
@@ -933,9 +957,9 @@ fn the_model_of_a_converted_track_follows_cp_source() {
     };
     let mut m: BTreeMap<String, PState> = BTreeMap::new();
     // La coupure (LFO 1), la frequence et le decalage d'OSC 1 (deux liens
-    // vers Pitch Mod), l'attaque d'ENV 2 (vers le JSFX Notes), une forme
-    // d'onde (nulle part), un reglage suivi sans source (oublie), un effet
-    // de l'utilisateur (intouche).
+    // vers Pitch Mod), l'attaque d'ENV 2 (nulle part : sa forme la
+    // dessine), une forme d'onde (nulle part), un reglage suivi sans source
+    // (oublie), un effet de l'utilisateur (intouche).
     m.insert(pkey("{G}", sgi::CUTOFF), led(1, 0.3));
     m.insert(pkey("{G}", sgi::FREQ[0]), led(2, 0.1));
     m.insert(pkey("{G}", sgi::PM[0]), led(3, 0.2));
@@ -952,16 +976,16 @@ fn the_model_of_a_converted_track_follows_cp_source() {
     m.insert(pkey("{U}", 3), led(6, 0.5));
     let base = |t: Target| match t {
         Target::Source(j) if j == p::CUTOFF => 0.66,
-        Target::Notes(_) => 0.02,
         _ => 0.5,
     };
-    let r = remap_sg_model(&mut m, "{G}", "{S}", Some("{N}"), &base);
+    let r = remap_sg_model(&mut m, "{G}", "{S}", &base);
     // RES : suivi par le pad (x et y par defaut) : porte lui aussi.
     assert_eq!(
         r,
         Remapped {
-            moved: 5,
-            dropped: 1
+            moved: 4,
+            dropped: 2,
+            env_times: [true, false, false],
         }
     );
     assert!(m.keys().all(|k| !k.starts_with("{G}")));
@@ -976,15 +1000,14 @@ fn the_model_of_a_converted_track_follows_cp_source() {
     assert_eq!(slots, vec![2, 3]);
     near(pm.range, 0.1 * sg_depth_scale(sgi::FREQ[0]), 1e-12);
     near(pm.srcs[1].depth, 0.2 * sg_depth_scale(sgi::PM[0]), 1e-12);
-    let atk = &m[&pkey("{N}", notes::env_p(1, notes::E_ATTACK))];
-    near(atk.base, 0.02, 0.0);
     assert!(m.contains_key(&pkey("{S}", cp_source::p::RESO)));
     assert_eq!(m[&pkey("{U}", 3)].srcs[0].slot, 6);
-    // Sans JSFX Notes, les reglages des enveloppes se perdent.
+    assert_eq!(m.len(), 4);
+    // Le temps d'ENV 4 mene : perdu, dit par son enveloppe.
     let mut m2: BTreeMap<String, PState> = BTreeMap::new();
     m2.insert(pkey("{G}", sgi::env_decay(2)), led(1, 0.2));
-    let r = remap_sg_model(&mut m2, "{G}", "{S}", None, &base);
-    assert_eq!(r.dropped, 1);
+    let r = remap_sg_model(&mut m2, "{G}", "{S}", &base);
+    assert_eq!((r.dropped, r.env_times), (1, [false, false, true]));
     assert!(m2.is_empty());
 }
 
@@ -1012,7 +1035,8 @@ fn a_snapshot_of_the_sound_gen_lands_on_cp_source() {
     };
     let int = internal_capture(&t, &old);
     assert_eq!(int.len(), 3);
-    // Rappele sur une piste convertie : CP Source et le JSFX Notes.
+    // Rappele sur une piste convertie : CP Source ; le temps d'ENV 3 ne
+    // va nulle part (sa forme le dessine), meme avec un JSFX Notes.
     let here = Internals {
         source: Some("{S}".into()),
         notes: Some("{N}".into()),
@@ -1027,10 +1051,7 @@ fn a_snapshot_of_the_sound_gen_lands_on_cp_source() {
     let cut = &t2.params[&pkey("{S}", p::CUTOFF)];
     near(cut.base, 0.7, 0.0);
     assert_eq!(cut.srcs[0].slot, 2);
-    let rel = &t2.params[&pkey("{N}", notes::env_p(2, notes::E_RELEASE))];
-    near(rel.range, 0.25 * sg_depth_scale(sgi::env_release(1)), 1e-12);
-    near(rel.base, 0.4, 0.0);
-    assert_eq!(t2.params.len(), 2);
+    assert_eq!(t2.params.len(), 1);
     // Une piste qui garde son Sound Gen (contourne) : il reprend les siens.
     let both = Internals {
         sg: Some("{G2}".into()),
@@ -1088,4 +1109,169 @@ fn an_envelope_knob_follows_the_cp_source_law() {
     // Hors du bloc des enveloppes : tel quel.
     near(env_knob(3, 0.25), 0.25, 0.0);
     let _ = (kbd::NOTE, AMP_SYNC_NAMES.len(), dh_v(0.0));
+}
+
+#[test]
+fn the_envelopes_a_track_reads_become_shapes_with_their_exact_law() {
+    use crate::convert::{sg_env_shapes, sg_envs};
+    use crate::migrate::{CodeMap, env_shape};
+    use crate::mods::{SlotMap, TrackMods};
+    let mut s = sg();
+    // ENV 3 reglee loin de son defaut.
+    s[sgi::env_attack(1)] = 0.3;
+    let c = sg_to_source(&s);
+    // ENV 1 et ENV 2 lues par des liens, ENV 3 reglee : des formes ; ENV 4
+    // a son defaut, sans lien : rien.
+    let no_name = |_: i32| None;
+    let envs = sg_envs(&c, &[3, 201, 202], &no_name);
+    assert_eq!(envs.iter().map(|e| e.n).collect::<Vec<_>>(), vec![1, 2, 3]);
+    assert!(envs[0].follow_amp && !envs[1].follow_amp && !envs[2].follow_amp);
+    assert_eq!(
+        (envs[0].env, envs[1].env, envs[2].env),
+        (c.amp, c.envs[0], c.envs[1])
+    );
+    // Un nom d'avant la garde, meme sans lien.
+    let named = |code: i32| (code == 204).then(|| "Swell".to_string());
+    assert!(
+        sg_envs(&c, &[], &named)
+            .iter()
+            .any(|e| e.n == 4 && e.name.as_deref() == Some("Swell"))
+    );
+    // Les formes : des slots libres (2 est allume, 1 a la piste), la loi
+    // EXACTE de chaque enveloppe, une forme SUSTAIN allumee.
+    let mut own = TrackMods::default();
+    own.add_shape(1, cp_shape::Shape::default());
+    let map = SlotMap::default();
+    let res = sg_env_shapes(&envs, &CodeMap::default(), &own, &map, &[2], 4.0, 120.0);
+    assert_eq!(
+        res.write.iter().map(|w| w.0).collect::<Vec<_>>(),
+        vec![3, 4, 5]
+    );
+    for (e, w) in envs.iter().zip(&res.write) {
+        let law = env_shape(&e.env, 4.0, 120.0).shape;
+        assert_eq!(law.mode, cp_shape::Mode::Sustain);
+        assert!(w.1 == law && w.2, "ENV {}", e.n);
+        let code = 300 + w.0 as i32;
+        assert_eq!(res.own.shape(code), Some(&law));
+        assert_eq!(res.codes.map(200 + e.n as i32), code);
+    }
+    let m3 = res.own.get(303).unwrap();
+    assert!(m3.name == "ENV 1" && m3.follow_amp);
+    assert_eq!(res.own.get(304).unwrap().name, "ENV 2");
+    assert!(res.own.has(301) && res.approx.is_empty());
+    // IDEMPOTENTE : refaite sur la piste convertie (sa table, ses formes),
+    // les memes slots, rien de neuf ; une loi changee se reecrit a sa place.
+    let mut s2 = s.clone();
+    s2[sgi::env_attack(0)] = 0.5;
+    let c2 = sg_to_source(&s2);
+    let envs2 = sg_envs(&c2, &[3, 201, 202], &no_name);
+    let again = sg_env_shapes(
+        &envs2,
+        &res.codes,
+        &res.own,
+        &map,
+        &[2, 3, 4, 5],
+        4.0,
+        120.0,
+    );
+    assert_eq!(
+        again.write.iter().map(|w| w.0).collect::<Vec<_>>(),
+        vec![3, 4, 5]
+    );
+    assert_eq!(again.codes, res.codes);
+    assert_eq!(again.own.list.len(), res.own.list.len());
+    let law2 = env_shape(&c2.envs[0], 4.0, 120.0).shape;
+    assert_eq!(again.own.shape(304), Some(&law2));
+    assert_ne!(res.own.shape(304), Some(&law2));
+    // Une forme que la piste ne tient plus : un slot libre, la table suit.
+    let mut gone = res.own.clone();
+    assert!(gone.remove(304));
+    let re = sg_env_shapes(&envs, &res.codes, &gone, &map, &[2, 3, 4, 5], 4.0, 120.0);
+    assert_eq!(
+        re.write.iter().map(|w| w.0).collect::<Vec<_>>(),
+        vec![3, 5, 6]
+    );
+    assert_eq!(re.codes.map(202), 306);
+    let mut table = res.codes.clone();
+    for &(a, b) in &re.codes.pairs {
+        table.set(a, b);
+    }
+    assert_eq!(
+        (table.map(201), table.map(202), table.map(203)),
+        (303, 306, 305)
+    );
+    // Aucune enveloppe : rien.
+    let none = sg_env_shapes(&[], &CodeMap::default(), &own, &map, &[], 4.0, 120.0);
+    assert!(none.write.is_empty() && none.codes.pairs.is_empty() && none.own == own);
+}
+
+#[test]
+fn a_converted_link_on_an_envelope_reads_its_shape() {
+    use crate::migrate::CodeMap;
+    use crate::model::{PState, Src, Track, pkey};
+    use crate::slots::Pol;
+    // ENV 2 sur ReaEQ (profondeur, polarite, un lien sur ce lien), ENV 3 sur
+    // l'axe X du pad.
+    let mut t = Track::default();
+    let mut ps = PState {
+        sel: true,
+        ..PState::default()
+    };
+    let mut e2 = Src::new(202, -0.4);
+    e2.pol = Some(Pol::Bi);
+    e2.dmods.push(Src::new(203, 0.2));
+    ps.srcs.push(e2);
+    t.params.insert(pkey("{EQ}", 0), ps);
+    t.pad.src_x = 203;
+    let mut m = CodeMap::default();
+    m.add(202, 304);
+    m.add(203, 305);
+    assert_eq!(m.apply(&mut t), 3);
+    let l = &t.params[&pkey("{EQ}", 0)].srcs[0];
+    assert_eq!((l.slot, l.depth, l.pol), (304, -0.4, Some(Pol::Bi)));
+    assert_eq!((l.dmods[0].slot, l.dmods[0].depth), (305, 0.2));
+    assert_eq!(t.pad.src_x, 305);
+    // `set` remplace une paire perimee, `add` la garde.
+    m.add(202, 309);
+    assert_eq!(m.map(202), 304);
+    m.set(202, 309);
+    assert_eq!((m.map(202), m.pairs.len()), (309, 2));
+    m.set(204, 310);
+    assert_eq!(m.map(204), 310);
+}
+
+#[test]
+fn a_preset_names_the_sources_it_and_its_snapshots_read() {
+    use crate::model::{PState, Src};
+    use crate::preset::{Preset, PresetFx, Snapshot, preset_sources};
+    let led = |slot: i32| PState {
+        sel: true,
+        srcs: vec![Src::new(slot, 0.5)],
+        ..PState::default()
+    };
+    let mut p = Preset::default();
+    let mut f = PresetFx::default();
+    let mut l = led(202);
+    l.srcs[0].dmods.push(Src::new(5, 0.1));
+    f.params.insert(0, ("Gain".into(), l));
+    // Un parametre relache ne lit rien.
+    f.params.insert(
+        1,
+        (
+            "Freq".into(),
+            PState {
+                sel: false,
+                ..led(204)
+            },
+        ),
+    );
+    p.fx.push(f);
+    p.internal.insert(("sg".into(), sgi::CUTOFF), led(301));
+    p.pad.src_y = 231;
+    let mut snap = Snapshot::default();
+    snap.params.insert("ReaEQ||Gain".into(), led(203));
+    snap.pad.src_x = 201;
+    p.snapshots.insert("A".into(), snap);
+    assert_eq!(preset_sources(&p), vec![5, 201, 202, 203, 231, 301]);
+    assert!(preset_sources(&Preset::default()).is_empty());
 }
