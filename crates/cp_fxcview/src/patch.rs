@@ -860,7 +860,7 @@ pub(crate) fn graph(d: &Data, v: &View, tk: &Tokens) -> Graph {
         let draws = matches!(house, Some(House::Filter | House::Eq3));
         let names = ls
             .iter()
-            .map(|l| tw(tk, F::Label, &l.name) + 34.0)
+            .map(|l| tw(tk, F::Label, &l.name) + 74.0)
             .fold(0.0f32, f32::max);
         let head = tw(tk, F::LabelBold, &title) + tw(tk, F::Small, &sub) + 44.0;
         let w = if draws {

@@ -1979,7 +1979,7 @@ fn links_chips(b: &mut B, g: &Graph, r: R) -> f32 {
     if !any {
         b.text(
             R::new(r.x, y, r.w, h),
-            "No link yet: drag a modulator's output onto a param",
+            "No link",
             F::Label,
             c.dim,
             Align::Left,

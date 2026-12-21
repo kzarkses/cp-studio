@@ -4144,4 +4144,28 @@ mod tests {
         decode_view("seqopen={A}:12,:3,{B}:x,{C}:4", &mut w);
         assert_eq!(w.seq_focus, vec![("{C}".to_string(), 4)]);
     }
+
+    /// PATCH, ses places tirees et ses parametres montres (par piste)
+    /// passent un redemarrage.
+    #[test]
+    fn patch_and_its_places_survive_a_restart() {
+        let mut v = View::new();
+        v.set_patch(true);
+        v.patch.track = "{T1}".into();
+        v.patch.place("fx:{A-1}", 120.0, -40.0);
+        v.patch.place("mod:3", 300.0, 20.0);
+        v.patch.expose("{A-1}#12");
+        v.patch.track = "{T2}".into();
+        v.patch.place("src", 10.0, 232.0);
+        let mut w = View::new();
+        decode_view(&encode_view(&v), &mut w);
+        assert!(w.patch_on());
+        assert_eq!(w.patch.pos, v.patch.pos);
+        assert_eq!(w.patch.exposed, v.patch.exposed);
+        // PANELS, rien de tire : se relit vide.
+        let mut w = View::new();
+        w.set_patch(true);
+        decode_view(&encode_view(&View::new()), &mut w);
+        assert!(!w.patch_on() && w.patch.pos.is_empty() && w.patch.exposed.is_empty());
+    }
 }
