@@ -148,6 +148,9 @@ pub enum Act {
     DockGrab,
     /// Un autre onglet du docker est clique : montrer sa vue.
     DockSwitch(usize),
+    /// La croix d'un onglet du docker (ou le bouton du milieu sur lui) :
+    /// fermer sa vue.
+    DockClose(usize),
     ViewMenu {
         x: f32,
         y: f32,
@@ -399,6 +402,12 @@ impl View {
     pub fn on_tab(&self, x: f32, y: f32) -> bool {
         let (w, h) = self.size;
         self.dock.at(w, h, self.scale, x, y).is_some()
+    }
+
+    /// Le curseur sur les onglets (la fleche sur une croix).
+    pub fn tab_pointer(&self, x: f32, y: f32) -> cp_ui::Pointer {
+        let (w, h) = self.size;
+        self.dock.pointer(w, h, self.scale, x, y)
     }
 
     /// Les onglets de la vue ancree, au pied de la vue : la rangee.
@@ -820,13 +829,34 @@ impl View {
         self.nfx = chain.fx.len();
         let (w, h) = self.size;
         let l = self.layout(th, st, w, h);
-        // Le bouton du milieu : la main fait defiler la liste.
+        // Une fermeture armee sur les onglets : son lacher leur revient (la
+        // vue se ferme s'il tombe sur la meme cible).
+        if let Ev::Up { x, y, b, .. } = *ev {
+            if self.dock.armed_by(b) {
+                self.mark();
+                return self
+                    .dock
+                    .release(b, w, h, self.scale, x, y)
+                    .map(Act::DockClose);
+            }
+        }
+        // Le bouton du milieu : la main fait defiler la liste (pas depuis un
+        // onglet : il le ferme au lacher).
         match *ev {
             Ev::Down {
+                x,
                 y,
                 b: Button::Middle,
                 ..
             } => {
+                if self
+                    .dock
+                    .down(Button::Middle, w, h, self.scale, x, y)
+                    .is_some()
+                {
+                    self.mark();
+                    return None;
+                }
                 self.hand = Some((y, self.scroll));
                 return None;
             }
@@ -862,9 +892,8 @@ impl View {
                 self.drag_move(&l, x, y)
             }
             Ev::Leave => {
-                if self.hover != Hit::None || self.dock.hot.is_some() {
+                if self.dock.leave() || self.hover != Hit::None {
                     self.hover = Hit::None;
-                    self.dock.hot = None;
                     self.mark();
                 }
                 None
@@ -948,10 +977,11 @@ impl View {
         match hit {
             Hit::DockHandle => {
                 let (w, h) = self.size;
-                if let Some(cp_ui::handle::Press::Switch(i)) =
-                    self.dock.press(w, h, self.scale, x, y)
-                {
-                    return Some(Act::DockSwitch(i));
+                match self.dock.down(Button::Left, w, h, self.scale, x, y) {
+                    Some(cp_ui::handle::Press::Switch(i)) => return Some(Act::DockSwitch(i)),
+                    // Armee : la vue se ferme au lacher sur la croix.
+                    Some(cp_ui::handle::Press::Close(_)) => return None,
+                    _ => {}
                 }
                 self.drag = Some(Drag::Handle { x0: x, y0: y });
                 None

@@ -2787,6 +2787,11 @@ impl App {
                     self.dock_switch(h, i);
                 }
             }
+            GAct::DockClose(i) => {
+                if let Some(h) = self.gt.win.as_ref().map(|w| w.hwnd) {
+                    self.dock_close(h, i);
+                }
+            }
             GAct::TrackFx { t } => {
                 let Some(h) = head(self, t) else { return };
                 if h.fx.is_empty() {

@@ -1164,7 +1164,7 @@ impl App {
             msg::SETCURSOR if (m.lp & 0xFFFF) == 1 => {
                 let (cx, cy) = Self::mouse_over(hwnd)?;
                 let p = match self.fxc.view.hit(cx, cy) {
-                    Ctl::DockHandle => cp_ui::Pointer::ItemMove,
+                    Ctl::DockHandle => self.fxc.view.tab_pointer(cx, cy),
                     Ctl::ShapeArea => self.fxc.view.big_pointer(),
                     Ctl::AmpWell => self.fxc.view.amp_pointer(),
                     Ctl::Seam(_) => cp_ui::Pointer::ResizeWE,
@@ -1356,6 +1356,7 @@ impl App {
         match a {
             Act::DockGrab => self.dock_grab(h),
             Act::DockSwitch(i) => self.dock_switch(h, *i),
+            Act::DockClose(i) => self.dock_close(h, *i),
             Act::ViewMenu(x, y) => self.fxc_place_menu(*x, *y),
             _ => return false,
         }

@@ -24,6 +24,39 @@ use crate::{App, Place, SECTION, hi16, lo16, mods, msg};
 const TITLE: &str = "CP Transport";
 const IDENT: &str = "cp_studio_transport";
 
+/// Les modules de CP Transport, dans l'ordre de ses icones (celui de
+/// `view_tabs` et de `Act::View`) : leur nom, ce qui les ouvre, ce qui les
+/// ferme. La croix d'un onglet de docker ferme par la meme ligne
+/// (`crate::docking::tab_close_op`).
+pub(crate) const VIEW_OPS: [(&str, crate::WinOp, crate::WinOp); 9] = {
+    use crate::WinOp as W;
+    [
+        ("Arrange", W::ViewArrange, W::ViewArrange),
+        ("Browser", W::ViewBrowser, W::Close),
+        ("Guitar Tab", W::GtabOpen, W::GtabClose),
+        ("Editor", W::EdOpen, W::EdClose),
+        ("Session", W::SesOpen, W::SesClose),
+        ("FX Browser", W::FxbOpen, W::FxbClose),
+        ("WorkStation", W::FxcOpen, W::FxcClose),
+        ("Sampler", W::SmpOpen, W::SmpClose),
+        ("Harmony", W::HmyOpen, W::HmyClose),
+    ]
+};
+
+/// Un clic sur l'icone `i` d'un module place en `p` : le montrer la ou il
+/// vit ; deja devant, le cacher (vue principale : l'Arrange revient, le
+/// module reste gare ; ancre ou flottant : il se ferme).
+pub(crate) fn click_op(i: usize, p: Placed) -> crate::WinOp {
+    let (_, open, close) = VIEW_OPS[i.min(VIEW_OPS.len() - 1)];
+    if i == 0 || (matches!(p, Placed::Main { .. }) && p.visible()) {
+        crate::WinOp::ViewArrange
+    } else if !p.visible() {
+        open
+    } else {
+        close
+    }
+}
+
 /// Les actions de REAPER que pilote le transport (noms verifies par
 /// l'auto-test dans le vrai REAPER).
 pub(crate) mod cmd {
@@ -524,45 +557,10 @@ impl App {
         }
     }
 
-    /// Un clic sur un module : le montrer la ou il vit ; deja devant, le
-    /// cacher (vue principale : l'Arrange revient, le module reste gare ;
-    /// ancre ou flottant : il se ferme).
+    /// Un clic sur un module (`click_op`).
     fn view_click(&mut self, i: usize) {
-        use crate::WinOp as W;
         let p = self.view_tabs().get(i).map_or(Placed::Closed, |t| t.place);
-        const OPEN: [W; 9] = [
-            W::ViewArrange,
-            W::ViewBrowser,
-            W::GtabOpen,
-            W::EdOpen,
-            W::SesOpen,
-            W::FxbOpen,
-            W::FxcOpen,
-            W::SmpOpen,
-            W::HmyOpen,
-        ];
-        const CLOSE: [W; 9] = [
-            W::ViewArrange,
-            W::Close,
-            W::GtabClose,
-            W::EdClose,
-            W::SesClose,
-            W::FxbClose,
-            W::FxcClose,
-            W::SmpClose,
-            W::HmyClose,
-        ];
-        let i = i.min(8);
-        let op = if i == 0 {
-            W::ViewArrange
-        } else if !p.visible() {
-            OPEN[i]
-        } else if matches!(p, Placed::Main { .. }) {
-            W::ViewArrange
-        } else {
-            CLOSE[i]
-        };
-        self.queue(op);
+        self.queue(click_op(i, p));
     }
 
     // -----------------------------------------------------------------------

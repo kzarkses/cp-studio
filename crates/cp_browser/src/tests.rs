@@ -33,6 +33,8 @@ struct Fake {
     /// La poignee de la vue tiree (le glisser passe a REAPER).
     grabbed: usize,
     switched: Vec<usize>,
+    /// Les onglets fermes par leur croix (ou le bouton du milieu).
+    closed: Vec<usize>,
 }
 
 /// Un long fichier synthetique : a gauche un La a 0,25, a droite la seconde
@@ -85,6 +87,7 @@ impl Fake {
             real: Vec::new(),
             grabbed: 0,
             switched: Vec::new(),
+            closed: Vec::new(),
         }
     }
 
@@ -119,6 +122,9 @@ impl Host for Fake {
     }
     fn dock_switch(&mut self, i: usize) {
         self.switched.push(i);
+    }
+    fn dock_close(&mut self, i: usize) {
+        self.closed.push(i);
     }
     fn load(&mut self, path: &str) -> u32 {
         let t = self.next;
@@ -1087,9 +1093,160 @@ fn l_onglet_de_la_vue_ancree() {
     let mut sc = Screen::new(460, 520);
     sc.shot(&mut b, &mut h, "onglets");
     b.dock.hot = None;
+    // La croix de l'autre onglet : rien a l'appui, sa vue se ferme au
+    // lacher dessus ; ni glisser ni changement de vue.
+    let c1 = cp_ui::handle::close_rect(r2, 1.0);
+    let (cx, cy) = (c1.0 + c1.2 * 0.5, c1.1 + c1.3 * 0.5);
+    ev(&mut b, &mut h, Ev::Move { x: cx, y: cy, mods });
+    assert!(b.on_tab_close(cx, cy) && b.dock.hot_close);
+    let press = |b: &mut Browser, h: &mut Fake, x: f32, y: f32, bt: Button| {
+        b.event(
+            h,
+            &Ev::Down {
+                x,
+                y,
+                b: bt,
+                dbl: false,
+                mods,
+            },
+        );
+    };
+    let lift = |b: &mut Browser, h: &mut Fake, x: f32, y: f32, bt: Button| {
+        b.event(h, &Ev::Up { x, y, b: bt, mods });
+    };
+    press(&mut b, &mut h, cx, cy, Button::Left);
+    assert!(h.closed.is_empty());
+    let mut sc = Screen::new(460, 520);
+    sc.shot(&mut b, &mut h, "onglets_croix");
+    lift(&mut b, &mut h, cx, cy, Button::Left);
+    assert_eq!(h.closed, [1]);
+    assert_eq!((h.switched.len(), h.grabbed), (1, 1));
+    // Appuyee, puis lachee hors de la croix : rien.
+    press(&mut b, &mut h, cx, cy, Button::Left);
+    ev(
+        &mut b,
+        &mut h,
+        Ev::Move {
+            x: 200.0,
+            y: 300.0,
+            mods,
+        },
+    );
+    lift(&mut b, &mut h, 200.0, 300.0, Button::Left);
+    assert_eq!(h.closed, [1]);
+    // Sa propre croix ferme sa vue, et le glisser part toujours du corps.
+    let r1 = b.dock.rects(b.lay.w, b.lay.h, 1.0)[0];
+    let c0 = cp_ui::handle::close_rect(r1, 1.0);
+    let (ox, oy) = (c0.0 + 4.0, c0.1 + 4.0);
+    press(&mut b, &mut h, ox, oy, Button::Left);
+    ev(
+        &mut b,
+        &mut h,
+        Ev::Move {
+            x: ox + 1.0,
+            y: oy,
+            mods,
+        },
+    );
+    lift(&mut b, &mut h, ox + 1.0, oy, Button::Left);
+    assert_eq!((h.closed.as_slice(), h.grabbed), (&[1usize, 0][..], 1));
+    press(&mut b, &mut h, r1.0 + 4.0, oy, Button::Left);
+    ev(
+        &mut b,
+        &mut h,
+        Ev::Move {
+            x: 60.0,
+            y: y + 40.0,
+            mods,
+        },
+    );
+    assert_eq!(h.grabbed, 2, "le glisser part du corps");
+    lift(&mut b, &mut h, 60.0, y + 40.0, Button::Left);
+    // Le bouton du milieu sur un onglet le ferme au lacher, sans faire
+    // defiler la forme d'onde.
+    press(&mut b, &mut h, r2.0 + 6.0, r2.1 + 6.0, Button::Middle);
+    assert!(b.grab == Grab::None);
+    lift(&mut b, &mut h, r2.0 + 8.0, r2.1 + 6.0, Button::Middle);
+    assert_eq!(h.closed, [1, 0, 1]);
+    // Le clic droit garde le menu de la vue (rien de ferme).
+    press(&mut b, &mut h, cx, cy, Button::Right);
+    lift(&mut b, &mut h, cx, cy, Button::Right);
+    assert_eq!(h.closed.len(), 3);
     b.dock.names.truncate(1);
     let mut sc = Screen::new(460, 520);
     sc.shot(&mut b, &mut h, "poignee");
+}
+
+/// La planche des croix : une rangee de trois onglets dans chaque etat (au
+/// repos, un onglet survole, sa croix survolee, appuyee), a 100 % et a
+/// 200 %, au theme sombre du toolkit et a celui de Cedric (fond #323232,
+/// accent #1abc98). `%TEMP%\cp_browser_croix_*.png`.
+#[test]
+fn la_planche_des_croix_des_onglets() {
+    use cp_ui::handle::{DockTabs, close_rect};
+    let mut his = Theme::dark(1.0);
+    his.bg = cp_gfx::hex(0x323232);
+    his.bar = cp_gfx::hex(0x373737);
+    his.text = cp_gfx::hex(0xc8c8c8);
+    his.text_dim = cp_gfx::hex(0xa0a0a0);
+    his.text_faint = cp_gfx::hex(0x7b7b7b);
+    his.accent = cp_gfx::hex(0x1abc98);
+    for (tname, base) in [("sombre", Theme::dark(1.0)), ("cedric", his)] {
+        for s in [1.0f32, 2.0] {
+            let mut th = base.clone();
+            th.scale = s;
+            let row = (34.0 * s).round();
+            let (w, hh) = ((340.0 * s) as i32, (row * 4.0 + 8.0 * s) as i32);
+            let mut surf = Surface::new(w, hh);
+            let mut k = Scratch::default();
+            let mut t = TextCache::new(Box::new(GdiGlyphs::new(&["Segoe UI", "Consolas"])));
+            let mut cv = Canvas::new(&mut surf, &mut k);
+            cv.clear(th.bg);
+            let mut tabs = DockTabs::new("Browser");
+            tabs.shown = true;
+            tabs.names = vec!["Browser".into(), "FX Browser".into(), "Session".into()];
+            let rs = tabs.rects(w as f32, row, s);
+            let c1 = close_rect(rs[1], s);
+            let (cx, cy) = (c1.0 + c1.2 * 0.5, c1.1 + c1.3 * 0.5);
+            for i in 0..4 {
+                let mut d = tabs.clone();
+                match i {
+                    1 => {
+                        d.track(w as f32, row, s, rs[1].0 + 4.0 * s, cy);
+                    }
+                    2 => {
+                        d.track(w as f32, row, s, cx, cy);
+                    }
+                    3 => {
+                        d.track(w as f32, row, s, cx, cy);
+                        d.down(Button::Left, w as f32, row, s, cx, cy);
+                    }
+                    _ => {}
+                }
+                cv.push_origin(0.0, i as f32 * row);
+                d.draw(&mut cv, &mut t, &th, w as f32, row, false);
+                cv.pop_origin();
+            }
+            drop(cv);
+            let p = std::env::temp_dir().join(format!(
+                "cp_browser_croix_{tname}_{}.png",
+                (s * 100.0) as i32
+            ));
+            std::fs::write(&p, png::encode(&surf)).unwrap();
+            // La croix se voit : sa cible differe du fond de l'onglet dans
+            // la rangee appuyee (l'accent).
+            let y3 = (3.0 * row + cy) as i32;
+            let px = surf.get(cx as i32, y3);
+            let ac = th.accent;
+            let near = |p: u32| {
+                let (r, g, b) = ((p >> 16) & 255, (p >> 8) & 255, p & 255);
+                (r as i32 - ac.r as i32).abs() < 40
+                    && (g as i32 - ac.g as i32).abs() < 40
+                    && (b as i32 - ac.b as i32).abs() < 40
+            };
+            assert!(near(px), "le centre de la croix appuyee : {px:08x}");
+        }
+    }
 }
 
 #[test]

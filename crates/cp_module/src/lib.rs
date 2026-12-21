@@ -84,6 +84,9 @@ const WIN_PLACE_FLOAT: u32 = 1006;
 const WIN_DOCK_GRAB: u32 = 1007;
 /// Un autre onglet du docker clique : 1100 + son rang.
 const WIN_DOCK_SWITCH: u32 = 1100;
+/// La croix d'un onglet du docker (ou le bouton du milieu) : 1200 + son
+/// rang.
+const WIN_DOCK_CLOSE: u32 = 1200;
 const WIN_HANDLE: u32 = 1010;
 
 pub(crate) mod msg {
@@ -342,6 +345,9 @@ impl BrowserHost for Adapter<'_> {
     }
     fn dock_switch(&mut self, i: usize) {
         *self.action = Some(WIN_DOCK_SWITCH + i.min(99) as u32);
+    }
+    fn dock_close(&mut self, i: usize) {
+        *self.action = Some(WIN_DOCK_CLOSE + i.min(99) as u32);
     }
     fn project_bpm(&mut self) -> f64 {
         self.r.master_tempo()
@@ -925,6 +931,11 @@ impl App {
                     self.dock_switch(h, (k - WIN_DOCK_SWITCH) as usize);
                 }
             }
+            Some(k @ WIN_DOCK_CLOSE..=1299) => {
+                if let Some(h) = self.view.as_ref().map(|v| v.hwnd) {
+                    self.dock_close(h, (k - WIN_DOCK_CLOSE) as usize);
+                }
+            }
             Some(k @ WIN_HANDLE..=1012) => self.set_handle_mode((k - WIN_HANDLE) as u8),
             _ => {}
         }
@@ -1306,7 +1317,12 @@ impl App {
         let (x, y) = ui::screen_to_client(hwnd, sx, sy);
         let l = &self.browser.lay;
         let (x, y) = (x as f32, y as f32);
-        // L'onglet de la vue ancree : le curseur de REAPER pour deplacer.
+        // L'onglet de la vue ancree : le curseur de REAPER pour deplacer ;
+        // sa croix, la fleche.
+        if self.browser.on_tab_close(x, y) {
+            ui::set_cursor(Cursor::Arrow);
+            return;
+        }
         if self.browser.on_tab(x, y) {
             ui::set_pointer(cp_ui::Pointer::ItemMove);
             return;

@@ -555,7 +555,7 @@ impl App {
             Act::Step(c, k, v) => self.fxc_step(c, k, v),
             Act::Note(n, on) => self.fxc_key_gesture(n, on),
             Act::MoveFx(g, det) => self.fxc_set_detached(&g, det),
-            Act::DockGrab | Act::DockSwitch(_) | Act::ViewMenu(..) => {}
+            Act::DockGrab | Act::DockSwitch(_) | Act::DockClose(_) | Act::ViewMenu(..) => {}
             Act::Clip(s) => {
                 let h = self.fxc_hwnd();
                 ui::set_clipboard_text(h, &s);

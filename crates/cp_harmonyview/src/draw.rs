@@ -321,7 +321,10 @@ impl View {
         self.h = h;
         self.s = th.scale;
         cv.clear(th.bg);
-        let lay = layout(th, d.mode, w, h);
+        // Ancree, les onglets du docker prennent le pied : le tableau
+        // s'arrete au-dessus d'eux.
+        let foot = self.foot(w, h, th.scale);
+        let lay = layout(th, d.mode, w, (h - foot).max(0.0));
         self.lay = lay;
         match d.mode {
             Mode::Chords => map::draw(self, cv, text, th, d, lay.map),
@@ -341,6 +344,8 @@ impl View {
         }
         board::draw(self, cv, text, icons, th, d, lay.board);
         self.draw_bar(cv, text, icons, th, d, lay.bar);
+        let grabbed = matches!(self.drag, Some(crate::Drag::Dock { .. }));
+        self.dock.draw(cv, text, th, w, h, grabbed);
         self.ghost_r = board::draw_ghost(self, cv, text, th);
         if let Some(p) = self.pop.as_mut() {
             p.layout(th, text, w, h);

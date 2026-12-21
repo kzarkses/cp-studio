@@ -874,3 +874,115 @@ fn glisser_animer_et_le_menu_se_redessinent_juste() {
         same_as_full(&mut b, &mut v, &d, &format!("menu, survol {k}"));
     }
 }
+
+/// Ancree, la vue porte les onglets de son docker au pied (le tableau
+/// s'arrete au-dessus) ; leur survol ne redessine qu'eux, et juste. La croix
+/// (ou le bouton du milieu) ferme au lacher, l'autre onglet se montre, le
+/// sien se tire, le clic droit ouvre le menu de la vue que le module
+/// remplit (son choix revient en `PlacePick`).
+#[test]
+fn les_onglets_du_docker() {
+    use cp_ui::handle::close_rect;
+    use cp_ui::pop::Entry;
+    let w = world();
+    let d = w.data();
+    let mut b = Bench::new(1440, 900);
+    let th = b.th.clone();
+    let mut v = View::new();
+    b.draw(&mut v, &d);
+    let free = v.lay.board;
+    v.dock.shown = true;
+    v.dock.names = vec!["Sampler".into(), "Harmony".into()];
+    v.dock.active = 1;
+    v.mark();
+    b.draw(&mut v, &d);
+    v.take_damage(1440.0, 900.0);
+    let r = v.tab_rect();
+    assert!(r.0 < 10.0 && r.1 + r.3 == 900.0);
+    assert!(v.lay.board.bottom() <= r.1 && v.lay.board.bottom() < free.bottom());
+    let rs = v.dock.rects(1440.0, 900.0, 1.0);
+    let at = |r: (f32, f32, f32, f32)| (r.0 + r.2 * 0.5, r.1 + r.3 * 0.5);
+    let (c0, c1) = (at(close_rect(rs[0], 1.0)), at(close_rect(rs[1], 1.0)));
+    // Le survol : l'onglet, puis sa croix ; seulement eux, et juste.
+    for (k, p) in [(rs[0].0 + 6.0, c0.1), c0, c1, (300.0, 300.0)]
+        .into_iter()
+        .enumerate()
+    {
+        v.event(
+            &d,
+            &th,
+            &Ev::Move {
+                x: p.0,
+                y: p.1,
+                mods: M,
+            },
+        );
+        let area = redraw_damage(&mut b, &mut v, &d);
+        assert!(area < 1440.0 * 900.0 * 0.1, "survol {k} : {area}");
+        same_as_full(&mut b, &mut v, &d, &format!("onglets, survol {k}"));
+    }
+    v.event(
+        &d,
+        &th,
+        &Ev::Move {
+            x: c1.0,
+            y: c1.1,
+            mods: M,
+        },
+    );
+    assert!(v.hover.is_none(), "rien de dessous n'est survole");
+    assert!(v.tip(&d).unwrap().contains("another docker"));
+    assert_eq!(v.cursor(), Pointer::Arrow);
+    // La croix : rien a l'appui, fermee au lacher ; lachee ailleurs, rien.
+    assert!(press(&mut v, &d, &th, Button::Left, c0).is_empty());
+    b.shot(&mut v, &d, "onglets");
+    assert_eq!(
+        release(&mut v, &d, &th, Button::Left, c0, M),
+        vec![Act::DockClose(0)]
+    );
+    press(&mut v, &d, &th, Button::Left, c1);
+    assert!(release(&mut v, &d, &th, Button::Left, (300.0, 300.0), M).is_empty());
+    // Le bouton du milieu sur un onglet.
+    let b0 = (rs[0].0 + 6.0, c0.1);
+    assert!(press(&mut v, &d, &th, Button::Middle, b0).is_empty());
+    assert_eq!(
+        release(&mut v, &d, &th, Button::Middle, b0, M),
+        vec![Act::DockClose(0)]
+    );
+    // L'autre onglet : le montrer ; le sien : un glisser.
+    assert_eq!(
+        press(&mut v, &d, &th, Button::Left, b0),
+        vec![Act::DockSwitch(0)]
+    );
+    release(&mut v, &d, &th, Button::Left, b0, M);
+    let b1 = (rs[1].0 + 6.0, c1.1);
+    assert!(press(&mut v, &d, &th, Button::Left, b1).is_empty());
+    assert_eq!(v.cursor(), Pointer::ItemMove);
+    let mv = Ev::Move {
+        x: b1.0 + 30.0,
+        y: b1.1 - 40.0,
+        mods: M,
+    };
+    assert_eq!(v.event(&d, &th, &mv), vec![Act::DockGrab]);
+    assert!(!v.holding());
+    release(&mut v, &d, &th, Button::Left, (b1.0 + 30.0, b1.1 - 40.0), M);
+    // Le clic droit : le menu de la vue ; son choix revient au module.
+    assert_eq!(
+        press(&mut v, &d, &th, Button::Right, b1),
+        vec![Act::ViewMenu { x: b1.0, y: b1.1 }]
+    );
+    v.open_place_menu(vec![Entry::item(4, "Close Harmony")], 200.0, 200.0);
+    b.draw(&mut v, &d);
+    let pr = v.pop.as_ref().unwrap().rects()[0];
+    let row = (pr.x + pr.w * 0.5, pr.y + pr.h * 0.5);
+    let mv = Ev::Move {
+        x: row.0,
+        y: row.1,
+        mods: M,
+    };
+    v.event(&d, &th, &mv);
+    let mut a = press(&mut v, &d, &th, Button::Left, row);
+    a.extend(release(&mut v, &d, &th, Button::Left, row, M));
+    assert_eq!(a, vec![Act::PlacePick(4)]);
+    assert!(v.pop.is_none());
+}

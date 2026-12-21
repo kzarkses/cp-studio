@@ -342,6 +342,75 @@ fn every_control_is_where_it_is_drawn() {
     }
 }
 
+/// Ancree, la WorkStation porte ses onglets au pied, chacun sa croix : la
+/// croix ferme au lacher (pas a l'appui, pas lachee ailleurs), le bouton du
+/// milieu sur un onglet aussi (sans faire defiler), le corps garde le
+/// glisser et le changement de vue, le clic droit le menu de la vue.
+#[test]
+fn les_onglets_et_leur_croix() {
+    use cp_ui::handle::close_rect;
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let mut b = Bench::new(1500, 820);
+    let mut v = fx_view();
+    v.dock.shown = true;
+    v.dock.names = vec!["WorkStation".into(), "Session".into()];
+    v.layout(&d, &b.th, 1500.0, 820.0);
+    let rs = v.dock.rects(1500.0, 820.0, 1.0);
+    let mid = |r: (f32, f32, f32, f32)| (r.0 + r.2 * 0.5, r.1 + r.3 * 0.5);
+    let (c0, c1) = (mid(close_rect(rs[0], 1.0)), mid(close_rect(rs[1], 1.0)));
+    assert_eq!(v.hit(c0.0, c0.1), Ctl::DockHandle);
+    assert_eq!(v.tab_pointer(c0.0, c0.1), cp_ui::Pointer::Arrow);
+    assert_eq!(v.tab_pointer(rs[0].0 + 4.0, c0.1), cp_ui::Pointer::ItemMove);
+    // La croix de l'autre onglet, survolee puis appuyee : rien encore.
+    v.event(&mv(c1.0, c1.1, none()));
+    assert_eq!(v.event(&down(c1.0, c1.1, Button::Left, none())), None);
+    b.shot(&mut v, &d, "onglets_croix");
+    assert_eq!(
+        v.event(&up(c1.0, c1.1, Button::Left, none())),
+        Some(Act::DockClose(1))
+    );
+    // Lachee hors de la croix : rien.
+    v.event(&down(c0.0, c0.1, Button::Left, none()));
+    assert_eq!(
+        v.event(&up(rs[0].0 + 4.0, c0.1, Button::Left, none())),
+        None
+    );
+    // Sa propre croix.
+    v.event(&down(c0.0, c0.1, Button::Left, none()));
+    assert_eq!(
+        v.event(&up(c0.0, c0.1, Button::Left, none())),
+        Some(Act::DockClose(0))
+    );
+    // Le milieu : ferme l'onglet sous lui, la main ne part pas.
+    let b1 = (rs[1].0 + 6.0, c1.1);
+    assert_eq!(v.event(&down(b1.0, b1.1, Button::Middle, none())), None);
+    assert!(v.hand.is_none());
+    assert_eq!(
+        v.event(&up(b1.0 + 4.0, b1.1, Button::Middle, none())),
+        Some(Act::DockClose(1))
+    );
+    // Le corps : changer de vue (l'autre), le glisser (le sien).
+    assert_eq!(
+        v.event(&down(b1.0, b1.1, Button::Left, none())),
+        Some(Act::DockSwitch(1))
+    );
+    v.event(&up(b1.0, b1.1, Button::Left, none()));
+    let b0 = (rs[0].0 + 6.0, c0.1);
+    assert_eq!(v.event(&down(b0.0, b0.1, Button::Left, none())), None);
+    assert_eq!(
+        v.event(&mv(b0.0 + 20.0, b0.1 - 20.0, none())),
+        Some(Act::DockGrab)
+    );
+    v.event(&up(b0.0 + 20.0, b0.1 - 20.0, Button::Left, none()));
+    // Le clic droit : le menu de la vue.
+    assert_eq!(
+        v.event(&down(c0.0, c0.1, Button::Right, none())),
+        Some(Act::ViewMenu(c0.0, c0.1))
+    );
+}
+
 #[test]
 fn gestures_become_acts() {
     let w = world();

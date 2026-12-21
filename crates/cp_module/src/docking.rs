@@ -9,7 +9,10 @@
 //! - le glisser : tirer l'onglet de la vue montre des zones de depot (une
 //!   image par-dessus la fenetre de REAPER, cp_sys::overlay) ; au lacher, la
 //!   vue va dans le docker de la zone (Dock_UpdateDockID, DockWindowRemove,
-//!   DockWindowAddEx : mesure du 2026-11-23).
+//!   DockWindowAddEx : mesure du 2026-11-23) ;
+//! - la croix d'un onglet (ou le bouton du milieu sur lui) : sa vue se ferme
+//!   par le chemin de son icone dans CP Transport (`tab_close_op`), qui la
+//!   montre fermee et la rouvre d'un clic.
 //!
 //! Un docker ou une fenetre de REAPER cotoie nos vues garde la bande de
 //! REAPER : quand sa fenetre est montree, nous n'avons rien a l'ecran pour y
@@ -27,8 +30,36 @@ use cp_ui::handle::{Corner, DockTabs};
 
 use crate::App;
 
-/// Une de nos vues : sa fenetre, le nom de son onglet, et sa cle de docker
-/// (la meme que l'IDENT de son module : REAPER y retient son docker).
+/// Les vues qui ont nos onglets, dans l'ordre des onglets : le nom de
+/// l'onglet (celui de son icone dans CP Transport) et sa cle de docker (la
+/// meme que l'IDENT de son module : REAPER y retient son docker).
+pub(crate) const DOCK_VIEWS: [(&str, &str); 8] = [
+    ("Browser", "cp_studio_browser"),
+    ("Editor", "cp_studio_editor"),
+    ("Guitar Tab", "cp_studio_guitartab"),
+    ("Session", "cp_studio_session"),
+    ("FX Browser", "cp_studio_fxbrowser"),
+    ("WorkStation", "cp_studio_fxconstellation"),
+    ("Sampler", "cp_studio_sampler"),
+    ("Harmony", "cp_studio_harmony"),
+];
+
+/// Ce que fait la croix de l'onglet `i` d'une rangee qui nomme `names` :
+/// fermer cette vue-la par la ligne de son icone dans CP Transport
+/// (`tview::VIEW_OPS`), la meme fermeture que le clic sur l'icone d'une vue
+/// visible ancree ou flottante. None : pas un onglet, ou une vue sans icone.
+pub(crate) fn tab_close_op(names: &[String], i: usize) -> Option<crate::WinOp> {
+    let name = names.get(i)?;
+    if !DOCK_VIEWS.iter().any(|d| d.0 == name) {
+        return None;
+    }
+    crate::tview::VIEW_OPS
+        .iter()
+        .find(|v| v.0 == name)
+        .map(|v| v.2)
+}
+
+/// Une de nos vues : sa fenetre, le nom de son onglet, et sa cle de docker.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ViewRef {
     pub hwnd: Hwnd,
@@ -153,42 +184,90 @@ fn paint_zones(
 impl App {
     /// Nos vues ouvertes, dans l'ordre des onglets.
     pub(crate) fn view_refs(&self) -> Vec<ViewRef> {
-        let v = |h: Option<Hwnd>, name, ident| h.map(|hwnd| ViewRef { hwnd, name, ident });
-        [
-            v(
-                self.view.as_ref().map(|v| v.hwnd),
-                "Browser",
-                "cp_studio_browser",
-            ),
-            v(
-                self.ed.win.as_ref().map(|w| w.hwnd),
-                "Editor",
-                "cp_studio_editor",
-            ),
-            v(
-                self.gt.win.as_ref().map(|w| w.hwnd),
-                "Guitar Tab",
-                "cp_studio_guitartab",
-            ),
-            v(
-                self.ses.win.as_ref().map(|w| w.hwnd),
-                "Session",
-                "cp_studio_session",
-            ),
-            v(
-                self.fxb.win.as_ref().map(|w| w.hwnd),
-                "FX Browser",
-                "cp_studio_fxbrowser",
-            ),
-            v(
-                self.fxc.win.as_ref().map(|w| w.hwnd),
-                "WorkStation",
-                "cp_studio_fxconstellation",
-            ),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        // Dans l'ordre de DOCK_VIEWS.
+        let hwnds = [
+            self.view.as_ref().map(|v| v.hwnd),
+            self.ed.win.as_ref().map(|w| w.hwnd),
+            self.gt.win.as_ref().map(|w| w.hwnd),
+            self.ses.win.as_ref().map(|w| w.hwnd),
+            self.fxb.win.as_ref().map(|w| w.hwnd),
+            self.fxc.win.as_ref().map(|w| w.hwnd),
+            self.smp.win.as_ref().map(|w| w.hwnd),
+            self.hmy.win.as_ref().map(|w| w.hwnd),
+        ];
+        DOCK_VIEWS
+            .iter()
+            .zip(hwnds)
+            .filter_map(|(&(name, ident), h)| h.map(|hwnd| ViewRef { hwnd, name, ident }))
+            .collect()
+    }
+
+    /// Les onglets que la vue nommee `name` montre.
+    fn shown_tabs(&self, name: &str) -> Option<&DockTabs> {
+        Some(match name {
+            "Browser" => &self.browser.dock,
+            "Editor" => &self.ed.ed.dock,
+            "Guitar Tab" => &self.gt.arr.dock,
+            "Session" => &self.ses.view.dock,
+            "FX Browser" => &self.fxb.view.dock,
+            "WorkStation" => &self.fxc.view.dock,
+            "Sampler" => &self.smp.view.dock,
+            "Harmony" => &self.hmy.view.dock,
+            _ => return None,
+        })
+    }
+
+    fn shown_tabs_mut(&mut self, name: &str) -> Option<&mut DockTabs> {
+        Some(match name {
+            "Browser" => &mut self.browser.dock,
+            "Editor" => &mut self.ed.ed.dock,
+            "Guitar Tab" => &mut self.gt.arr.dock,
+            "Session" => &mut self.ses.view.dock,
+            "FX Browser" => &mut self.fxb.view.dock,
+            "WorkStation" => &mut self.fxc.view.dock,
+            "Sampler" => &mut self.smp.view.dock,
+            "Harmony" => &mut self.hmy.view.dock,
+            _ => return None,
+        })
+    }
+
+    /// La vue nommee `name` se redessine (ses onglets ont change).
+    fn tabs_redraw(&mut self, name: &str) {
+        match name {
+            "Browser" => {
+                self.browser.mark();
+                self.want_frames();
+            }
+            "Editor" => {
+                self.ed.ed.mark();
+                self.ed_render(true);
+            }
+            "Guitar Tab" => {
+                self.gt.arr.mark();
+                self.gtab_render(true);
+            }
+            "Session" => {
+                self.ses.view.mark();
+                self.ses_render(true);
+            }
+            "FX Browser" => {
+                self.fxb.view.mark();
+                self.fxb_render(true);
+            }
+            "WorkStation" => {
+                self.fxc.view.mark();
+                self.fxc_render(true);
+            }
+            "Sampler" => {
+                self.smp.view.mark();
+                self.smp_render(true);
+            }
+            "Harmony" => {
+                self.hmy.view.mark();
+                self.hmy_render(true);
+            }
+            _ => {}
+        }
     }
 
     /// Les vues du docker de `view` (None : elle n'est pas ancree).
@@ -249,62 +328,43 @@ impl App {
         t
     }
 
-    /// Les onglets de chaque vue suivent leur docker.
+    /// Les onglets de chaque vue suivent leur docker (la souris reste sur
+    /// une rangee qui nomme les memes vues : `DockTabs::follow`).
     pub(crate) fn dock_tabs_tick(&mut self) {
-        fn apply(slot: &mut DockTabs, mut n: DockTabs) -> bool {
-            n.hot = if slot.names == n.names {
-                slot.hot
-            } else {
-                None
-            };
-            let changed = *slot != n;
-            if changed {
-                *slot = n;
-            }
-            changed
-        }
         let mode = self.handle_mode();
         for v in self.view_refs() {
             let t = self.tabs_for(&v, mode);
-            match v.name {
-                "Browser" => {
-                    if apply(&mut self.browser.dock, t) {
-                        self.browser.mark();
-                        self.want_frames();
-                    }
-                }
-                "Editor" => {
-                    if apply(&mut self.ed.ed.dock, t) {
-                        self.ed.ed.mark();
-                        self.ed_render(true);
-                    }
-                }
-                "Guitar Tab" => {
-                    if apply(&mut self.gt.arr.dock, t) {
-                        self.gt.arr.mark();
-                        self.gtab_render(true);
-                    }
-                }
-                "Session" => {
-                    if apply(&mut self.ses.view.dock, t) {
-                        self.ses.view.mark();
-                        self.ses_render(true);
-                    }
-                }
-                "WorkStation" => {
-                    if apply(&mut self.fxc.view.dock, t) {
-                        self.fxc.view.mark();
-                        self.fxc_render(true);
-                    }
-                }
-                _ => {
-                    if apply(&mut self.fxb.view.dock, t) {
-                        self.fxb.view.mark();
-                        self.fxb_render(true);
-                    }
-                }
+            if self
+                .shown_tabs_mut(v.name)
+                .is_some_and(|slot| slot.follow(t))
+            {
+                self.tabs_redraw(v.name);
             }
         }
+    }
+
+    /// La croix de l'onglet `i` de la rangee de `view` (ou le bouton du
+    /// milieu sur lui) : la vue de cet onglet se ferme comme par son icone
+    /// dans CP Transport. Au battement (`queue`), jamais pendant le message
+    /// de la fenetre ; elle range son etat comme a toute fermeture, et
+    /// l'icone la montre fermee (un clic la rouvre).
+    pub(crate) fn dock_close(&mut self, view: Hwnd, i: usize) {
+        let Some(v) = self.view_refs().into_iter().find(|r| r.hwnd == view) else {
+            return;
+        };
+        // Les noms que la vue montre (ce que Cedric a vu sous la souris).
+        let names = self
+            .shown_tabs(v.name)
+            .map(|t| t.names.clone())
+            .unwrap_or_default();
+        let Some(op) = tab_close_op(&names, i) else {
+            return;
+        };
+        self.host.info(&format!(
+            "onglet : « {} » ferme par sa croix (depuis « {} »)",
+            names[i], v.name
+        ));
+        self.queue(op);
     }
 
     /// Un autre onglet du docker de `view` est clique : montrer sa vue.
@@ -361,6 +421,7 @@ impl App {
                 v.name,
                 true,
                 true,
+                cp_ui::handle::Cross::Rest,
             );
         }
         let (cx, cy) = ui::cursor_pos();
@@ -530,6 +591,54 @@ fn drop_overlays(a: Option<Overlay>, b: Option<Overlay>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::WinOp;
+    use crate::tview::{VIEW_OPS, click_op};
+    use cp_transport::{Placed, Side};
+
+    /// La croix d'un onglet ferme la vue de CET onglet, par la meme
+    /// operation que le clic sur l'icone de CP Transport d'une vue visible,
+    /// ancree ou flottante ; ce que la rangee ne nomme pas ne ferme rien.
+    #[test]
+    fn la_croix_ferme_comme_l_icone_du_transport() {
+        let names: Vec<String> = DOCK_VIEWS.iter().map(|d| d.0.to_string()).collect();
+        for (i, name) in names.iter().enumerate() {
+            let op = tab_close_op(&names, i).unwrap_or_else(|| panic!("{name}"));
+            let k = VIEW_OPS
+                .iter()
+                .position(|v| v.0 == name)
+                .unwrap_or_else(|| panic!("{name} sans icone"));
+            for p in [
+                Placed::Dock {
+                    side: Side::Bottom,
+                    shown: true,
+                },
+                Placed::Dock {
+                    side: Side::Right,
+                    shown: true,
+                },
+                Placed::Float { shown: true },
+            ] {
+                assert_eq!(click_op(k, p), op, "{name} {p:?}");
+            }
+            // Fermee, l'icone la rouvre.
+            assert_ne!(click_op(k, Placed::Closed), op);
+        }
+        assert_eq!(tab_close_op(&names, 0), Some(WinOp::Close), "le navigateur");
+        assert_eq!(tab_close_op(&names, 5), Some(WinOp::FxcClose));
+        assert_eq!(tab_close_op(&names, 6), Some(WinOp::SmpClose));
+        assert_eq!(tab_close_op(&names, 7), Some(WinOp::HmyClose));
+        // Toutes les vues de CP Transport (sauf l'Arrange, qui n'en est
+        // pas une) ont nos onglets, donc leur croix.
+        for v in VIEW_OPS.iter().skip(1) {
+            assert!(names.iter().any(|n| n == v.0), "{} sans onglet", v.0);
+        }
+        // Deux vues dans un docker : chaque croix ferme la sienne.
+        let pair = vec!["Session".to_string(), "Editor".to_string()];
+        assert_eq!(tab_close_op(&pair, 0), Some(WinOp::SesClose));
+        assert_eq!(tab_close_op(&pair, 1), Some(WinOp::EdClose));
+        assert_eq!(tab_close_op(&pair, 2), None);
+        assert_eq!(tab_close_op(&["Arrange".to_string()], 0), None);
+    }
 
     #[test]
     fn un_bord_prend_le_docker_qui_tient_deja_des_fenetres() {

@@ -1013,6 +1013,38 @@ impl App {
     /// Rend vrai si ce que le projet garde a change.
     fn hmy_act_one(&mut self, a: Act) -> bool {
         match a {
+            // Les onglets du docker.
+            Act::DockGrab => {
+                if let Some(h) = self.hmy.win.as_ref().map(|w| w.hwnd) {
+                    self.dock_grab(h);
+                }
+                false
+            }
+            Act::DockSwitch(i) => {
+                if let Some(h) = self.hmy.win.as_ref().map(|w| w.hwnd) {
+                    self.dock_switch(h, i);
+                }
+                false
+            }
+            Act::DockClose(i) => {
+                if let Some(h) = self.hmy.win.as_ref().map(|w| w.hwnd) {
+                    self.dock_close(h, i);
+                }
+                false
+            }
+            Act::ViewMenu { x, y } => {
+                let e: Vec<_> = self
+                    .hmy_place_entries()
+                    .iter()
+                    .map(MenuEntry::to_pop)
+                    .collect();
+                self.hmy.view.open_place_menu(e, x, y);
+                false
+            }
+            Act::PlacePick(id) => {
+                self.hmy_place_pick(id);
+                false
+            }
             Act::Mode(m) => {
                 self.hmy_stop();
                 self.hmy.st.mode = m;

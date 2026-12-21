@@ -23,7 +23,7 @@ impl View {
         if self.full_now || self.prev.is_empty() || self.prev.len() != self.items.len() {
             return None;
         }
-        if self.prev_overlay || self.overlay() || self.prev_dock_hot != self.dock.hot {
+        if self.prev_overlay || self.overlay() || self.prev_dock_hot != self.dock.lit() {
             return None;
         }
         // Un popover qui s'ouvre, se ferme ou change : toute l'image. Ouvert

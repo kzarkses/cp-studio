@@ -1060,6 +1060,11 @@ impl App {
                         self.dock_switch(h, i);
                     }
                 }
+                Act::DockClose(i) => {
+                    if let Some(h) = self.ed.win.as_ref().map(|w| w.hwnd) {
+                        self.dock_close(h, i);
+                    }
+                }
                 // Une case : Espace la lance ou l'arrete (a sa frontiere),
                 // comme son clic dans la Session ; un item : le transport.
                 Act::Play => match self.ed.ed.item().and_then(parse_cell) {

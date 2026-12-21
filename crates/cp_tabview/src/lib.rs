@@ -777,6 +777,9 @@ pub enum Act {
     DockGrab,
     /// Un autre onglet du docker est clique : montrer sa vue.
     DockSwitch(usize),
+    /// La croix d'un onglet du docker (ou le bouton du milieu sur lui) :
+    /// fermer sa vue.
+    DockClose(usize),
     /// Les reglages d'une transcription neuve ont change : les retenir.
     SetDefaults(Detect),
     /// La mise en page d'une guitare change (pendant un geste) : la retenir
@@ -2016,7 +2019,10 @@ impl Arr {
                     P::FadeOut
                 }
             }
-            Hit::DockHandle => P::ItemMove,
+            Hit::DockHandle => {
+                let l = self.lay;
+                self.dock.pointer(l.w, l.h, self.scale, x, y)
+            }
             _ => P::Arrow,
         }
     }
@@ -2367,6 +2373,18 @@ impl Arr {
 
     /// Un evenement de la fenetre ; rend ce que le module doit faire.
     pub fn event(&mut self, ev: &Ev) -> Option<Act> {
+        // Une fermeture armee sur les onglets : son lacher leur revient (la
+        // vue se ferme s'il tombe sur la meme cible).
+        if let Ev::Up { x, y, b, .. } = *ev {
+            if self.dock.armed_by(b) {
+                let l = self.lay;
+                self.mark();
+                return self
+                    .dock
+                    .release(b, l.w, l.h, self.scale, x, y)
+                    .map(Act::DockClose);
+            }
+        }
         // Le mode Pages prend ses feuilles, son panneau et sa barre.
         if self.pages.is_some() {
             if let Some(r) = self.pages_event(ev) {
@@ -2705,7 +2723,7 @@ impl Arr {
             }
             Ev::Leave => {
                 self.set_hover(Hit::None);
-                if self.dock.hot.take().is_some() {
+                if self.dock.leave() {
                     self.mark();
                 }
                 self.guide_q = None;
@@ -2718,6 +2736,13 @@ impl Arr {
                 ..
             } => {
                 let l = self.lay;
+                // Sur un onglet : sa fermeture, au lacher (la main ne part
+                // pas d'un onglet).
+                if self.hit(x, y) == Hit::DockHandle {
+                    self.dock.down(Button::Middle, l.w, l.h, self.scale, x, y);
+                    self.mark();
+                    return None;
+                }
                 if x >= l.sx && x < l.sx + l.sw && y >= l.top && y < l.bottom {
                     self.drag = Some(Drag::Hand {
                         y0: y,
@@ -3005,10 +3030,11 @@ impl Arr {
         self.dirty = true;
         if b == Button::Left && h == Hit::DockHandle {
             let l = self.lay;
-            if let Some(cp_ui::handle::Press::Switch(i)) =
-                self.dock.press(l.w, l.h, self.scale, x, y)
-            {
-                return Some(Act::DockSwitch(i));
+            match self.dock.down(Button::Left, l.w, l.h, self.scale, x, y) {
+                Some(cp_ui::handle::Press::Switch(i)) => return Some(Act::DockSwitch(i)),
+                // Armee : la vue se ferme au lacher sur la croix.
+                Some(cp_ui::handle::Press::Close(_)) => return None,
+                _ => {}
             }
             self.drag = Some(Drag::Handle { x0: x, y0: y });
             return None;
