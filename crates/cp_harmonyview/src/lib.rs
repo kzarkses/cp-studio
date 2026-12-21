@@ -20,6 +20,10 @@
 //! Le modele est la maquette approuvee par Cedric le 2026-12-02 ; les
 //! textes de l'interface sont en anglais, sans phrase a l'ecran : ce qui
 //! s'explique vient au survol ([`View::tip`]).
+//!
+//! Ancree, la vue porte au pied les onglets de son docker
+//! (`cp_ui::handle::DockTabs`, que le module lui donne) : changer de vue,
+//! la tirer vers un autre docker, la fermer par sa croix.
 
 #![allow(clippy::too_many_arguments)]
 
@@ -37,6 +41,7 @@ use cp_harmony::brain::{Home, Reading};
 use cp_harmony::melody::Pin;
 use cp_harmony::theory::{Chord, Fam, Key, Q};
 use cp_harmony::{Board, Cycle, Harmony, Hint, MOODS, Proposal, Step, Style, Voicing};
+use cp_ui::handle::{DockTabs, HANDLE_DRAG_PX, HANDLE_TIP, Press};
 use cp_ui::pop::{Entry, KeyRoute, Out, Pop, R};
 use cp_ui::{Button, Ev, Mods, Pointer, Theme};
 
@@ -262,6 +267,22 @@ pub enum Act {
     },
     Slot(usize),
     KeepRoute,
+    // Le docker
+    /// L'onglet de la vue est tire : le module la deplace de docker.
+    DockGrab,
+    /// Un autre onglet du docker est clique : montrer sa vue.
+    DockSwitch(usize),
+    /// La croix d'un onglet du docker (ou le bouton du milieu sur lui) :
+    /// fermer sa vue.
+    DockClose(usize),
+    /// Le clic droit sur les onglets : le module ouvre le menu de la vue
+    /// (`View::open_place_menu`).
+    ViewMenu {
+        x: f32,
+        y: f32,
+    },
+    /// Le choix fait dans le menu de la vue.
+    PlacePick(u32),
 }
 
 /// Une cible sous la souris (posee en dessinant).
@@ -392,6 +413,12 @@ enum Drag {
     RightOn {
         t: T,
     },
+    /// L'onglet de la vue, appuye : au-dela de quelques pixels, le module la
+    /// deplace de docker.
+    Dock {
+        x0: f32,
+        y0: f32,
+    },
 }
 
 /// Ou vit une selection.
@@ -412,6 +439,8 @@ mod ctx {
     pub const CYCLE: u32 = 7;
     pub const HELP: u32 = 8;
     pub const CLEAR: u32 = 9;
+    /// Le menu de la vue (ou elle vit), rempli par le module.
+    pub const PLACE: u32 = 10;
 }
 
 /// Une position animee (la carte glisse vers sa nouvelle place).
@@ -457,6 +486,8 @@ impl Anim {
 pub struct View {
     pub pop: Option<Pop>,
     pub mouse: (f32, f32),
+    /// Les onglets du docker de la vue ancree (le module les pose).
+    pub dock: DockTabs,
     pub(crate) hover: Option<T>,
     pub(crate) boxes: Vec<(R, T)>,
     drag: Option<Drag>,
@@ -509,6 +540,7 @@ impl View {
         View {
             pop: None,
             mouse: (0.0, 0.0),
+            dock: DockTabs::new("Harmony"),
             hover: None,
             boxes: Vec::new(),
             drag: None,
@@ -543,6 +575,39 @@ impl View {
 
     pub fn dirty(&self) -> bool {
         self.dirty || !self.damage.is_empty()
+    }
+
+    /// La hauteur que les onglets prennent au pied de la vue de taille `w`
+    /// x `h` (0 sans onglets).
+    pub fn foot(&self, w: f32, h: f32, s: f32) -> f32 {
+        if self.dock.shown {
+            self.dock.bounds(w, h, s).3 + (4.0 * s).round()
+        } else {
+            0.0
+        }
+    }
+
+    /// Le point est-il sur les onglets du docker ?
+    pub fn on_tab(&self, x: f32, y: f32) -> bool {
+        self.dock.at(self.w, self.h, self.s, x, y).is_some()
+    }
+
+    /// Les onglets, en rangee (au pied de la vue).
+    pub fn tab_rect(&self) -> (f32, f32, f32, f32) {
+        self.dock.bounds(self.w, self.h, self.s)
+    }
+
+    /// Les onglets se redessinent (leur survol, leur croix).
+    fn hurt_tabs(&mut self) {
+        let (x, y, w, h) = self.tab_rect();
+        let m = 4.0 * self.s;
+        self.hurt(R::new(x - m, y - m, w + 2.0 * m, h + 2.0 * m));
+    }
+
+    /// Le menu de la vue (ou elle vit), sous le clic droit de ses onglets :
+    /// le choix revient en [`Act::PlacePick`].
+    pub fn open_place_menu(&mut self, items: Vec<Entry>, x: f32, y: f32) {
+        self.open_pop(Pop::menu(ctx::PLACE, items, x, y));
     }
 
     pub fn clean(&mut self) {
@@ -735,11 +800,31 @@ impl View {
         if self.pop.is_some() {
             return self.pop_event(d, ev);
         }
+        // Une fermeture armee sur les onglets : son lacher leur revient (la
+        // vue se ferme s'il tombe sur la meme cible).
+        if let Ev::Up { x, y, b, .. } = *ev {
+            if self.dock.armed_by(b) {
+                self.mouse = (x, y);
+                self.hurt_tabs();
+                let (w, h, s) = (self.w, self.h, self.s);
+                return self
+                    .dock
+                    .release(b, w, h, s, x, y)
+                    .map(Act::DockClose)
+                    .into_iter()
+                    .collect();
+            }
+        }
         match *ev {
             Ev::Move { x, y, mods } => {
                 self.mouse = (x, y);
+                let (w, h, s) = (self.w, self.h, self.s);
+                if self.dock.track(w, h, s, x, y) {
+                    self.hurt_tabs();
+                }
                 let out = self.drag_move(d, th, x, y, mods);
-                let hv = if matches!(self.drag, Some(Drag::Dnd { .. })) {
+                // Sur les onglets : rien de dessous n'est survole.
+                let hv = if matches!(self.drag, Some(Drag::Dnd { .. })) || self.on_tab(x, y) {
                     None
                 } else {
                     self.target(x, y)
@@ -765,6 +850,9 @@ impl View {
             Ev::Wheel { .. } => Vec::new(),
             Ev::Key { vk, mods, .. } => self.key(d, vk, mods),
             Ev::Leave => {
+                if self.dock.leave() {
+                    self.hurt_tabs();
+                }
                 if self.drag.is_none() && self.hover.is_some() {
                     self.hover = None;
                     self.dirty = true;
@@ -776,6 +864,24 @@ impl View {
     }
 
     fn down(&mut self, d: &Data, x: f32, y: f32, b: Button, dbl: bool, mods: Mods) -> Vec<Act> {
+        // Les onglets d'abord (ils sont dessines par-dessus) : changer de
+        // vue, la tirer, la fermer (la croix, ou le bouton du milieu), son
+        // menu.
+        if self.on_tab(x, y) {
+            if b == Button::Right {
+                return vec![Act::ViewMenu { x, y }];
+            }
+            let (w, h, s) = (self.w, self.h, self.s);
+            return match self.dock.down(b, w, h, s, x, y) {
+                Some(Press::Switch(i)) => vec![Act::DockSwitch(i)],
+                Some(Press::Grab) => {
+                    self.drag = Some(Drag::Dock { x0: x, y0: y });
+                    Vec::new()
+                }
+                // Armee : la vue se ferme au lacher sur la meme cible.
+                Some(Press::Close(_)) | None => Vec::new(),
+            };
+        }
         let Some(t) = self.target(x, y) else {
             if b == Button::Left {
                 self.forget_selection();
@@ -857,6 +963,14 @@ impl View {
             return Vec::new();
         };
         match dr {
+            Drag::Dock { x0, y0 } => {
+                let far = HANDLE_DRAG_PX * self.s;
+                if (x - x0).abs() > far || (y - y0).abs() > far {
+                    self.drag = None;
+                    self.hurt_tabs();
+                    return vec![Act::DockGrab];
+                }
+            }
             Drag::Press { t, x0, y0 } => {
                 let thr = th.s(6.0);
                 if (x - x0).abs() > thr || (y - y0).abs() > thr {
@@ -1460,6 +1574,7 @@ impl View {
                 _ => Vec::new(),
             },
             (ctx::CLEAR, Out::Yes) => vec![Act::ClearAll],
+            (ctx::PLACE, Out::Pick(id)) => vec![Act::PlacePick(id)],
             _ => Vec::new(),
         }
     }
@@ -1491,6 +1606,9 @@ impl View {
     pub fn tip(&self, d: &Data) -> Option<String> {
         if self.pop.is_some() || self.drag.is_some() {
             return None;
+        }
+        if self.on_tab(self.mouse.0, self.mouse.1) {
+            return Some(HANDLE_TIP.into());
         }
         Some(match self.hover? {
             T::Mode(Mode::Chords) => "Explore chords".into(),
@@ -1632,6 +1750,11 @@ impl View {
                 _ => Pointer::ItemMove,
             },
             Some(Drag::Resize { .. }) => Pointer::ResizeWE,
+            Some(Drag::Dock { .. }) => Pointer::ItemMove,
+            _ if self.on_tab(self.mouse.0, self.mouse.1) => {
+                let (x, y) = self.mouse;
+                self.dock.pointer(self.w, self.h, self.s, x, y)
+            }
             _ => match self.hover {
                 Some(T::StepEdge(..)) => Pointer::ResizeWE,
                 _ => Pointer::Arrow,

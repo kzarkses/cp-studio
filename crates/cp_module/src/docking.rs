@@ -33,7 +33,7 @@ use crate::App;
 /// Les vues qui ont nos onglets, dans l'ordre des onglets : le nom de
 /// l'onglet (celui de son icone dans CP Transport) et sa cle de docker (la
 /// meme que l'IDENT de son module : REAPER y retient son docker).
-pub(crate) const DOCK_VIEWS: [(&str, &str); 7] = [
+pub(crate) const DOCK_VIEWS: [(&str, &str); 8] = [
     ("Browser", "cp_studio_browser"),
     ("Editor", "cp_studio_editor"),
     ("Guitar Tab", "cp_studio_guitartab"),
@@ -41,6 +41,7 @@ pub(crate) const DOCK_VIEWS: [(&str, &str); 7] = [
     ("FX Browser", "cp_studio_fxbrowser"),
     ("WorkStation", "cp_studio_fxconstellation"),
     ("Sampler", "cp_studio_sampler"),
+    ("Harmony", "cp_studio_harmony"),
 ];
 
 /// Ce que fait la croix de l'onglet `i` d'une rangee qui nomme `names` :
@@ -192,6 +193,7 @@ impl App {
             self.fxb.win.as_ref().map(|w| w.hwnd),
             self.fxc.win.as_ref().map(|w| w.hwnd),
             self.smp.win.as_ref().map(|w| w.hwnd),
+            self.hmy.win.as_ref().map(|w| w.hwnd),
         ];
         DOCK_VIEWS
             .iter()
@@ -210,6 +212,7 @@ impl App {
             "FX Browser" => &self.fxb.view.dock,
             "WorkStation" => &self.fxc.view.dock,
             "Sampler" => &self.smp.view.dock,
+            "Harmony" => &self.hmy.view.dock,
             _ => return None,
         })
     }
@@ -223,6 +226,7 @@ impl App {
             "FX Browser" => &mut self.fxb.view.dock,
             "WorkStation" => &mut self.fxc.view.dock,
             "Sampler" => &mut self.smp.view.dock,
+            "Harmony" => &mut self.hmy.view.dock,
             _ => return None,
         })
     }
@@ -257,6 +261,10 @@ impl App {
             "Sampler" => {
                 self.smp.view.mark();
                 self.smp_render(true);
+            }
+            "Harmony" => {
+                self.hmy.view.mark();
+                self.hmy_render(true);
             }
             _ => {}
         }
@@ -618,6 +626,12 @@ mod tests {
         assert_eq!(tab_close_op(&names, 0), Some(WinOp::Close), "le navigateur");
         assert_eq!(tab_close_op(&names, 5), Some(WinOp::FxcClose));
         assert_eq!(tab_close_op(&names, 6), Some(WinOp::SmpClose));
+        assert_eq!(tab_close_op(&names, 7), Some(WinOp::HmyClose));
+        // Toutes les vues de CP Transport (sauf l'Arrange, qui n'en est
+        // pas une) ont nos onglets, donc leur croix.
+        for v in VIEW_OPS.iter().skip(1) {
+            assert!(names.iter().any(|n| n == v.0), "{} sans onglet", v.0);
+        }
         // Deux vues dans un docker : chaque croix ferme la sienne.
         let pair = vec!["Session".to_string(), "Editor".to_string()];
         assert_eq!(tab_close_op(&pair, 0), Some(WinOp::SesClose));
