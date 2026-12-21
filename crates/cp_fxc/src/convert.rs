@@ -30,6 +30,7 @@ use cp_source::{
     time_s, x,
 };
 
+use crate::model::{MAX_SOURCES, PState, pkey, split_pkey};
 use crate::slots::notes;
 
 /// Ce qu'une conversion donne.
@@ -681,6 +682,137 @@ pub fn sg_param_target(sg_index: usize) -> Target {
         sgi::OSC1_FM => Source(layer_x(0, x::FM)),
         _ => Drop,
     }
+}
+
+/// Le chemin du sample d'un Sound Gen, depuis ses donnees `@serialize`
+/// (`chain::js_ser`) : un drapeau (`smp_ser`, au moins 1 quand un chemin
+/// suit), puis le chemin, un code de caractere par valeur, 1024 au plus,
+/// fini par 0. REAPER range chaque valeur en flottant de 32 bits ; une
+/// lecture en 64 bits est essayee si la premiere ne tient pas. `None` :
+/// aucun chemin.
+pub fn sg_sample_path(ser: &[u8]) -> Option<String> {
+    fn read(vals: &[f64]) -> Option<String> {
+        let (&flag, rest) = vals.split_first()?;
+        if !(flag.is_finite() && flag >= 1.0) {
+            return None;
+        }
+        let mut s = String::new();
+        for &v in rest.iter().take(1024) {
+            if v == 0.0 {
+                break;
+            }
+            if !(v.is_finite() && v >= 1.0 && v.fract() == 0.0) {
+                return None;
+            }
+            s.push(char::from_u32(v as u32)?);
+        }
+        (!s.trim().is_empty()).then_some(s)
+    }
+    let f32s: Vec<f64> = ser
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64)
+        .collect();
+    read(&f32s).or_else(|| {
+        let f64s: Vec<f64> = ser
+            .chunks_exact(8)
+            .map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
+            .collect();
+        read(&f64s)
+    })
+}
+
+/// Le reglage mene d'un curseur du Sound Gen, porte sur sa cible : chaque
+/// profondeur (la portee de la premiere source, signee, puis les autres) a
+/// l'echelle de [`sg_depth_scale`], bornee a +-1 ; la base est celle de la
+/// cible (sa valeur convertie).
+pub fn sg_remap_state(ps: &PState, sg_index: usize, base: f64) -> PState {
+    let k = sg_depth_scale(sg_index);
+    let mut out = ps.clone();
+    let first = ps.range * if ps.inv { -1.0 } else { 1.0 } * k;
+    let first = first.clamp(-1.0, 1.0);
+    out.range = first.abs();
+    out.inv = first < 0.0;
+    for s in out.srcs.iter_mut().skip(1) {
+        s.depth = (s.depth * k).clamp(-1.0, 1.0);
+    }
+    out.base = base.clamp(0.0, 1.0);
+    out
+}
+
+/// Ce que le modele d'une piste convertie est devenu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Remapped {
+    /// Les reglages menes portes sur CP Source ou le JSFX Notes.
+    pub moved: usize,
+    /// Ceux que rien n'accueille (leurs liens se perdent).
+    pub dropped: usize,
+}
+
+/// Le modele d'une piste dont le Sound Gen (`sg`, son GUID) devient CP Source
+/// (`src`) : chaque reglage mene « {sg}#i » part sur sa cible
+/// ([`sg_param_target`]) -- « {src}#j », ou « {notes}#j » pour les reglages
+/// des enveloppes (sans JSFX Notes : perdu) --, ses profondeurs a l'echelle,
+/// sa base donnee par `base` (la valeur convertie de la cible, normalisee
+/// comme REAPER la lit). Deux reglages vers la meme cible (la frequence et
+/// le decalage d'un oscillateur) : le premier garde sa base, les sources du
+/// second s'ajoutent (quatre au plus). Les cles du Sound Gen quittent le
+/// modele, menees ou non.
+pub fn remap_sg_model(
+    params: &mut std::collections::BTreeMap<String, PState>,
+    sg: &str,
+    src: &str,
+    notes: Option<&str>,
+    base: &dyn Fn(Target) -> f64,
+) -> Remapped {
+    let mut out = Remapped::default();
+    let keys: Vec<(String, usize)> = params
+        .keys()
+        .filter_map(|k| {
+            split_pkey(k)
+                .filter(|(g, _)| *g == sg)
+                .map(|(_, i)| (k.clone(), i))
+        })
+        .collect();
+    for (k, i) in keys {
+        let Some(ps) = params.remove(&k) else {
+            continue;
+        };
+        let led = (ps.sel && !ps.srcs.is_empty()) || ps.pad_drives();
+        if !led {
+            continue;
+        }
+        let tgt = sg_param_target(i);
+        let dest = match tgt {
+            Target::Source(j) => Some(pkey(src, j)),
+            Target::Notes(j) => notes.map(|n| pkey(n, j)),
+            Target::Drop => None,
+        };
+        let Some(dest) = dest else {
+            out.dropped += 1;
+            continue;
+        };
+        let moved = sg_remap_state(&ps, i, base(tgt));
+        match params.get_mut(&dest) {
+            Some(have) if have.sel && (!have.srcs.is_empty() || have.pad_drives()) => {
+                for (r, s) in moved.srcs.iter().enumerate() {
+                    if have.srcs.len() >= MAX_SOURCES {
+                        break;
+                    }
+                    if have.index_of(s.slot).is_some() {
+                        continue;
+                    }
+                    let mut s = s.clone();
+                    s.depth = moved.span(r, 1.0).clamp(-1.0, 1.0);
+                    have.srcs.push(s);
+                }
+            }
+            _ => {
+                params.insert(dest, moved);
+            }
+        }
+        out.moved += 1;
+    }
+    out
 }
 
 /// Le facteur d'une profondeur de lien (en unites normalisees) quand la

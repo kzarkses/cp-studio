@@ -454,6 +454,60 @@ pub mod notes {
 
     /// La longueur de la liste de `PARK`.
     pub const PARK_LEN: usize = 6 + 4 * E_OUT;
+
+    /// Les valeurs brutes que `PARK` garde quand il n'y a encore rien : les
+    /// defauts des sources de note (bas, haut, quatre glisses).
+    pub const NOTE_SET_DEFAULTS: [f64; 6] = [24.0, 96.0, 0.0, 0.0, 0.0, 0.0];
+
+    /// La valeur normalisee de REAPER d'un reglage d'enveloppe : lineaire sur
+    /// ses bornes (le curseur n'a pas de forme). Celle d'un lien.
+    pub fn env_norm(p: usize, raw: f64) -> f64 {
+        match env_of(p) {
+            Some((_, k)) => {
+                let (lo, hi) = ENV_RANGE[k];
+                ((raw - lo) / (hi - lo)).clamp(0.0, 1.0)
+            }
+            None => raw,
+        }
+    }
+
+    /// La valeur brute d'une valeur normalisee de REAPER ([`env_norm`]).
+    pub fn env_from_norm(p: usize, v: f64) -> f64 {
+        match env_of(p) {
+            Some((_, k)) => {
+                let (lo, hi) = ENV_RANGE[k];
+                lo + v.clamp(0.0, 1.0) * (hi - lo)
+            }
+            None => v,
+        }
+    }
+
+    /// La position du bouton d'un reglage d'enveloppe (0..1) : la loi de CP
+    /// Source, pour qu'un temps court se regle (l'attaque, la chute et le
+    /// relachement : l'inverse de `0,001 + 5 v^3` ; le retard et le maintien :
+    /// l'inverse de `2 v^2`). Le palier, la synchro et la sortie : lineaires.
+    pub fn env_knob(p: usize, raw: f64) -> f64 {
+        match env_of(p) {
+            Some((_, E_ATTACK | E_DECAY | E_RELEASE)) => crate::convert::time_v(raw),
+            Some((_, E_DELAY | E_HOLD)) => crate::convert::dh_v(raw),
+            _ => env_norm(p, raw),
+        }
+    }
+
+    /// La valeur brute d'une position de bouton ([`env_knob`]), bornee a la
+    /// course du curseur.
+    pub fn env_from_knob(p: usize, v: f64) -> f64 {
+        let v = v.clamp(0.0, 1.0);
+        match env_of(p) {
+            Some((_, k @ (E_ATTACK | E_DECAY | E_RELEASE))) => {
+                cp_source::time_s(v).clamp(ENV_RANGE[k].0, ENV_RANGE[k].1)
+            }
+            Some((_, k @ (E_DELAY | E_HOLD))) => {
+                cp_source::dh_s(v).clamp(ENV_RANGE[k].0, ENV_RANGE[k].1)
+            }
+            _ => env_from_norm(p, v),
+        }
+    }
 }
 
 /// « FX Constellation - Keys » : le clavier de la fenetre en vrai MIDI, en

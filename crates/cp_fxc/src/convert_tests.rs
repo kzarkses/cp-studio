@@ -809,3 +809,283 @@ fn the_keys_jsfx_has_the_contract_layout() {
     );
     assert_eq!(kbd::ADD, format!("JS:{}.jsfx", kbd::NAME));
 }
+
+// ---------------------------------------------------------------------------
+// La conversion dans le module : le sample, le modele, les snapshots.
+
+#[test]
+fn the_sample_path_comes_back_from_the_serialized_data() {
+    use crate::convert::sg_sample_path;
+    let path = "C:\\Sons\\Pad ünï.wav";
+    // Ce que REAPER range : le drapeau, puis un code par caractere, en
+    // flottants de 32 bits, 1024 valeurs, fini par 0.
+    let f32s: Vec<u8> = std::iter::once(1.0f32)
+        .chain(path.chars().map(|c| c as u32 as f32))
+        .chain(std::iter::repeat_n(0.0, 1024 - path.chars().count()))
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    assert_eq!(sg_sample_path(&f32s).as_deref(), Some(path));
+    // Lu en 64 bits si la lecture en 32 ne tient pas.
+    let f64s: Vec<u8> = std::iter::once(1.0f64)
+        .chain(path.chars().map(|c| c as u32 as f64))
+        .chain([0.0])
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    assert_eq!(sg_sample_path(&f64s).as_deref(), Some(path));
+    // Aucun chemin : le drapeau a 0, ou rien.
+    let none: Vec<u8> = [0.0f32, 65.0, 0.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    assert_eq!(sg_sample_path(&none), None);
+    assert_eq!(sg_sample_path(&[]), None);
+    // Le meme chemin, passe par le base 64 du bloc `<JS_SER` d'une chaine.
+    let b64 = {
+        const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in f32s.chunks(3) {
+            let n = c
+                .iter()
+                .enumerate()
+                .fold(0u32, |a, (i, b)| a | (*b as u32) << (16 - 8 * i));
+            for k in 0..=c.len() {
+                s.push(A[((n >> (18 - 6 * k)) & 63) as usize] as char);
+            }
+            for _ in c.len()..3 {
+                s.push('=');
+            }
+        }
+        s
+    };
+    let chain: Vec<String> = [
+        "BYPASS 0 0 0",
+        "<JS \"FX Constellation - Sound Generator.jsfx\" \"\"",
+        "1 0 440",
+        ">",
+        "<JS_SER",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .chain(
+        b64.as_bytes()
+            .chunks(128)
+            .map(|c| String::from_utf8_lossy(c).into_owned()),
+    )
+    .chain(
+        [">", "FLOATPOS 0 0 0 0", "FXID {SG}", "WAK 0 0"]
+            .iter()
+            .map(|s| s.to_string()),
+    )
+    .collect();
+    let ser = crate::chain::js_ser(&chain, "{SG}").unwrap();
+    assert_eq!(sg_sample_path(&ser).as_deref(), Some(path));
+}
+
+#[test]
+fn a_modulated_knob_carries_its_depths_and_takes_the_converted_base() {
+    use crate::convert::sg_remap_state;
+    use crate::model::{PState, Src};
+    let mut ps = PState {
+        sel: true,
+        base: 0.3,
+        range: 0.2,
+        inv: true,
+        x: false,
+        y: false,
+        srcs: vec![Src::new(1, 0.0), Src::new(2, 0.5)],
+    };
+    ps.srcs[1].pol = Some(crate::slots::Pol::Bi);
+    // Le decalage de hauteur : 127 demi-tons de course contre 96.
+    let k = sg_depth_scale(sgi::PM[0]);
+    let out = sg_remap_state(&ps, sgi::PM[0], 0.61);
+    near(out.base, 0.61, 0.0);
+    near(out.range, 0.2 * k, 1e-12);
+    assert!(out.inv);
+    near(out.srcs[1].depth, (0.5 * k).min(1.0), 1e-12);
+    assert_eq!(out.srcs[1].pol, Some(crate::slots::Pol::Bi));
+    // Borne a +-1.
+    ps.range = 0.9;
+    let out = sg_remap_state(&ps, sgi::FREQ[0], 0.5);
+    let kf = sg_depth_scale(sgi::FREQ[0]);
+    assert!(kf > 1.0 / 0.9);
+    near(out.range, 1.0, 0.0);
+    // La couleur du bruit s'inverse : la portee change de signe.
+    ps.range = 0.4;
+    ps.inv = false;
+    let out = sg_remap_state(&ps, sgi::COLOR[0], 0.5);
+    near(out.range, 0.2, 1e-12);
+    assert!(out.inv);
+}
+
+#[test]
+fn the_model_of_a_converted_track_follows_cp_source() {
+    use crate::convert::{Remapped, remap_sg_model};
+    use crate::model::{PState, Src, pkey};
+    use std::collections::BTreeMap;
+    let led = |slot: i32, range: f64| PState {
+        sel: true,
+        base: 0.4,
+        range,
+        inv: false,
+        x: false,
+        y: false,
+        srcs: vec![Src::new(slot, 0.0)],
+    };
+    let mut m: BTreeMap<String, PState> = BTreeMap::new();
+    // La coupure (LFO 1), la frequence et le decalage d'OSC 1 (deux liens
+    // vers Pitch Mod), l'attaque d'ENV 2 (vers le JSFX Notes), une forme
+    // d'onde (nulle part), un reglage suivi sans source (oublie), un effet
+    // de l'utilisateur (intouche).
+    m.insert(pkey("{G}", sgi::CUTOFF), led(1, 0.3));
+    m.insert(pkey("{G}", sgi::FREQ[0]), led(2, 0.1));
+    m.insert(pkey("{G}", sgi::PM[0]), led(3, 0.2));
+    m.insert(pkey("{G}", sgi::env_attack(0)), led(4, 0.5));
+    m.insert(pkey("{G}", sgi::WAVE[1]), led(5, 0.5));
+    m.insert(
+        pkey("{G}", sgi::RES),
+        PState {
+            sel: true,
+            ..PState::default()
+        },
+    );
+    m.insert(pkey("{G}", sgi::DUTY), PState::default());
+    m.insert(pkey("{U}", 3), led(6, 0.5));
+    let base = |t: Target| match t {
+        Target::Source(j) if j == p::CUTOFF => 0.66,
+        Target::Notes(_) => 0.02,
+        _ => 0.5,
+    };
+    let r = remap_sg_model(&mut m, "{G}", "{S}", Some("{N}"), &base);
+    // RES : suivi par le pad (x et y par defaut) : porte lui aussi.
+    assert_eq!(
+        r,
+        Remapped {
+            moved: 5,
+            dropped: 1
+        }
+    );
+    assert!(m.keys().all(|k| !k.starts_with("{G}")));
+    let cut = &m[&pkey("{S}", p::CUTOFF)];
+    near(cut.base, 0.66, 0.0);
+    near(cut.range, 0.3, 1e-12);
+    assert_eq!(cut.srcs[0].slot, 1);
+    // Deux liens sur Pitch Mod : le premier (la frequence) garde sa base,
+    // la source du second s'ajoute, a son echelle.
+    let pm = &m[&pkey("{S}", layer_x(0, x::PITCH_MOD))];
+    let slots: Vec<i32> = pm.srcs.iter().map(|s| s.slot).collect();
+    assert_eq!(slots, vec![2, 3]);
+    near(pm.range, 0.1 * sg_depth_scale(sgi::FREQ[0]), 1e-12);
+    near(pm.srcs[1].depth, 0.2 * sg_depth_scale(sgi::PM[0]), 1e-12);
+    let atk = &m[&pkey("{N}", notes::env_p(1, notes::E_ATTACK))];
+    near(atk.base, 0.02, 0.0);
+    assert!(m.contains_key(&pkey("{S}", cp_source::p::RESO)));
+    assert_eq!(m[&pkey("{U}", 3)].srcs[0].slot, 6);
+    // Sans JSFX Notes, les reglages des enveloppes se perdent.
+    let mut m2: BTreeMap<String, PState> = BTreeMap::new();
+    m2.insert(pkey("{G}", sgi::env_decay(2)), led(1, 0.2));
+    let r = remap_sg_model(&mut m2, "{G}", "{S}", None, &base);
+    assert_eq!(r.dropped, 1);
+    assert!(m2.is_empty());
+}
+
+#[test]
+fn a_snapshot_of_the_sound_gen_lands_on_cp_source() {
+    use crate::model::{PState, Src, Track, pkey};
+    use crate::preset::{Internals, internal_capture, internal_restore_with};
+    let led = PState {
+        sel: true,
+        base: 0.4,
+        range: 0.25,
+        inv: false,
+        x: false,
+        y: false,
+        srcs: vec![Src::new(2, 0.0)],
+    };
+    let mut t = Track::default();
+    t.params.insert(pkey("{G}", sgi::CUTOFF), led.clone());
+    t.params
+        .insert(pkey("{G}", sgi::env_release(1)), led.clone());
+    t.params.insert(pkey("{G}", sgi::WAVE[0]), led.clone());
+    let old = Internals {
+        sg: Some("{G}".into()),
+        ..Internals::default()
+    };
+    let int = internal_capture(&t, &old);
+    assert_eq!(int.len(), 3);
+    // Rappele sur une piste convertie : CP Source et le JSFX Notes.
+    let here = Internals {
+        source: Some("{S}".into()),
+        notes: Some("{N}".into()),
+        ..Internals::default()
+    };
+    let mut t2 = Track::default();
+    let base = |kind: &str, j: usize| match (kind, j) {
+        ("source", j) if j == p::CUTOFF => Some(0.7),
+        _ => None,
+    };
+    internal_restore_with(&mut t2, &here, &int, &base);
+    let cut = &t2.params[&pkey("{S}", p::CUTOFF)];
+    near(cut.base, 0.7, 0.0);
+    assert_eq!(cut.srcs[0].slot, 2);
+    let rel = &t2.params[&pkey("{N}", notes::env_p(2, notes::E_RELEASE))];
+    near(rel.range, 0.25 * sg_depth_scale(sgi::env_release(1)), 1e-12);
+    near(rel.base, 0.4, 0.0);
+    assert_eq!(t2.params.len(), 2);
+    // Une piste qui garde son Sound Gen (contourne) : il reprend les siens.
+    let both = Internals {
+        sg: Some("{G2}".into()),
+        source: Some("{S}".into()),
+        ..Internals::default()
+    };
+    let mut t3 = Track::default();
+    internal_restore_with(&mut t3, &both, &int, &base);
+    assert_eq!(t3.params.len(), 3);
+    assert!(t3.params.keys().all(|k| k.starts_with("{G2}")));
+    // Les enveloppes du JSFX Notes se gardent par leur genre.
+    let mut t4 = Track::default();
+    t4.params
+        .insert(pkey("{N}", notes::env_p(1, notes::E_DECAY)), led.clone());
+    let int4 = internal_capture(&t4, &here);
+    assert_eq!(
+        int4.keys().cloned().collect::<Vec<_>>(),
+        vec![("notes".to_string(), notes::env_p(1, notes::E_DECAY))]
+    );
+}
+
+#[test]
+fn an_envelope_knob_follows_the_cp_source_law() {
+    use notes::{
+        E_ATTACK, E_DECAY, E_DELAY, E_HOLD, E_RELEASE, E_SUSTAIN, E_SYNC, env_from_knob,
+        env_from_norm, env_knob, env_norm, env_p,
+    };
+    for n in 0..4 {
+        for k in [E_ATTACK, E_DECAY, E_RELEASE] {
+            let pi = env_p(n, k);
+            // Un temps court se regle : 10 ms ne tient pas dans le premier
+            // centieme de la course.
+            assert!(env_knob(pi, 0.010) > 0.1);
+            near(env_knob(pi, time_s(0.37)), 0.37, 1e-12);
+            near(env_from_knob(pi, 0.37), time_s(0.37), 1e-12);
+            near(env_from_knob(pi, 0.0), 0.001, 1e-12);
+            near(env_from_knob(pi, 1.0), 5.0, 1e-12);
+        }
+        for k in [E_DELAY, E_HOLD] {
+            let pi = env_p(n, k);
+            near(env_knob(pi, dh_s(0.6)), 0.6, 1e-12);
+            near(env_from_knob(pi, 0.6), dh_s(0.6), 1e-12);
+        }
+        let s = env_p(n, E_SUSTAIN);
+        near(env_knob(s, 0.7), 0.7, 1e-12);
+        near(env_from_knob(s, 0.7), 0.7, 1e-12);
+        let y = env_p(n, E_SYNC);
+        near(env_knob(y, 7.0), 1.0, 1e-12);
+        // Un lien parle la valeur normalisee de REAPER : lineaire.
+        let a = env_p(n, E_ATTACK);
+        near(env_norm(a, 0.001), 0.0, 1e-12);
+        near(env_norm(a, 5.0), 1.0, 1e-12);
+        near(env_from_norm(a, env_norm(a, 1.25)), 1.25, 1e-12);
+    }
+    // Hors du bloc des enveloppes : tel quel.
+    near(env_knob(3, 0.25), 0.25, 0.0);
+    let _ = (kbd::NOTE, AMP_SYNC_NAMES.len(), dh_v(0.0));
+}

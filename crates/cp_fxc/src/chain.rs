@@ -125,6 +125,63 @@ pub fn renew_ids(inner: &mut [String], mut fresh: impl FnMut() -> String) -> Vec
     map
 }
 
+/// Les donnees `@serialize` d'un JSFX de la chaine (le bloc `<JS_SER` en
+/// base 64, entre le bloc de l'effet et son `FXID`), trouve par son
+/// identifiant. `None` : pas d'effet de ce nom, ou rien de range.
+pub fn js_ser(inner: &[String], guid: &str) -> Option<Vec<u8>> {
+    let at = inner
+        .iter()
+        .position(|l| first_word(l) == "FXID" && l.split_whitespace().nth(1) == Some(guid))?;
+    // Les lignes de cet effet : depuis le `FXID` d'avant (exclu).
+    let from = inner[..at]
+        .iter()
+        .rposition(|l| first_word(l) == "FXID")
+        .map_or(0, |i| i + 1);
+    let lines = &inner[from..at];
+    let s = lines.iter().position(|l| first_word(l) == "<JS_SER")?;
+    let mut text = String::new();
+    for l in &lines[s + 1..] {
+        if closes(l) {
+            break;
+        }
+        text.push_str(l.trim());
+    }
+    base64(&text)
+}
+
+/// Le base 64 standard (`A-Z a-z 0-9 + /`, `=` de remplissage, blancs
+/// ignores). `None` : un signe etranger.
+pub fn base64(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a') as u32 + 26,
+            b'0'..=b'9' => (c - b'0') as u32 + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    };
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.bytes() {
+        if c.is_ascii_whitespace() {
+            continue;
+        }
+        if c == b'=' {
+            break;
+        }
+        acc = (acc << 6) | val(c)?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
 /// Le texte avec chaque ancien identifiant remplace par le neuf.
 pub fn remap(s: &str, map: &[(String, String)]) -> String {
     let mut s = s.to_string();
@@ -233,6 +290,27 @@ FILE \"a.wav\"
         assert!(out.ends_with(">\n"));
         assert!(out.contains("POSITION 0"));
         assert_eq!(with_chain(bare, &[]), bare);
+    }
+
+    #[test]
+    fn base64_decodes_like_the_standard() {
+        assert_eq!(base64("").unwrap(), b"");
+        assert_eq!(base64("Zg==").unwrap(), b"f");
+        assert_eq!(base64("Zm8=").unwrap(), b"fo");
+        assert_eq!(base64("Zm9v").unwrap(), b"foo");
+        assert_eq!(base64("Zm9v\nYmFy").unwrap(), b"foobar");
+        assert_eq!(base64("AAAAgD8=").unwrap(), [0, 0, 0, 128, 63]);
+        assert!(base64("Zm9v!").is_none());
+    }
+
+    #[test]
+    fn the_serialized_data_of_a_jsfx_is_found_by_its_id() {
+        let c = chain_lines(TRACK);
+        // « AAAA » : trois octets nuls.
+        assert_eq!(js_ser(&c, "{A}").unwrap(), vec![0, 0, 0]);
+        // Le VST n'a rien de range, un identifiant inconnu non plus.
+        assert!(js_ser(&c, "{B}").is_none());
+        assert!(js_ser(&c, "{Z}").is_none());
     }
 
     #[test]

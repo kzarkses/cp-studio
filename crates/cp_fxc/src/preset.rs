@@ -399,24 +399,27 @@ pub fn decode(s: &str) -> Option<Preset> {
 /// Les effets internes d'une piste dont un snapshot (ou un preset v1) garde
 /// les reglages menes : le GUID de chacun (aucun : il n'y est pas). Les GUID
 /// changent d'une piste ou d'un rappel a l'autre ; le snapshot les range par
-/// genre (« sg », « seq », « source », « bank », « bridge »).
+/// genre (« sg », « seq », « source », « notes », « bank », « bridge »).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Internals {
     pub sg: Option<String>,
     pub seq: Option<String>,
     /// CP Source, l'instrument de la WorkStation.
     pub source: Option<String>,
+    /// « FX Constellation - Notes » : les reglages des enveloppes ENV 1-4.
+    pub notes: Option<String>,
     pub bank: Option<String>,
     pub bridge: Option<String>,
 }
 
 impl Internals {
     /// (genre, GUID) de chaque effet interne.
-    fn kinds(&self) -> [(&'static str, Option<&str>); 5] {
+    fn kinds(&self) -> [(&'static str, Option<&str>); 6] {
         [
             ("sg", self.sg.as_deref()),
             ("seq", self.seq.as_deref()),
             ("source", self.source.as_deref()),
+            ("notes", self.notes.as_deref()),
             ("bank", self.bank.as_deref()),
             ("bridge", self.bridge.as_deref()),
         ]
@@ -449,13 +452,44 @@ pub fn internal_capture(t: &Track, fx: &Internals) -> BTreeMap<(String, usize), 
 /// Un genre inconnu, ou un effet absent de la piste, ne se pose nulle part
 /// (jamais sur un autre effet).
 pub fn internal_restore(t: &mut Track, fx: &Internals, int: &BTreeMap<(String, usize), PState>) {
+    internal_restore_with(t, fx, int, &|_, _| None);
+}
+
+/// [`internal_restore`], et un reglage du Sound Gen (« sg ») sur une piste
+/// convertie (CP Source, plus de Sound Gen) : il part sur sa cible de CP
+/// Source ou du JSFX Notes (`convert::sg_param_target`), ses profondeurs a
+/// l'echelle ; sa base est la valeur que la cible a (`base(genre, curseur)`,
+/// « source » ou « notes »), sinon la sienne. Une piste qui garde son Sound
+/// Gen (contourne) le lui rend.
+pub fn internal_restore_with(
+    t: &mut Track,
+    fx: &Internals,
+    int: &BTreeMap<(String, usize), PState>,
+    base: &dyn Fn(&str, usize) -> Option<f64>,
+) {
+    use crate::convert::{Target, sg_param_target, sg_remap_state};
     let kinds = fx.kinds();
     let ours: Vec<&str> = kinds.iter().filter_map(|(_, g)| *g).collect();
     t.params
         .retain(|k, _| split_pkey(k).is_none_or(|(fg, _)| !ours.contains(&fg)));
+    let guid = |kind: &str| kinds.iter().find(|(k, _)| *k == kind).and_then(|(_, g)| *g);
     for ((kind, i), ps) in int {
-        let g = kinds.iter().find(|(k, _)| k == kind).and_then(|(_, g)| *g);
-        if let Some(g) = g {
+        if kind == "sg" && fx.sg.is_none() {
+            let (k2, j) = match sg_param_target(*i) {
+                Target::Source(j) => ("source", j),
+                Target::Notes(j) => ("notes", j),
+                Target::Drop => continue,
+            };
+            let Some(g) = guid(k2) else { continue };
+            let b = base(k2, j).unwrap_or(ps.base);
+            let key = pkey(g, j);
+            // Deja posee (un reglage du meme genre) : la premiere reste.
+            t.params
+                .entry(key)
+                .or_insert_with(|| sg_remap_state(ps, *i, b));
+            continue;
+        }
+        if let Some(g) = guid(kind) {
             t.params.insert(pkey(g, *i), ps.clone());
         }
     }
