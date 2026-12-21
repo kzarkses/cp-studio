@@ -10,7 +10,7 @@
 //!
 //! ```text
 //! ┌ barre de commande : preset ‹ › 💾 · snapshot ‹ › + · Lock · Single|Granular · Manual|Walk|Figures ┐
-//! ├ gauche ─────┬ centre : Parameters | Sound Gen | Seq ─────────────┬ droite : sources ─┤
+//! ├ gauche ─────┬ centre : Effects | Source | Sequencer ─────────────┬ droite : sources ─┤
 //! │ pad, pied,  │  pools ROLL / DETACHED, effets, parametres          │ Track|Global|Links│
 //! │ navigation, │                                                     │ tuiles, slot      │
 //! │ ROLL, macros│  clavier                                            │                   │
@@ -21,8 +21,9 @@ mod build;
 mod damage;
 mod draw;
 pub mod panels;
-mod sgbands;
 mod source;
+
+pub use source::{band, band_layer};
 
 /// Les couches presentes de CP Source (A toujours, B et C allumees).
 pub fn source_layers(j: &Js) -> Vec<usize> {
@@ -166,7 +167,8 @@ pub struct Bank {
     pub ext: bool,
 }
 
-/// Un JSFX interne montre dans un onglet (Sound Gen, sequenceur).
+/// Un effet interne montre dans un onglet (le sequenceur, CP Source, le JSFX
+/// des notes) : ses curseurs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Js {
     /// Valeurs brutes, normalisees, et affichees, par curseur.
@@ -205,12 +207,20 @@ pub struct Data<'a> {
     pub engine_runs: bool,
     pub bank: Option<&'a Bank>,
     pub gbank: Option<&'a Bank>,
-    pub sg: Option<&'a Js>,
     pub seq: Option<&'a Js>,
-    /// « CP Source » (le plugin) sur la piste : ses reglages, 0..1.
+    /// « CP Source » (le plugin) sur la piste : ses reglages, 0..1. Absent :
+    /// l'onglet Source montre ses defauts (ON eteint) et chaque geste rend
+    /// son `Ctl` habituel (le module pose alors CP Source, puis l'applique).
     pub source: Option<&'a Js>,
     /// Le nom du son de chaque couche (vide : aucun).
     pub source_samples: [&'a str; cp_source::LAYERS],
+    /// La forme du son de chaque couche : la crete (0..1) par colonne, sur
+    /// tout le fichier (vide : inconnue). Les barres de SAMPLE et GRAIN.
+    pub source_waves: [&'a [f32]; cp_source::LAYERS],
+    /// « FX Constellation - Notes » : ses curseurs, dont les enveloppes
+    /// ENV 1-4 (`cp_fxc::slots::notes`, en secondes). Absent : l'editeur
+    /// d'une enveloppe montre ses defauts.
+    pub notes: Option<&'a Js>,
     pub macros: [f64; 8],
     pub preset: &'a str,
     pub modified: bool,
@@ -256,11 +266,29 @@ pub struct ModRow {
 /// Les GUID des effets internes de la piste (les reglages modulables).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Guids {
+    /// L'ancien Sound Gen (le module le garde pour ses instantanes ; la vue
+    /// ne le montre plus).
     pub sg: Option<String>,
     pub seq: Option<String>,
     pub source: Option<String>,
+    /// « FX Constellation - Notes » (les enveloppes ENV 1-4).
+    pub notes: Option<String>,
     pub bank: Option<String>,
     pub bridge: Option<String>,
+}
+
+/// Un curseur d'enveloppe du JSFX des notes : (enveloppe 0..3, champ
+/// `cp_fxc::slots::notes::E_*`).
+pub fn env_field(p: usize) -> Option<(usize, usize)> {
+    use cp_fxc::slots::notes::{ENV_BASE, ENV_STRIDE};
+    let r = p.checked_sub(ENV_BASE)?;
+    (r < 4 * ENV_STRIDE).then_some((r / ENV_STRIDE, r % ENV_STRIDE))
+}
+
+/// Un reglage d'enveloppe qu'une source peut moduler : un temps ou la tenue
+/// (jamais la division ni la sortie).
+pub fn env_modulable(p: usize) -> bool {
+    env_field(p).is_some_and(|(_, k)| k <= cp_fxc::slots::notes::E_RELEASE)
 }
 
 /// Les parametres du sequenceur qu'une source peut moduler : le swing, la
@@ -284,30 +312,24 @@ pub fn seq_modulable(p: usize) -> bool {
 }
 
 /// Le parametre (cle du modele) qu'un bouton d'un effet interne tient : un
-/// bouton du Sound Gen ou du sequenceur, un reglage du slot choisi de la
-/// banque locale, une macro. Le PITCH d'un oscillateur module son `pm`.
+/// reglage du sequenceur, de CP Source ou d'une enveloppe des notes, un
+/// reglage du slot choisi de la banque locale, une macro. Le PITCH d'une
+/// couche de CP Source se module par son PITCH MOD
+/// ([`cp_source::link_target`] : continu, en demi-tons).
 pub fn internal_key(c: &Ctl, g: &Guids, sel_slot: i32) -> Option<String> {
     use cp_fxc::model::pkey;
     use cp_fxc::slots::{bank, bridge};
     match c {
-        Ctl::Js(panels::SG, p) => {
-            let p = panels::OSC
-                .iter()
-                .find(|o| o.freq == *p)
-                .map_or(*p, |o| o.pm);
-            Some(pkey(g.sg.as_ref()?, p))
-        }
         Ctl::Js(panels::SEQ, p) => {
             if !seq_modulable(*p) {
                 return None;
             }
             Some(pkey(g.seq.as_ref()?, *p))
         }
-        Ctl::Js(panels::SRC, p)
-            if *p < cp_source::N_PARAMS && cp_source::mailbox::layer_of(*p).is_none() =>
-        {
-            Some(pkey(g.source.as_ref()?, *p))
+        Ctl::Js(panels::SRC, p) if cp_source::is_modulable(*p) => {
+            Some(pkey(g.source.as_ref()?, cp_source::link_target(*p)))
         }
+        Ctl::Js(panels::NOTES, p) if env_modulable(*p) => Some(pkey(g.notes.as_ref()?, *p)),
         Ctl::SlotKnob(k) => {
             if !(1..=8).contains(&sel_slot) {
                 return None;
@@ -326,11 +348,13 @@ pub fn internal_key(c: &Ctl, g: &Guids, sel_slot: i32) -> Option<String> {
     }
 }
 
-/// Une source peut-elle moduler ce reglage ? (Jamais ses propres reglages.)
+/// Une source peut-elle moduler ce reglage ? (Jamais ses propres reglages :
+/// une enveloppe ENV n ne mene pas ses temps.)
 pub fn self_source(c: &Ctl, slot: i32, sel_slot: i32) -> bool {
     match c {
         Ctl::SlotKnob(_) => slot == sel_slot,
         Ctl::Macro(n) => slot == 210 + *n as i32,
+        Ctl::Js(panels::NOTES, p) => env_field(*p).is_some_and(|(n, _)| slot == 201 + n as i32),
         Ctl::Js(panels::SEQ, p) => {
             let l = p.saturating_sub(20) / 22;
             (*p >= 20 && l == 7 && slot == 221) || (*p >= 20 && l == 8 && slot == 222)
@@ -438,15 +462,19 @@ pub enum Ctl {
     AxisDot(u8),
     StopEngines,
     ReleaseLinks,
-    // Les onglets des JSFX : 0 Sound Gen, 1 sequenceur.
+    // Les reglages des effets internes, par leur onglet (`panels::SEQ`,
+    // `SRC`, `NOTES`) et leur curseur.
+    /// Un bouton : sa valeur 0..1 (normalisee).
     Js(u8, usize),
+    /// Un menu : les cases du reglage (CP Source : `cp_source::enum_names`).
     JsMenu(u8, usize),
+    /// Un interrupteur qu'un clic bascule (CP Source : HOLD aussi, qui
+    /// reste tenu).
     JsToggle(u8, usize),
+    /// Une case choisie : (onglet, curseur, case). CP Source : la case `i`
+    /// de `cp_source::enum_names(p)`, ecrite `cp_source::enum_value(p, i)`.
     JsSet(u8, usize, i32),
-    SgOn,
-    SgHold,
-    /// Pose « CP Source » sur la piste.
-    SourceAdd,
+    /// Allumer ou eteindre CP Source (absente : la poser).
     SourceOn,
     /// Le son d'une couche de CP Source : le fichier choisi dans le
     /// navigateur.
@@ -455,8 +483,18 @@ pub enum Ctl {
     SourceLayerAdd,
     /// Eteindre une couche (B ou C).
     SourceLayerOff(u8),
-    /// Ouvrir une bande de la Source (en accordeon).
+    /// La tete d'une bande de la Source ([`band`]) : choisir sa couche. La
+    /// vue s'en charge (le module recoit `Act::Changed`).
     SourceBand(u8),
+    /// La tete d'une bande en accordeon : l'ouvrir ou la fermer (et choisir
+    /// sa couche). La vue s'en charge.
+    SourceFold(u8),
+    /// Montrer l'onglet Source, cette bande ouverte (ENV 1 : « AMP »). La
+    /// vue s'en charge.
+    SourceOpen(u8),
+    /// Le menu « ··· » de PLAY : Glide Mode, Priority, Phase de CP Source
+    /// (trois sous-menus de `cp_source::enum_names`).
+    SourceMore,
     /// Retirer CP Source de la piste (elle n'a plus de rangee dans EFFECTS ;
     /// Ctrl+Z la rend entiere).
     SourceRemove,
@@ -714,7 +752,8 @@ pub struct View {
     pub drop_preview: Option<R>,
     pub show_values: bool,
     pub kb_open: bool,
-    /// La bande de la Source ouverte quand elle se range en accordeon.
+    /// Les bandes de la Source ouvertes quand elle se range en accordeon
+    /// (un bit par bande, [`band`]).
     pub src_open: u8,
     /// La couche de la Source choisie (le mode et le son du haut sont les
     /// siens).
@@ -803,7 +842,7 @@ impl View {
             drop_preview: None,
             show_values: true,
             kb_open: false,
-            src_open: 0,
+            src_open: 1 << band::GEN,
             src_layer: 0,
             search: cp_ui::TextField::default(),
             search_focus: false,
@@ -869,9 +908,6 @@ impl View {
             Drag::Range { .. } => Some(Act::End(Ctl::GRange)),
             Drag::Pad { .. } => Some(Act::PadRelease),
             Drag::Key(n) => Some(Act::Note(n, false)),
-            Drag::Press {
-                ctl: Ctl::SgHold, ..
-            } => Some(Act::Value(Ctl::SgHold, 0.0)),
             Drag::Seam { .. } => Some(Act::Changed),
             _ => None,
         };
@@ -1024,10 +1060,9 @@ impl View {
         match c {
             Ctl::Knob(_) | Ctl::Macro(_) => true,
             Ctl::Js(panels::SEQ, p) => seq_modulable(*p),
-            Ctl::Js(panels::SRC, p) => {
-                *p < cp_source::N_PARAMS && cp_source::mailbox::layer_of(*p).is_none()
-            }
-            Ctl::Js(..) => true,
+            Ctl::Js(panels::SRC, p) => cp_source::is_modulable(*p),
+            Ctl::Js(panels::NOTES, p) => env_modulable(*p),
+            Ctl::Js(..) => false,
             Ctl::SlotKnob(_) => !self_source(c, self.sel_slot, self.sel_slot),
             _ => false,
         }
@@ -1597,13 +1632,6 @@ impl View {
                 self.drag = Some(Drag::Key(*n));
                 Some(Act::Note(*n, true))
             }
-            (Ctl::SgHold, _) => {
-                self.drag = Some(Drag::Press {
-                    ctl: c.clone(),
-                    mods,
-                });
-                Some(Act::Value(c, 1.0))
-            }
             (Ctl::FxHead(g), _) => {
                 self.drag = Some(Drag::FxHead {
                     guid: g.clone(),
@@ -1980,13 +2008,41 @@ impl View {
             }
             Some(Drag::Key(n)) => Some(Act::Note(n, false)),
             Some(Drag::Press { ctl, mods }) => {
-                if ctl == Ctl::SgHold {
-                    return Some(Act::Value(Ctl::SgHold, 0.0));
+                if self.hit(x, y) != ctl {
+                    return None;
                 }
-                (self.hit(x, y) == ctl).then_some(Act::Click(ctl, mods))
+                if self.source_click(&ctl) {
+                    self.mark();
+                    return Some(Act::Changed);
+                }
+                Some(Act::Click(ctl, mods))
             }
             _ => None,
         }
+    }
+
+    /// Les clics de la Source que la vue tient seule (choisir une couche,
+    /// ouvrir une bande) ; vrai si c'en etait un.
+    fn source_click(&mut self, c: &Ctl) -> bool {
+        match *c {
+            Ctl::SourceBand(id) => {
+                if let Some(l) = band_layer(id) {
+                    self.src_layer = l as u8;
+                }
+            }
+            Ctl::SourceFold(id) => {
+                if let Some(l) = band_layer(id) {
+                    self.src_layer = l as u8;
+                }
+                self.src_open ^= 1 << id.min(7);
+            }
+            Ctl::SourceOpen(id) => {
+                self.src_open |= 1 << id.min(7);
+                self.show_panel("source");
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn wheel(&mut self, x: f32, y: f32, dy: f32, mods: Mods) -> Option<Act> {

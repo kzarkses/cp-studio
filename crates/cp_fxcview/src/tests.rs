@@ -48,7 +48,6 @@ struct World {
     t: Track,
     fx: Vec<FxRow>,
     bank: Bank,
-    sg: Js,
     seq: Js,
     roll: Settings,
     src: BTreeMap<i32, f64>,
@@ -122,17 +121,6 @@ fn world() -> World {
         s.pho = 0.3;
     }
     bank.slots[2].shape = 7;
-    let mut sg = Js {
-        raw: vec![0.0; 147],
-        norm: vec![0.5; 147],
-        enabled: true,
-    };
-    sg.raw[0] = 1.0;
-    sg.raw[17] = 1.0;
-    sg.raw[2] = 440.0;
-    sg.raw[18] = 1.0;
-    sg.raw[41] = 1.0;
-    sg.raw[42] = 2000.0;
     let mut seq = Js {
         raw: vec![0.0; 230],
         norm: vec![0.5; 230],
@@ -159,7 +147,6 @@ fn world() -> World {
         t,
         fx,
         bank,
-        sg,
         seq,
         roll: Settings::default(),
         src: BTreeMap::new(),
@@ -197,10 +184,11 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
         engine_runs: false,
         bank: Some(&w.bank),
         gbank: None,
-        sg: Some(&w.sg),
         seq: Some(&w.seq),
         source: None,
         source_samples: ["", "", ""],
+        source_waves: [&[], &[], &[]],
+        notes: None,
         macros: [0.2, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
         preset: "Big one",
         modified: true,
@@ -264,7 +252,7 @@ fn the_three_tabs_draw() {
     let mut v = fx_view();
     b.shot(&mut v, &d, "params");
     v.show_panel("source");
-    b.shot(&mut v, &d, "soundgen");
+    b.shot(&mut v, &d, "source");
     v.show_panel("seq");
     v.kb_open = true;
     b.shot(&mut v, &d, "seq");
@@ -544,7 +532,7 @@ fn habillee_du_vrai_theme() {
     v.sel_slot = 1;
     b.shot(&mut v, &d, "theme_params");
     v.tab = 1;
-    b.shot(&mut v, &d, "theme_soundgen");
+    b.shot(&mut v, &d, "theme_source");
     v.tab = 2;
     v.kb_open = true;
     b.shot(&mut v, &d, "theme_seq");
@@ -1022,7 +1010,7 @@ fn the_project_modulators_come_first() {
 
 #[test]
 fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
-    use cp_source::{PARAMS, p};
+    use cp_source::{PARAMS, link_target, p};
     let w = world();
     let p_ = plan(&w.t, &chain(), &Ctx::default());
     let mut src = Js {
@@ -1030,58 +1018,107 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
         norm: PARAMS.iter().map(|(_, v)| *v).collect(),
         enabled: true,
     };
-    src.raw.push(0.0);
-    src.norm.push(0.0);
-    let mut d = data(&w, &p_);
-    d.guids.source = Some("{SRC}".into());
+    let guids = Guids {
+        source: Some("{SRC}".into()),
+        ..Guids::default()
+    };
     let th = Theme::dark(1.0);
     let mut b = Bench::new(1500, 820);
     let mut v = fx_view();
     v.show_panel("source");
+    // Toutes les bandes ouvertes, quelle que soit la place.
+    v.src_open = 0xff;
+    let knobs_of = |v: &View| -> Vec<usize> {
+        v.items()
+            .iter()
+            .filter_map(|i| match i.ctl {
+                Ctl::Js(SRC, p) => Some(p),
+                _ => None,
+            })
+            .collect()
+    };
     for (mode, name) in [(0.1, "osc"), (0.3, "wave"), (0.6, "sample"), (0.9, "grain")] {
         src.norm[p::MODE] = mode;
         src.raw[p::MODE] = mode;
         let d2 = Data {
             source: Some(&src),
             source_samples: [if mode > 0.5 { "Kick 01" } else { "" }, "", ""],
+            guids: guids.clone(),
             ..data(&w, &p_)
-        };
-        let d2 = Data {
-            guids: d.guids.clone(),
-            ..d2
         };
         b.shot(&mut v, &d2, &format!("source_{name}"));
         v.layout(&d2, &th, 1500.0, 820.0);
-        let knobs: Vec<usize> = v
-            .items()
-            .iter()
-            .filter_map(|i| match i.ctl {
-                Ctl::Js(SRC, p) => Some(p),
-                _ => None,
-            })
-            .collect();
-        assert!(
-            knobs.contains(&p::CUTOFF) && knobs.contains(&p::RELEASE),
-            "{name}"
-        );
+        let knobs = knobs_of(&v);
+        for k in [p::POLY, p::CUTOFF, p::RELEASE, p::AMP_DELAY, p::LEVEL] {
+            assert!(knobs.contains(&k), "{name} {k}");
+        }
+        // Chaque bouton se module ; le PITCH par son PITCH MOD.
         for k in &knobs {
             let key = crate::internal_key(&Ctl::Js(SRC, *k), &d2.guids, 0);
-            assert_eq!(key, Some(pkey("{SRC}", *k)), "{name} {k}");
+            assert_eq!(key, Some(pkey("{SRC}", link_target(*k))), "{name} {k}");
+            assert!(v.linkable(&Ctl::Js(SRC, *k)), "{name} {k}");
         }
-        // Le bouton du son : en SAMPLE et GRAIN (ou quand un son est la).
+        // Le bouton du son : en SAMPLE et GRAIN.
         assert_eq!(
             v.items().iter().any(|i| i.ctl == Ctl::SourceSample(0)),
             mode > 0.5,
             "{name}"
         );
     }
-    // Sans le plugin, l'onglet garde le Sound Gen et offre de poser la Source.
-    v.layout(&d, &th, 1500.0, 820.0);
-    assert!(v.items().iter().any(|i| i.ctl == Ctl::SourceAdd));
-    assert!(!v.items().iter().any(|i| matches!(i.ctl, Ctl::Js(SRC, _))));
-    // La boite aux lettres n'est pas un bouton modulable.
     assert_eq!(
-        crate::internal_key(&Ctl::Js(SRC, cp_source::N_PARAMS), &d.guids, 0),
+        crate::internal_key(&Ctl::Js(SRC, cp_source::layer_param(1, 4)), &guids, 0),
+        Some(pkey(
+            "{SRC}",
+            cp_source::layer_x(1, cp_source::x::PITCH_MOD)
+        ))
+    );
+    // Sans le plugin, l'onglet montre CP Source quand meme : ses defauts, ON
+    // eteint ; chaque geste rend son controle habituel (le module la pose).
+    let d = data(&w, &p_);
+    v.layout(&d, &th, 1500.0, 820.0);
+    b.shot(&mut v, &d, "source_absent");
+    let it = |c: Ctl| v.items().iter().rev().find(|i| i.ctl == c).cloned();
+    assert!(matches!(
+        it(Ctl::SourceOn).map(|i| i.look),
+        Some(Look::Chip { on: false, .. })
+    ));
+    assert!(it(Ctl::SourceRemove).is_none(), "rien a retirer");
+    match it(Ctl::Js(SRC, p::CUTOFF)).map(|i| i.look) {
+        Some(Look::Knob { v: kv, .. }) => assert_eq!(kv, PARAMS[p::CUTOFF].1),
+        other => panic!("{other:?}"),
+    }
+    let r = rect(&v, &Ctl::Js(SRC, p::CUTOFF));
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    let a = v.event(&mv(r.cx(), r.cy() - 10.0, none()));
+    assert!(
+        matches!(a, Some(Act::Value(Ctl::Js(SRC, p::CUTOFF), _))),
+        "{a:?}"
+    );
+    v.event(&up(r.cx(), r.cy() - 10.0, Button::Left, none()));
+    // HOLD : un interrupteur qui reste tenu (un clic le bascule).
+    let hold = Ctl::JsToggle(SRC, p::HOLD);
+    let r = rect(&v, &hold);
+    assert_eq!(v.event(&down(r.cx(), r.cy(), Button::Left, none())), None);
+    assert_eq!(
+        v.event(&up(r.cx(), r.cy(), Button::Left, none())),
+        Some(Act::Click(hold, none()))
+    );
+    // Sans GUID, rien a moduler encore.
+    assert_eq!(
+        crate::internal_key(&Ctl::Js(SRC, p::CUTOFF), &d.guids, 0),
+        None
+    );
+    // Ni les boites aux lettres, ni HOLD, ni les sorties.
+    for k in [22, 39, 55, p::HOLD, p::ENV_OUT, p::PEAK_OUT, p::VOICES_OUT] {
+        assert_eq!(
+            crate::internal_key(&Ctl::Js(SRC, k), &guids, 0),
+            None,
+            "{k}"
+        );
+        assert!(!v.linkable(&Ctl::Js(SRC, k)), "{k}");
+    }
+    assert_eq!(
+        crate::internal_key(&Ctl::Js(SRC, cp_source::N_PARAMS), &guids, 0),
         None
     );
 }
@@ -1235,7 +1272,7 @@ fn each_size_has_its_layout_and_keeps_its_changes() {
 
 #[test]
 fn the_source_arranges_itself_by_the_room_it_has() {
-    use crate::source::{Arrange, arrange};
+    use crate::source::{Arrange, arrange, band};
     use cp_source::{PARAMS, p};
     let w = world();
     let p_ = plan(&w.t, &chain(), &Ctx::default());
@@ -1244,46 +1281,52 @@ fn the_source_arranges_itself_by_the_room_it_has() {
         norm: PARAMS.iter().map(|(_, v)| *v).collect(),
         enabled: true,
     };
-    src.raw.push(0.0);
-    src.norm.push(0.0);
     src.norm[p::MODE] = 0.6;
     let th = Theme::dark(1.0);
-    // Trois bandes (A, FILTER, AMP) ; cinq quand B et C jouent.
-    assert_eq!(arrange(&th, 830.0, 240.0, 3), Arrange::Bands);
-    assert_eq!(arrange(&th, 830.0, 240.0, 5), Arrange::Accordion);
-    assert_eq!(arrange(&th, 830.0, 360.0, 5), Arrange::Bands);
-    assert_eq!(arrange(&th, 830.0, 150.0, 3), Arrange::Accordion);
-    assert_eq!(arrange(&th, 400.0, 600.0, 3), Arrange::Stack);
-    assert_eq!(arrange(&th, 400.0, 200.0, 3), Arrange::Accordion);
+    // (largeur, hauteur, toutes les bandes en lignes, empilees)
+    assert_eq!(arrange(&th, 830.0, 240.0, 200.0, 400.0), Arrange::Bands);
+    assert_eq!(arrange(&th, 830.0, 240.0, 300.0, 200.0), Arrange::Accordion);
+    assert_eq!(arrange(&th, 400.0, 600.0, 300.0, 500.0), Arrange::Stack);
+    assert_eq!(arrange(&th, 400.0, 200.0, 100.0, 500.0), Arrange::Accordion);
     let d = Data {
         source: Some(&src),
         source_samples: ["Kick 01", "", ""],
         ..data(&w, &p_)
     };
     let mut v = View::new();
-    // Moyenne (1000 x 560) : l'onglet Source au centre, en bandes.
+    // Moyenne (1000 x 560) : l'onglet Source au centre ; trop haut pour ses
+    // bandes, il passe en accordeon : GEN ouverte, les autres en une ligne.
     v.layout(&d, &th, 1000.0, 560.0);
     v.show_panel("source");
     let mut b = Bench::new(1000, 560);
     b.shot(&mut v, &d, "ws_source_1000");
-    let knobs = |v: &View| {
-        v.items()
-            .iter()
-            .filter(|i| matches!(i.ctl, Ctl::Js(SRC, _)))
-            .count()
-    };
-    assert!(knobs(&v) >= 12, "{}", knobs(&v));
-    // Petite (760 x 300) : l'accordeon, une bande ouverte, les autres en
-    // une ligne qu'un clic ouvre.
+    let has = |v: &View, c: Ctl| v.items().iter().any(|i| i.ctl == c);
+    assert!(has(&v, Ctl::SourceFold(band::PLAY)));
+    assert!(has(&v, Ctl::SourceFold(band::AMP)));
+    assert!(has(&v, Ctl::Js(SRC, p::START)), "GEN ouverte");
+    assert!(!has(&v, Ctl::Js(SRC, p::ATTACK)), "AMP fermee");
+    // Un clic sur la ligne d'AMP l'ouvre (la vue s'en charge).
+    let r = rect(&v, &Ctl::SourceFold(band::AMP));
+    v.event(&down(r.x + 4.0, r.cy(), Button::Left, none()));
+    assert_eq!(
+        v.event(&up(r.x + 4.0, r.cy(), Button::Left, none())),
+        Some(Act::Changed)
+    );
+    assert_ne!(v.src_open & (1 << band::AMP), 0);
+    v.layout(&d, &th, 1000.0, 560.0);
+    assert!(has(&v, Ctl::Js(SRC, p::ATTACK)), "AMP ouverte");
+    b.shot(&mut v, &d, "ws_source_1000_amp");
+    // Petite (760 x 300) : l'accordeon aussi.
     let mut b = Bench::new(760, 300);
     v.layout(&d, &th, 760.0, 300.0);
     v.show_panel("source");
     b.shot(&mut v, &d, "ws_source_small");
-    assert!(v.items().iter().any(|i| i.ctl == Ctl::SourceBand(1)));
+    assert!(has(&v, Ctl::SourceFold(band::FILTER)));
 }
 
 #[test]
 fn every_layer_has_its_band_its_mode_and_its_sound() {
+    use crate::source::band;
     use cp_source::{PARAMS, g, layer_param, mailbox, p};
     let w = world();
     let p_ = plan(&w.t, &chain(), &Ctx::default());
@@ -1304,31 +1347,48 @@ fn every_layer_has_its_band_its_mode_and_its_sound() {
     let mut v = View::new();
     v.layout(&d, &th, 1000.0, 560.0);
     v.show_panel("source");
+    v.src_open = 0xff;
     let mut b = Bench::new(1000, 560);
     b.shot(&mut v, &d, "ws_source_layers");
     let has = |v: &View, c: Ctl| v.items().iter().any(|i| i.ctl == c);
-    // Chaque couche : sa bande (un clic la choisit), son niveau ; B et C
+    // Chaque couche : sa bande (sa tete la choisit), son niveau ; B et C
     // s'eteignent.
-    for l in 0..3 {
-        assert!(has(&v, Ctl::SourceBand(l as u8)), "{l}");
-        assert!(has(&v, Ctl::Js(SRC, layer_param(l, g::LEVEL))), "{l}");
+    for l in 0..3u8 {
+        let id = band::GEN + l;
+        assert!(
+            has(&v, Ctl::SourceFold(id)) || has(&v, Ctl::SourceBand(id)),
+            "{l}"
+        );
+        assert!(
+            has(&v, Ctl::Js(SRC, layer_param(l as usize, g::LEVEL))),
+            "{l}"
+        );
     }
     assert!(has(&v, Ctl::SourceLayerOff(1)) && has(&v, Ctl::SourceLayerOff(2)));
     assert!(!has(&v, Ctl::SourceLayerOff(0)));
     // Le mode du haut est celui de la couche choisie (A, puis C).
-    assert!(
-        v.items()
-            .iter()
-            .any(|i| i.ctl == Ctl::JsSet(SRC, layer_param(0, g::MODE), 0))
-    );
+    assert!(has(&v, Ctl::JsSet(SRC, layer_param(0, g::MODE), 0)));
     assert!(!has(&v, Ctl::SourceSample(2)));
-    v.src_layer = 2;
+    // Un clic sur la tete de GEN C la choisit (en accordeon : sa ligne).
+    v.src_open = 1 << band::GEN;
     v.layout(&d, &th, 1000.0, 560.0);
-    assert!(
-        v.items()
-            .iter()
-            .any(|i| i.ctl == Ctl::JsSet(SRC, layer_param(2, g::MODE), 0))
+    let head = [
+        Ctl::SourceFold(band::GEN + 2),
+        Ctl::SourceBand(band::GEN + 2),
+    ]
+    .into_iter()
+    .find(|c| has(&v, c.clone()))
+    .unwrap();
+    let r = rect(&v, &head);
+    v.event(&down(r.x + 2.0, r.y + 2.0, Button::Left, none()));
+    assert_eq!(
+        v.event(&up(r.x + 2.0, r.y + 2.0, Button::Left, none())),
+        Some(Act::Changed)
     );
+    assert_eq!(v.src_layer, 2);
+    v.src_open = 0xff;
+    v.layout(&d, &th, 1000.0, 560.0);
+    assert!(has(&v, Ctl::JsSet(SRC, layer_param(2, g::MODE), 0)));
     assert!(has(&v, Ctl::SourceSample(2)), "le son de C, en granulaire");
     // Trois couches : plus de « + Layer ».
     assert!(!has(&v, Ctl::SourceLayerAdd));
@@ -1381,10 +1441,10 @@ fn the_workstation_as_on_the_mockup() {
         v.show_panel(tab);
         b.shot(&mut v, &d, &format!("mock_1000_{tab}"));
     }
-    // Le Sound Gen d'une piste sans CP Source : les memes bandes.
-    let d_sg = data(&w, &p_);
+    // Une piste sans CP Source : la meme Source, a ses defauts.
+    let d_none = data(&w, &p_);
     v.show_panel("source");
-    b.shot(&mut v, &d_sg, "mock_1000_soundgen");
+    b.shot(&mut v, &d_none, "mock_1000_source_absent");
     let mut b = Bench::new(1440, 820);
     b.th = his_theme();
     v.show_panel("source");
@@ -1721,4 +1781,366 @@ fn a_dragged_tab_preview_repaints_whole_frames() {
     v.drop_preview = Some(R::new(10.0, 10.0, 100.0, 100.0));
     v.layout(&d, &th, 1500.0, 820.0);
     assert_eq!(v.damage(), None);
+}
+
+/// ENV 1-4 : des enveloppes de note (le JSFX des notes), toujours la : les
+/// tuiles allumees, l'editeur sur le bloc ENV (secondes) ; ENV 1 suit l'AMP
+/// de CP Source quand elle est la.
+#[test]
+fn the_envelopes_live_in_the_notes_jsfx() {
+    use cp_fxc::slots::notes::{COUNT_ENV, E_ATTACK, E_SUSTAIN, E_SYNC, env_p};
+    use cp_source::{AMP_ENV, PARAMS, p};
+    let w = world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let th = his_theme();
+    let mut b = Bench::new(1500, 820);
+    b.th = th.clone();
+    let mut v = fx_view();
+    v.show_panel("mods");
+    let d = data(&w, &p_);
+    v.layout(&d, &th, 1500.0, 820.0);
+    // Les tuiles : allumees sans Sound Gen ni JSFX des notes.
+    for s in 201..=204 {
+        let lit = v
+            .items()
+            .iter()
+            .any(|i| i.ctl == Ctl::Tile(s) && matches!(i.look, Look::Tile { on: true, .. }));
+        assert!(lit, "ENV {}", s - 200);
+    }
+    // L'editeur d'ENV 2 sans le JSFX : ses defauts, ses gestes sur NOTES.
+    v.sel_slot = 202;
+    v.layout(&d, &th, 1500.0, 820.0);
+    b.shot(&mut v, &d, "env2_default");
+    let has = |v: &View, c: Ctl| v.items().iter().any(|i| i.ctl == c);
+    assert!(has(&v, Ctl::Js(panels::NOTES, env_p(1, E_ATTACK))));
+    assert!(has(&v, Ctl::JsMenu(panels::NOTES, env_p(1, E_SYNC))));
+    // Avec le JSFX : ses valeurs (ENV 2 en 25 ms d'attaque).
+    let mut notes = Js {
+        raw: vec![0.0; COUNT_ENV],
+        norm: vec![0.0; COUNT_ENV],
+        enabled: true,
+    };
+    notes.raw[env_p(1, E_ATTACK)] = 0.025;
+    notes.norm[env_p(1, E_ATTACK)] = 0.3;
+    notes.raw[env_p(1, E_SUSTAIN)] = 0.5;
+    let guids = Guids {
+        notes: Some("{N}".into()),
+        ..Guids::default()
+    };
+    let d2 = Data {
+        notes: Some(&notes),
+        guids: guids.clone(),
+        ..data(&w, &p_)
+    };
+    v.layout(&d2, &th, 1500.0, 820.0);
+    let k = v
+        .items()
+        .iter()
+        .find(|i| i.ctl == Ctl::Js(panels::NOTES, env_p(1, E_ATTACK)))
+        .cloned()
+        .unwrap();
+    assert!(
+        matches!(&k.look, Look::Knob { v, value, .. } if (*v - 0.3).abs() < 1e-9 && value == "25 ms"),
+        "{:?}",
+        k.look
+    );
+    // Ses temps se modulent, jamais par elle-meme ; la division non.
+    let a2 = Ctl::Js(panels::NOTES, env_p(1, E_ATTACK));
+    assert_eq!(
+        crate::internal_key(&a2, &guids, 0),
+        Some(pkey("{N}", env_p(1, E_ATTACK)))
+    );
+    assert!(v.linkable(&a2));
+    assert!(crate::self_source(&a2, 202, 0) && !crate::self_source(&a2, 203, 0));
+    assert!(!v.linkable(&Ctl::Js(panels::NOTES, env_p(1, E_SYNC))));
+    assert!(!v.linkable(&Ctl::Js(panels::NOTES, cp_fxc::slots::notes::ENV_OUT[1])));
+    // ENV 1 avec CP Source : « follows AMP », ses boutons sont ceux de l'AMP,
+    // « AMP » ouvre la bande de la Source.
+    let src = Js {
+        raw: PARAMS.iter().map(|(_, v)| *v).collect(),
+        norm: PARAMS.iter().map(|(_, v)| *v).collect(),
+        enabled: true,
+    };
+    let d3 = Data {
+        source: Some(&src),
+        notes: Some(&notes),
+        ..data(&w, &p_)
+    };
+    v.sel_slot = 201;
+    v.layout(&d3, &th, 1500.0, 820.0);
+    b.shot(&mut v, &d3, "env1_amp");
+    assert!(
+        v.items()
+            .iter()
+            .any(|i| matches!(&i.look, Look::Text { s, .. } if s == "follows AMP"))
+    );
+    for k in &AMP_ENV[..6] {
+        assert!(has(&v, Ctl::Js(SRC, *k)), "{k}");
+    }
+    assert!(has(&v, Ctl::JsMenu(SRC, p::AMP_SYNC)));
+    let open = Ctl::SourceOpen(crate::band::AMP);
+    let r = rect(&v, &open);
+    v.src_open = 0;
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    assert_eq!(
+        v.event(&up(r.cx(), r.cy(), Button::Left, none())),
+        Some(Act::Changed)
+    );
+    assert_ne!(v.src_open & (1 << crate::band::AMP), 0);
+    v.layout(&d3, &th, 1500.0, 820.0);
+    assert!(v.solve_now().content_of("source").is_some());
+    // Sans CP Source, ENV 1 est une enveloppe comme les autres.
+    v.sel_slot = 201;
+    v.layout(&d2, &th, 1500.0, 820.0);
+    assert!(!has(&v, Ctl::SourceOpen(crate::band::AMP)));
+    assert!(has(&v, Ctl::Js(panels::NOTES, env_p(0, E_ATTACK))));
+}
+
+/// Un son de batterie (cretes 0..1) pour les planches.
+fn kick_wave() -> Vec<f32> {
+    (0..600)
+        .map(|i| {
+            let t = i as f32 / 600.0;
+            let env = (1.0 - t).powi(3) * 0.85 + 0.08 * (t * 37.0).sin().abs();
+            let grain = 0.6 + 0.4 * ((i * 7919) % 97) as f32 / 97.0;
+            (env * grain).min(1.0)
+        })
+        .collect()
+}
+
+/// Rien ne se chevauche dans l'onglet Source, rien ne sort de sa bande ni
+/// de la zone.
+fn check_source_layout(v: &View, name: &str) {
+    let items = v.items();
+    let zone = items
+        .iter()
+        .find(|i| i.look == Look::Clip(3))
+        .map(|i| i.r)
+        .expect("la zone de la Source");
+    let mine: Vec<&Item> = items.iter().filter(|i| i.clip == Some(3)).collect();
+    let bands: Vec<R> = mine
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.look,
+                Look::Panel(crate::build::Shade::Well) | Look::Panel(crate::build::Shade::Lit)
+            )
+        })
+        .map(|i| i.r)
+        .collect();
+    let ctl = |i: &&&Item| {
+        i.ctl != Ctl::None
+            && matches!(
+                i.look,
+                Look::Knob { .. }
+                    | Look::Chip { .. }
+                    | Look::Menu { .. }
+                    | Look::Seg { .. }
+                    | Look::Sample { .. }
+                    | Look::Button { .. }
+            )
+    };
+    let shown: Vec<&&Item> = mine.iter().filter(ctl).collect();
+    for (k, a) in shown.iter().enumerate() {
+        // Chaque controle se touche la ou il est dessine.
+        let (cx, cy) = (a.r.cx(), a.r.cy());
+        if zone.has(cx, cy) {
+            assert_eq!(v.hit(cx, cy), a.ctl, "{name}: {:?}", a.r);
+        }
+        assert!(
+            a.r.x >= zone.x && a.r.right() <= zone.right() + 0.5,
+            "{name}: {:?} hors de la zone {:?} {zone:?}",
+            a.ctl,
+            a.r
+        );
+        // Sous la rangee du haut, chaque controle est dans une bande.
+        let top = matches!(
+            a.ctl,
+            Ctl::SourceOn
+                | Ctl::SourceLayerAdd
+                | Ctl::SourceRemove
+                | Ctl::SourceSample(_)
+                | Ctl::JsSet(SRC, 0 | 25 | 41, _)
+        );
+        if !top {
+            assert!(
+                bands.iter().any(|b| b.x <= a.r.x
+                    && b.y <= a.r.y
+                    && b.right() >= a.r.right()
+                    && b.bottom() >= a.r.bottom()),
+                "{name}: {:?} {:?} hors de sa bande",
+                a.ctl,
+                a.r
+            );
+        }
+        for b in &shown[k + 1..] {
+            let over = a.r.x < b.r.right() - 1.0
+                && b.r.x < a.r.right() - 1.0
+                && a.r.y < b.r.bottom() - 0.5
+                && b.r.y < a.r.bottom() - 0.5;
+            // Les parts d'un choix segmente partagent un bord.
+            let seg = matches!(a.look, Look::Seg { .. }) && matches!(b.look, Look::Seg { .. });
+            assert!(
+                !over || seg,
+                "{name}: {:?} {:?} chevauche {:?} {:?}",
+                a.ctl,
+                a.r,
+                b.ctl,
+                b.r
+            );
+        }
+    }
+    // Les textes des bandes restent dans leur bande (sous la rangee du haut,
+    // qui peut passer a la ligne).
+    let top = mine
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.ctl,
+                Ctl::SourceOn | Ctl::SourceLayerAdd | Ctl::SourceRemove | Ctl::SourceSample(_)
+            )
+        })
+        .map(|i| i.r.bottom())
+        .fold(zone.y, f32::max);
+    for t in mine.iter().filter(|i| matches!(i.look, Look::Text { .. })) {
+        if t.r.y < top {
+            continue;
+        }
+        assert!(
+            bands.iter().any(|b| b.x <= t.r.x
+                && b.right() >= t.r.right()
+                && b.y <= t.r.y
+                && b.bottom() >= t.r.bottom()),
+            "{name}: le texte {:?} {:?} hors de sa bande",
+            t.look,
+            t.r
+        );
+    }
+}
+
+/// La Source v0.3 dans les trois tailles de la maquette (Main 1000 x 560,
+/// Small 760 x 480, Wide 1440 x 820), dans le theme de Cedric : CP Source
+/// posee (des notes, deux couches OSC et WAVE), en bourdon (une couche
+/// SAMPLE et son onde, LOOP, SNAP), absente. Plus la Source seule a la
+/// taille de la maquette (960 x 520) : `cp_fxc_src3_*.png`.
+#[test]
+fn the_source_v03_boards() {
+    use cp_source::{PARAMS, g, layer_param, layer_x, p, x};
+    let w = world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let base = || Js {
+        raw: PARAMS.iter().map(|(_, v)| *v).collect(),
+        norm: PARAMS.iter().map(|(_, v)| *v).collect(),
+        enabled: true,
+    };
+    // Des notes : A en OSC (unisson : Spread), B en WAVE (du bruit : Color).
+    let mut notes = base();
+    notes.norm[p::B_ON] = 1.0;
+    notes.norm[layer_param(0, g::VOICES)] = 0.33;
+    notes.norm[layer_param(1, g::MODE)] = 0.3;
+    notes.norm[layer_param(1, g::POSITION)] = 0.4;
+    notes.norm[layer_x(1, x::NOISE)] = 0.3;
+    notes.norm[p::VOICES_OUT] = 3.0 / 16.0;
+    notes.norm[p::CUTOFF] = 0.62;
+    notes.norm[p::RESO] = 0.2;
+    // Un bourdon : A en SAMPLE, sa boucle, le calage sur une gamme.
+    let mut drone = base();
+    drone.norm[p::TRIGGER] = 0.75;
+    drone.norm[p::GATE] = 1.0;
+    drone.norm[p::GATE_SYNC] = 0.55;
+    drone.norm[layer_param(0, g::MODE)] = 0.6;
+    drone.norm[layer_param(0, g::START)] = 0.08;
+    drone.norm[layer_param(0, g::LENGTH)] = 0.74;
+    drone.norm[layer_param(0, g::LOOP)] = 1.0;
+    drone.norm[layer_x(0, x::LOOP_START)] = 0.25;
+    drone.norm[layer_x(0, x::LOOP_END)] = 0.9;
+    drone.norm[layer_x(0, x::SNAP)] = 1.0;
+    drone.norm[p::SCALE] = 3.5 / 17.0;
+    drone.norm[p::FILTER_TYPE] = 2.5 / 6.0;
+    drone.norm[p::ENV_OUT] = 0.6;
+    let wave = kick_wave();
+    let guids = Guids {
+        source: Some("{SRC}".into()),
+        ..Guids::default()
+    };
+    let d_notes = Data {
+        source: Some(&notes),
+        guids: guids.clone(),
+        ..data(&w, &p_)
+    };
+    let d_drone = Data {
+        source: Some(&drone),
+        source_samples: ["Kick 01.wav", "", ""],
+        source_waves: [&wave, &[], &[]],
+        guids: guids.clone(),
+        ..data(&w, &p_)
+    };
+    let d_none = data(&w, &p_);
+    for (size, ww, hh) in [
+        ("main", 1000, 560),
+        ("small", 760, 480),
+        ("wide", 1440, 820),
+    ] {
+        let mut b = Bench::new(ww, hh);
+        b.th = his_theme();
+        let mut v = View::new();
+        v.layout(&d_notes, &b.th, ww as f32, hh as f32);
+        v.show_panel("source");
+        for (variant, d) in [
+            ("notes", &d_notes),
+            ("drone", &d_drone),
+            ("absent", &d_none),
+        ] {
+            let name = format!("src3_{size}_{variant}");
+            b.shot(&mut v, d, &name);
+            check_source_layout(&v, &name);
+        }
+        // Toutes les bandes ouvertes (l'accordeon deplie).
+        v.src_open = 0xff;
+        let name = format!("src3_{size}_open");
+        b.shot(&mut v, &d_drone, &name);
+        check_source_layout(&v, &name);
+    }
+    // La Source seule, a la taille de la maquette (960 x 520 dedans).
+    let mut b = Bench::new(984, 593);
+    b.th = his_theme();
+    let mut v = View::new();
+    v.layout_class = 1;
+    v.layout = cp_ui::layout::Layout::from_text("tabs(source)").unwrap();
+    v.layouts[1] = v.layout.clone();
+    for (variant, d) in [
+        ("notes", &d_notes),
+        ("drone", &d_drone),
+        ("absent", &d_none),
+    ] {
+        let name = format!("src3_mock960_{variant}");
+        b.shot(&mut v, d, &name);
+        check_source_layout(&v, &name);
+    }
+    let zone = v
+        .items()
+        .iter()
+        .find(|i| i.look == Look::Clip(3))
+        .unwrap()
+        .r;
+    assert!((zone.w - 970.0).abs() < 2.0, "{zone:?}");
+    // Etroite (moins de 460 px) : empilee si elle tient, sinon l'accordeon.
+    for (hh, kind) in [(1500, "stack"), (700, "accordion")] {
+        let mut b = Bench::new(440, hh);
+        b.th = his_theme();
+        let mut v = View::new();
+        v.layout_class = 0;
+        v.layout = cp_ui::layout::Layout::from_text("tabs(source)").unwrap();
+        v.layouts[0] = v.layout.clone();
+        for (variant, d) in [("notes", &d_notes), ("drone", &d_drone)] {
+            let name = format!("src3_narrow_{kind}_{variant}");
+            b.shot(&mut v, d, &name);
+            check_source_layout(&v, &name);
+            let folds = v
+                .items()
+                .iter()
+                .any(|i| matches!(i.ctl, Ctl::SourceFold(_)));
+            assert_eq!(folds, kind == "accordion", "{name}");
+        }
+    }
 }

@@ -610,10 +610,10 @@ impl App {
         ok &= preset_ok;
         // 7. Le Sound Gen : pose, puis retire (son reglage reste dans la
         //    piste).
-        self.fxc_act(Act::Click(Ctl::SgOn, Mods::default()));
+        self.fxc_sg_toggle();
         self.fxc_sync_tick(false);
         let sg_on = self.fxc.chain.find(FxKind::SoundGen).is_some();
-        self.fxc_act(Act::Click(Ctl::SgOn, Mods::default()));
+        self.fxc_sg_toggle();
         self.fxc_sync_tick(false);
         let sg_off = self.fxc.chain.find(FxKind::SoundGen).is_none();
         let parked = r.xc_track_ext(t, "CP_FXC_SG_PARK").is_some();

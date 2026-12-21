@@ -8,8 +8,7 @@ use cp_fxc::preset::{Preset, Snapshot, file_name, next_snapshot_name};
 use cp_fxc::roll::{self, AXES, Axis, Settings};
 use cp_fxc::slots::{Band, FxKind, band_of, bank, bridge, keys, long_label, sg};
 use cp_fxcview::panels::{
-    self, ARP_ORDERS, DIRS, ENV_SYNCS, KEYS, LANES, PAT_WHEN, RATES, ROOTS, SCALES, SEQ, SG,
-    SPEEDS, WAVES,
+    self, ARP_ORDERS, DIRS, KEYS, LANES, PAT_WHEN, RATES, ROOTS, SCALES, SEQ, SG, SPEEDS,
 };
 use cp_fxcview::{Act, Ctl, PadF, View};
 use cp_sys::fxc::Tk;
@@ -852,17 +851,15 @@ impl App {
             Ctl::JsSet(panel, p, i) => {
                 if let Some((t, fx)) = self.fxc_js(panel) {
                     if panel == panels::SRC {
-                        // Le mode de CP Source : le milieu de sa case.
-                        self.r.xc_set(t, fx, p, (i as f64 + 0.5) / 4.0);
+                        // Une liste de CP Source : le milieu de la case.
+                        if let Some(v) = cp_source::enum_value(p, i.max(0) as usize) {
+                            self.r.xc_set(t, fx, p, v);
+                        }
                     } else {
                         self.r.xc_set_raw(t, fx, p, i as f64);
                     }
                     self.fxc_read_values(true);
                 }
-            }
-            Ctl::SgOn => self.fxc_sg_toggle(),
-            Ctl::SourceAdd => {
-                self.fxc_source_add();
             }
             Ctl::SourceOn => self.fxc_source_toggle(),
             Ctl::SourceSample(l) => self.fxc_source_from_browser(l as usize),
@@ -878,21 +875,6 @@ impl App {
                 self.fxc.view.kb_open = !self.fxc.view.kb_open;
                 self.fxc.prefs_dirty = true;
             }
-            Ctl::SourceBand(i) => {
-                // Les premieres bandes sont les couches presentes : en
-                // choisir une choisit sa couche (le mode et le son du haut).
-                let layers = self
-                    .fxc
-                    .source
-                    .as_ref()
-                    .map(cp_fxcview::source_layers)
-                    .unwrap_or_default();
-                if let Some(&l) = layers.get(i as usize) {
-                    self.fxc.view.src_layer = l as u8;
-                }
-                self.fxc.view.src_open = i.min(4);
-                self.fxc.view.mark();
-            }
             Ctl::ShapePick(k) => {
                 self.fxc_slot_write(SlotW::Raw(SlotField::Shape, k.min(7) as f64));
             }
@@ -906,6 +888,7 @@ impl App {
             | Ctl::SlotMode
             | Ctl::SlotSh
             | Ctl::JsMenu(..)
+            | Ctl::SourceMore
             | Ctl::PresetField
             | Ctl::SnapField) => {
                 let (x, y) = self.fxc.view.mouse;
@@ -1006,17 +989,6 @@ impl App {
                     self.r
                         .xc_set_raw(t, fx, panels::lane_base(l as usize) + 16, len);
                     self.fxc_refresh_js(FxKind::Seq);
-                }
-            }
-            Ctl::SgHold => {
-                if let Some((t, fx)) = self.fxc_js(SG) {
-                    // HOLD ne joue qu'en Triggered + Manual ; le relacher
-                    // passe toujours (rien ne reste tenu).
-                    let triggered = self.r.xc_get_raw(t, fx, 0).0 > 0.5;
-                    let midi = self.r.xc_get_raw(t, fx, 15).0 > 0.5;
-                    if v < 0.5 || (triggered && !midi) {
-                        self.r.xc_set(t, fx, 16, v);
-                    }
                 }
             }
             _ => {}
@@ -1629,6 +1601,7 @@ impl App {
                 }
             }
             Ctl::JsMenu(panel, p) => self.fxc_js_menu(panel, p, x, y),
+            Ctl::SourceMore => self.fxc_source_more(x, y),
             Ctl::SeqLane(l) => self.fxc_lane_menu(l, x, y),
             Ctl::SeqPattern(k) => {
                 let e = vec![
@@ -2402,7 +2375,7 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
-    // Le Sound Gen et le sequenceur
+    // Les effets internes : CP Source, le sequenceur, le JSFX des notes
     // -----------------------------------------------------------------------
 
     fn fxc_js(&self, panel: u8) -> Option<(Tk, usize)> {
@@ -2410,10 +2383,10 @@ impl App {
         if panel == panels::SRC {
             return Some((t, self.fxc_source_fx()?));
         }
-        let k = if panel == SG {
-            FxKind::SoundGen
-        } else {
-            FxKind::Seq
+        let k = match panel {
+            SG => FxKind::SoundGen,
+            panels::NOTES => FxKind::Notes,
+            _ => FxKind::Seq,
         };
         Some((t, self.fxc.chain.find(k)?))
     }
@@ -2429,32 +2402,6 @@ impl App {
             self.fxc_read_values(true);
             return;
         }
-        if panel == SG {
-            // PITCH d'un oscillateur libre : par demi-tons.
-            if let Some(o) = panels::OSC.iter().find(|o| o.freq == p) {
-                let hz = 20.0 * 1000f64.powf(v);
-                let fine = r.xc_get_raw(t, fx, o.fine).0;
-                let m = (panels::midi_of(hz) - fine / 100.0).round();
-                let hz2 = 440.0 * 2f64.powf((m + fine / 100.0 - 69.0) / 12.0);
-                let n = ((hz2.clamp(20.0, 20000.0) / 20.0).ln() / 1000f64.ln()).clamp(0.0, 1.0);
-                r.xc_set(t, fx, p, n);
-                self.fxc_refresh_js(FxKind::SoundGen);
-                return;
-            }
-            // FINE d'un oscillateur libre : les cents, la frequence suit.
-            if let Some(o) = panels::OSC.iter().find(|o| o.fine == p) {
-                let fine_new = -50.0 + v * 100.0;
-                let fine_old = r.xc_get_raw(t, fx, o.fine).0;
-                let hz = unshape_log(r.xc_get_raw(t, fx, o.freq).0);
-                let m = (panels::midi_of(hz) - fine_old / 100.0).round();
-                let hz2 = 440.0 * 2f64.powf((m + fine_new / 100.0 - 69.0) / 12.0);
-                r.xc_set_raw(t, fx, o.fine, fine_new);
-                let n = ((hz2.clamp(20.0, 20000.0) / 20.0).ln() / 1000f64.ln()).clamp(0.0, 1.0);
-                r.xc_set(t, fx, o.freq, n);
-                self.fxc_refresh_js(FxKind::SoundGen);
-                return;
-            }
-        }
         if panel == SEQ {
             let (_, lo, hi) = r.xc_get_raw(t, fx, p);
             if hi - lo >= 2.0 {
@@ -2465,10 +2412,10 @@ impl App {
         } else {
             r.xc_set(t, fx, p, v);
         }
-        self.fxc_refresh_js(if panel == SG {
-            FxKind::SoundGen
-        } else {
-            FxKind::Seq
+        self.fxc_refresh_js(match panel {
+            SG => FxKind::SoundGen,
+            panels::NOTES => FxKind::Notes,
+            _ => FxKind::Seq,
         });
     }
 
@@ -2476,64 +2423,57 @@ impl App {
         let Some((t, fx)) = self.fxc_js(panel) else {
             return;
         };
-        // CP Source : le mode d'une couche.
+        // CP Source : les cases d'une liste (`cp_source::enum_names`) ; la
+        // gamme garde sa tonique (un autre reglage) en sous-menu.
         if panel == panels::SRC {
-            let cur = cp_source::Mode::of(self.r.xc_get(t, fx, p));
-            let e: Vec<MenuEntry> = cp_source::Mode::ALL
+            use cp_source::{ROOT_NAMES, enum_index, enum_names, enum_value, p as sp};
+            let Some(names) = enum_names(p) else {
+                return;
+            };
+            let cur = enum_index(p, self.r.xc_get(t, fx, p)).unwrap_or(0);
+            let mut e: Vec<MenuEntry> = names
                 .iter()
                 .enumerate()
-                .map(|(i, m)| MenuEntry::check(1 + i as u32, m.short(), *m == cur))
+                .map(|(i, n)| MenuEntry::check(1 + i as u32, *n, i == cur))
                 .collect();
-            if let i @ 1..=4 = self.fxc_popup(x, y, &e) {
-                self.r.xc_set(t, fx, p, (i as f64 - 0.5) / 4.0);
-                self.fxc_read_values(true);
+            if p == sp::SCALE {
+                let rp = sp::SCALE_ROOT;
+                let root = enum_index(rp, self.r.xc_get(t, fx, rp)).unwrap_or(0);
+                e.push(MenuEntry::Sub(
+                    format!("Root  {}", ROOT_NAMES[root.min(11)]),
+                    ROOT_NAMES
+                        .iter()
+                        .enumerate()
+                        .map(|(i, rt)| MenuEntry::check(100 + i as u32, *rt, i == root))
+                        .collect(),
+                ));
             }
+            match self.fxc_popup(x, y, &e) {
+                i @ 1..=99 => {
+                    if let Some(v) = enum_value(p, i as usize - 1) {
+                        self.r.xc_set(t, fx, p, v);
+                    }
+                }
+                i @ 100..=111 => {
+                    if let Some(v) = enum_value(sp::SCALE_ROOT, i as usize - 100) {
+                        self.r.xc_set(t, fx, sp::SCALE_ROOT, v);
+                    }
+                }
+                _ => {}
+            }
+            self.fxc_read_values(true);
             return;
         }
         let cur = self.r.xc_get_raw(t, fx, p).0.round() as i64;
-        let opts: Vec<(i64, String)> = if panel == SG {
-            if panels::OSC.iter().any(|o| o.wave == p) {
-                WAVES
-                    .iter()
-                    .enumerate()
-                    .map(|(i, w)| (i as i64, w.to_string()))
-                    .collect()
-            } else if let Some(o) = panels::OSC.iter().find(|o| o.scale == p) {
-                // Les gammes, puis les toniques (sur un autre curseur).
-                let root = self.r.xc_get_raw(t, fx, o.root).0.round() as i64;
-                let mut e: Vec<MenuEntry> = SCALES
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| MenuEntry::check(1 + i as u32, *s, cur == i as i64))
-                    .collect();
-                e.push(MenuEntry::Sub(
-                    format!("Root  {}", ROOTS[root.clamp(0, 11) as usize]),
-                    ROOTS
-                        .iter()
-                        .enumerate()
-                        .map(|(i, rt)| MenuEntry::check(100 + i as u32, *rt, root == i as i64))
-                        .collect(),
-                ));
-                match self.fxc_popup(x, y, &e) {
-                    i @ 1..=17 => {
-                        self.r.xc_set_raw(t, fx, p, (i - 1) as f64);
-                    }
-                    i @ 100..=111 => {
-                        self.r.xc_set_raw(t, fx, o.root, (i - 100) as f64);
-                    }
-                    _ => {}
-                };
-                self.fxc_read_values(true);
-                return;
-            } else if [76, 79, 82, 85].contains(&p) {
-                ENV_SYNCS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| (i as i64, s.to_string()))
-                    .collect()
-            } else {
-                return;
-            }
+        let opts: Vec<(i64, String)> = if panel == panels::NOTES {
+            // La division d'une enveloppe des notes (brute, 0..7).
+            cp_source::AMP_SYNC_NAMES
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (i as i64, s.to_string()))
+                .collect()
+        } else if panel == SG {
+            return;
         } else {
             match p {
                 3 => RATES
@@ -2610,6 +2550,45 @@ impl App {
         if id >= 1 {
             self.r.xc_set_raw(t, fx, p, id as f64 - 1000.0);
             self.fxc_read_values(true);
+        }
+    }
+
+    /// Le menu « ··· » de PLAY (CP Source) : Glide Mode, Priority, Phase.
+    fn fxc_source_more(&mut self, x: f32, y: f32) {
+        use cp_source::{enum_index, enum_names, enum_value, p};
+        let Some((t, fx)) = self.fxc_js(panels::SRC) else {
+            return;
+        };
+        let ps = [
+            (p::GLIDE_MODE, "Glide"),
+            (p::PRIORITY, "Priority"),
+            (p::PHASE, "Phase"),
+        ];
+        let e: Vec<MenuEntry> = ps
+            .iter()
+            .enumerate()
+            .map(|(k, (pi, title))| {
+                let names = enum_names(*pi).unwrap_or(&[]);
+                let cur = enum_index(*pi, self.r.xc_get(t, fx, *pi)).unwrap_or(0);
+                MenuEntry::Sub(
+                    format!("{title}  {}", names.get(cur).copied().unwrap_or("")),
+                    names
+                        .iter()
+                        .enumerate()
+                        .map(|(i, n)| {
+                            MenuEntry::check(100 * (k as u32 + 1) + i as u32, *n, i == cur)
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        let id = self.fxc_popup(x, y, &e);
+        let (k, i) = ((id / 100) as usize, (id % 100) as usize);
+        if let Some((pi, _)) = k.checked_sub(1).and_then(|k| ps.get(k)) {
+            if let Some(v) = enum_value(*pi, i) {
+                self.r.xc_set(t, fx, *pi, v);
+                self.fxc_read_values(true);
+            }
         }
     }
 
@@ -3934,10 +3913,6 @@ impl App {
 
 fn fx_kind_at(r: &cp_sys::reaper::Reaper, t: Tk, i: usize) -> FxKind {
     cp_fxc::slots::fx_kind(&r.xc_fx_name(t, i))
-}
-
-fn unshape_log(v: f64) -> f64 {
-    v.exp()
 }
 
 /// Un champ d'un slot de banque.
