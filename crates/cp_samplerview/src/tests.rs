@@ -859,3 +859,89 @@ fn les_fleches_parcourent_le_dossier_du_son() {
         vec![Act::Browse { pad: 0, dir: -1 }]
     );
 }
+
+/// Ancree, la vue porte les onglets de son docker au pied : la grille et le
+/// panneau s'arretent au-dessus. Un clic sur un autre onglet le montre, le
+/// sien se tire, sa croix (ou le bouton du milieu) ferme au lacher, le clic
+/// droit ouvre le menu de la vue.
+#[test]
+fn les_onglets_du_docker() {
+    use cp_ui::handle::close_rect;
+    let k = kit();
+    let infos = infos(&k);
+    let d = data(&k, &infos, 0);
+    let th = Theme::dark(1.0);
+    let mut v = View::new();
+    let mut b = Bench::new(960, 470);
+    b.draw(&mut v, &d);
+    let free = *v.layout();
+    assert!(!v.on_tab(12.0, 460.0));
+    v.dock.shown = true;
+    v.dock.names = vec!["Sampler".into(), "Harmony".into()];
+    b.draw(&mut v, &d);
+    let l = *v.layout();
+    let r = v.tab_rect();
+    assert!(r.0 < 10.0 && r.1 + r.3 == 470.0);
+    // Rien ne passe sous les onglets.
+    assert!(l.grid.bottom() <= r.1 && l.panel.bottom() <= r.1);
+    assert!(l.grid.h < free.grid.h || l.panel.h < free.panel.h);
+    let rs = v.dock.rects(960.0, 470.0, 1.0);
+    let mid = |r: (f32, f32, f32, f32)| (r.0 + r.2 * 0.5, r.1 + r.3 * 0.5);
+    let (c0, c1) = (mid(close_rect(rs[0], 1.0)), mid(close_rect(rs[1], 1.0)));
+    assert_eq!(v.hit(&d, c0.0, c0.1), Hit::DockHandle);
+    let m = Mods::default();
+    v.event(&d, &th, &mv(c1.0, c1.1, m));
+    assert_eq!(v.hover, Hit::DockHandle);
+    assert!(v.tip(&d).unwrap().contains("another docker"));
+    assert_eq!(v.cursor(), Pointer::Arrow);
+    // La croix de l'autre onglet : rien a l'appui, fermee au lacher.
+    assert!(
+        v.event(&d, &th, &down(c1.0, c1.1, Button::Left, false))
+            .is_empty()
+    );
+    b.shot(&mut v, &d, "10_onglets");
+    assert_eq!(v.event(&d, &th, &up(c1.0, c1.1)), vec![Act::DockClose(1)]);
+    // Lachee ailleurs : rien.
+    v.event(&d, &th, &down(c0.0, c0.1, Button::Left, false));
+    assert!(v.event(&d, &th, &up(300.0, 200.0)).is_empty());
+    // Le bouton du milieu sur un onglet.
+    let b1 = (rs[1].0 + 6.0, c1.1);
+    assert!(
+        v.event(&d, &th, &down(b1.0, b1.1, Button::Middle, false))
+            .is_empty()
+    );
+    let mup = Ev::Up {
+        x: b1.0,
+        y: b1.1,
+        b: Button::Middle,
+        mods: m,
+    };
+    assert_eq!(v.event(&d, &th, &mup), vec![Act::DockClose(1)]);
+    // Le corps de l'autre onglet : le montrer.
+    assert_eq!(
+        v.event(&d, &th, &down(b1.0, b1.1, Button::Left, false)),
+        vec![Act::DockSwitch(1)]
+    );
+    v.event(&d, &th, &up(b1.0, b1.1));
+    // Le corps du sien : un clic ne fait rien, un glisser part une fois.
+    let b0 = (rs[0].0 + 6.0, c0.1);
+    assert!(
+        v.event(&d, &th, &down(b0.0, b0.1, Button::Left, false))
+            .is_empty()
+    );
+    v.event(&d, &th, &mv(b0.0 + 1.0, b0.1, m));
+    assert!(v.event(&d, &th, &up(b0.0 + 1.0, b0.1)).is_empty());
+    v.event(&d, &th, &down(b0.0, b0.1, Button::Left, false));
+    v.event(&d, &th, &mv(b0.0 + 2.0, b0.1, m));
+    assert_eq!(v.cursor(), Pointer::ItemMove);
+    assert_eq!(
+        v.event(&d, &th, &mv(b0.0 + 30.0, b0.1 - 40.0, m)),
+        vec![Act::DockGrab]
+    );
+    assert!(!v.holding());
+    // Le clic droit : le menu de la vue.
+    assert_eq!(
+        v.event(&d, &th, &down(b0.0, b0.1, Button::Right, false)),
+        vec![Act::ViewMenu { x: b0.0, y: b0.1 }]
+    );
+}

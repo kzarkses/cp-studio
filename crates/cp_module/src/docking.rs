@@ -33,13 +33,14 @@ use crate::App;
 /// Les vues qui ont nos onglets, dans l'ordre des onglets : le nom de
 /// l'onglet (celui de son icone dans CP Transport) et sa cle de docker (la
 /// meme que l'IDENT de son module : REAPER y retient son docker).
-pub(crate) const DOCK_VIEWS: [(&str, &str); 6] = [
+pub(crate) const DOCK_VIEWS: [(&str, &str); 7] = [
     ("Browser", "cp_studio_browser"),
     ("Editor", "cp_studio_editor"),
     ("Guitar Tab", "cp_studio_guitartab"),
     ("Session", "cp_studio_session"),
     ("FX Browser", "cp_studio_fxbrowser"),
     ("WorkStation", "cp_studio_fxconstellation"),
+    ("Sampler", "cp_studio_sampler"),
 ];
 
 /// Ce que fait la croix de l'onglet `i` d'une rangee qui nomme `names` :
@@ -190,6 +191,7 @@ impl App {
             self.ses.win.as_ref().map(|w| w.hwnd),
             self.fxb.win.as_ref().map(|w| w.hwnd),
             self.fxc.win.as_ref().map(|w| w.hwnd),
+            self.smp.win.as_ref().map(|w| w.hwnd),
         ];
         DOCK_VIEWS
             .iter()
@@ -207,6 +209,7 @@ impl App {
             "Session" => &self.ses.view.dock,
             "FX Browser" => &self.fxb.view.dock,
             "WorkStation" => &self.fxc.view.dock,
+            "Sampler" => &self.smp.view.dock,
             _ => return None,
         })
     }
@@ -219,6 +222,7 @@ impl App {
             "Session" => &mut self.ses.view.dock,
             "FX Browser" => &mut self.fxb.view.dock,
             "WorkStation" => &mut self.fxc.view.dock,
+            "Sampler" => &mut self.smp.view.dock,
             _ => return None,
         })
     }
@@ -249,6 +253,10 @@ impl App {
             "WorkStation" => {
                 self.fxc.view.mark();
                 self.fxc_render(true);
+            }
+            "Sampler" => {
+                self.smp.view.mark();
+                self.smp_render(true);
             }
             _ => {}
         }
@@ -609,6 +617,7 @@ mod tests {
         }
         assert_eq!(tab_close_op(&names, 0), Some(WinOp::Close), "le navigateur");
         assert_eq!(tab_close_op(&names, 5), Some(WinOp::FxcClose));
+        assert_eq!(tab_close_op(&names, 6), Some(WinOp::SmpClose));
         // Deux vues dans un docker : chaque croix ferme la sienne.
         let pair = vec!["Session".to_string(), "Editor".to_string()];
         assert_eq!(tab_close_op(&pair, 0), Some(WinOp::SesClose));

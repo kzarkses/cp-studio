@@ -130,7 +130,11 @@ impl View {
         w: f32,
         h: f32,
     ) {
-        self.lay = Layout::new(th, w, h);
+        // Ancree, les onglets du docker prennent le pied : la grille et le
+        // panneau s'arretent au-dessus d'eux.
+        let foot = self.foot(w, h, th.scale);
+        self.lay = Layout::new(th, w, (h - foot).max(0.0));
+        self.size = (w, h);
         let l = self.lay;
         let p = pal(th);
         cv.fill_rect(0.0, 0.0, w, h, th.bg);
@@ -139,6 +143,8 @@ impl View {
             self.draw_pad(cv, text, th, &p, d, &l, i);
         }
         self.draw_panel(cv, text, icons, th, &p, d, &l);
+        let grabbed = matches!(self.drag, Some(crate::Drag::Dock { .. }));
+        self.dock.draw(cv, text, th, w, h, grabbed);
         self.draw_ghost(cv, text, th, &p, d, &l);
         // Un popover ouvert : par-dessus tout.
         if let Some(pp) = self.pop.as_mut() {

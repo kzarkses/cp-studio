@@ -704,6 +704,26 @@ impl App {
             }
             Act::Help { x, y } => self.smp_help(x, y),
             Act::Browse { pad, dir } => self.smp_browse(pad, dir),
+            Act::DockGrab => {
+                if let Some(h) = self.smp.win.as_ref().map(|w| w.hwnd) {
+                    self.dock_grab(h);
+                }
+            }
+            Act::DockSwitch(i) => {
+                if let Some(h) = self.smp.win.as_ref().map(|w| w.hwnd) {
+                    self.dock_switch(h, i);
+                }
+            }
+            Act::DockClose(i) => {
+                if let Some(h) = self.smp.win.as_ref().map(|w| w.hwnd) {
+                    self.dock_close(h, i);
+                }
+            }
+            Act::ViewMenu { x, y } => {
+                let e = self.smp_place_entries();
+                let id = self.smp_tree(x, y, &e);
+                self.smp_place_pick(id);
+            }
         }
     }
 
