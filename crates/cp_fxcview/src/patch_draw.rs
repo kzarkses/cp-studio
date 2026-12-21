@@ -26,6 +26,30 @@ pub(crate) fn touches(it: &Item, x: f32, y: f32, scale: f32) -> bool {
     }
 }
 
+/// Les noms de la legende du champ.
+const LEGEND: [&str; 7] = [
+    "Audio",
+    "MIDI",
+    "Modulation",
+    "Pad X",
+    "Pad Y",
+    "Roll",
+    "Depth",
+];
+
+/// La largeur de la legende (ses traits, ses noms, 14 px entre eux).
+pub(crate) fn legend_w(tk: &Tokens) -> f32 {
+    LEGEND
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let mark = if i == 6 { tk.s(12.0) } else { tk.s(26.0) };
+            mark + tk.s(5.0) + tk.text_w(F::Small, n) + 2.0 + tk.s(14.0)
+        })
+        .sum::<f32>()
+        - tk.s(14.0)
+}
+
 /// Une ligne brisee en chemin.
 fn path_of(pts: &[(f32, f32)]) -> Path {
     let mut p = Path::new();
@@ -519,7 +543,17 @@ impl View {
             }
             Look::Legend { modc, padx, pady } => {
                 // La legende de la maquette : un trait de 26 px et son nom,
-                // 14 px entre eux.
+                // 14 px entre eux ; un voile du creux dessous (un noeud peut
+                // passer derriere).
+                rrect(
+                    cv,
+                    r.x - tk.s(4.0),
+                    r.y - tk.s(2.0),
+                    r.w + tk.s(8.0),
+                    r.h + tk.s(4.0),
+                    tk.r.chip,
+                    c.field.fade(0.85),
+                );
                 let mut x = r.x;
                 let cy = r.cy();
                 let sw = tk.s(26.0);

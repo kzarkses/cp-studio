@@ -1529,6 +1529,12 @@ impl View {
         let (pal, field, insp) = crate::patch_build::rects(self, d, th, w, h);
         self.patch.palette = pal;
         self.patch.inspector = insp;
+        // L'inspecteur grandit ou rapetisse (un autre objet choisi) : le
+        // noeud choisi reste dans le champ.
+        let before = self.patch.cam.field;
+        if before.h > 0.0 && (before.h - field.h).abs() > 0.5 && self.patch.frame.is_none() {
+            self.patch_keep_in_view(field, th.scale);
+        }
         if let Some(f) = self.patch.frame.take() {
             let cap = if f == Frame::Fit { 1.5 } else { 1.0 };
             let (z, p) = fit(&self.patch.graph, field, th.scale, cap);
@@ -1541,6 +1547,34 @@ impl View {
             pan: self.patch.pan,
             k: self.patch.zoom * th.scale,
         };
+    }
+
+    /// Fait defiler le champ pour que le noeud choisi y soit entier.
+    fn patch_keep_in_view(&mut self, field: R, scale: f32) {
+        let Some(n) = self
+            .patch
+            .sel_node()
+            .and_then(|id| self.patch.graph.node(id))
+        else {
+            return;
+        };
+        let k = (self.patch.zoom * scale).max(1e-3);
+        let m = 16.0 / k;
+        let (vh, vw) = (field.h / k, field.w / k);
+        let (mut px, mut py) = self.patch.pan;
+        if n.bottom() + m > py + vh {
+            py = n.bottom() + m - vh;
+        }
+        if n.y - m < py {
+            py = n.y - m;
+        }
+        if n.right() + m > px + vw {
+            px = n.right() + m - vw;
+        }
+        if n.x - m < px {
+            px = n.x - m;
+        }
+        self.patch.pan = (px, py);
     }
 
     /// Le cable choisi, son genre.
@@ -1916,9 +1950,8 @@ impl View {
                 self.show_panel("source");
                 Some(Act::Changed)
             }
-            Kind::Fx { guid, house, .. } if house.is_none() => {
-                Some(Act::Click(Ctl::FxVerb(guid.clone(), 0), Mods::default()))
-            }
+            // Un effet (tiers ou maison) : sa fenetre, comme l'icone de sa
+            // carte.
             Kind::Fx { guid, .. } => {
                 Some(Act::Click(Ctl::FxVerb(guid.clone(), 0), Mods::default()))
             }

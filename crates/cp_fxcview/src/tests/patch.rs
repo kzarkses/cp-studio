@@ -950,3 +950,106 @@ fn a_moving_handle_repaints_only_around_it() {
     let full = full_px(&mut b, &v);
     assert!(b.s.px == full, "le partiel differe de l'image entiere");
 }
+
+#[test]
+fn every_patch_control_is_where_it_is_drawn() {
+    let w = mock_world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let src = mock_source();
+    let d = Data {
+        source: Some(&src),
+        guids: mock_guids(),
+        ..data(&w, &p_)
+    };
+    let th = his_theme();
+    for sel in [
+        None,
+        Some(Sel::Node("fx:{A}".into())),
+        Some(Sel::Node("roll".into())),
+    ] {
+        let mut v = patch_view();
+        v.patch.sel = sel;
+        v.layout(&d, &th, 1440.0, 880.0);
+        v.layout(&d, &th, 1440.0, 880.0);
+        for it in v
+            .items()
+            .iter()
+            .filter(|i| i.ctl != Ctl::None && i.r.w > 4.0 && i.r.h > 4.0)
+        {
+            // Un cable se touche sur son trait (voir plus haut).
+            if matches!(it.look, Look::Cable { .. }) {
+                continue;
+            }
+            let (x, y) = (it.r.cx(), it.r.cy());
+            let clipped = it.clip.is_some_and(|z| {
+                v.items()
+                    .iter()
+                    .find(|c| c.look == Look::Clip(z))
+                    .is_some_and(|c| !c.r.has(x, y))
+            });
+            if clipped {
+                continue;
+            }
+            let got = v.hit(x, y);
+            // Ce qui est pose par-dessus l'emporte : un port, une poignee,
+            // un bouton d'un noeud, la legende et le zoom sur le champ.
+            let over = matches!(
+                got,
+                Ctl::PatchPort(..)
+                    | Ctl::PatchHandle(_)
+                    | Ctl::PatchCable(_)
+                    | Ctl::Macro(_)
+                    | Ctl::Roll
+                    | Ctl::RollAxis(_)
+                    | Ctl::PatchExpose(_)
+                    | Ctl::PatchToPanels
+                    | Ctl::PatchFit
+                    | Ctl::PatchZoom
+                    | Ctl::PatchArrange
+                    | Ctl::FxVerb(..)
+                    | Ctl::FxHead(_)
+            );
+            let under = matches!(
+                it.ctl,
+                Ctl::PatchField | Ctl::PatchNode(_) | Ctl::FxHead(_) | Ctl::Pool(_)
+            );
+            assert!(
+                got == it.ctl || (over && under),
+                "{:?} at ({x}, {y}) gives {got:?}",
+                it.ctl
+            );
+        }
+    }
+}
+
+#[test]
+fn a_right_click_opens_the_usual_menus() {
+    let w = mock_world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let src = mock_source();
+    let d = Data {
+        source: Some(&src),
+        guids: mock_guids(),
+        ..data(&w, &p_)
+    };
+    let th = his_theme();
+    let mut v = patch_view();
+    v.layout(&d, &th, 1440.0, 880.0);
+    let right = |v: &mut View, (x, y): (f32, f32)| v.event(&down(x, y, Button::Right, none()));
+    let at = center(&v, &Ctl::PatchNode("fx:{C}".into()));
+    assert_eq!(
+        right(&mut v, at),
+        Some(Act::Menu(Ctl::FxHead("{C}".into()), at.0, at.1))
+    );
+    let at = center(&v, &Ctl::PatchNode("mod:1".into()));
+    assert_eq!(right(&mut v, at), Some(Act::Menu(Ctl::Tile(1), at.0, at.1)));
+    let id = format!("m:{}:2", pkey("{C}", 0));
+    let at = center(&v, &Ctl::PatchHandle(id));
+    assert_eq!(
+        right(&mut v, at),
+        Some(Act::Menu(Ctl::Knob(pkey("{C}", 0)), at.0, at.1))
+    );
+    // Le fond du champ n'a pas de menu.
+    let f = v.patch.cam.field;
+    assert_eq!(right(&mut v, (f.right() - 30.0, f.y + 20.0)), None);
+}

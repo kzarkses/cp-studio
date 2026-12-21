@@ -403,11 +403,31 @@ fn palette_items(b: &mut B, v: &View, r: R) -> f32 {
         },
         "Find a node (Esc clears)",
     );
+    // Le pied de la maquette : glisser un nom sur le champ.
+    let fh = tk.h.sm;
+    let foot = R::new(inner.x, inner.bottom() - fh, inner.w, fh);
+    b.glyph(
+        R::new(foot.x + tk.s(4.0), foot.y, tk.s(11.0), fh),
+        Icon::Move,
+        c.dim,
+    );
+    b.text(
+        R::new(
+            foot.x + tk.s(4.0) + tk.s(11.0) + tk.sp.x6,
+            foot.y,
+            (foot.w - tk.s(21.0)).max(0.0),
+            fh,
+        ),
+        "Drag onto the field",
+        F::Small,
+        c.dim,
+        Align::Left,
+    );
     let list = R::new(
         inner.x,
         inner.y + tk.h.lg + tk.sp.x6,
         inner.w,
-        (inner.h - tk.h.lg - tk.sp.x6).max(0.0),
+        (inner.h - tk.h.lg - 2.0 * tk.sp.x6 - fh).max(0.0),
     );
     b.push(list, Ctl::None, Look::Clip(PALETTE), "");
     b.clip = Some(PALETTE);
@@ -832,7 +852,9 @@ fn field(b: &mut B, v: &View, d: &Data) {
         R::new(
             f.x + tk.s(12.0),
             f.bottom() - tk.s(10.0) - lh,
-            tk.s(520.0).min(f.w - tk.s(170.0)).max(0.0),
+            crate::patch_draw::legend_w(&tk)
+                .min(f.w - tk.s(170.0))
+                .max(0.0),
             lh,
         ),
         Ctl::None,
@@ -846,7 +868,7 @@ fn field(b: &mut B, v: &View, d: &Data) {
     let bh = tk.s(22.0);
     let by = f.bottom() - tk.s(8.0) - bh;
     let mut x = f.right() - tk.s(8.0) - bh;
-    b.icon_btn(
+    b.icon_chip(
         R::new(x, by, bh, bh),
         Ctl::PatchFit,
         Icon::Maximize,
@@ -868,7 +890,7 @@ fn field(b: &mut B, v: &View, d: &Data) {
         "Zoom of the field · click: back to 100 % (Ctrl or Shift + wheel: zoom)",
     );
     x -= tk.sp.x4 + bh;
-    b.icon_btn(
+    b.icon_chip(
         R::new(x, by, bh, bh),
         Ctl::PatchArrange,
         Icon::Refresh,
@@ -940,6 +962,10 @@ fn node_items(b: &mut B, v: &View, d: &Data, g: &Graph, i: usize, lt: &Lit) {
         }
         Kind::Mod { slot, .. } => {
             let env = matches!(slot.and_then(band_of), Some(Band::Env(_)));
+            // Un global : le globe d'accent apres son nom.
+            if slot.is_some() && d.mods.iter().any(|m| m.slot == *slot && m.global()) {
+                b.glyph(at(x + tw0 + 3.0, 5.5, 11.0, 11.0), Icon::Globe, c.accent);
+            }
             b.glyph(
                 at(n.w - 18.0, 5.0, 12.0, 12.0),
                 if slot.is_none() {
@@ -1527,7 +1553,7 @@ fn inspector(b: &mut B, v: &View, d: &Data, r: R, content: &mut [f32; ZONES]) {
     let (inner, col) = insp_frame(b, r);
     // La colonne de gauche : le point, le nom, son genre, ce qu'il faut
     // savoir ; les boutons en bas.
-    let (dot, title, kind, info, buttons) = insp_head(v, d);
+    let (dot, title, kind, info, buttons) = insp_head(v, d, c.accent);
     let mut y = col.y;
     let ds = tk.s(8.0);
     b.push(
@@ -1598,7 +1624,7 @@ fn inspector(b: &mut B, v: &View, d: &Data, r: R, content: &mut [f32; ZONES]) {
 type Buttons = Vec<(Ctl, &'static str, Icon, &'static str)>;
 
 /// La tete de l'inspecteur : (point, titre, genre, informations, boutons).
-fn insp_head(v: &View, d: &Data) -> (Color, String, String, String, Buttons) {
+fn insp_head(v: &View, d: &Data, accent: Color) -> (Color, String, String, String, Buttons) {
     let g = &v.patch.graph;
     let th_accent = |n: &Node| n.dot;
     let many = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
@@ -1701,10 +1727,11 @@ fn insp_head(v: &View, d: &Data) -> (Color, String, String, String, Buttons) {
                     .filter(|c| c.from.0 == i)
                     .map(|c| format!("\u{2192} {}", crate::patch::end_name(g, c.to.0, c.to.1)))
                     .collect();
+                let global = d.mods.iter().any(|m| m.slot == *slot && m.global());
                 let kind = match slot.and_then(band_of) {
                     Some(Band::Env(_)) => "Envelope",
-                    Some(Band::Lfo(_)) if v.patch.graph.node(&n.id).is_some() => "LFO",
-                    _ => "Global",
+                    Some(Band::Lfo(_)) if !global => "LFO",
+                    _ => "Global LFO",
                 };
                 (
                     n.dot,
@@ -1731,7 +1758,7 @@ fn insp_head(v: &View, d: &Data) -> (Color, String, String, String, Buttons) {
                     .map(|(_, a)| a.chip())
                     .collect();
                 (
-                    tk_accent(v, d),
+                    accent,
                     "ROLL".into(),
                     "Randomize".into(),
                     format!(
@@ -1806,11 +1833,6 @@ fn insp_head(v: &View, d: &Data) -> (Color, String, String, String, Buttons) {
         ),
         Vec::new(),
     )
-}
-
-fn tk_accent(_v: &View, d: &Data) -> Color {
-    let _ = d;
-    cp_gfx::rgb(0x1a, 0xbc, 0x98)
 }
 
 /// Le corps de l'inspecteur : le panneau de toujours de l'objet choisi.
@@ -1888,7 +1910,12 @@ fn insp_body(
                     let s = *s;
                     let h = own(
                         b,
-                        &|b, ir| crate::build::mod_editor(b, v, d, s, ir) - ir.y,
+                        &|b, ir| {
+                            // L'editeur d'un modulateur est fait pour une
+                            // colonne : il garde sa largeur.
+                            let ir = R::new(ir.x, ir.y, ir.w.min(tk.s(460.0)), 0.0);
+                            crate::build::mod_editor(b, v, d, s, ir) - ir.y
+                        },
                         content,
                     );
                     Some(h)
