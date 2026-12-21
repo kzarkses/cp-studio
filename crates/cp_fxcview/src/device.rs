@@ -180,7 +180,7 @@ fn gather<'a>(d: &Data, f: &'a FxRow, kind: Kind) -> Dev<'a> {
 /// poignee) ; sinon l'inspecteur de PATCH. Rend le bas de la carte.
 pub(crate) fn card(b: &mut B, v: &View, d: &Data, f: &FxRow, r: R, list: R, chain: bool) -> f32 {
     match house_kind(f) {
-        Some(kind) => device(b, v, d, f, kind, r, chain),
+        Some(kind) => device(b, v, d, f, kind, r, chain, Some(list)),
         None => crate::build::fx_group(b, v, d, f, r, list),
     }
 }
@@ -198,7 +198,49 @@ fn bare(label: &str) -> &str {
     label.split(" (").next().unwrap_or(label).trim()
 }
 
-/// Un device : sa bande ; rend son bas.
+/// Les mesures d'une bande empilee.
+struct Stack {
+    per: usize,
+    krows: f32,
+    kh_all: f32,
+    /// La largeur d'une rangee de boutons.
+    row_w: f32,
+    /// La queue sur une ligne, ou a cote des boutons.
+    one: bool,
+    beside: bool,
+    /// La hauteur de la queue sous les boutons (0 : a cote ou aucune).
+    th: f32,
+}
+
+fn stack_geo(m: &M, n: usize, inner: f32, tw: f32, th: f32, fw: f32) -> Stack {
+    let per = (((inner + m.kg) / (m.kw + m.kg)).floor() as usize).clamp(1, n.max(1));
+    let krows = n.div_ceil(per) as f32;
+    let kh_all = krows * m.kh + (krows - 1.0).max(0.0) * m.kg;
+    let row_w = per.min(n) as f32 * m.kw + (per.min(n) as f32 - 1.0).max(0.0) * m.kg;
+    // Une rangee de boutons et la place a cote : la queue s'y range.
+    let beside = krows <= 1.0 && tw > 0.0 && row_w + m.gap + tw <= inner && th <= m.kh;
+    let one = tw > 0.0 && fw <= inner;
+    let th = if beside {
+        0.0
+    } else if one {
+        m.ch
+    } else {
+        th
+    };
+    Stack {
+        per,
+        krows,
+        kh_all,
+        row_w,
+        one,
+        beside,
+        th,
+    }
+}
+
+/// Un device : sa bande ; rend son bas. `clip` : la zone visible (une bande
+/// hors d'elle ne pose que son fond et son en-tete).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn device(
     b: &mut B,
     v: &View,
@@ -207,6 +249,7 @@ pub(crate) fn device(
     kind: Kind,
     r: R,
     chain: bool,
+    clip: Option<R>,
 ) -> f32 {
     let tk = b.tk;
     let m = metrics(b);
@@ -233,11 +276,36 @@ pub(crate) fn device(
     let any = name_hit || tail_hit || knob_hit.iter().any(|h| *h);
     let sel = v.dev.sel.as_deref() == Some(f.guid.as_str());
     let grabbed = v.dev.grip.as_ref().is_some_and(|(g, _)| *g == f.guid);
-    let look = v.dev.cache.get(&f.guid, &dv.inp);
+    // Hors de la vue : son fond et son en-tete (la place d'un lacher), rien
+    // d'autre (ni affichage ni boutons : le module ne lit pas ses
+    // parametres a l'image).
+    let hidden = |b: &mut B, h: f32| {
+        let top = r.y - b.dy;
+        let out = clip.is_some_and(|l| top > l.bottom() || top + h < l.y);
+        if out {
+            b.panel(R::new(r.x, r.y, r.w, h), Shade::Well);
+            b.push(
+                R::new(
+                    r.x + 1.0,
+                    r.y + 1.0,
+                    (r.w - 2.0).max(0.0),
+                    (h - 2.0).max(0.0),
+                ),
+                Ctl::FxHead(f.guid.clone()),
+                Look::Panel(Shade::Nothing),
+                "",
+            );
+        }
+        out
+    };
     if v.folded.contains(&f.guid) || !any {
+        if hidden(b, m.fold_h) {
+            return r.y + m.fold_h;
+        }
+        let look = v.dev.cache.get(&f.guid, &dv.inp);
         return folded(b, &m, &dv, r, chain, sel || grabbed, look, any);
     }
-    let cells = tail_cells(b, &dv);
+    let cells = tail_cells(b, d, &dv);
     let (tw, th) = rows_size(&m, &cells);
     let fw = flat_w(&m, &cells);
     let n = sp.knobs.len();
@@ -264,18 +332,35 @@ pub(crate) fn device(
         Mode::Stack
     };
     let x0 = r.x + 1.0 + m.pl;
+    let block_h = match mode {
+        Mode::Mid if uh > 0.0 => m.kh + m.cg + uh,
+        _ => m.kh,
+    };
+    let ch = disp_h
+        .max(block_h)
+        .max(head_h)
+        .max(if matches!(mode, Mode::Row) { th } else { 0.0 });
+    let sg = stack_geo(&m, n, inner, tw, th, fw);
+    let g6 = tk.sp.x6;
+    let hl = b.s(20.0);
+    let band_h = match mode {
+        Mode::Stack => {
+            2.0 + 2.0 * m.py
+                + hl
+                + g6
+                + disp_h
+                + g6
+                + sg.kh_all
+                + if sg.th > 0.0 { g6 + sg.th } else { 0.0 }
+        }
+        _ => ch + 2.0 * m.py + 2.0,
+    };
+    if hidden(b, band_h) {
+        return r.y + band_h;
+    }
+    let look = v.dev.cache.get(&f.guid, &dv.inp);
     match mode {
         Mode::Row | Mode::Mid => {
-            let block_h = match mode {
-                Mode::Row => m.kh,
-                _ if uh > 0.0 => m.kh + m.cg + uh,
-                _ => m.kh,
-            };
-            let ch = disp_h
-                .max(block_h)
-                .max(head_h)
-                .max(if matches!(mode, Mode::Row) { th } else { 0.0 });
-            let band_h = ch + 2.0 * m.py + 2.0;
             let band = R::new(r.x, r.y, r.w, band_h);
             b.panel(
                 band,
@@ -335,30 +420,15 @@ pub(crate) fn device(
         Mode::Stack => {
             // La tete en ligne, l'affichage sur toute la largeur, les
             // boutons (autant par rangee que la largeur en tient), la queue.
-            let g6 = tk.sp.x6;
-            let hl = b.s(20.0);
-            let per = (((inner + m.kg) / (m.kw + m.kg)).floor() as usize).clamp(1, n.max(1));
-            let krows = n.div_ceil(per) as f32;
-            let kh_all = krows * m.kh + (krows - 1.0).max(0.0) * m.kg;
-            let one = tw > 0.0 && fw <= inner;
-            // Une rangee de boutons et la place a cote : la queue s'y range.
-            let row_w = per.min(n) as f32 * m.kw + (per.min(n) as f32 - 1.0).max(0.0) * m.kg;
-            let beside = krows <= 1.0 && tw > 0.0 && row_w + m.gap + tw <= inner && th <= m.kh;
-            let th = if beside {
-                0.0
-            } else if one {
-                m.ch
-            } else {
-                th
-            };
-            let band_h = 2.0
-                + 2.0 * m.py
-                + hl
-                + g6
-                + disp_h
-                + g6
-                + kh_all
-                + if th > 0.0 { g6 + th } else { 0.0 };
+            let Stack {
+                per,
+                krows,
+                kh_all,
+                row_w,
+                one,
+                beside,
+                th,
+            } = sg;
             let band = R::new(r.x, r.y, r.w, band_h);
             b.panel(
                 band,
@@ -752,7 +822,7 @@ fn knob(b: &mut B, v: &View, d: &Data, m: &M, dv: &Dev, j: usize, r: R, hit: boo
 }
 
 /// Les cases de la queue d'un device.
-fn tail_cells(b: &B, dv: &Dev) -> Vec<Vec<Cell>> {
+fn tail_cells(b: &B, d: &Data, dv: &Dev) -> Vec<Vec<Cell>> {
     let tk = b.tk;
     let kind = dv.kind;
     let ch = tk.h.md;
@@ -914,10 +984,16 @@ fn tail_cells(b: &B, dv: &Dev) -> Vec<Vec<Cell>> {
                 }
                 Tail::Slider { p, label } => {
                     let key = dv.key(p);
+                    // Comme un bouton : la base d'un parametre suivi ou
+                    // module (le geste part d'elle), sinon ce qui joue.
                     let live = dv.live[p].unwrap_or_else(|| kind.norm_default(p));
+                    let base = match d.t.params.get(&key) {
+                        Some(ps) if ps.sel || !ps.srcs.is_empty() => ps.base,
+                        _ => live,
+                    };
                     let lw = tk.text_w(F::Band, label).ceil() + 2.0;
                     let sw = b.s(64.0);
-                    let vt = house::text(kind, p, dv.val(p));
+                    let vt = house::text(kind, p, kind.value(p, base));
                     let vw = tk.text_w(F::Label, &vt).ceil() + 2.0;
                     let g6 = tk.sp.x6;
                     let what = kind.slider(p).map_or("", |s| bare(&s.label));
@@ -943,7 +1019,7 @@ fn tail_cells(b: &B, dv: &Dev) -> Vec<Vec<Cell>> {
                                 h: b.s(16.0),
                                 ctl: Ctl::Knob(key),
                                 look: Look::Slider {
-                                    v: live,
+                                    v: base,
                                     enabled: true,
                                 },
                                 tip: format!("{what} \u{00b7} {vt} \u{00b7} drag (Shift: fine)"),

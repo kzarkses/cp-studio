@@ -579,3 +579,99 @@ fn boards_of_every_device() {
         b.shot(&mut v, &d, &format!("house_all{n}"));
     }
 }
+
+#[test]
+fn boards_of_device_states() {
+    let mut w = mock_world();
+    // La Distortion contournee.
+    w.fx[1].enabled = false;
+    let p = plan(&w.t, &mock_chain(&w), &Ctx::default());
+    let d = data(&w, &p);
+    let th = Theme::dark(1.0);
+    let mut v = fx_only();
+    // Le Delay replie ; la Reverb tiree au-dessus du Compressor.
+    v.folded.insert("{DLY}".into());
+    v.layout(&d, &th, 1440.0, 760.0);
+    let cmp = rect(&v, &Ctl::FxGrip("{CMP}".into()));
+    v.dev.grip = Some(("{REV}".into(), cmp.y - 6.0));
+    let mut b = Bench::new(1440, 760);
+    b.shot(&mut v, &d, "house_states");
+    // La recherche : « time ».
+    v.dev.grip = None;
+    v.folded.clear();
+    v.search.set("time");
+    b.shot(&mut v, &d, "house_search");
+}
+
+#[test]
+fn a_device_out_of_sight_poses_only_its_place() {
+    let th = Theme::dark(1.0);
+    let mut w = mock_world();
+    // Douze devices : les derniers sont sous le bas du panneau.
+    w.fx = ALL[..12]
+        .iter()
+        .enumerate()
+        .map(|(i, k)| house_row(&format!("{{H{i}}}"), *k, &[]))
+        .collect();
+    let p = plan(&w.t, &mock_chain(&w), &Ctx::default());
+    let d = data(&w, &p);
+    let mut v = fx_only();
+    v.layout(&d, &th, 1440.0, 760.0);
+    let last = "{H11}".to_string();
+    // Ni affichage ni boutons (le module ne lit pas ses parametres a
+    // l'image) ; son en-tete reste (un lacher trouve sa place).
+    assert!(
+        !v.items()
+            .iter()
+            .any(|i| i.ctl == Ctl::DevBand(last.clone()))
+    );
+    assert!(!v.items().iter().any(|i| i.ctl == Ctl::Knob(pkey(&last, 0))));
+    assert!(v.items().iter().any(|i| i.ctl == Ctl::FxHead(last.clone())));
+    // Le defilement l'amene : il se pose entier.
+    v.scroll[0] = 10_000.0;
+    v.layout(&d, &th, 1440.0, 760.0);
+    v.layout(&d, &th, 1440.0, 760.0);
+    assert!(
+        v.items()
+            .iter()
+            .any(|i| i.ctl == Ctl::DevBand(last.clone()))
+    );
+    assert!(
+        !v.items()
+            .iter()
+            .any(|i| i.ctl == Ctl::DevBand("{H0}".into()))
+    );
+}
+
+#[test]
+fn a_tail_slider_turns_its_parameter() {
+    let th = Theme::dark(1.0);
+    let w = mock_world();
+    let p = plan(&w.t, &mock_chain(&w), &Ctx::default());
+    let d = data(&w, &p);
+    let mut v = fx_only();
+    v.layout(&d, &th, 1440.0, 760.0);
+    // WIDTH de la Reverb : un curseur horizontal sur son parametre.
+    let k = Ctl::Knob(pkey("{REV}", 4));
+    let r = rect(&v, &k);
+    assert!(matches!(
+        v.items().iter().find(|i| i.ctl == k).map(|i| &i.look),
+        Some(Look::Slider { .. })
+    ));
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    let a = v.event(&mv(r.x + 4.0, r.cy(), none()));
+    assert!(
+        matches!(a, Some(Act::Value(ref c, x)) if *c == k && x < 0.95),
+        "{a:?}"
+    );
+    assert_eq!(
+        v.event(&up(r.x + 4.0, r.cy(), Button::Left, none())),
+        Some(Act::End(k.clone()))
+    );
+    // Le clic droit : le menu de son parametre.
+    v.layout(&d, &th, 1440.0, 760.0);
+    assert_eq!(
+        v.event(&down(r.cx(), r.cy(), Button::Right, none())),
+        Some(Act::Menu(k, r.cx(), r.cy()))
+    );
+}
