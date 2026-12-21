@@ -6,9 +6,12 @@
 //! - ou vit chaque parametre (son index dans l'effet), sa plage, son defaut ;
 //! - ce que la piste garde du kit (`P_EXT:CPS_SAMPLER` : le numero du kit et
 //!   le chemin de chaque pad) ;
-//! - ce que l'effet lit dans sa boite aux lettres (une ligne par pad charge).
+//! - ce que l'effet lit dans sa boite aux lettres (une ligne par pad charge) ;
+//! - les presets : un kit entier, ou les reglages d'un pad ([`preset`]).
 //!
 //! Plan et etat : `ROADMAP_Sampler.md`.
+
+pub mod preset;
 
 /// Les pads d'un effet.
 pub const PADS: usize = 16;
@@ -126,6 +129,50 @@ impl P {
         Some((j / PER_PAD, P::ALL[j % PER_PAD]))
     }
 
+    /// Le nom du reglage dans un fichier de preset : stable, jamais son
+    /// rang (un reglage ajoute ne decale pas les autres).
+    pub fn key(self) -> &'static str {
+        match self {
+            P::Key => "key",
+            P::KeyHigh => "key_high",
+            P::Root => "root",
+            P::Volume => "volume",
+            P::Pan => "pan",
+            P::Tune => "tune",
+            P::Start => "start",
+            P::End => "end",
+            P::Attack => "attack",
+            P::Decay => "decay",
+            P::Sustain => "sustain",
+            P::Release => "release",
+            P::Choke => "choke",
+            P::Out => "out",
+            P::Flags => "flags",
+        }
+    }
+
+    /// Le reglage d'un nom de [`P::key`].
+    pub fn from_key(s: &str) -> Option<P> {
+        P::ALL.into_iter().find(|p| p.key() == s)
+    }
+
+    /// Le pas du curseur de l'effet : deux valeurs a moins d'un demi-pas
+    /// l'une de l'autre sont la meme (REAPER peut arrondir ce qu'on ecrit).
+    pub fn step(self) -> f64 {
+        match self {
+            P::Key | P::KeyHigh | P::Root | P::Choke | P::Out | P::Flags => 1.0,
+            P::Volume | P::Attack | P::Decay | P::Release => 0.1,
+            P::Pan | P::Tune => 0.01,
+            P::Start | P::End => 0.0001,
+            P::Sustain => 0.001,
+        }
+    }
+
+    /// Deux valeurs de ce reglage sont-elles la meme (a un demi-pas pres) ?
+    pub fn same(self, a: f64, b: f64) -> bool {
+        (a - b).abs() <= self.step() * 0.5 + 1e-9
+    }
+
     /// La plage (comme dans l'effet).
     pub fn range(self) -> (f64, f64) {
         match self {
@@ -216,12 +263,16 @@ pub fn note_name(n: i32) -> String {
     format!("{}{}", N[(n % 12) as usize], n / 12 - 1)
 }
 
-/// Un pad tel que CP Studio le voit : son fichier, et la valeur de ses
-/// parametres (lus sur l'effet).
+/// Un pad tel que CP Studio le voit : son fichier, la valeur de ses
+/// parametres (lus sur l'effet), le preset de pad pose dessus.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pad {
     pub path: Option<String>,
     pub v: [f64; PER_PAD],
+    /// Le nom du dernier preset de pad pose ou enregistre (le point d'un
+    /// preset modifie se mesure contre lui). Il suit le son d'un pad a
+    /// l'autre (echange, copie).
+    pub preset: Option<String>,
 }
 
 impl Pad {
@@ -230,7 +281,11 @@ impl Pad {
         for p in P::ALL {
             v[p.k()] = p.default_for(pad);
         }
-        Pad { path: None, v }
+        Pad {
+            path: None,
+            v,
+            preset: None,
+        }
     }
 
     pub fn get(&self, p: P) -> f64 {
@@ -262,11 +317,16 @@ impl Pad {
     }
 }
 
-/// Le kit : son numero (le nom de sa boite aux lettres) et ses pads.
+/// Le kit : son numero (le nom de sa boite aux lettres), ses pads, son
+/// gain, le preset de kit pose dessus.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kit {
     pub kid: u32,
     pub pads: Vec<Pad>,
+    /// Le gain de l'effet (dB, le parametre [`param::GAIN`]).
+    pub gain: f64,
+    /// Le nom du dernier preset de kit pose ou enregistre.
+    pub preset: Option<String>,
 }
 
 impl Kit {
@@ -274,15 +334,26 @@ impl Kit {
         Kit {
             kid,
             pads: (0..PADS).map(Pad::new).collect(),
+            gain: 0.0,
+            preset: None,
         }
     }
 
-    /// Ce que la piste garde : `v1`, `kid=N`, puis `pad=chemin` par pad charge.
+    /// Ce que la piste garde : `v1`, `kid=N`, `kp=preset du kit`, puis
+    /// `pad=chemin` par pad charge et `p<pad>=preset du pad`. Une lecture
+    /// plus ancienne saute les cles qu'elle ne connait pas.
     pub fn to_ext(&self) -> String {
+        let one = |s: &str| s.replace(['\r', '\n'], "");
         let mut s = format!("v1\nkid={}\n", self.kid);
+        if let Some(n) = &self.preset {
+            s.push_str(&format!("kp={}\n", one(n)));
+        }
         for (i, p) in self.pads.iter().enumerate() {
             if let Some(path) = &p.path {
                 s.push_str(&format!("{i}={path}\n"));
+            }
+            if let Some(n) = &p.preset {
+                s.push_str(&format!("p{i}={}\n", one(n)));
             }
         }
         s
@@ -299,10 +370,16 @@ impl Kit {
         for ln in lines {
             if let Some(k) = ln.strip_prefix("kid=") {
                 kit.kid = k.trim().parse().ok()?;
-            } else if let Some((i, path)) = ln.split_once('=') {
+            } else if let Some(n) = ln.strip_prefix("kp=") {
+                kit.preset = Some(n.to_string()).filter(|n| !n.is_empty());
+            } else if let Some((i, v)) = ln.split_once('=') {
                 if let Ok(i) = i.parse::<usize>() {
-                    if i < PADS && !path.is_empty() {
-                        kit.pads[i].path = Some(path.to_string());
+                    if i < PADS && !v.is_empty() {
+                        kit.pads[i].path = Some(v.to_string());
+                    }
+                } else if let Some(Ok(i)) = i.strip_prefix('p').map(str::parse::<usize>) {
+                    if i < PADS && !v.is_empty() {
+                        kit.pads[i].preset = Some(v.to_string());
                     }
                 }
             }
