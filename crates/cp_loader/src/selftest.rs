@@ -437,7 +437,7 @@ impl SelfTest {
                 "sortie dans une piste : PlayTrackPreview2Ex refuse".into(),
             );
             r.delete_track(&g);
-            r.set_master_mute(false);
+            // Le master reste muet jusqu'au bout de l'auto-test.
             return;
         }
         match a.play(3, c, 0, 0, true, 1.0) {
@@ -452,7 +452,7 @@ impl SelfTest {
                     "sortie dans une piste : le lancement a deroute le port".into(),
                 );
                 r.delete_track(&g);
-                r.set_master_mute(false);
+                // Le master reste muet jusqu'au bout de l'auto-test.
             }
             None => {
                 self.say(false, "sortie dans une piste : voix refusee".into());
@@ -622,7 +622,7 @@ impl SelfTest {
                     if let Some(g) = st.track.take() {
                         r.delete_track(&g);
                     }
-                    r.set_master_mute(false);
+                    // Le master reste muet jusqu'au bout de l'auto-test.
                     if let Some(c) = st.clip.take() {
                         a.release(c);
                     }
@@ -655,7 +655,7 @@ impl SelfTest {
             if let Some(g) = st.track.take() {
                 r.delete_track(&g);
             }
-            r.set_master_mute(false);
+            // Le master reste muet jusqu'au bout de l'auto-test.
             if let Some(c) = st.clip.take() {
                 a.release(c);
             }
@@ -914,7 +914,7 @@ impl SelfTest {
                 r.set_bpm(self.probe.2, false);
                 r.set_play_rate(self.probe.3);
                 r.main_on_command(1016);
-                r.set_master_mute(false);
+                // Le master reste muet jusqu'au bout de l'auto-test.
                 return true;
             }
         }
@@ -1004,7 +1004,7 @@ impl SelfTest {
                         a.ports_stuck()
                     ),
                 );
-                r.set_master_mute(false);
+                // Le master reste muet jusqu'au bout de l'auto-test.
                 self.route = None;
                 let ins = r.midi_inputs();
                 let ck = a.clock_read();
@@ -1146,6 +1146,14 @@ impl SelfTest {
                 if t0.elapsed() < Duration::from_secs(1) {
                     return false;
                 }
+                // Rien ne sort des enceintes de Cedric pendant l'auto-test :
+                // le master du projet de test muet du debut a la fin, et les
+                // apercus vers la sortie materielle joues a volume nul. Les
+                // mesures lisent les pistes (avant le master) : elles restent.
+                if let Some(r) = crate::REAPER.get() {
+                    r.set_master_mute(true);
+                }
+                cp_sys::audio::set_hardware_silent(true);
                 let _ = fs::create_dir_all(dir());
                 let specs: [(&'static str, usize, usize, u32, bool, u32); 2] = [
                     ("float32_stereo_44100.wav", 2, 103_441, 44100, false, 7),

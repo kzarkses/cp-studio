@@ -311,6 +311,16 @@ pub struct Preview {
     pub last_stop: Option<i32>,
 }
 
+/// La sortie materielle des apercus rendue muette (l'auto-test).
+static HARDWARE_SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Les apercus lances ensuite vers la sortie materielle joueront muets
+/// (`true`) : ils tournent et se mesurent, mais n'atteignent pas les
+/// enceintes. Ceux qui jouent dans une piste passent par elle.
+pub fn set_hardware_silent(on: bool) {
+    HARDWARE_SILENT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 // SAFETY: le registre n'est touche que par le fil principal (play/stop/drop) ;
 // REAPER le lit sous sa section critique.
 unsafe impl Send for Preview {}
@@ -367,6 +377,9 @@ impl Preview {
         };
         self.reg.preview_track = tr;
         self.reg.m_out_chan = -1;
+        // Dans une piste, le son passe par elle (son volume, le master) : le
+        // silence de la sortie materielle ne s'applique pas.
+        self.reg.volume = 1.0;
         let proj = self.projects.current();
         // SAFETY: registre et source vivants tant que `self` vit ; `stop`
         // (et `Drop`) arretent l'apercu avant de les liberer.
@@ -401,6 +414,12 @@ impl Preview {
         }
         self.stop();
         let Some(play) = self.play else { return false };
+        // L'auto-test : rien ne sort des enceintes ([`set_hardware_silent`]).
+        self.reg.volume = if HARDWARE_SILENT.load(std::sync::atomic::Ordering::Relaxed) {
+            0.0
+        } else {
+            1.0
+        };
         self.reg.m_out_chan = first_out & 1023;
         self.reg.preview_track = null_mut();
         // SAFETY: registre et source vivants tant que `self` vit ; `Drop`
@@ -609,6 +628,9 @@ impl Audition {
         self.reg.src = src.as_ptr();
         self.reg.preview_track = tr;
         self.reg.m_out_chan = -1;
+        // Dans une piste, le son passe par elle (son volume, le master) : le
+        // silence de la sortie materielle ne s'applique pas.
+        self.reg.volume = 1.0;
         self.reg.curpos = 0.0;
         self.src = Some(src);
         let proj = self.projects.current();
