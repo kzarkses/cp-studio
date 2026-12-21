@@ -76,18 +76,29 @@ impl View {
         let mut rects: Vec<R> = Vec::new();
         for (k, (a, b)) in self.prev.iter().zip(&self.items).enumerate() {
             if a != b || (hover_moved && (lit(&a.ctl) || lit(&b.ctl))) {
+                // Le dessin du grand editeur qui suit un geste : sa seule
+                // part changee.
+                if let Some(part) = area_part(a, b) {
+                    rects.extend((part.w > 0.0 && part.h > 0.0).then_some(part));
+                    continue;
+                }
                 rects.extend(seen(k, vis(a)));
                 rects.extend(seen(k, vis(b)));
             }
         }
         let area = (w * h).max(1.0);
-        if rects.iter().map(|r| r.w * r.h).sum::<f32>() > FULL_SHARE * area {
+        // Ce qui se repeint DANS la carte du grand editeur ne coute que la
+        // carte (la WorkStation dessous ne se dessine pas) : il ne pousse pas
+        // a tout repeindre.
+        let inner = |r: &R| occl.is_some_and(|o| outside(*r, o).is_none());
+        let costly: f32 = rects.iter().filter(|r| !inner(r)).map(|r| r.w * r.h).sum();
+        if costly > FULL_SHARE * area {
             return None;
         }
         let rects = merge(rects);
         if rects.len() > MAX_RECTS {
             let bb = rects.iter().skip(1).fold(rects[0], |a, b| union(a, *b));
-            if bb.w * bb.h > FULL_SHARE * area {
+            if bb.w * bb.h > FULL_SHARE * area && !inner(&bb) {
                 return None;
             }
             return Some(vec![bb]);
@@ -105,6 +116,17 @@ impl View {
             || self.drop_preview.is_some()
             || self.pattern_carry().is_some()
     }
+}
+
+/// Le dessin du grand editeur d'une image a la suivante, quand il a ete
+/// refait a partir de celui d'avant (`AreaLook::base`) : la seule part qui
+/// a change (vide : rien de visible). `None` : pas ce cas.
+fn area_part(a: &Item, b: &Item) -> Option<R> {
+    let (Look::ShapeArea(la), Look::ShapeArea(lb)) = (&a.look, &b.look) else {
+        return None;
+    };
+    (a.r == b.r && a.ctl == b.ctl && a.tip == b.tip && a.clip == b.clip && lb.base == la.stamp())
+        .then_some(lb.dirty?)
 }
 
 /// Jusqu'ou les anneaux d'un bouton depassent sa case (px) : leur premier

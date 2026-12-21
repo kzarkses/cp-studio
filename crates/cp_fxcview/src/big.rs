@@ -23,10 +23,12 @@
 //!   des marches calees sur GRID X (`brush`, les cases sautees par une souris
 //!   rapide comprises) ; Maj : sans aimant ; retourner, effacer.
 //! - L'ECRITURE : pendant un geste, les points vivent dans la vue (le
-//!   brouillon) ; le module les recoit au plus toutes les [`THROTTLE`] (le
-//!   son suit), et toujours au relachement, qui fait le pas d'annulation
-//!   ([`crate::Act::ShapeDraw`]). Le chemin est celui de l'etape 2 : la boite
-//!   aux lettres et les curseurs du JSFX Shapes.
+//!   brouillon) : un mouvement de la souris ne fait que le changer et
+//!   marquer l'image. Le module le recoit une fois par image au plus
+//!   ([`View::shape_flush`], a l'image ; le son suit a la cadence de
+//!   l'ecran), et toujours au relachement, qui fait le pas d'annulation
+//!   ([`crate::Act::ShapeDraw`]). Le module l'envoie au JSFX Shapes par sa
+//!   memoire partagee (gmem), sans fichier.
 //! - LES REGLAGES (mode, preset, vitesse, synchro, polarite, amount, lissage,
 //!   hasard, graine, globe) sont les controles de l'editeur compact : le
 //!   module les tient deja.
@@ -37,7 +39,7 @@
 //!   se repeint pas ([`View::big_occluder`]).
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use cp_fxc::slots::{Band, band_of};
 use cp_gfx::path::{Path, pt};
@@ -77,9 +79,6 @@ pub const SNAP_SCALE: u8 = 4;
 pub const SNAPS: u8 = SNAP_SCALE + SEQ_MASKS.len() as u8;
 /// Une gamme couvre deux octaves sur toute la hauteur (la maquette).
 pub const RANGE: u8 = 24;
-/// L'ecart minimal entre deux ecritures pendant un geste (le son suit, la
-/// boite aux lettres ne deborde pas) ; le relachement ecrit toujours.
-pub const THROTTLE: Duration = Duration::from_millis(40);
 /// Les popovers de la vue : GRID X, SNAP Y.
 pub const POP_GRID: u32 = 0x5348_4101;
 pub const POP_SNAP: u32 = 0x5348_4102;
@@ -156,7 +155,8 @@ pub struct Big {
     pub(crate) sel: Option<usize>,
     /// La case du pinceau sous la souris.
     pub(crate) cell: Option<Cell>,
-    /// La derniere ecriture d'un geste, et s'il reste a ecrire.
+    /// La derniere ecriture d'un geste (une est partie), et s'il reste a
+    /// ecrire.
     pub(crate) sent: Option<Instant>,
     pub(crate) unsent: bool,
     /// La derniere division vue (SYNC la reprend).
@@ -288,8 +288,9 @@ pub struct AreaLook {
     pub xlab: Vec<(f32, String)>,
     pub fill: Path,
     pub curve: Path,
-    /// Deux tirages au hasard (RANDOM), en tirets.
+    /// Deux tirages au hasard (RANDOM), en tirets ; s'il y en a.
     pub ghost: Path,
+    pub ghosts: bool,
     /// Les points : (x, y, 0 repos, 1 survole ou tire, 2 choisi).
     pub pts: Vec<(f32, f32, u8)>,
     pub pr: f32,
@@ -306,6 +307,22 @@ pub struct AreaLook {
     pub brush: Option<(f32, f32, f32)>,
     /// La bulle de valeur : (x, bas, texte).
     pub bubble: Option<(f32, f32, String)>,
+    /// Le trace de la forme (le contour de `curve`), pour comparer deux
+    /// dessins.
+    pub line: Vec<(f32, f32)>,
+    /// LE DESSIN QUI SUIT UN GESTE : la generation du dessin d'avant
+    /// (`base`) et la seule part du dessin qui en differe (`dirty`, une
+    /// colonne de toute la hauteur). Hors d'elle, les deux dessins sont les
+    /// memes au pixel pres : l'image ne repeint qu'elle. `None` : tout.
+    pub base: u64,
+    pub dirty: Option<R>,
+}
+
+impl AreaLook {
+    /// Sa generation.
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
 }
 
 impl PartialEq for AreaLook {
@@ -562,6 +579,8 @@ fn area_look(stamp: u64, k: &Key, tk: &Tokens, grab_pt: Option<usize>) -> AreaLo
     }
     let base = ys(s.neutral());
     a.fill.line_to(xs(1.0), base).line_to(xs(0.0), base).close();
+    a.line = line.clone();
+    a.ghosts = s.random > 0.0;
     if s.random > 0.0 {
         let n = ((p.w / (3.0 * sc)).ceil() as usize).max(8);
         for c in 1..=2 {
@@ -634,6 +653,107 @@ fn area_look(stamp: u64, k: &Key, tk: &Tokens, grab_pt: Option<usize>) -> AreaLo
         a.bubble = Some((x, bottom, t));
     }
     a
+}
+
+/// Deux formes qui se dessinent pareil hors de leurs points : le meme mode
+/// (les reperes, SUSTAIN), la meme polarite (le neutre de l'aire, les
+/// etiquettes), le meme hasard (les tirages).
+fn same_look(a: &Shape, b: &Shape) -> bool {
+    a.mode == b.mode && a.bipolar == b.bipolar && a.random == b.random && a.seed == b.seed
+}
+
+/// LA PART D'UN DESSIN QUI CHANGE (un point tire, un survol) : une
+/// colonne de toute la hauteur du dessin, de la ou le trace commence a
+/// differer a la ou il redevient le meme (les segments voisins compris),
+/// plus les points, les losanges, la bulle, le pinceau et le repere SUSTAIN
+/// qui ont bouge. `None` : ce qui ne change pas d'ordinaire a change (la
+/// grille, la taille, les couleurs, un reglage) : tout le dessin.
+fn area_dirty(old: &AreaLook, new: &AreaLook, area: R, tk: &Tokens) -> Option<R> {
+    if old.plot != new.plot
+        || old.color != new.color
+        || old.pr != new.pr
+        || old.vx != new.vx
+        || old.hy != new.hy
+        || old.zero != new.zero
+        || old.ylab != new.ylab
+        || old.xlab != new.xlab
+        || old.looping != new.looping
+        || old.trig != new.trig
+        || old.end != new.end
+        || old.tag != new.tag
+    {
+        return None;
+    }
+    // Le trait (2 px), l'anticrenelage, le halo d'un point choisi (9 px).
+    let pad = tk.s(12.0) + 2.0;
+    let mut x0 = f32::INFINITY;
+    let mut x1 = f32::NEG_INFINITY;
+    let mut take = |a: f32, b: f32| {
+        x0 = x0.min(a.min(b));
+        x1 = x1.max(a.max(b));
+    };
+    // Le trace : ce qui differe entre le debut commun et la fin commune ;
+    // un sommet change, ses deux segments changent.
+    let (a, b) = (&old.line, &new.line);
+    let head = a.iter().zip(b.iter()).take_while(|(p, q)| p == q).count();
+    if head < a.len() || head < b.len() {
+        let tail = a
+            .iter()
+            .rev()
+            .zip(b.iter().rev())
+            .take_while(|(p, q)| p == q)
+            .count()
+            .min(a.len().min(b.len()) - head);
+        for l in [a, b] {
+            let i0 = head.saturating_sub(1);
+            let i1 = (l.len() - tail).min(l.len().saturating_sub(1));
+            for p in &l[i0..=i1.max(i0).min(l.len().saturating_sub(1))] {
+                take(p.0, p.0);
+            }
+        }
+        // Les tirages du hasard : un trait en tirets dont le rythme court
+        // depuis la gauche ; tout ce qui suit le changement bouge.
+        if old.ghosts || new.ghosts {
+            let r = old.plot.right();
+            take(r, r);
+        }
+    }
+    // Les points, les losanges : ceux qui ne sont plus, ceux qui viennent.
+    for (p, q) in [(&old.pts, &new.pts), (&new.pts, &old.pts)] {
+        for d in p.iter().filter(|d| !q.contains(d)) {
+            take(d.0, d.0);
+        }
+    }
+    for (p, q) in [(&old.handles, &new.handles), (&new.handles, &old.handles)] {
+        for d in p.iter().filter(|d| !q.contains(d)) {
+            take(d.0, d.0);
+        }
+    }
+    // La bulle (sa largeur, prudente), le pinceau, le repere SUSTAIN et son
+    // etiquette.
+    if old.bubble != new.bubble {
+        for (x, _, t) in old.bubble.iter().chain(new.bubble.iter()) {
+            let hw = tk.text_w(F::Label, t) / 2.0 + tk.s(10.0);
+            take(x - hw, x + hw);
+        }
+    }
+    if old.brush != new.brush {
+        for (a, b, _) in old.brush.iter().chain(new.brush.iter()) {
+            take(*a, *b);
+        }
+    }
+    if old.sus != new.sus {
+        for x in old.sus.iter().chain(new.sus.iter()) {
+            take(x - tk.s(40.0), x + tk.s(40.0));
+        }
+    }
+    if x0 > x1 {
+        // Rien de visible n'a change (le meme dessin, refait).
+        return Some(R::new(area.x, area.y, 0.0, 0.0));
+    }
+    let l = (x0 - pad).max(area.x).floor();
+    let r = (x1 + pad).min(area.right()).ceil();
+    Some(R::new(l, area.y, (r - l).max(0.0), area.h))
 }
 
 /// Un point est-il dans un rectangle ?
@@ -1446,7 +1566,24 @@ impl View {
                 Some(G::Point(i)) => Some(i),
                 _ => None,
             };
-            self.big.look = Some(Arc::new(area_look(self.big.stamp, &key, &tk, grab_pt)));
+            let mut look = area_look(self.big.stamp, &key, &tk, grab_pt);
+            // Le dessin d'avant, de la meme taille : seule sa part qui
+            // change se repeindra.
+            if let (Some(old), Some(k0)) = (self.big.look.as_ref(), self.big.key.as_ref()) {
+                if k0.area == key.area
+                    && k0.plot == key.plot
+                    && k0.c == key.c
+                    && k0.scale == key.scale
+                    && k0.color == key.color
+                    && k0.tool == key.tool
+                    && (k0.grid, k0.snap, k0.root) == (key.grid, key.snap, key.root)
+                    && same_look(&k0.shape, &key.shape)
+                {
+                    look.base = old.stamp;
+                    look.dirty = area_dirty(old, &look, key.area, &tk);
+                }
+            }
+            self.big.look = Some(Arc::new(look));
             self.big.key = Some(key);
         }
     }
@@ -1535,16 +1672,24 @@ impl View {
         self.mark();
     }
 
-    /// Une ecriture pendant le geste, au plus toutes les [`THROTTLE`] ; une
-    /// ecriture retenue attend la suivante ([`View::shape_flush`]) ou le
-    /// relachement.
-    fn big_write(&mut self, now: Instant) -> Option<Act> {
-        let due = self
-            .big
-            .sent
-            .is_none_or(|t| now.saturating_duration_since(t) >= THROTTLE);
-        if !due {
-            self.big.unsent = true;
+    /// Le brouillon a change pendant le geste : rien ne part a ce mouvement
+    /// de la souris (une souris a 1 kHz ecrivait autant), l'image suivante
+    /// l'ecrit ([`View::shape_flush`]).
+    fn big_write(&mut self) -> Option<Act> {
+        self.big.unsent = true;
+        self.mark();
+        None
+    }
+
+    /// L'ECRITURE D'UN GESTE, une fois par image au plus (le module
+    /// l'appelle a chaque image, avant de la dessiner) : le dernier
+    /// brouillon, s'il a change depuis la derniere.
+    pub fn shape_flush(&mut self, now: Instant) -> Option<Act> {
+        // Le puits de l'ampli ecrit ses gestes de la meme facon.
+        if let Some(a) = self.amp_flush(now) {
+            return Some(a);
+        }
+        if !matches!(self.drag, Some(Drag::Shape(_))) || !self.big.unsent {
             return None;
         }
         let s = self.big.draft.clone()?;
@@ -1553,29 +1698,18 @@ impl View {
         Some(Act::ShapeDraw(self.big.slot, Box::new(s), false))
     }
 
-    /// Une ecriture retenue d'un geste (le module l'appelle a chaque image) :
-    /// la souris s'est arretee, le son rattrape le dessin.
-    pub fn shape_flush(&mut self, now: Instant) -> Option<Act> {
-        // Le puits de l'ampli retient ses ecritures de la meme facon.
-        if let Some(a) = self.amp_flush(now) {
-            return Some(a);
-        }
-        if !matches!(self.drag, Some(Drag::Shape(_))) || !self.big.unsent {
-            return None;
-        }
-        self.big_write(now)
-    }
-
     /// La fin d'un geste : l'ecriture qui fait le pas d'annulation, si la
     /// forme a change.
     pub(crate) fn big_end(&mut self) -> Option<Act> {
         let s = self.big.draft.take()?;
         let start = self.big.start.take();
-        self.big.sent = None;
+        let sent = self.big.sent.take().is_some();
         self.big.unsent = false;
         self.mark();
         if start.as_ref() == Some(&s) {
-            return None;
+            // Revenu a son depart : rien a annuler, mais ce qui est parti
+            // pendant le geste se defait (le son rend la forme d'avant).
+            return sent.then(|| Act::ShapeDraw(self.big.slot, Box::new(s), false));
         }
         self.big.shape = Some(s.clone());
         Some(Act::ShapeDraw(self.big.slot, Box::new(s), true))
@@ -1600,7 +1734,7 @@ impl View {
         if self.big.tool == Tool::Brush {
             self.big.sel = None;
             self.big_begin(base.clone(), base, G::Brush(None));
-            return self.big_paint(x, y, free, Instant::now());
+            return self.big_paint(x, y, free);
         }
         let h = self.big_hit(&base, x, y);
         if dbl {
@@ -1663,23 +1797,16 @@ impl View {
                 self.big.sel = Some(i);
                 self.big.hot = Some(Hit::Pt(i));
                 self.big_begin(base, s, G::Point(i));
-                self.big_write(Instant::now())
+                self.big_write()
             }
         }
     }
 
     /// La souris bouge pendant un geste du dessin.
-    pub(crate) fn big_drag(
-        &mut self,
-        g: G,
-        x: f32,
-        y: f32,
-        mods: Mods,
-        now: Instant,
-    ) -> Option<Act> {
+    pub(crate) fn big_drag(&mut self, g: G, x: f32, y: f32, mods: Mods) -> Option<Act> {
         let free = mods.shift;
         if let G::Brush(_) = g {
-            return self.big_paint(x, y, free, now);
+            return self.big_paint(x, y, free);
         }
         let (fx, fy) = self.big_at(x, y);
         let (gn, snap) = (self.big.grid_n(), self.big.snap_y());
@@ -1709,14 +1836,13 @@ impl View {
         if !changed {
             return None;
         }
-        self.mark();
-        self.big_write(now)
+        self.big_write()
     }
 
     /// Le pinceau sous la souris : sa case devient une marche ; les cases
     /// qu'une souris rapide a sautees prennent la hauteur de la droite qui
     /// relie les deux (calee comme le reste du geste).
-    fn big_paint(&mut self, x: f32, y: f32, free: bool, now: Instant) -> Option<Act> {
+    fn big_paint(&mut self, x: f32, y: f32, free: bool) -> Option<Act> {
         let cell = self.big_cell(x, y, free)?;
         let Some(Drag::Shape(G::Brush(last))) = self.drag else {
             return None;
@@ -1747,8 +1873,7 @@ impl View {
         draft.brush(cell.a, cell.b, cell.y);
         self.drag = Some(Drag::Shape(G::Brush(Some(cell))));
         self.big.cell = Some(cell);
-        self.mark();
-        self.big_write(now)
+        self.big_write()
     }
 
     /// Le survol du dessin (sans geste) : le point, le losange ou

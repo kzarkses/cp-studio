@@ -1,8 +1,11 @@
-//! La boite aux lettres d'un slot du JSFX : le module ecrit le texte de la
-//! forme ([`Shape::to_text`]) dans `Data/CP_Studio/shapes/shape_<n>.txt`,
-//! puis donne au curseur « Points » du slot la valeur `n`. Le JSFX relit la
-//! boite quand la valeur change, et garde les points dans son etat
-//! (@serialize) : un projet rouvert retrouve ses formes sans la boite.
+//! La boite aux lettres d'un slot du JSFX, pour un REAPER qui n'offre pas
+//! gmem aux extensions (sinon : [`crate::live`], sans fichier) : le module
+//! ecrit le texte de la forme ([`Shape::to_text`]) dans
+//! `Data/CP_Studio/shapes/shape_<n>.txt`, puis donne au curseur « Points »
+//! du slot la valeur `n`. Le JSFX relit la boite dans @slider (jamais dans
+//! @block, sur le fil audio) quand la valeur change, et garde les points
+//! dans son etat (@serialize) : un projet rouvert retrouve ses formes sans
+//! la boite.
 //!
 //! POURQUOI `Data/` ET PAS `%TEMP%` : un JSFX n'a pas de variable
 //! d'environnement ; `file_open` lit un chemin absolu ou relatif au dossier

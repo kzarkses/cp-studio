@@ -2,12 +2,16 @@
 //! vrai compilateur EEL2 (celui de WDL, que REAPER embarque : `eelrun`,
 //! `tools/eel_real`).
 //!
-//! Chaque scenario ecrit les boites aux lettres (le texte de chaque forme),
+//! Chaque scenario donne les points de chaque forme par le CANAL VIVANT
+//! (`cp_shape::live` : la memoire partagee gmem, ecrite comme le module
+//! l'ecrit ; ou, pour les tests de la boite aux lettres, par des fichiers),
 //! pose les curseurs des slots, date des notes, change le transport, et
 //! compare A LA FIN DE CHAQUE BLOC les 16 sorties et les 16 tetes du JSFX a
 //! celles des coureurs [`Runner`] menes par le meme [`Gate`]. L'ecart permis
 //! est [`TOL`] ; l'ecart mesure s'ecrit (`cargo test -p cp_shape --test
-//! jsfx_exact -- --nocapture`).
+//! jsfx_exact -- --nocapture`). Chaque scenario compte aussi les fichiers
+//! ouverts par section : AUCUN sur le fil audio (@block, @sample), aucun du
+//! tout par le canal vivant.
 //!
 //! Ce que ca ne prouve pas : REAPER lui-meme (le moment ou un lien lit le
 //! curseur, `beat_position` sous un tempo qui change dans le bloc).
@@ -17,10 +21,13 @@
 //! et passent. Ils travaillent dans un dossier temporaire, jamais dans le
 //! depot, et n'effacent que les fichiers qu'ils ont ecrits.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cp_shape::jsfx::{self, Field};
+use cp_shape::live::{self, Mem};
 use cp_shape::{Clock, Div, Gate, Mode, Point, Preset, Runner, Seg, Shape, mailbox};
 
 /// L'ecart permis entre le JSFX et le coureur (les memes operations, dans le
@@ -167,8 +174,110 @@ fn set_lines(lines: &mut Vec<String>, slot: usize, s: &Shape, n: u32) {
     lines.push(format!("set {} 1", slider(slot, Field::On)));
 }
 
-/// Joue le scenario dans le JSFX (eelrun) et dans les coureurs.
+/// Comment les points arrivent au JSFX.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Via {
+    /// Le canal vivant (gmem), comme le module l'ecrit.
+    Live,
+    /// La boite aux lettres (des fichiers, relus par @slider).
+    Mailbox,
+}
+
+/// La cle de la premiere instance d'un eelrun neuf (le compteur gmem[2]
+/// commence a 0) et la region que le « module » lui donne.
+const KEY: f64 = 1.0;
+const REGION: usize = 5;
+
+/// Le gmem du « module » : ses cases, et chaque ecriture faite (devenues
+/// des lignes `gmem` du scenario).
+#[derive(Default)]
+struct Rec {
+    mem: RefCell<BTreeMap<usize, f64>>,
+    log: RefCell<Vec<(usize, f64)>>,
+}
+
+impl Mem for Rec {
+    fn read(&self, i: usize) -> f64 {
+        self.mem.borrow().get(&i).copied().unwrap_or(0.0)
+    }
+    fn write(&self, i: usize, v: f64) {
+        self.mem.borrow_mut().insert(i, v);
+        self.log.borrow_mut().push((i, v));
+    }
+}
+
+impl Rec {
+    /// Les ecritures depuis la derniere fois, en lignes `gmem` (les cases
+    /// qui se suivent sur une ligne, dans l'ordre ou elles ont ete faites).
+    fn lines(&self, out: &mut Vec<String>) {
+        let mut cur: Option<(usize, String, usize)> = None;
+        for (i, v) in self.log.borrow_mut().drain(..) {
+            match cur.as_mut() {
+                Some((_, line, next)) if *next == i => {
+                    line.push_str(&format!(" {v}"));
+                    *next += 1;
+                }
+                _ => {
+                    if let Some((_, l, _)) = cur.take() {
+                        out.push(l);
+                    }
+                    cur = Some((i, format!("gmem {i} {v}"), i + 1));
+                }
+            }
+        }
+        if let Some((_, l, _)) = cur {
+            out.push(l);
+        }
+    }
+}
+
+/// Une forme dans un slot comme le module l'ecrit : ses reglages, ses
+/// points par le canal vivant (ou la boite aux lettres `n`), son
+/// interrupteur.
+fn put_lines(lines: &mut Vec<String>, via: Via, rec: &Rec, slot: usize, s: &Shape, n: u32) {
+    match via {
+        Via::Mailbox => set_lines(lines, slot, s, n),
+        Via::Live => {
+            for f in jsfx::SETTINGS {
+                lines.push(format!("set {} {}", slider(slot, f), jsfx::value(s, f)));
+            }
+            live::put(rec, REGION, slot, KEY, s);
+            rec.lines(lines);
+            lines.push(format!("set {} 1", slider(slot, Field::On)));
+        }
+    }
+}
+
+/// Les fichiers ouverts par section (la ligne `opens` d'eelrun) : init,
+/// slider, block, sample, serialize.
+fn opens(text: &str) -> [u64; 5] {
+    let l = text
+        .lines()
+        .find_map(|l| l.strip_prefix("opens "))
+        .expect("eelrun sans `opens` : reconstruire tools/eel_real/build.cmd");
+    let v: Vec<u64> = l
+        .split_whitespace()
+        .skip(1)
+        .step_by(2)
+        .map(|x| x.parse().unwrap())
+        .collect();
+    [v[0], v[1], v[2], v[3], v[4]]
+}
+
+/// Joue le scenario dans le JSFX (eelrun) et dans les coureurs, les points
+/// par le canal vivant.
 fn play(eel: &Path, sc: &Scenario, extra_before: &[String], extra_after: &[String]) -> Played {
+    play_via(eel, sc, Via::Live, extra_before, extra_after)
+}
+
+fn play_via(
+    eel: &Path,
+    sc: &Scenario,
+    via: Via,
+    extra_before: &[String],
+    extra_after: &[String],
+) -> Played {
+    let rec = Rec::default();
     let mut w = Work::new(sc.name);
     let data = w.data();
     let mut box_n = 0u32;
@@ -190,9 +299,17 @@ fn play(eel: &Path, sc: &Scenario, extra_before: &[String], extra_after: &[Strin
         "play 0".into(),
     ];
     lines.extend(extra_before.iter().cloned());
+    if via == Via::Live {
+        // La region que le module donne a l'instance (son curseur).
+        lines.push(format!("set {} {REGION}", jsfx::REGION + 1));
+    }
     for (slot, s) in &sc.slots {
-        let n = new_box(&mut w, s);
-        set_lines(&mut lines, *slot, s, n);
+        let n = if via == Via::Mailbox {
+            new_box(&mut w, s)
+        } else {
+            0
+        };
+        put_lines(&mut lines, via, &rec, *slot, s, n);
     }
     let mut tr = String::from("trace");
     for s in 0..jsfx::SLOTS {
@@ -239,8 +356,12 @@ fn play(eel: &Path, sc: &Scenario, extra_before: &[String], extra_after: &[Strin
                 }
                 Ev::Tempo(bpm) => lines.push(format!("tempo {bpm}")),
                 Ev::Set(slot, s) => {
-                    let n = new_box(&mut w, s);
-                    set_lines(&mut lines, *slot, s, n);
+                    let n = if via == Via::Mailbox {
+                        new_box(&mut w, s)
+                    } else {
+                        0
+                    };
+                    put_lines(&mut lines, via, &rec, *slot, s, n);
                 }
                 Ev::Off(slot) => lines.push(format!("set {} 0", slider(*slot, Field::On))),
                 Ev::Midi(_) => {}
@@ -249,6 +370,8 @@ fn play(eel: &Path, sc: &Scenario, extra_before: &[String], extra_after: &[Strin
     }
     lines.push("sent".into());
     lines.extend(extra_after.iter().cloned());
+    lines.push(format!("print {}", jsfx::KEY + 1));
+    lines.push("opens".into());
     let scen = w.root.join("scenario.txt");
     w.write(&scen, (lines.join("\n") + "\n").as_bytes());
     let out = Command::new(eel)
@@ -278,6 +401,24 @@ fn play(eel: &Path, sc: &Scenario, extra_before: &[String], extra_after: &[Strin
         !frames.is_empty(),
         "eelrun n'ecrit pas de trace : reconstruire tools/eel_real/build.cmd"
     );
+    // AUCUN fichier sur le fil audio (@block, @sample) ; aucun du tout par le
+    // canal vivant.
+    let o = opens(&text);
+    assert_eq!(
+        (o[2], o[3]),
+        (0, 0),
+        "{} : un fichier ouvert sur le fil audio",
+        sc.name
+    );
+    if via == Via::Live {
+        assert_eq!(o, [0; 5], "{} : un fichier ouvert", sc.name);
+        // La cle que le scenario a supposee est celle de l'instance.
+        assert!(
+            text.contains(&format!("slider {} = {KEY:.6}", jsfx::KEY + 1)),
+            "{} : la cle de l'instance",
+            sc.name
+        );
+    }
     let rs = simulate(sc, &frames);
     drop(w);
     Played {
@@ -399,7 +540,11 @@ fn worst(p: &Played) -> (f64, u32, usize) {
 }
 
 fn check(eel: &Path, sc: &Scenario) -> Played {
-    let p = play(eel, sc, &[], &[]);
+    check_via(eel, sc, Via::Live)
+}
+
+fn check_via(eel: &Path, sc: &Scenario, via: Via) -> Played {
+    let p = play_via(eel, sc, via, &[], &[]);
     let (d, frame, k) = worst(&p);
     println!(
         "{:<22} blocs {:>5}  ecart max {:.3e} (slot {}, {}, frame {})",
@@ -1098,7 +1243,7 @@ fn a_missing_mailbox_keeps_the_points_and_says_so() {
         format!("set {} 1", slider(0, Field::On)),
         format!("set {} 777", slider(0, Field::Points)),
     ];
-    let p = play(&eel, &sc, &extra, &[]);
+    let p = play_via(&eel, &sc, Via::Mailbox, &extra, &[]);
     let mut r = Runner::new(Shape::default());
     let mut frame = 0;
     for (b, row) in p.js.iter().enumerate() {
@@ -1155,8 +1300,8 @@ fn the_points_survive_without_their_mailbox() {
     };
     let state = std::env::temp_dir().join(format!("cp_shape_eel_state_{}.bin", std::process::id()));
     let save = vec![format!("save {}", state.display())];
-    check(&eel, &sc);
-    play(&eel, &sc, &[], &save);
+    check_via(&eel, &sc, Via::Mailbox);
+    play_via(&eel, &sc, Via::Mailbox, &[], &save);
     // La seconde vie : les memes curseurs (les memes numeros de boite), mais
     // les boites n'existent plus. L'etat est relu avant le premier bloc.
     let mut w = Work::new("serialize2");
@@ -1219,6 +1364,281 @@ fn the_points_survive_without_their_mailbox() {
         blocks += 1;
     }
     assert_eq!(blocks, 16, "{text}");
+}
+
+/// Joue des lignes de scenario dans eelrun ; rend sa sortie.
+fn run_lines(eel: &Path, w: &Work, lines: &[String]) -> String {
+    let scen = w.root.join("scenario.txt");
+    std::fs::write(&scen, (lines.join("\n") + "\n").as_bytes()).unwrap();
+    let out = Command::new(eel)
+        .arg(jsfx_path())
+        .arg(&scen)
+        .current_dir(&w.root)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&scen);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        out.status.success() && !text.contains("ERREUR"),
+        "eelrun : {text}"
+    );
+    text
+}
+
+/// Les valeurs des lignes `trace` : (frame, valeurs).
+fn traces(text: &str) -> Vec<(u32, Vec<f64>)> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("trace "))
+        .map(|l| {
+            let mut it = l.split_whitespace();
+            let f = it.next().unwrap().parse().unwrap();
+            (f, it.map(|x| x.parse().unwrap()).collect())
+        })
+        .collect()
+}
+
+/// Les points survivent sans le canal vivant : premiere vie, les points par
+/// gmem, l'etat sauve ; seconde vie (un autre REAPER, gmem vide, le curseur
+/// de region relu tel quel), l'etat relu : les memes formes, aucun fichier.
+#[test]
+fn the_points_survive_without_the_live_channel() {
+    let eel = need_eelrun!();
+    let shapes = vec![
+        (0, with(Preset::Adsr.shape(), |s| s.ms = 200.0)),
+        (
+            6,
+            with(Preset::TranceGate.shape(), |s| {
+                s.phase = 0.375;
+                s.sync = Div::from_name("1/8");
+            }),
+        ),
+        (
+            15,
+            with(Preset::Swell.shape(), |s| {
+                s.add_point(0.3, 0.8);
+            }),
+        ),
+    ];
+    let sc = Scenario {
+        name: "live_serialize",
+        srate: 48000.0,
+        block: 512,
+        tempo: 120.0,
+        tsig: (4, 4),
+        slots: shapes.clone(),
+        evs: vec![on(100, 60, 100), (2048, Ev::Play(true, 0.0))],
+        frames: 8192,
+    };
+    let state = std::env::temp_dir().join(format!("cp_shape_eel_live_{}.bin", std::process::id()));
+    check(&eel, &sc);
+    play(&eel, &sc, &[], &[format!("save {}", state.display())]);
+    let w = Work::new("live_serialize2");
+    let mut lines = vec![
+        "srate 48000".to_string(),
+        "block 512".into(),
+        "play 0".into(),
+        format!("load {}", state.display()),
+        format!("set {} {REGION}", jsfx::REGION + 1),
+    ];
+    for (slot, s) in &shapes {
+        for f in jsfx::SETTINGS {
+            lines.push(format!("set {} {}", slider(*slot, f), jsfx::value(s, f)));
+        }
+        lines.push(format!("set {} 1", slider(*slot, Field::On)));
+    }
+    let mut tr = String::from("trace");
+    for (slot, _) in &shapes {
+        tr.push_str(&format!(" {}", slider(*slot, Field::Out)));
+    }
+    lines.push(tr);
+    lines.push("raw 100 144 60 100".into());
+    lines.push("run 8192".into());
+    lines.push("opens".into());
+    let text = run_lines(&eel, &w, &lines);
+    let _ = std::fs::remove_file(&state);
+    assert_eq!(opens(&text), [0; 5]);
+    let mut runners: Vec<Runner> = shapes.iter().map(|(_, s)| Runner::new(s.clone())).collect();
+    let mut gate = Gate::default();
+    let mut frame = 0;
+    let tr = traces(&text);
+    assert_eq!(tr.len(), 16);
+    for (end, v) in tr {
+        let mut edges = Vec::new();
+        if (frame..end).contains(&100) {
+            if let Some(e) = gate.midi(0x90, 60, 100) {
+                edges.push((100 - frame, e));
+            }
+        }
+        for (k, r) in runners.iter_mut().enumerate() {
+            r.block(&Clock::stopped(48000.0, 120.0), end - frame, &edges);
+            assert!(
+                (v[k] - r.output()).abs() <= TOL,
+                "slot {} au frame {end} : {} / {}",
+                shapes[k].0,
+                v[k],
+                r.output()
+            );
+        }
+        frame = end;
+    }
+}
+
+/// LE PROTOCOLE DANS LE VRAI JSFX : une copie dechiree (la marque « en
+/// cours » au-dela de la version + 1 : le module recrivait ce tampon) ne
+/// s'applique pas et se reprend au bloc suivant ; un tampon destine a une
+/// autre cle se laisse ; une version deja vue ne se recopie pas ; une autre
+/// region repart de rien. Chaque bloc, la sortie dit quelle forme joue (une
+/// rampe montante ou descendante, a l'arret, sans lissage).
+#[test]
+fn the_live_channel_takes_whole_versions_for_its_own_key() {
+    let eel = need_eelrun!();
+    let up = with(Preset::Ramp.shape(), |s| {
+        s.sync = None;
+        s.hz = 0.01;
+        s.bipolar = false;
+        s.set_points(&[Point::line(0.0, 0.0), Point::line(1.0, 1.0)]);
+    });
+    let flat = |y: f64| {
+        with(up.clone(), |s| {
+            s.set_points(&[Point::line(0.0, y), Point::line(1.0, y)]);
+        })
+    };
+    let rec = Rec::default();
+    let w = Work::new("live_protocol");
+    let mut lines = vec![
+        "srate 48000".to_string(),
+        "block 64".into(),
+        "play 0".into(),
+        format!("set {} {REGION}", jsfx::REGION + 1),
+    ];
+    for f in jsfx::SETTINGS {
+        lines.push(format!("set {} {}", slider(0, f), jsfx::value(&up, f)));
+    }
+    lines.push(format!("set {} 1", slider(0, Field::On)));
+    // Chaque etape : plus que le raccord (20 ms), puis la sortie.
+    let out_after = |lines: &mut Vec<String>| {
+        lines.push("run 2048".into());
+        lines.push(format!("print {}", slider(0, Field::Out)));
+    };
+    // 1. La version 1, pour cette cle : prise.
+    live::put(&rec, REGION, 0, KEY, &flat(0.25));
+    rec.lines(&mut lines);
+    out_after(&mut lines);
+    // 2. La version 2, pour une autre cle : laissee (0,25 reste).
+    live::put(&rec, REGION, 0, KEY + 7.0, &flat(0.75));
+    rec.lines(&mut lines);
+    out_after(&mut lines);
+    // 3. La version 3 ecrite, mais la marque dit qu'une version 5 recrit
+    //    deja son tampon : dechiree, rien ne change...
+    live::put(&rec, REGION, 0, KEY, &flat(0.5));
+    rec.lines(&mut lines);
+    let sb = live::slot_base(REGION, 0);
+    lines.push(format!("gmem {} 5", sb + live::WIP));
+    out_after(&mut lines);
+    // ... puis la marque redevient sage : la version 3 est prise.
+    lines.push(format!("gmem {} 3", sb + live::WIP));
+    out_after(&mut lines);
+    // 4. La meme version, son tampon change sous elle : deja vue, rien.
+    let b = live::buf_base(REGION, 0, 3);
+    lines.push(format!("gmem {} 0.9", b + live::B_PTS + 1));
+    lines.push(format!("gmem {} 0.9", b + live::B_PTS + 5));
+    out_after(&mut lines);
+    // 5. Une autre region (vide) : rien ne bouge ; revenir a la premiere :
+    //    sa version 3 se reprend (le tampon trafique : 0,9 au depart).
+    lines.push(format!("set {} {}", jsfx::REGION + 1, REGION + 1));
+    out_after(&mut lines);
+    lines.push(format!("set {} {REGION}", jsfx::REGION + 1));
+    out_after(&mut lines);
+    lines.push("opens".into());
+    let text = run_lines(&eel, &w, &lines);
+    assert_eq!(opens(&text), [0; 5]);
+    let v: Vec<f64> = text
+        .lines()
+        .filter_map(|l| {
+            l.split_once(" = ")
+                .filter(|(a, _)| a.starts_with("slider "))
+        })
+        .map(|(_, x)| x.trim().parse().unwrap())
+        .collect();
+    let want = [0.25, 0.25, 0.25, 0.5, 0.5, 0.5, 0.9];
+    assert_eq!(v.len(), want.len(), "{text}");
+    for (k, (a, b)) in v.iter().zip(want).enumerate() {
+        assert!(
+            (a - b).abs() < 1e-6,
+            "etape {k} : {a} au lieu de {b} ({v:?})"
+        );
+    }
+}
+
+/// L'ETAT GARDE CE QUE LE CANAL TIENT : un @serialize ecrit juste apres une
+/// ecriture du module, avant que @block ne la prenne (le pas d'annulation de
+/// la fin d'un geste), garde les nouveaux points ; relu ailleurs, il joue
+/// la forme nouvelle.
+#[test]
+fn the_state_keeps_what_the_live_channel_holds() {
+    let eel = need_eelrun!();
+    let old = with(Preset::Triangle.shape(), |s| {
+        s.sync = None;
+        s.hz = 1.5;
+    });
+    let new = with(old.clone(), |s| {
+        s.set_points(&[
+            Point::line(0.0, 0.1),
+            Point::curve(0.3, 0.95, 2.0),
+            Point::line(1.0, 0.1),
+        ]);
+        s.sus = 1;
+    });
+    let rec = Rec::default();
+    let state =
+        std::env::temp_dir().join(format!("cp_shape_eel_overlay_{}.bin", std::process::id()));
+    let w = Work::new("live_overlay");
+    let mut lines = vec![
+        "srate 48000".to_string(),
+        "block 128".into(),
+        "play 0".into(),
+        format!("set {} {REGION}", jsfx::REGION + 1),
+    ];
+    for f in jsfx::SETTINGS {
+        lines.push(format!("set {} {}", slider(3, f), jsfx::value(&old, f)));
+    }
+    lines.push(format!("set {} 1", slider(3, Field::On)));
+    live::put(&rec, REGION, 3, KEY, &old);
+    rec.lines(&mut lines);
+    lines.push("run 1024".into());
+    // La nouvelle forme ecrite, l'etat sauve avant tout bloc.
+    live::put(&rec, REGION, 3, KEY, &new);
+    rec.lines(&mut lines);
+    lines.push(format!("save {}", state.display()));
+    let _ = run_lines(&eel, &w, &lines);
+    // Ailleurs (gmem vide), l'etat relu : la forme nouvelle.
+    let mut lines = vec![
+        "srate 48000".to_string(),
+        "block 128".into(),
+        "play 0".into(),
+        format!("load {}", state.display()),
+    ];
+    for f in jsfx::SETTINGS {
+        lines.push(format!("set {} {}", slider(3, f), jsfx::value(&new, f)));
+    }
+    lines.push(format!("set {} 1", slider(3, Field::On)));
+    lines.push(format!("trace {}", slider(3, Field::Out)));
+    lines.push("run 4096".into());
+    let text = run_lines(&eel, &w, &lines);
+    let _ = std::fs::remove_file(&state);
+    let mut r = Runner::new(new.clone());
+    let mut frame = 0;
+    for (end, v) in traces(&text) {
+        r.block(&Clock::stopped(48000.0, 120.0), end - frame, &[]);
+        assert!(
+            (v[0] - r.output()).abs() <= TOL,
+            "frame {end} : {} / {}",
+            v[0],
+            r.output()
+        );
+        frame = end;
+    }
+    assert_eq!(frame, 4096);
 }
 
 /// Une forme dense tiree d'une graine : `n` points, chaque sorte de segment,
@@ -1327,7 +1747,7 @@ fn dense_shapes_play_the_same() {
 // sa sortie ne saute jamais, sa phase ne bouge pas.
 // ---------------------------------------------------------------------------
 
-/// Une edition toutes les 40 ms (le rythme du grand editeur).
+/// Une edition toutes les 40 ms (l'ancien rythme du grand editeur).
 const EVERY: u32 = 1920;
 
 /// Un hasard deterministe (une congruence lineaire).
@@ -1441,6 +1861,19 @@ fn stress_shapes() -> Vec<(Shape, bool, f64)> {
 #[test]
 fn edits_25_times_a_second_never_jump_and_keep_the_phase() {
     let eel = need_eelrun!();
+    edits_never_jump(&eel, "edits_25", EVERY);
+}
+
+/// Le meme stress a 60 editions par seconde : le grand editeur ecrit
+/// maintenant une fois par image (une toutes les 800 echantillons a 60 Hz),
+/// par le canal vivant.
+#[test]
+fn edits_60_times_a_second_never_jump_and_keep_the_phase() {
+    let eel = need_eelrun!();
+    edits_never_jump(&eel, "edits_60", 800);
+}
+
+fn edits_never_jump(eel: &Path, name: &'static str, every: u32) {
     let block = 16;
     let frames = 48000 * 3;
     let shapes = stress_shapes();
@@ -1456,14 +1889,16 @@ fn edits_25_times_a_second_never_jump_and_keep_the_phase() {
     for (k, (s, _, inc)) in shapes.iter().enumerate() {
         steady[k] = steady_step(s, *inc);
     }
-    let mut t = EVERY;
+    let mut t = every;
+    let mut edits = 0;
     while t < frames {
         for (k, (s, env, inc)) in shapes.iter().enumerate() {
             let v = variant(s, &mut g, *env);
             steady[k] = steady[k].max(steady_step(&v, *inc));
             evs.push((t, set(k, v)));
+            edits += 1;
         }
-        t += EVERY;
+        t += every;
     }
     evs.sort_by_key(|(t, _)| *t);
     let slots: Vec<(usize, Shape)> = shapes
@@ -1472,7 +1907,7 @@ fn edits_25_times_a_second_never_jump_and_keep_the_phase() {
         .map(|(k, (s, _, _))| (k, s.clone()))
         .collect();
     let edited = Scenario {
-        name: "edits_25",
+        name,
         srate: 48000.0,
         block,
         tempo: 120.0,
@@ -1491,8 +1926,9 @@ fn edits_25_times_a_second_never_jump_and_keep_the_phase() {
         evs: notes,
         frames,
     };
-    let pe = check(&eel, &edited);
-    let pc = play(&eel, &calm, &[], &[]);
+    let pe = check(eel, &edited);
+    let pc = play(eel, &calm, &[], &[]);
+    println!("{name} : {edits} editions en {} s", frames / 48000);
     assert_eq!(pe.frames, pc.frames);
     let gn = (cp_shape::GLIDE_S * 48000.0 + 0.5).floor();
     for k in 0..3 {

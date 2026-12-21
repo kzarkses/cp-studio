@@ -5,11 +5,14 @@
 //!
 //! LES BANDES (APPEND-ONLY, un `_COUNT` par bande) :
 //! - les slots : 16 x 13 curseurs, indices 0..207 ([`SLOT_BAND_COUNT`]) ;
-//! - l'etat : indice 208, les boites illisibles ([`STATUS_BAND_COUNT`]).
+//! - l'etat : indice 208, les boites illisibles ([`STATUS_BAND_COUNT`]) ;
+//! - le canal vivant ([`crate::live`]) : indice 209, la cle de l'instance
+//!   (ecrite par le JSFX), indice 210, sa region (ecrite par le module)
+//!   ([`LIVE_BAND_COUNT`]).
 //!
-//! Une bande neuve va a la fin, avec son `_COUNT` ; [`COUNT`] est celui de
-//! la derniere (le compte de curseurs qui decide de remplacer une instance
-//! d'avant).
+//! Une bande neuve va a la fin, avec son `_COUNT`. [`COUNT`] : les curseurs
+//! que les liens et le module lisent depuis toujours (une instance compilee
+//! avant le canal vivant les a, ses liens tiennent) ; [`ALL`] : tous.
 
 use crate::model::{Div, Mode, Shape};
 
@@ -29,8 +32,16 @@ pub const SLOT_BAND_COUNT: usize = SLOTS * PER_SLOT;
 /// Les slots dont la boite n'a pas pu se lire (masque, sortie).
 pub const ERRORS: usize = SLOT_BAND_COUNT;
 pub const STATUS_BAND_COUNT: usize = ERRORS + 1;
-/// Le nombre de curseurs du JSFX.
+/// Les curseurs que les liens lisent (les slots et l'etat).
 pub const COUNT: usize = STATUS_BAND_COUNT;
+/// La cle de l'instance (ecrite par le JSFX a chaque bloc ; 0 : une
+/// instance d'avant le canal vivant).
+pub const KEY: usize = STATUS_BAND_COUNT;
+/// La region du canal vivant que le module donne a l'instance (0 : aucune).
+pub const REGION: usize = KEY + 1;
+pub const LIVE_BAND_COUNT: usize = REGION + 1;
+/// Le nombre de curseurs du JSFX.
+pub const ALL: usize = LIVE_BAND_COUNT;
 
 /// Un curseur d'un slot, dans l'ordre du slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

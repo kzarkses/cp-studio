@@ -1101,8 +1101,8 @@ fn jsfx_sliders() -> Vec<Sl> {
 #[test]
 fn the_jsfx_sliders_are_where_the_table_says() {
     let sl = jsfx_sliders();
-    assert_eq!(sl.len(), jsfx::COUNT);
-    const { assert!(jsfx::COUNT <= 256, "REAPER : 256 curseurs au plus") };
+    assert_eq!(sl.len(), jsfx::ALL);
+    const { assert!(jsfx::ALL <= 256, "REAPER : 256 curseurs au plus") };
     for (i, s) in sl.iter().enumerate() {
         assert_eq!(s.n, i + 1, "numerotes sans trou");
         if let Some((slot, f)) = jsfx::field_of(i) {
@@ -1115,6 +1115,12 @@ fn the_jsfx_sliders_are_where_the_table_says() {
     }
     let e = &sl[jsfx::ERRORS];
     assert!(e.hidden && e.label == "Mailbox errors");
+    // Le canal vivant : la cle et la region, caches, apres l'etat.
+    let k = &sl[jsfx::KEY];
+    assert!(k.hidden && k.label == "Live key", "{}", k.label);
+    let r = &sl[jsfx::REGION];
+    assert!(r.hidden && r.label == "Live region", "{}", r.label);
+    assert_eq!(r.hi, crate::live::REGIONS as f64);
     // Le JSFX lit une forme dans ses curseurs comme le module l'y ecrit.
     let mut s = Preset::Pluck.shape();
     s.sync = Div::from_name("1/2 T");

@@ -76,6 +76,11 @@ pub(crate) struct CPart {
     pub(crate) shape_box: u32,
     /// Le menage des boites des formes deja fait dans cette session.
     pub(crate) shape_swept: bool,
+    /// Ce que le geste de forme en cours coute (le journal, a la fin).
+    pub(crate) probe: Option<crate::fxc_shapes::Probe>,
+    /// Les copies du global tire pendant le geste en cours (son numero,
+    /// piste, JSFX, slot) : cherchees une fois par geste.
+    pub(crate) live_copies: Option<(u32, Vec<crate::fxc_shapes::LiveCopy>)>,
     /// La modulation interne de CP Source (`fxc_srcmod.rs`) : sa table est a
     /// refaire, la derniere ecrite (GUID de la piste, texte), sa derniere
     /// boite, le manque de place deja dit.
@@ -83,6 +88,16 @@ pub(crate) struct CPart {
     pub(crate) srcmod_text: Option<(String, String)>,
     pub(crate) srcmod_box: u32,
     pub(crate) srcmod_full_said: bool,
+    /// La memoire partagee des tables (`cp_source::modlive`), la derniere
+    /// boite ecrite en fichier (sans elle), le texte que la piste doit
+    /// encore garder et les profondeurs a revoir (un geste les a remis).
+    pub(crate) srcmod_shm: Option<cp_sys::shm::Shared>,
+    pub(crate) srcmod_file: Option<u32>,
+    pub(crate) srcmod_ext_due: bool,
+    pub(crate) srcmod_dirty_after: bool,
+    /// L'ampli dessine pendant un geste du puits (la piste ne le garde qu'au
+    /// relachement ; la table le prend d'ici).
+    pub(crate) amp_live: Option<cp_shape::Shape>,
     /// L'ampli de CP Source en forme (`fxc_srcamp.rs`) : le texte de l'ampli
     /// dessine de la piste (tel que lu), sa forme, son preset de depart, le
     /// tempo du projet.
@@ -280,6 +295,8 @@ impl CPart {
             // Une boite par session et par ecriture : le compte part d'une
             // valeur qui change d'une session a l'autre.
             shape_swept: false,
+            probe: None,
+            live_copies: None,
             shape_box: (std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(1, |d| d.as_secs())
@@ -293,6 +310,11 @@ impl CPart {
                 .map_or(1, |d| d.as_secs())
                 % 4000) as u32,
             srcmod_full_said: false,
+            srcmod_shm: None,
+            srcmod_file: None,
+            srcmod_ext_due: false,
+            srcmod_dirty_after: false,
+            amp_live: None,
             amp_text: String::new(),
             amp_drawn: None,
             amp_preset: cp_fxc::srcamp::DEFAULT_PRESET.into(),
@@ -531,6 +553,10 @@ impl App {
         self.fxc_keyboard_release();
         self.fxc.tk = tk;
         self.fxc.guid = guid;
+        // Un geste de forme ne passe pas d'une piste a l'autre.
+        self.fxc.amp_live = None;
+        self.fxc.live_copies = None;
+        self.fxc.probe = None;
         self.fxc.smooth.clear();
         self.fxc.sig.clear();
         self.fxc.eng_cache.clear();
@@ -920,6 +946,7 @@ impl App {
             w.frame.show(w.hwnd, &[], &[]);
             return;
         }
+        let t0 = Instant::now();
         self.fxc_layout(cw as f32, ch as f32);
         let th = self.fxc_theme();
         self.fxc.view.layout_pop(&th, &mut self.text);
@@ -956,6 +983,10 @@ impl App {
             view.draw(cv, text, icons, th);
         });
         w.frame.show(w.hwnd, &damage, &[]);
+        // Un geste de forme : ce que chaque image coute (le journal).
+        if let Some(p) = self.fxc.probe.as_mut() {
+            p.frames.add(t0.elapsed());
+        }
     }
 
     pub(crate) fn fxc_feed(&mut self, ev: Ev) {
@@ -1216,7 +1247,11 @@ impl App {
                         ui::track_leave(hwnd);
                     }
                 }
+                let t0 = Instant::now();
                 self.fxc_feed(Ev::Move { x, y, mods: md });
+                if let Some(p) = self.fxc.probe.as_mut() {
+                    p.moves.add(t0.elapsed());
+                }
                 // Le glisser commun : un pattern porte hors de la fenetre
                 // allume la case de la Session ou il tomberait.
                 if let Some(k) = self.fxc.view.pattern_carry() {

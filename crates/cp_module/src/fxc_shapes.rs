@@ -8,10 +8,19 @@
 //!   piste, du clavier de la fenetre et du sequenceur), comme les sources du
 //!   JSFX Notes.
 //! - Une forme s'ecrit : ses reglages par les curseurs du slot (valeurs
-//!   brutes), ses points par la boite aux lettres (`cp_shape::mailbox` :
-//!   `Data/CP_Studio/shapes/shape_<n>.txt`, puis `n` dans le curseur
-//!   « Points » ; un `n` neuf a chaque ecriture). Le JSFX garde ses points
-//!   dans son etat : un projet rouvert, une annulation les retrouvent.
+//!   brutes, seulement ce qui differe), ses points par LE CANAL VIVANT
+//!   (`cp_shape::live` : la memoire partagee gmem ; la cle de l'instance lue
+//!   dans son curseur, une region donnee par le sien ; aucun fichier). Un
+//!   REAPER sans gmem pour les extensions, une instance compilee avant le
+//!   canal : la boite aux lettres (`cp_shape::mailbox`,
+//!   `Data/CP_Studio/shapes/shape_<n>.txt` puis `n` dans « Points », relue
+//!   par @slider). Le JSFX garde ses points dans son etat : un projet
+//!   rouvert, une annulation les retrouvent.
+//! - UN GESTE DU GRAND EDITEUR (une ecriture par image au plus) n'ecrit que
+//!   ses points, par le canal ([`App::shape_draw`]) : aucun reglage relu ni
+//!   recrit, aucune relecture du slot, ni la piste, ni les liens. Le
+//!   relachement fait tout cela, et son pas d'annulation. Le journal dit ce
+//!   que le geste a coute (une ligne « Shapes, un geste »).
 //! - Chaque image lit la sortie et la tete de lecture des formes allumees
 //!   (deux curseurs par forme) : le point des tuiles, la tete de l'editeur.
 //! - LA MIGRATION d'une piste d'avant ([`App::fxc_shapes_migrate`]) : ses LFO
@@ -26,11 +35,104 @@ use cp_fxc::model::{pkey, split_pkey};
 use cp_fxc::mods::{self, OldEnv, OldLfo, SlotMap, TrackMods};
 use cp_fxc::mods_old;
 use cp_fxc::slots::{FxKind, bank, notes, shapes};
+use std::time::{Duration, Instant};
+
 use cp_shape::jsfx::{self as sj, Field};
-use cp_shape::{Mode, Shape, mailbox, rate};
-use cp_sys::fxc::Tk;
+use cp_shape::{Mode, Shape, live, mailbox, rate};
+use cp_sys::fxc::{Gmem, Tk};
 
 use crate::App;
+
+/// La copie d'un global sur une piste : (piste, JSFX, slot 1..16).
+pub(crate) type LiveCopy = (Tk, usize, usize);
+
+/// gmem vue par le canal vivant.
+struct G<'a>(&'a Gmem);
+
+impl live::Mem for G<'_> {
+    fn read(&self, i: usize) -> f64 {
+        self.0.read(i)
+    }
+    fn write(&self, i: usize, v: f64) {
+        self.0.write(i, v)
+    }
+}
+
+/// CE QU'UN GESTE A COUTE (le grand editeur, le puits de l'ampli) : ses
+/// ecritures, ses images, ses mouvements de souris, et le trafic vers
+/// REAPER (`cp_sys::reaper::api_lookups`). Une ligne au journal a la fin.
+#[derive(Debug)]
+pub(crate) struct Probe {
+    start: Instant,
+    writes: Took,
+    live: u32,
+    boxed: u32,
+    lookups: u64,
+    end: Option<(Duration, u64)>,
+    pub(crate) frames: Took,
+    pub(crate) moves: Took,
+}
+
+/// Un compte de durees : combien, la somme, la pire.
+#[derive(Debug, Default)]
+pub(crate) struct Took {
+    n: u32,
+    sum: Duration,
+    max: Duration,
+}
+
+impl Took {
+    pub(crate) fn add(&mut self, d: Duration) {
+        self.n += 1;
+        self.sum += d;
+        self.max = self.max.max(d);
+    }
+
+    fn say(&self) -> String {
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        format!(
+            "{} ({:.3} ms en moyenne, pire {:.3})",
+            self.n,
+            ms(self.sum) / self.n.max(1) as f64,
+            ms(self.max)
+        )
+    }
+}
+
+impl Probe {
+    fn new() -> Probe {
+        Probe {
+            start: Instant::now(),
+            writes: Took::default(),
+            live: 0,
+            boxed: 0,
+            lookups: 0,
+            end: None,
+            frames: Took::default(),
+            moves: Took::default(),
+        }
+    }
+
+    /// La ligne du journal.
+    fn line(&self) -> String {
+        let per = self.lookups as f64 / self.writes.n.max(1) as f64;
+        let end = self.end.map_or(String::new(), |(d, l)| {
+            format!(
+                " ; la fin {:.2} ms ({l} appels a REAPER)",
+                d.as_secs_f64() * 1000.0
+            )
+        });
+        format!(
+            "Shapes, un geste de {:.2} s : {} ecritures pendant le geste, {per:.0} appels a REAPER chacune (canal vivant {}, boite aux lettres {}){end} ; {} images ; {} mouvements de la souris",
+            self.start.elapsed().as_secs_f64(),
+            self.writes.say(),
+            self.live,
+            self.boxed,
+            self.frames.say(),
+            self.moves.say(),
+        )
+    }
+}
 
 impl App {
     // -----------------------------------------------------------------------
@@ -192,8 +294,78 @@ impl App {
         sj::read(points_from, |f| self.shape_raw(t, fx, shapes::p(n, f)))
     }
 
+    /// LE CANAL VIVANT : les points de `s` dans le slot `n` (1..16) du JSFX
+    /// `fx` de la piste `t`, par gmem (`cp_shape::live`) : la cle de
+    /// l'instance (son curseur), sa region (son curseur ; une neuve si elle
+    /// n'est plus a elle : un effet duplique, un projet rouvert, une region
+    /// reprise), puis le slot. Deux lectures de curseur, aucun fichier.
+    /// Faux : pas de canal (un REAPER sans gmem pour les extensions, une
+    /// instance compilee avant lui, sans cle).
+    fn shape_send_live(&mut self, t: Tk, fx: usize, n: usize, s: &Shape) -> bool {
+        let r = self.r;
+        let Some(key) = live::is_key(r.xc_get_raw(t, fx, sj::KEY).0) else {
+            return false;
+        };
+        let Some(g) = r.xc_gmem(live::NAME_Z) else {
+            return false;
+        };
+        let m = G(&g);
+        let region = match live::is_region(r.xc_get_raw(t, fx, sj::REGION).0) {
+            Some(rg) if live::owned(&m, rg, key) => rg,
+            _ => {
+                let rg = live::claim(&m, key);
+                r.xc_set_raw(t, fx, sj::REGION, rg as f64);
+                rg
+            }
+        };
+        live::put(&m, region, n - 1, key, s);
+        if let Some(p) = self.fxc.probe.as_mut() {
+            p.live += 1;
+        }
+        true
+    }
+
+    /// LA BOITE AUX LETTRES (sans canal vivant) : le texte de la forme dans
+    /// un fichier neuf, son numero dans le curseur « Points » (le JSFX la
+    /// relit dans @slider), l'ancienne boite du slot effacee.
+    fn shape_box_put(&mut self, t: Tk, fx: usize, n: usize, s: &Shape) {
+        let r = self.r;
+        let pp = shapes::p(n, Field::Points);
+        let cur = r.xc_get_raw(t, fx, pp).0.round().max(0.0) as u32;
+        let k = self.shape_box(cur);
+        let res = r.resource_path();
+        let wrote = res.as_ref().is_some_and(|res| {
+            let _ = std::fs::create_dir_all(mailbox::dir(res));
+            self.shape_sweep(res);
+            std::fs::write(mailbox::path(res, k), mailbox::text(s)).is_ok()
+        });
+        if wrote {
+            r.xc_set_raw(t, fx, pp, k as f64);
+            // L'ancienne boite du slot ne sert plus : le JSFX garde ses
+            // points dans son etat (@serialize) et lit la nouvelle. Sans ce
+            // menage, un geste laisserait un fichier par image.
+            if let Some(res) = res.as_ref().filter(|_| cur != 0 && cur != k) {
+                let _ = std::fs::remove_file(mailbox::path(res, cur));
+            }
+            if let Some(p) = self.fxc.probe.as_mut() {
+                p.boxed += 1;
+            }
+        } else {
+            self.host
+                .error("FX Constellation : boite aux lettres des formes non ecrite");
+        }
+    }
+
+    /// Les points d'une forme, par le canal vivant, sinon la boite aux
+    /// lettres.
+    fn shape_points(&mut self, t: Tk, fx: usize, n: usize, s: &Shape) {
+        if !self.shape_send_live(t, fx, n, s) {
+            self.shape_box_put(t, fx, n, s);
+        }
+    }
+
     /// ECRIT une forme dans le slot `n` (1..16) : ses reglages (seulement ce
-    /// qui differe), ses points par la boite aux lettres (`points`), son
+    /// qui differe), ses points par le canal vivant (`points`), son
     /// interrupteur (`on`).
     ///
     /// UN REGLAGE QUE DES SOURCES MENENT se compare a sa BASE et s'ecrit dans
@@ -244,27 +416,7 @@ impl App {
             }
         }
         if points {
-            let pp = shapes::p(n, Field::Points);
-            let cur = r.xc_get_raw(t, fx, pp).0.round().max(0.0) as u32;
-            let k = self.shape_box(cur);
-            let res = r.resource_path();
-            let wrote = res.as_ref().is_some_and(|res| {
-                let _ = std::fs::create_dir_all(mailbox::dir(res));
-                self.shape_sweep(res);
-                std::fs::write(mailbox::path(res, k), mailbox::text(s)).is_ok()
-            });
-            if wrote {
-                r.xc_set_raw(t, fx, pp, k as f64);
-                // L'ancienne boite du slot ne sert plus : le JSFX garde ses
-                // points dans son etat (@serialize) et lit la nouvelle. Sans
-                // ce menage, un geste laisserait 25 fichiers par seconde.
-                if let Some(res) = res.as_ref().filter(|_| cur != 0 && cur != k) {
-                    let _ = std::fs::remove_file(mailbox::path(res, cur));
-                }
-            } else {
-                self.host
-                    .error("FX Constellation : boite aux lettres des formes non ecrite");
-            }
+            self.shape_points(t, fx, n, s);
         }
         if let Some(o) = on {
             r.xc_set_raw(t, fx, shapes::p(n, Field::On), o as u8 as f64);
@@ -350,28 +502,74 @@ impl App {
     /// piste sa liste). Les ecritures du geste en cours n'en font pas : le
     /// son suit, l'annulation ne retient que le geste entier.
     pub(crate) fn shape_draw(&mut self, slot: i32, s: &Shape, end: bool) {
-        // L'ampli de CP Source (le puits de la bande AMP, le grand editeur
-        // ouvert sur lui).
+        let t0 = Instant::now();
+        let l0 = cp_sys::reaper::api_lookups();
+        if !end && self.fxc.probe.is_none() {
+            self.fxc.probe = Some(Probe::new());
+        }
         if slot == cp_fxcview::amp::AMP_SLOT {
+            // L'ampli de CP Source (le puits de la bande AMP, le grand
+            // editeur ouvert sur lui).
             self.amp_draw(s, end);
-            return;
+        } else if slot == self.fxc.view.sel_slot && self.sel_shape().is_some() {
+            if end {
+                let r = self.r;
+                r.xc_undo_begin();
+                self.shape_edit(true, |cur| {
+                    cur.set_points(s.points());
+                    cur.sus = s.sus.min(cur.len().saturating_sub(1));
+                    true
+                });
+                r.xc_undo_end("WorkStation: edit shape");
+                self.fxc_count("shape_draw");
+            } else {
+                self.shape_draw_live(s);
+            }
         }
-        if slot != self.fxc.view.sel_slot || self.sel_shape().is_none() {
-            return;
-        }
-        let r = self.r;
+        let (d, l) = (t0.elapsed(), cp_sys::reaper::api_lookups() - l0);
         if end {
-            r.xc_undo_begin();
+            self.fxc.live_copies = None;
+            if let Some(mut p) = self.fxc.probe.take() {
+                p.end = Some((d, l));
+                self.host.info(&p.line());
+            }
+        } else if let Some(p) = self.fxc.probe.as_mut() {
+            p.writes.add(d);
+            p.lookups += l;
         }
-        self.shape_edit(true, |cur| {
-            cur.set_points(s.points());
-            cur.sus = s.sus.min(cur.len().saturating_sub(1));
-            true
-        });
-        if end {
-            r.xc_undo_end("WorkStation: edit shape");
-            self.fxc_count("shape_draw");
+    }
+
+    /// UNE ECRITURE PENDANT UN GESTE (une par image au plus) : les points
+    /// seuls, par le canal vivant ; les reglages n'ont pas change (ni relus
+    /// ni recrits), le slot ne se relit pas, ni la piste ni les liens ne
+    /// s'ecrivent (le relachement le fait, et son pas d'annulation). La
+    /// ligne du modulateur suit (la table de CP Source la lit), et les
+    /// copies d'un global sur les autres pistes (leur liste faite une fois
+    /// par geste).
+    fn shape_draw_live(&mut self, s: &Shape) {
+        let Some((t, fx, n, mut cur, gid)) = self.sel_shape() else {
+            return;
+        };
+        cur.set_points(s.points());
+        cur.sus = s.sus.min(cur.len().saturating_sub(1));
+        cur.validate();
+        self.shape_points(t, fx, n, &cur);
+        if let Some(id) = gid {
+            let copies = match self.fxc.live_copies.take() {
+                Some((i, c)) if i == id => c,
+                _ => self.mods_copies(id, Some(t)),
+            };
+            for &(t2, fx2, n2) in &copies {
+                self.shape_points(t2, fx2, n2, &cur);
+            }
+            self.fxc.live_copies = Some((id, copies));
         }
+        let code = shapes::code(n);
+        if let Some(row) = self.fxc.mods_rows.iter_mut().find(|m| m.slot == Some(code)) {
+            row.shape = Some(cur);
+        }
+        // La table de CP Source suit au battement.
+        self.fxc.srcmod_dirty = true;
     }
 
     /// SYNC du grand editeur : la forme se cale sur le tempo (la division la

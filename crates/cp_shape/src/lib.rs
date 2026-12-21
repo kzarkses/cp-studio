@@ -65,15 +65,26 @@
 //!   copies calees rendent la meme valeur quelle que soit leur grille. Aucune
 //!   allocation : la forme est un tableau fixe.
 //!
-//! # La boite aux lettres ([`mailbox`])
+//! # Le canal vivant ([`live`]) et la boite aux lettres ([`mailbox`])
 //!
-//! Le module ecrit le texte de la forme ([`Shape::to_text`], versionne) dans
-//! `Data/CP_Studio/shapes/shape_<n>.txt` (pas `%TEMP%` : un JSFX ne lit que
-//! des chemins absolus ou relatifs a `Data/`, le chemin du CP Sampler), puis
-//! pose `n` dans le curseur « Points » du slot. Le JSFX relit la boite quand
-//! `n` change, garde les points dans son @serialize (un projet rouvert, une
-//! annulation les retrouvent sans la boite). Une boite illisible garde les
-//! points d'avant et leve son bit dans le curseur des erreurs.
+//! Les points vont au JSFX par la MEMOIRE PARTAGEE de REAPER (gmem,
+//! [`live::NAME`]) : chaque instance a sa cle (prise a son premier @init),
+//! le module lui donne une region et y ecrit chaque slot dans un de deux
+//! tampons, sa version en dernier ; @block copie un slot quand sa version
+//! change et refuse une copie que le module recrivait pendant qu'il la
+//! lisait. Aucun fichier sur le fil audio (avant le 21 decembre au soir,
+//! @block ouvrait un fichier neuf a chaque ecriture : des trous dans le
+//! son). Le JSFX garde ses points dans son @serialize (un projet rouvert,
+//! une annulation les retrouvent sans rien d'autre), y compris ce que le
+//! canal tient et que @block n'a pas encore pris.
+//!
+//! La boite aux lettres reste pour un REAPER sans gmem pour les extensions :
+//! le texte de la forme ([`Shape::to_text`], versionne) dans
+//! `Data/CP_Studio/shapes/shape_<n>.txt` (un JSFX ne lit que des chemins
+//! absolus ou relatifs a `Data/`), puis `n` dans le curseur « Points » du
+//! slot ; @slider (jamais @block) la relit quand `n` change. Une boite
+//! illisible garde les points d'avant et leve son bit dans le curseur des
+//! erreurs.
 //!
 //! # Le JSFX « FX Constellation - Shapes » ([`jsfx`])
 //!
@@ -96,9 +107,11 @@
 //! | 11 | - Out (LA sortie) | 0 .. 1 | 0,5 |
 //! | 12 | - Phase (la tete) | 0 .. 1 | 0 |
 //!
-//! Puis l'indice 208 : `- Mailbox errors` (masque des slots). 209 curseurs
-//! (le Sampler en a 251 ; REAPER en permet 256). Bandes APPEND-ONLY, un
-//! `_COUNT` par bande ([`jsfx::SLOT_BAND_COUNT`], [`jsfx::COUNT`]).
+//! Puis l'indice 208 : `- Mailbox errors` (masque des slots) ; 209 et 210 :
+//! `- Live key` et `- Live region` (le canal vivant). 211 curseurs (le
+//! Sampler en a 251 ; REAPER en permet 256). Bandes APPEND-ONLY, un
+//! `_COUNT` par bande ([`jsfx::SLOT_BAND_COUNT`], [`jsfx::COUNT`],
+//! [`jsfx::LIVE_BAND_COUNT`]).
 //!
 //! Le MIDI de la piste (notes, pedale CC 64, CC 120 / 121 / 123) mene
 //! TRIGGER, ONE-SHOT et SUSTAIN ([`Gate`]) ; il ressort tel quel (sysex
@@ -110,9 +123,13 @@
 //! tempo qui change), SUSTAIN (point au debut, au bout, relacher tot, fin
 //! plate), le depart depuis le niveau courant, le hasard (copies, Play qui
 //! remet le compte), les douze presets, des formes de 64 points, des blocs de
-//! 1 a 1024, la boite absente, l'etat relu sans boite, le MIDI intact. Ecart
-//! permis 1e-9 ; mesure le 2026-12-21 : 5,6e-17 au pire (les memes
-//! operations dans le meme ordre). Des fautes glissees dans le JSFX (hachage,
+//! 1 a 1024, la boite absente, l'etat relu sans boite ni canal, le MIDI
+//! intact, 25 et 60 editions par seconde. Ecart permis 1e-9 ; mesure le
+//! 2026-12-21 : 2,2e-16 au pire (les memes operations dans le meme ordre).
+//! Les comparaisons du JSFX entre nombres non entiers sont EXACTES (`===`,
+//! `!==`) : celles d'EEL2 (`==`, `!=`) tiennent pour egal un ecart sous
+//! 0,00001, et un raccord de 6e-6 s'y perdait (vu a 60 editions par
+//! seconde). Des fautes glissees dans le JSFX (hachage,
 //! depart, relacher, lissage, arc, triolet, pedale, Play, phase, base, etat,
 //! CC 123, MIDI, recherche du segment) sont toutes attrapees. Le cout, pire
 //! cas (16 slots de 64 points tires, lisses) : 0,85 % d'un coeur.
@@ -154,10 +171,10 @@
 //! pente ([`Shape::toggle_step`]) ; l'etiquette SUSTAIN tiree
 //! ([`Shape::sus_to`]) ; le pinceau cale sur GRID X ; les aimants (GRID X,
 //! SNAP Y en marches ou dans une gamme du sequenceur ; Maj : libre) ;
-//! retourner, effacer. Le module ecrit par le chemin de l'etape 2 (la boite
-//! aux lettres, les curseurs) : pendant un geste au plus toutes les 40 ms, et
-//! au relachement, qui fait le pas d'annulation de REAPER
-//! (`cp_module/src/fxc_shapes.rs`, `shape_draw`).
+//! retourner, effacer. Le module ecrit les points par le canal vivant : une
+//! fois par image au plus pendant un geste (ses points seuls : aucun
+//! reglage relu ni recrit), et au relachement, qui fait le pas d'annulation
+//! de REAPER (`cp_module/src/fxc_shapes.rs`, `shape_draw`).
 //!
 //! # Dans CP Source : la modulation a la frequence audio (21 decembre)
 //!
@@ -196,6 +213,7 @@
 pub mod amp;
 pub mod edit;
 pub mod jsfx;
+pub mod live;
 pub mod mailbox;
 pub mod model;
 pub mod presets;
@@ -207,6 +225,8 @@ pub mod text;
 mod tests;
 #[cfg(test)]
 mod tests_glide;
+#[cfg(test)]
+mod tests_live;
 
 pub use edit::{SnapY, snap_x, snap_y};
 pub use model::{

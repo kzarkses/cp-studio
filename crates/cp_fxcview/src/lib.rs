@@ -2809,8 +2809,8 @@ impl View {
                 self.mark();
                 Some(Act::Changed)
             }
-            Drag::Shape(g) => self.big_drag(g, x, y, mods, Instant::now()),
-            Drag::Amp(g) => self.amp_drag(g, x, y, mods, Instant::now()),
+            Drag::Shape(g) => self.big_drag(g, x, y, mods),
+            Drag::Amp(g) => self.amp_drag(g, x, y, mods),
             // PATCH : ses gestes passent par `patch_drag_move`.
             Drag::PatchNode { .. }
             | Drag::PatchLink { .. }

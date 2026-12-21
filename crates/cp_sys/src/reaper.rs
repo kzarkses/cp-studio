@@ -8,6 +8,7 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::guard;
 use crate::win::Hwnd;
@@ -101,6 +102,16 @@ macro_rules! export_reaper_plugin {
     };
 }
 
+/// Les fonctions demandees a REAPER par `GetFunc` depuis le chargement de
+/// cette DLL : la mesure du trafic vers REAPER (un appel de l'API d'une
+/// piste en demande deux : `ValidatePtr2` et la fonction).
+static LOOKUPS: AtomicU64 = AtomicU64::new(0);
+
+/// Le compte des `GetFunc` de cette DLL (voir [`Reaper::get_func`]).
+pub fn api_lookups() -> u64 {
+    LOOKUPS.load(Ordering::Relaxed)
+}
+
 static TIMER: OnceLock<fn()> = OnceLock::new();
 static COMMAND: OnceLock<fn(i32) -> bool> = OnceLock::new();
 
@@ -169,8 +180,28 @@ impl Reaper {
     /// `GetFunc` : un pointeur vers une fonction de REAPER, ou nul. Le
     /// pointeur n'est pas dereference ici.
     pub fn get_func(&self, name: &CStr) -> *mut c_void {
+        LOOKUPS.fetch_add(1, Ordering::Relaxed);
         // SAFETY: `GetFunc` de REAPER, nom termine par zero.
         unsafe { (self.get_func)(name.as_ptr()) }
+    }
+
+    /// La version de REAPER (`GetAppVersion`, « 7.28/win64 ») : (majeure,
+    /// mineure).
+    pub fn app_version(&self) -> Option<(u32, u32)> {
+        let p = self.get_func(c"GetAppVersion");
+        if p.is_null() {
+            return None;
+        }
+        // SAFETY: const char* GetAppVersion() ; chaine tenue par REAPER.
+        let f: unsafe extern "C" fn() -> *const c_char = unsafe { std::mem::transmute(p) };
+        // SAFETY: appel sans argument.
+        let s = unsafe { f() };
+        if s.is_null() {
+            return None;
+        }
+        // SAFETY: chaine terminee par zero.
+        let v = unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned();
+        parse_version(&v)
     }
 
     pub fn show_console_msg(&self, msg: &str) {
@@ -272,5 +303,23 @@ impl Reaper {
         }
         let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
         Some(String::from_utf8_lossy(&buf[..end]).into_owned())
+    }
+}
+
+/// « 7.28/win64 », « 6.20+dev1210 » : (7, 28), (6, 20).
+pub fn parse_version(v: &str) -> Option<(u32, u32)> {
+    let (maj, rest) = v.trim().split_once('.')?;
+    let min: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    Some((maj.parse().ok()?, min.parse().ok()?))
+}
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn versions_read_like_reaper_writes_them() {
+        assert_eq!(super::parse_version("7.28/win64"), Some((7, 28)));
+        assert_eq!(super::parse_version("6.20+dev1210/x64"), Some((6, 20)));
+        assert_eq!(super::parse_version("6.3/win64"), Some((6, 3)));
+        assert_eq!(super::parse_version("rien"), None);
     }
 }

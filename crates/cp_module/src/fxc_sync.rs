@@ -2169,10 +2169,14 @@ impl App {
             if !down && self.fxc_restructure() {
                 self.fxc_apply();
             }
-        } else if self.fxc.srcmod_dirty || full {
+        } else if self.fxc.srcmod_dirty
+            || full
+            || (!down && (self.fxc.srcmod_dirty_after || self.fxc.srcmod_ext_due))
+        {
             // Une forme recrite (le grand editeur, une forme qui suit
             // l'ampli, une automation de ses reglages) : la table de CP
-            // Source suit (rien ne s'ecrit si elle n'a pas change).
+            // Source suit (rien ne s'ecrit si elle n'a pas change). Un geste
+            // fini : ses profondeurs et le texte que la piste garde.
             self.fxc_srcmod();
         } else if !down && self.fxc.ticks % 10 == 5 {
             // Ce que le plan demande a la chaine et qu'un geste a retarde.

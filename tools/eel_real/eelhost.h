@@ -68,6 +68,13 @@ static void host_ser_push(double v) {
   host_ser.buf[host_ser.n++] = v;
 }
 
+// LES FICHIERS OUVERTS PAR SECTION (2026-12-21) : la section qui tourne
+// (0 @init, 1 @slider, 2 @block, 3 @sample, 5 @serialize ; -1 aucune) et le
+// compte des `file_open` de chacune. Le fil audio de REAPER joue @block et
+// @sample : un test y exige zero.
+static int host_section = -1;
+static long host_opens[8] = { 0 };
+
 // Les chemins relatifs, comme REAPER : le dossier de l'effet, puis Data/.
 static char host_fxdir[1024] = "";
 static char host_datadir[1024] = "";
@@ -190,6 +197,7 @@ static EEL_F NSEEL_CGEN_CALL h_file_open(void *o, INT_PTR np, EEL_F **a) {
   (void)np;
   HostCtx *c = (HostCtx *)o;
   if (!c) return -1;
+  if (host_section >= 0 && host_section < 8) host_opens[host_section]++;
   const char *path = c->str->GetStringForIndex(*a[0], NULL, false);
   if (!path || !*path) return -1;
   for (int k = 1; k < HOST_MAXFILES; k++) {
