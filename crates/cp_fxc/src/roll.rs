@@ -1,7 +1,13 @@
 //! ROLL, le randomiseur : huit axes, chacun armé ou non, joués dans un ordre
-//! fixe (P → MO → XY → N → B → R, puis le contournement et l'ordre de la
-//! chaine). Ces fonctions changent le modele ; le module ecrit ensuite les
-//! bases, les contournements et l'ordre dans REAPER.
+//! fixe (P → B et la portee → MO → XY → N → R, puis le contournement et
+//! l'ordre de la chaine). Ces fonctions changent le modele ; le module ecrit
+//! ensuite les bases, les contournements et l'ordre dans REAPER. Les valeurs
+//! d'abord : un bouton que MO ou XY se mettent a mener part de sa valeur
+//! tiree.
+//!
+//! Ici, les axes sur les parametres d'effets suivis (leur loi d'avant). Les
+//! axes de modulation sur chaque bouton de la portee (CP Source, le
+//! sequenceur, les formes, les macros) : `crate::rollmod`.
 //!
 //! Aucun axe ne touche un effet DETACHED (le module ne passe que les
 //! parametres et les effets du pool ROLL, [`pool_fx`]), ni un effet du
@@ -112,12 +118,12 @@ impl Axis {
         match self {
             Axis::Params => "Params: track a random set of params",
             Axis::Bases => "Bases: new base values",
-            Axis::Ranges => "Ranges: new ranges",
-            Axis::Xy => "X / Y: new pad axes",
+            Axis::Ranges => "Ranges: new ranges and link depths",
+            Axis::Xy => "X / Y: new pad axes, and which knobs follow the pad",
             Axis::Invert => "Invert: flip at random",
             Axis::Bypass => "Bypass: bypass FX at random",
             Axis::Order => "Order: shuffle the chain",
-            Axis::Mods => "Modulators: random LFO sources",
+            Axis::Mods => "Modulators: link knobs to the track's shapes",
         }
     }
     pub fn key(self) -> &'static str {
@@ -152,7 +158,9 @@ pub struct Settings {
     pub intensity: f64,
     pub base_min: f64,
     pub base_max: f64,
-    /// Les formes que MO tire : les slots 1..n du JSFX Shapes (1..8).
+    /// Les slots 1..n du JSFX Shapes (1..8) que remplit la post-insertion du
+    /// navigateur (« Modulated »). MO, lui, lie les formes de la piste
+    /// (`crate::rollmod`) et n'en pose qu'une, sur une piste qui n'en a pas.
     pub lfo_slots: usize,
     pub lfo_shape: bool,
     pub lfo_rate: bool,
@@ -243,17 +251,7 @@ pub fn xy(t: &mut Track, pool: &[String], exclusive: bool, rng: &mut Rng) {
         if !p.srcs.is_empty() {
             continue;
         }
-        if exclusive {
-            let x = rng.chance(0.5);
-            p.x = x;
-            p.y = !x;
-        } else {
-            match rng.int(0, 2) {
-                0 => (p.x, p.y) = (true, false),
-                1 => (p.x, p.y) = (false, true),
-                _ => (p.x, p.y) = (true, true),
-            }
-        }
+        crate::rollmod::pick_axes(p, exclusive, rng);
     }
 }
 
@@ -295,7 +293,9 @@ pub fn bases_uniform(t: &mut Track, keys: &[String], rng: &mut Rng) -> Vec<(Stri
     out
 }
 
-/// R : de nouvelles portees.
+/// R : de nouvelles portees (le verbe de l'en-tete d'un effet, la
+/// post-insertion ; l'axe R de ROLL : `crate::rollmod::ranges`, la meme loi
+/// fois le menu du bouton, et les profondeurs des liens).
 pub fn ranges(t: &mut Track, pool: &[String], s: &Settings, rng: &mut Rng) {
     let (lo, hi) = (s.range_min.min(s.range_max), s.range_min.max(s.range_max));
     let keys: Vec<String> = tracked(t, pool).cloned().collect();
@@ -304,9 +304,10 @@ pub fn ranges(t: &mut Track, pool: &[String], s: &Settings, rng: &mut Rng) {
     }
 }
 
-/// MO : une forme de la piste (les slots 1..n du JSFX Shapes, des boucles
-/// tirees par [`roll_slot`]) pour certains parametres suivis ; les autres
-/// reviennent au pad. Rend vrai si les formes sont voulues.
+/// Une forme de la piste (les slots 1..n du JSFX Shapes, des boucles tirees
+/// par [`roll_slot`]) pour certains parametres suivis ; les autres reviennent
+/// au pad. Rend vrai si les formes sont voulues. La post-insertion du
+/// navigateur (« Modulated ») ; l'axe MO de ROLL : `crate::rollmod::mods`.
 pub fn mods(t: &mut Track, pool: &[String], s: &Settings, rng: &mut Rng) -> bool {
     if s.mod_prob <= 0.0 {
         return false;
@@ -328,7 +329,8 @@ pub fn mods(t: &mut Track, pool: &[String], s: &Settings, rng: &mut Rng) -> bool
     any
 }
 
-/// Le reglage tire d'une forme (MO) : une boucle.
+/// Le reglage tire d'une forme : une boucle (celle que MO pose sur une piste
+/// sans forme, celles de la post-insertion).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotRoll {
     /// 0..4 : Sine, Triangle, Ramp, Saw, Square ([`ROLL_PRESETS`]).

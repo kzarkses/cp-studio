@@ -20,6 +20,7 @@ use cp_fxc::model::Track;
 use cp_fxc::rollall::{
     self, AREAS, Area, COUNTS, Cand, Knob, Lane, Law, MODES, Op, PRESETS, PadK, ShapeK, World, key,
 };
+use cp_fxc::rollmod::ModSrc;
 use cp_gfx::path::Path;
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color};
@@ -29,7 +30,7 @@ use cp_ui::{Button, Icon, IconCache, Tokens};
 use crate::build::{B, Chip, F, Item, Look, Tone};
 use crate::draw::put;
 use crate::panels::{LANES, SEQ, SRC, lane_base};
-use crate::{Act, Ctl, Data, Drag, FxRow, Js, ModRow, PadF, R, View};
+use crate::{Act, Ctl, Data, Drag, FxRow, Guids, Js, ModRow, PadF, R, View};
 
 // ---------------------------------------------------------------------------
 // Les cles des boutons
@@ -97,6 +98,9 @@ pub struct Inputs<'a> {
     pub macros: Option<[f64; 8]>,
     /// La course des bases des effets (les reglages de ROLL).
     pub span: (f64, f64),
+    /// Les GUID des effets internes : le parametre que mene chaque bouton du
+    /// systeme (`Cand::mkey`).
+    pub guids: &'a Guids,
 }
 
 /// La loi d'un parametre d'effet par ses crans (0 continu, 2 interrupteur).
@@ -157,8 +161,65 @@ fn seq_world(j: &Js, knobs: &mut Vec<Cand>, lanes: &mut Vec<Lane>) {
     }
 }
 
+/// Le parametre (cle du modele) que mene le bouton du systeme `k` : celui
+/// de « Modulate » ([`crate::internal_key`]) ; `shape` : la forme du slot
+/// d'un bouton de forme (calee, sa vitesse ne se mene pas).
+fn model_key(k: &str, g: &Guids, shape: Option<&cp_shape::Shape>) -> Option<String> {
+    use key::Key;
+    let (c, sel) = match key::parse(k)? {
+        Key::Src(p) => (Ctl::Js(SRC, p), 0),
+        Key::Seq(p) => (Ctl::Js(SEQ, p), 0),
+        Key::Shape(n, sk) => (Ctl::ShapeKnob(sk as u8), cp_fxc::slots::shapes::code(n)),
+        Key::Mac(n) => (Ctl::Macro(n), 0),
+        _ => return None,
+    };
+    crate::internal_key(&c, g, sel, crate::First::of(shape))
+}
+
+/// L'inverse de [`model_key`] : la cle ROLL du bouton qui mene le parametre
+/// `mkey` (un parametre d'effet : la sienne ; le PITCH MOD d'une couche : son
+/// PITCH). Aucune : pas un bouton que ROLL tire (un pas, une enveloppe).
+pub fn roll_key_of(mkey: &str, g: &Guids) -> Option<String> {
+    use cp_fxc::slots::{bridge, shapes};
+    use cp_shape::jsfx::Field;
+    let (guid, i) = cp_fxc::model::split_pkey(mkey)?;
+    let is = |o: &Option<String>| o.as_deref() == Some(guid);
+    if is(&g.source) {
+        let p = (0..cp_source::LAYERS)
+            .map(|l| cp_source::layer_param(l, cp_source::g::PITCH))
+            .find(|&p| cp_source::link_target(p) == i)
+            .unwrap_or(i);
+        return rollall::src_rollable(p).then(|| key::src(p));
+    }
+    if is(&g.seq) {
+        return seq_knob(i).then(|| key::seq(i));
+    }
+    if is(&g.shapes) {
+        let (n, f) = shapes::field_of(i)?;
+        let sk = match f {
+            Field::Rate | Field::Time => ShapeK::Speed,
+            Field::Amount => ShapeK::Amount,
+            Field::Smooth => ShapeK::Smooth,
+            Field::Random => ShapeK::Random,
+            _ => return None,
+        };
+        return Some(key::shape(n + 1, sk));
+    }
+    if is(&g.bridge) {
+        let k = i.checked_sub(bridge::MACRO_IN).filter(|k| *k < 8)?;
+        return Some(key::mac(k as u8 + 1));
+    }
+    if [&g.sg, &g.notes, &g.keys].into_iter().any(is) {
+        return None;
+    }
+    key::is_fx(mkey).then(|| mkey.to_string())
+}
+
 /// Tout ce qu'un tirage peut prendre sur la piste. `skip` : des parametres
-/// d'effet que ROLL ne touche pas (ceux qu'aucun lien ne peut mener).
+/// que ROLL ne touche pas (ceux qu'aucun lien ne peut mener). Chaque bouton
+/// du systeme porte le parametre qu'il mene ; les modulateurs de la piste
+/// (ses formes allumees, les siennes et les copies des globaux, ses sources
+/// de note, SEQ A / B) sont ceux que MO pose.
 pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
     let mut w = World::default();
     for r in i.fx.iter().filter(|r| !r.detached) {
@@ -176,6 +237,7 @@ pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
             w.knobs.push(c);
         }
     }
+    let fx_end = w.knobs.len();
     if let Some(j) = i.source {
         for p in 0..cp_source::N_PARAMS {
             if rollall::src_rollable(p) && j.has(p) {
@@ -186,6 +248,10 @@ pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
     }
     if let Some(j) = i.seq {
         seq_world(j, &mut w.knobs, &mut w.lanes);
+        if j.has(cp_fxc::slots::seq::MOD_OUT[1]) {
+            w.sources.push(ModSrc::seq(221));
+            w.sources.push(ModSrc::seq(222));
+        }
     }
     for m in i.mods.iter().filter(|m| !m.global()) {
         let (Some(slot), Some(sh)) = (m.slot, m.shape.as_ref()) else {
@@ -197,11 +263,33 @@ pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
         w.knobs.extend(rollall::shape_cands(n, sh));
         w.shapes.push((n, sh.clone()));
     }
+    for m in i.mods {
+        match (m.slot, m.shape.as_ref()) {
+            (Some(code), Some(sh)) if m.on && cp_fxc::slots::shapes::slot(code).is_some() => {
+                w.sources.push(ModSrc::shape(code, sh));
+            }
+            (Some(code), None) if (231..=234).contains(&code) => {
+                w.sources.push(ModSrc::note(code));
+            }
+            _ => {}
+        }
+    }
     if let Some(m) = i.macros {
         for (k, v) in m.iter().enumerate() {
             w.knobs
                 .push(Cand::new(key::mac(k as u8 + 1), *v, Law::Cont));
         }
+    }
+    for c in &mut w.knobs[fx_end..] {
+        let shape = match key::parse(&c.key) {
+            Some(key::Key::Shape(n, _)) => i
+                .mods
+                .iter()
+                .find(|m| m.slot == Some(cp_fxc::slots::shapes::code(n)))
+                .and_then(|m| m.shape.as_ref()),
+            _ => None,
+        };
+        c.mkey = model_key(&c.key, i.guids, shape).filter(|k| !skip(k));
     }
     let p = &i.t.pad;
     let pads: &[PadK] = match p.nav {
@@ -233,6 +321,7 @@ pub fn world_of(d: &Data) -> World {
             mods: d.mods,
             macros: d.bridge.then_some(d.macros),
             span,
+            guids: &d.guids,
         },
         &|_| false,
     )

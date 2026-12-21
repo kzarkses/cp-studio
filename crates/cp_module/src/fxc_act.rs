@@ -511,7 +511,7 @@ impl App {
     }
 
     /// La valeur qu'un parametre a dans REAPER (sa base s'il est lie).
-    fn fxc_read_norm(&self, key: &str) -> f64 {
+    pub(crate) fn fxc_read_norm(&self, key: &str) -> f64 {
         self.fxc_loc(key)
             .map_or(0.5, |(t, fx, p)| self.r.xc_get(t, fx, p))
     }
@@ -527,7 +527,12 @@ impl App {
         }
         // Le geste que rejouera une question (menu, nom, confirmation).
         let top = self.fxc.ask.begin(&a);
+        // Un geste a la main sur des liens : « Lock what I touched » le voit.
+        let links = self.fxc_roll_watch(&a);
         self.fxc_act_one(a);
+        if let Some(before) = links {
+            self.fxc_roll_touched_links(&before);
+        }
         self.fxc.ask.end(top);
     }
 
@@ -1366,7 +1371,7 @@ impl App {
 
     /// Rend une source disponible (le JSFX des formes pose, la forme
     /// allumee, le bridge pose).
-    fn fxc_arm(&mut self, slot: i32) {
+    pub(crate) fn fxc_arm(&mut self, slot: i32) {
         match band_of(slot) {
             // Une forme eteinte qu'on relie s'allume (le JSFX pose s'il
             // manque).
@@ -2510,23 +2515,10 @@ impl App {
                 }
             }
         }
-        if on(Axis::Mods) && s.mod_prob > 0.0 {
-            if self.fxc_ensure_shapes().is_some() {
-                for i in 1..=s.lfo_slots.clamp(1, 8) {
-                    let rr = roll::roll_slot(&s, &mut self.fxc.rng);
-                    self.fxc_roll_shape(i as u8, &rr);
-                }
-            }
-            roll::mods(&mut self.fxc.t, &pool, &s, &mut self.fxc.rng);
-        }
-        if on(Axis::Xy) {
-            roll::xy(&mut self.fxc.t, &pool, s.exclusive_xy, &mut self.fxc.rng);
-        }
-        if on(Axis::Invert) {
-            roll::invert(&mut self.fxc.t, &pool, &mut self.fxc.rng);
-        }
         // B (la zone Effects) et toute la portee : chaque bouton par sa loi,
-        // son menu, l'intensite, le nombre, le mode (`rollall::plan`).
+        // son menu, l'intensite, le nombre, le mode (`rollall::plan`). Avant
+        // la modulation : un bouton que MO ou XY se mettent a mener part de
+        // sa valeur tiree (sa base est lue apres).
         let fx_only = only == Some(Axis::Bases);
         let vals = (only.is_none() || fx_only).then(|| {
             let mut s2 = s.clone();
@@ -2535,9 +2527,9 @@ impl App {
             }
             self.fxc_roll_plan(t, &s2, fx_only)
         });
-        if on(Axis::Ranges) {
-            roll::ranges(&mut self.fxc.t, &pool, &s, &mut self.fxc.rng);
-        }
+        // MO, XY, N, R : les parametres d'effets suivis (leur loi d'avant)
+        // et chaque bouton de la portee (`cp_fxc::rollmod`).
+        self.fxc_roll_mod(&s, &pool, &on);
         if on(Axis::Bypass) {
             let en = roll::bypass(fxs.len(), s.bypass_pct, &mut self.fxc.rng);
             for (g, e) in fxs.iter().zip(en) {
@@ -2606,13 +2598,13 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
-    // Les formes que MO tire
+    // Les formes tirees (MO sur une piste sans forme, la post-insertion)
     // -----------------------------------------------------------------------
 
-    /// La forme du slot `n` (1..16) tiree par MO : une boucle a la piste
-    /// (« Shape k », posee si le slot n'en a pas ; une copie d'un global
-    /// garde sa forme), son preset, sa vitesse ou sa division, sa phase.
-    fn fxc_roll_shape(&mut self, n: u8, rr: &roll::SlotRoll) {
+    /// La forme du slot `n` (1..16) tiree : une boucle a la piste (« Shape
+    /// k », posee si le slot n'en a pas ; une copie d'un global garde sa
+    /// forme), son preset, sa vitesse ou sa division, sa phase.
+    pub(crate) fn fxc_roll_shape(&mut self, n: u8, rr: &roll::SlotRoll) {
         use cp_fxc::slots::shapes;
         let (Some(t), Some(fx)) = (self.fxc_t(), self.fxc.chain.find(FxKind::Shapes)) else {
             return;

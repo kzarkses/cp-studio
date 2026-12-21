@@ -78,6 +78,7 @@ fn world() -> (World, Track) {
         shapes: vec![(1, sine), (2, tri)],
         pad: Some(Pad::default()),
         chain: 2,
+        sources: Vec::new(),
     };
     (w, t)
 }

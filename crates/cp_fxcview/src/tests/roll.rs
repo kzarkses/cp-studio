@@ -545,3 +545,132 @@ fn the_view_and_the_module_see_the_same_world() {
         .unwrap();
     assert!(!a2.default_in);
 }
+
+#[test]
+fn each_system_knob_leads_the_param_of_modulate() {
+    use cp_fxc::rollmod::SrcKind;
+    use cp_fxc::slots::{bridge, shapes};
+    let (w, src, guids) = full();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        source: Some(&src),
+        guids: guids.clone(),
+        ..data(&w, &p)
+    };
+    let world = rollui::world_of(&d);
+    let mut kinds = std::collections::BTreeSet::new();
+    for c in &world.knobs {
+        let want = match key::parse(&c.key) {
+            Some(key::Key::Fx(..)) => Some(c.key.clone()),
+            Some(key::Key::Src(i)) => {
+                cp_source::is_modulable(i).then(|| pkey("{SRC}", cp_source::link_target(i)))
+            }
+            Some(key::Key::Seq(i)) => Some(pkey("{SEQ}", i)),
+            Some(key::Key::Mac(n)) => Some(pkey("{BR}", bridge::MACRO_IN + n as usize - 1)),
+            Some(key::Key::Shape(n, k)) => {
+                let sh = d
+                    .mods
+                    .iter()
+                    .find(|m| m.slot == Some(shapes::code(n)))
+                    .and_then(|m| m.shape.as_ref());
+                shape_param(k as u8, shapes::code(n), sh).map(|i| pkey("{H}", i))
+            }
+            _ => None,
+        };
+        assert_eq!(c.mkey, want, "{}", c.key);
+        if let Some(m) = &c.mkey {
+            kinds.insert(format!("{:?}", c.area));
+            // Le chemin inverse (Lock what I touched) retrouve le bouton.
+            assert_eq!(
+                rollui::roll_key_of(m, &guids).as_deref(),
+                Some(c.key.as_str()),
+                "{m}"
+            );
+        }
+    }
+    for a in ["Fx", "Src", "Seq", "Shp", "Mac"] {
+        assert!(kinds.contains(a), "{a} : {kinds:?}");
+    }
+    // Le pad ne se mene pas lui-meme.
+    assert!(
+        world
+            .knobs
+            .iter()
+            .filter(|c| c.key.starts_with("pad:"))
+            .all(|c| c.mkey.is_none())
+    );
+    // Une enveloppe des notes, un pas : pas des boutons de ROLL.
+    assert_eq!(rollui::roll_key_of(&pkey("{NT}", 15), &guids), None);
+    assert_eq!(rollui::roll_key_of(&pkey("{SEQ}", 20), &guids), None);
+    // Les modulateurs : les formes allumees, les notes, SEQ A / B.
+    let slots: Vec<(i32, SrcKind)> = world.sources.iter().map(|m| (m.slot, m.kind)).collect();
+    for (s, k) in [
+        (301, SrcKind::Shape),
+        (304, SrcKind::Shape),
+        (231, SrcKind::Note),
+        (233, SrcKind::Note),
+        (221, SrcKind::Seq),
+        (222, SrcKind::Seq),
+    ] {
+        assert!(slots.contains(&(s, k)), "{s} : {slots:?}");
+    }
+}
+
+/// Le curseur que mene le bouton `k` d'une forme (le chemin de Modulate).
+fn shape_param(k: u8, slot: i32, sh: Option<&cp_shape::Shape>) -> Option<usize> {
+    crate::shape_knob_param(k, slot, crate::First::of(sh))
+}
+
+#[test]
+fn the_axis_tips_speak_of_every_knob() {
+    use cp_fxc::roll::{AXES, Axis};
+    let (w, src, guids) = full();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        source: Some(&src),
+        guids,
+        hist: Some(&history()),
+        ..data(&w, &p)
+    };
+    let (vw, vh) = (1500.0, 1000.0);
+    let mut bench = Bench::new(vw as i32, vh as i32);
+    let mut v = fx_view();
+    v.show_panel("constellation");
+    bench.shot(&mut v, &d, "roll_axis_tips");
+    // Les pastilles de la zone ROLL du Pad : leur infobulle.
+    let tip = |v: &View, a: Axis| {
+        let i = AXES.iter().position(|x| *x == a).unwrap() as u8;
+        v.items()
+            .iter()
+            .find(|it| it.ctl == Ctl::RollAxis(i))
+            .map(|it| (it.r, it.tip.clone()))
+            .unwrap_or_else(|| panic!("{a:?}"))
+    };
+    let (rxy, txy) = tip(&v, Axis::Xy);
+    let (rmo, tmo) = tip(&v, Axis::Mods);
+    let (_, tr) = tip(&v, Axis::Ranges);
+    assert!(txy.contains("which knobs follow the pad"), "{txy}");
+    assert!(tmo.contains("the track's shapes"), "{tmo}");
+    assert!(!tmo.contains("LFO"), "{tmo}");
+    assert!(tr.contains("link depths"), "{tr}");
+    // Les deux infobulles, posees sous leurs pastilles.
+    let mut cv = Canvas::new(&mut bench.s, &mut bench.k);
+    cp_ui::pop::draw_tip(
+        &mut cv,
+        &bench.th,
+        &mut bench.t,
+        &txy,
+        rxy.x,
+        rxy.bottom() + 6.0,
+    );
+    cp_ui::pop::draw_tip(
+        &mut cv,
+        &bench.th,
+        &mut bench.t,
+        &tmo,
+        rmo.x,
+        rmo.bottom() + 44.0,
+    );
+    let path = std::env::temp_dir().join("cp_fxc_roll_axis_tips.png");
+    std::fs::write(&path, cp_gfx::png::encode(&bench.s)).unwrap();
+}

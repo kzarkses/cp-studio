@@ -10,6 +10,8 @@
 //! - [`roll`] : ROLL, le randomiseur ;
 //! - [`rollall`] : ROLL partout (chaque bouton de la WorkStation, la
 //!   portee, le menu de chaque bouton, l'histoire des tirages) ;
+//! - [`rollmod`] : les axes de modulation de ROLL (XY, MO, R, N) sur chaque
+//!   bouton de la portee, pas seulement les parametres d'effets suivis ;
 //! - [`pad`] : le mode granulaire, la marche et les figures (pour
 //!   l'affichage) ;
 //! - [`preset`] : les presets et snapshots ;
@@ -47,6 +49,7 @@ pub mod pad;
 pub mod preset;
 pub mod roll;
 pub mod rollall;
+pub mod rollmod;
 pub mod seqclip;
 pub mod slots;
 pub mod srcamp;
