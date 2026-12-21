@@ -81,7 +81,7 @@ impl Default for Lfo {
 
 impl Lfo {
     /// Depuis les valeurs NORMALISEES de REAPER des curseurs d'un slot, dans
-    /// l'ordre de `mods::slot_params` (allume, forme, vitesse `:log`,
+    /// l'ordre de `mods_old::slot_params` (allume, forme, vitesse `:log`,
     /// synchro, phase, lissage `:sqr`, courbe, mode, polarite, source du S&H,
     /// les 4 mots des pas, le nombre de pas) : un global d'avant.
     pub fn from_norm(v: &[f64; 15], seed: u32) -> Lfo {
@@ -714,7 +714,7 @@ mod tests {
 
     #[test]
     fn a_fresh_global_of_before_becomes_a_bar_synced_sine() {
-        let l = Lfo::from_norm(&crate::mods::fresh_vals(), 7);
+        let l = Lfo::from_norm(&crate::mods_old::fresh_vals(), 7);
         assert!(l.on && l.shape == 0 && l.sync == 5 && !l.uni && l.len == 16);
         assert!((l.hz - 1.0).abs() < 1e-9 && l.seed == 7);
         let c = lfo_shape(&l, 4.0);

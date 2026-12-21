@@ -66,9 +66,9 @@ pub struct Ctx {
     /// Les bus deja tenus par un parametre (relu des liens : « le lien est
     /// la verite »).
     pub prev_bus: BTreeMap<String, usize>,
-    /// La piste tient des sources de note ou des enveloppes (ses
-    /// modulateurs, `mods::TrackMods::wants_notes`) : le JSFX Notes reste,
-    /// et se pose s'il manque, meme sans lien.
+    /// La piste tient des sources de note (ses modulateurs,
+    /// `mods::TrackMods::wants_notes`) : le JSFX Notes reste, et se pose
+    /// s'il manque, meme sans lien.
     pub keep_notes: bool,
 }
 

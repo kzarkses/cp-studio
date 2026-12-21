@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use cp_fxc::model::{PState, split_pkey};
 use cp_fxc::mods::Cat;
-use cp_fxc::slots::{Band, band_of, bank, bridge, long_label};
+use cp_fxc::slots::{Band, band_of, bridge, long_label, shapes};
 use cp_gfx::{Color, rgb};
 use cp_ui::pop::{FindItem, Out, Pop};
 use cp_ui::{Button, Mods, TextField, Theme, Tokens, vk};
@@ -560,17 +560,10 @@ pub fn owner(d: &Data, key: &str) -> Option<String> {
     if is(&d.guids.seq) {
         return Some("seq".into());
     }
-    if is(&d.guids.notes) {
-        let (n, _) = crate::env_field(p)?;
-        return Some(format!("mod:{}", 201 + n));
-    }
-    if is(&d.guids.bank) {
-        for i in 1..=8 {
-            if [bank::rate(i), bank::phase(i), bank::curve(i), bank::slew(i)].contains(&p) {
-                return Some(format!("mod:{i}"));
-            }
-        }
-        return None;
+    if is(&d.guids.shapes) {
+        // Un reglage d'une forme : le noeud de la forme.
+        let (s, _) = shapes::field_of(p)?;
+        return Some(format!("mod:{}", shapes::code(s + 1)));
     }
     if is(&d.guids.bridge) && (bridge::MACRO_IN..bridge::MACRO_IN + 8).contains(&p) {
         return Some("mac".into());
@@ -921,7 +914,7 @@ pub(crate) fn graph(d: &Data, v: &View, tk: &Tokens) -> Graph {
         }
         let col = match m.slot {
             Some(s) => src_color_tk(tk, s),
-            None => src_color_tk(tk, m.color as i32 % 8 + 1),
+            None => src_color_tk(tk, shapes::code(m.color as usize % 8 + 1)),
         };
         mods.push((m.slot, m.id, m.name.clone(), col));
     }
@@ -929,7 +922,7 @@ pub(crate) fn graph(d: &Data, v: &View, tk: &Tokens) -> Graph {
         for s in &ps.srcs {
             let own = matches!(
                 band_of(s.slot),
-                Some(Band::Lfo(_) | Band::Global(_) | Band::Env(_))
+                Some(Band::Lfo(_) | Band::Global(_) | Band::Env(_) | Band::Shape(_))
             );
             if own && !mods.iter().any(|m| m.0 == Some(s.slot)) {
                 mods.push((
@@ -1589,12 +1582,12 @@ impl View {
     }
 
     /// Le controle de toujours d'un parametre (cle du modele), pour un
-    /// lacher : un reglage de la Source, du sequenceur ou d'une enveloppe
-    /// (`Ctl::Js`), une macro ; sinon le bouton d'un effet (`Ctl::Knob`). Le
+    /// lacher : un reglage de la Source ou du sequenceur (`Ctl::Js`), une
+    /// macro ; sinon le bouton d'un effet ou d'une forme (`Ctl::Knob`). Le
     /// module y pose ce qu'il pose depuis les panneaux (la Source absente,
     /// une portee moderee, « une source ne se mene pas »).
     pub(crate) fn patch_drop_ctl(&self, key: &str) -> Ctl {
-        use crate::panels::{NOTES, SEQ, SRC};
+        use crate::panels::{SEQ, SRC};
         let g = &self.patch.guids;
         if let Some((gd, p)) = split_pkey(key) {
             let is = |o: &Option<String>| o.as_deref() == Some(gd);
@@ -1603,9 +1596,6 @@ impl View {
             }
             if is(&g.seq) {
                 return Ctl::Js(SEQ, p);
-            }
-            if is(&g.notes) {
-                return Ctl::Js(NOTES, p);
             }
             if is(&g.bridge) && (bridge::MACRO_IN..bridge::MACRO_IN + 8).contains(&p) {
                 return Ctl::Macro((p - bridge::MACRO_IN + 1) as u8);

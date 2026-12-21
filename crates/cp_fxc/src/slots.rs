@@ -428,6 +428,30 @@ pub mod shapes {
             None => v,
         }
     }
+
+    /// La position (0..1) du bouton d'un reglage brut : la vitesse et la
+    /// duree en echelle logarithmique (un temps court se regle), le lissage
+    /// en racine, le reste lineaire (comme le curseur).
+    pub fn knob(f: Field, raw: f64) -> f64 {
+        let (lo, hi) = f.range();
+        let v = match f {
+            Field::Rate | Field::Time => (raw.max(lo) / lo).ln() / (hi / lo).ln(),
+            Field::Smooth => (raw.max(0.0) / hi).sqrt(),
+            _ => (raw - lo) / (hi - lo),
+        };
+        v.clamp(0.0, 1.0)
+    }
+
+    /// La valeur brute d'une position de bouton ([`knob`]).
+    pub fn from_knob(f: Field, v: f64) -> f64 {
+        let (lo, hi) = f.range();
+        let v = v.clamp(0.0, 1.0);
+        match f {
+            Field::Rate | Field::Time => lo * (hi / lo).powf(v),
+            Field::Smooth => hi * v * v,
+            _ => lo + v * (hi - lo),
+        }
+    }
 }
 
 /// « FX Constellation - Mod Mix » : 16 bus de 4 entrees, 8 voies de

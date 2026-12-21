@@ -9,7 +9,7 @@ use cp_fxc::links::mod_window;
 use cp_fxc::model::{FIGURES, Nav, PState, WALK_SYNCS};
 use cp_fxc::mods::{self, Cat};
 use cp_fxc::roll::AXES;
-use cp_fxc::slots::{Band, band_of, bank, color, long_label, short_label, source_center};
+use cp_fxc::slots::{Band, band_of, color, long_label, short_label, source_center};
 use cp_gfx::text::Align;
 use cp_gfx::{Color, rgb};
 use cp_ui::{Icon, Theme, Tokens};
@@ -194,13 +194,23 @@ pub enum Look {
         color: Color,
         hollow: bool,
     },
+    /// Le glyphe du mode d'une forme (vrai : une boucle ; faux : une
+    /// enveloppe).
+    ModeGlyph {
+        loops: bool,
+        color: Color,
+    },
+    /// Une tuile de modulateur : sa petite onde (les vrais points d'une
+    /// forme ; vide : le dessin de sa source), le glyphe de son mode (vrai
+    /// une boucle, faux une enveloppe), sa tete de lecture.
     Tile {
         title: String,
         color: Color,
         on: bool,
         count: usize,
-        shape: Option<(u8, f64)>,
-        phase: Option<f64>,
+        pts: Vec<(f32, f32)>,
+        glyph: Option<bool>,
+        phase: Option<(f32, f32)>,
         sel: bool,
         hl: bool,
     },
@@ -291,7 +301,7 @@ pub enum Look {
         icon: Icon,
         color: Color,
     },
-    /// La forme d'un LFO en grand, et ou il en est.
+    /// La forme d'un modulateur en grand, et ou il en est.
     Wave {
         pts: Vec<(f32, f32)>,
         color: Color,
@@ -2614,8 +2624,9 @@ fn knob_depth(v: &View, d: &Data, ps: &PState) -> f64 {
 /// Les boutons des effets internes que des sources menent : leurs anneaux,
 /// leur profondeur (Alt + glisser), et ce qu'ils jouent.
 fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
+    let loops = crate::shapes::shape_of(d, v.sel_slot).is_none_or(|s| s.mode.loops());
     for it in items.iter_mut() {
-        let Some(key) = crate::internal_key(&it.ctl, &d.guids, v.sel_slot) else {
+        let Some(key) = crate::internal_key(&it.ctl, &d.guids, v.sel_slot, loops) else {
             continue;
         };
         let Some(ps) = d.t.params.get(&key) else {
@@ -2662,19 +2673,24 @@ fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
                 }
             }
             *live = Some((shown.base + sum).clamp(0.0, 1.0));
-            // Une enveloppe des notes : le modele et ses liens parlent le
-            // normalise de REAPER (lineaire sur les secondes), le bouton la
-            // loi de CP Source (`notes::env_knob`) ; la base, le point joue
-            // et les bords des anneaux passent de l'un a l'autre.
-            if let crate::Ctl::Js(crate::panels::NOTES, p) = &it.ctl {
-                use cp_fxc::slots::notes::{env_from_norm, env_knob};
-                let k = |lin: f64| env_knob(*p, env_from_norm(*p, lin));
-                *kv = k(*kv);
-                for r in rings.iter_mut() {
-                    r.lo = k(r.lo);
-                    r.hi = k(r.hi);
+            // Un reglage de forme : le modele et ses liens parlent le
+            // normalise de REAPER (lineaire sur la course du curseur), le
+            // bouton sa loi (`shapes::knob` : logarithmique pour la vitesse
+            // et la duree) ; la base, le point joue et les bords des anneaux
+            // passent de l'un a l'autre.
+            if let (crate::Ctl::ShapeKnob(_), Some((_, p))) =
+                (&it.ctl, cp_fxc::model::split_pkey(&key))
+            {
+                use cp_fxc::slots::shapes::{field_of, knob, raw};
+                if let Some((_, fld)) = field_of(p) {
+                    let k = |lin: f64| knob(fld, raw(p, lin));
+                    *kv = k(*kv);
+                    for r in rings.iter_mut() {
+                        r.lo = k(r.lo);
+                        r.hi = k(r.hi);
+                    }
+                    *live = live.map(k);
                 }
-                *live = live.map(k);
             }
             let hover = match &v.hover {
                 Ctl::Tile(s) | Ctl::TileDot(s) => Some(*s),
@@ -2716,12 +2732,7 @@ pub(crate) fn link_center(d: &Data, slot: i32, pol: Option<cp_fxc::slots::Pol>) 
         return p.center();
     }
     let uni = match band_of(slot) {
-        Some(Band::Lfo(n)) => d
-            .bank
-            .is_some_and(|b| b.slots.get(n as usize - 1).is_some_and(|s| s.uni)),
-        Some(Band::Global(n)) => d
-            .gbank
-            .is_some_and(|b| b.slots.get(n as usize - 1).is_some_and(|s| s.uni)),
+        Some(Band::Shape(_)) => crate::shapes::shape_of(d, slot).is_some_and(|s| !s.bipolar),
         _ => false,
     };
     source_center(slot, uni)
@@ -2967,26 +2978,11 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let pad = tk.inset.panel;
     let bh = tk.h.md;
     let row = R::new(r.x + pad, r.y + pad, r.w - 2.0 * pad, bh);
-    let (labels, sel, tips): (&[&str], usize, &[&str]) = if d.gbank.is_some() {
-        (
-            &["Mods", "Global", "Links"],
-            v.rack_tab as usize,
-            &[
-                "The modulators of this track",
-                "The old global bank (a hidden track)",
-                "Every link of this track",
-            ],
-        )
-    } else {
-        (
-            &["Mods", "Links"],
-            if v.rack_tab == 2 { 1 } else { 0 },
-            &["The modulators of this track", "Every link of this track"],
-        )
-    };
+    let labels: &[&str] = &["Mods", "Links"];
+    let sel = if v.rack_tab == 2 { 1 } else { 0 };
+    let tips: &[&str] = &["The modulators of this track", "Every link of this track"];
     let ws = b.seg_widths(labels, F::LabelSemi, 12.0);
     let parts: Vec<(Option<Icon>, &str)> = labels.iter().map(|l| (None, *l)).collect();
-    let global = d.gbank.is_some();
     b.seg_at(
         row.x,
         row.y,
@@ -2994,15 +2990,7 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         &parts,
         &ws,
         sel,
-        |i| {
-            Ctl::RackTab(if global {
-                i as u8
-            } else if i == 1 {
-                2
-            } else {
-                0
-            })
-        },
+        |i| Ctl::RackTab(if i == 1 { 2 } else { 0 }),
         tips,
         F::LabelSemi,
     );
@@ -3029,21 +3017,11 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let inner = R::new(body.x + pad, body.y, body.w - 2.0 * pad, 0.0);
     let h = match v.rack_tab {
         2 => links_tab(b, v, d, inner) + pad,
-        t => sources_tab(b, v, d, inner, t == 1 && d.gbank.is_some()) + pad,
+        _ => sources_tab(b, v, d, inner) + pad,
     };
     b.clip = None;
     b.dy = 0.0;
     h
-}
-
-/// Un slot eteint, quand sa banque n'est pas encore posee.
-fn idle_slot() -> crate::Slot {
-    crate::Slot {
-        rate_hz: 1.0,
-        rate_n: 0.3,
-        len: 16,
-        ..Default::default()
-    }
 }
 
 /// L'etat du globe d'un editeur de modulateur.
@@ -3051,10 +3029,10 @@ fn idle_slot() -> crate::Slot {
 pub(crate) enum Glob {
     /// Un global du projet : un clic le rend a cette piste.
     Global,
-    /// Un LFO de la piste : un clic le rend global.
+    /// Une boucle de la piste : un clic la rend globale.
     Local,
-    /// Il reste a sa piste (il suit ses notes, il vient du sequenceur, il
-    /// est de l'ancienne banque) : l'aide dit pourquoi.
+    /// Il reste a sa piste (il suit ses notes, il vient du sequenceur) :
+    /// l'aide dit pourquoi.
     Fixed(&'static str),
 }
 
@@ -3181,7 +3159,7 @@ struct TileOf {
     color: u8,
 }
 
-fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
+fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     // Les tuiles de la maquette : quatre de front, 3 px entre elles, 36 px.
     let tk = b.tk;
     let mut y = r.y;
@@ -3191,22 +3169,21 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
     let tw0 = ((iw - tg * (cols - 1) as f32) / cols as f32).floor();
     let th0 = tk.h.tile;
     let ds = tk.s(6.0);
-    let idle = idle_slot();
     let tile = |b: &mut B, i: usize, y0: f32, t: &TileOf| {
         let x = ix + (tw0 + tg) * (i % cols) as f32;
         let yy = y0 + (th0 + tg) * (i / cols) as f32;
         let Some(slot) = t.slot else {
-            // Un global qui n'est pas encore ici (un LFO, eteint) : un clic
-            // l'y pose.
+            // Un global qui n'est pas encore ici (eteint) : un clic l'y pose.
             b.push(
                 R::new(x, yy, tw0, th0),
                 Ctl::ModTile(t.id),
                 Look::Tile {
                     title: t.name.clone(),
-                    color: src_color(b.th, t.color as i32 % 8 + 1),
+                    color: src_color(b.th, cp_fxc::slots::shapes::code(t.color as usize % 8 + 1)),
                     on: false,
                     count: 0,
-                    shape: Some((0, 0.0)),
+                    pts: crate::shapes::mini(d, None, t.id),
+                    glyph: crate::shapes::glyph_of(d, None, t.id),
                     phase: None,
                     sel: false,
                     hl: v.hover == Ctl::ModTile(t.id),
@@ -3216,15 +3193,9 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
             return;
         };
         let col = src_color(b.th, slot);
-        let (on, shape, phase) = match band_of(slot) {
-            Some(Band::Lfo(n)) | Some(Band::Global(n)) => {
-                let bank = if slot > 100 { d.gbank } else { d.bank };
-                let st = bank
-                    .and_then(|bk| bk.slots.get(n as usize - 1))
-                    .unwrap_or(&idle);
-                (st.on, Some((st.shape, st.curve)), st.on.then_some(st.pho))
-            }
-            _ => (!mods::muted(d.t, slot), None, None),
+        let on = match band_of(slot) {
+            Some(Band::Shape(_)) => crate::shapes::row_of(d, slot).is_some_and(|m| m.on),
+            _ => !mods::muted(d.t, slot),
         };
         b.push(
             R::new(x, yy, tw0, th0),
@@ -3234,16 +3205,13 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
                 color: col,
                 on,
                 count: d.t.dest_count(slot),
-                shape,
-                phase,
+                pts: crate::shapes::mini(d, Some(slot), 0),
+                glyph: crate::shapes::glyph_of(d, Some(slot), 0),
+                phase: crate::shapes::head(d, slot),
                 sel: v.sel_slot == slot,
                 hl: v.hover == Ctl::Tile(slot) || v.hover == Ctl::TileDot(slot),
             },
-            if slot > 100 && slot < 200 {
-                "Click: edit · drag the dot onto a knob"
-            } else {
-                "Click: edit · drag the dot onto a knob · right-click: more"
-            },
+            "Click: edit · drag the dot onto a knob · right-click: more",
         );
         b.push(
             R::new(
@@ -3261,148 +3229,112 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
         );
     };
     let grid = |n: usize| (th0 + tg) * n.div_ceil(cols) as f32 - tg;
-    if global {
-        // La banque globale d'avant : ses huit slots.
-        let tiles: Vec<TileOf> = (0..8usize)
-            .map(|k| {
-                let s = d.gbank.and_then(|bk| bk.slots.get(k)).unwrap_or(&idle);
-                TileOf {
-                    slot: Some(100 + k as i32 + 1),
-                    id: 0,
-                    name: format!("{} {}", slot_type_name(s.shape), k + 1),
-                    color: 0,
+    // LES CATEGORIES, dans l'ordre de la maquette (SHAPES, SEQUENCER, NOTES,
+    // GLOBAL). Une categorie ou l'on cree montre toujours sa tete et son
+    // « + » ; SEQUENCER n'a ni « + » ni tete sans sequenceur.
+    let hh = tk.s(14.0);
+    let mut first = true;
+    for cat in Cat::ALL {
+        let mut tiles: Vec<TileOf> = d
+            .mods
+            .iter()
+            .filter(|m| {
+                if cat == Cat::Global {
+                    m.global()
+                } else {
+                    !m.global() && m.slot.and_then(Cat::of) == Some(cat)
                 }
             })
+            .map(|m| TileOf {
+                slot: m.slot,
+                id: m.id,
+                name: m.name.clone(),
+                color: m.color,
+            })
             .collect();
+        if cat == Cat::Seq && d.seq.is_some() {
+            tiles.extend([221, 222].map(|s| TileOf {
+                slot: Some(s),
+                id: 0,
+                name: mods::default_name(s),
+                color: 0,
+            }));
+        }
+        let shapes_here = d
+            .mods
+            .iter()
+            .filter(|m| m.slot.and_then(Cat::of) == Some(Cat::Shape))
+            .count();
+        let add = match cat {
+            Cat::Shape => (shapes_here < cp_fxc::slots::shapes::SLOTS)
+                .then_some("A new shape: a loop, an envelope or steps"),
+            Cat::Note => {
+                let has = |s: i32| tiles.iter().any(|t| t.slot == Some(s));
+                (231..=234)
+                    .any(|s| !has(s))
+                    .then_some("A source taken from the notes")
+            }
+            Cat::Global => Some("A new global shape: every track sees it"),
+            Cat::Seq => None,
+        };
+        if cat == Cat::Seq && tiles.is_empty() {
+            continue;
+        }
+        if !first {
+            y += tk.sp.x6;
+        }
+        first = false;
+        cat_head(b, R::new(ix, y, iw, hh), cat, tiles.len(), add);
+        y += hh;
+        if tiles.is_empty() {
+            continue;
+        }
+        y += tk.sp.x3;
         for (i, t) in tiles.iter().enumerate() {
             tile(b, i, y, t);
         }
         y += grid(tiles.len());
-    } else {
-        // LES CATEGORIES, dans l'ordre de la maquette. Une categorie ou l'on
-        // cree (LFO, ENVELOPES, NOTES, GLOBAL) montre toujours sa tete et
-        // son « + » ; SEQUENCER n'a ni « + » ni tete sans sequenceur.
-        let hh = tk.s(14.0);
-        let mut first = true;
-        for cat in Cat::ALL {
-            let mut tiles: Vec<TileOf> = d
-                .mods
-                .iter()
-                .filter(|m| {
-                    if cat == Cat::Global {
-                        m.global()
-                    } else {
-                        !m.global() && m.slot.and_then(Cat::of) == Some(cat)
-                    }
-                })
-                .map(|m| TileOf {
-                    slot: m.slot,
-                    id: m.id,
-                    name: m.name.clone(),
-                    color: m.color,
-                })
-                .collect();
-            if cat == Cat::Seq && d.seq.is_some() {
-                tiles.extend([221, 222].map(|s| TileOf {
-                    slot: Some(s),
-                    id: 0,
-                    name: mods::default_name(s),
-                    color: 0,
-                }));
-            }
-            let add = match cat {
-                Cat::Lfo => Some("A new LFO on this track"),
-                Cat::Env => (tiles.len() < 4).then_some("A new envelope (4 at most)"),
-                Cat::Note => {
-                    let has = |s: i32| tiles.iter().any(|t| t.slot == Some(s));
-                    (231..=234)
-                        .any(|s| !has(s))
-                        .then_some("A source taken from the notes")
-                }
-                Cat::Global => Some("A new global LFO: every track sees it"),
-                Cat::Seq => None,
-            };
-            if cat == Cat::Seq && tiles.is_empty() {
-                continue;
-            }
-            if !first {
-                y += tk.sp.x6;
-            }
-            first = false;
-            cat_head(b, R::new(ix, y, iw, hh), cat, tiles.len(), add);
-            y += hh;
-            if tiles.is_empty() {
-                continue;
-            }
-            y += tk.sp.x3;
-            for (i, t) in tiles.iter().enumerate() {
-                tile(b, i, y, t);
-            }
-            y += grid(tiles.len());
-        }
     }
     // L'editeur sous les tuiles (la maquette) : un trait, 6 px, l'editeur ;
     // seulement pour un modulateur qui existe et qui est choisi.
-    let editor = |b: &mut B, y: f32| {
-        b.panel(R::new(r.x, y + tk.sp.x6, r.w, 1.0), Shade::Rule);
-        y + tk.sp.x6 + 1.0 + tk.sp.x6
-    };
     let sel = v.sel_slot;
-    if global {
-        let k = sel - 100;
-        if (1..=8).contains(&k) {
-            let s = d
-                .gbank
-                .and_then(|bk| bk.slots.get(k as usize - 1))
-                .unwrap_or(&idle);
-            let ext = d.gbank.is_none_or(|bk| bk.ext);
-            y = editor(b, y);
-            y = slot_editor(
-                b,
-                v,
-                d,
-                s,
-                ext,
-                R::new(ix, y, iw, 0.0),
-                sel,
-                &long_label(sel),
-                Glob::Fixed("The old global bank of a hidden track"),
-            );
-        }
-        return y - r.y;
-    }
     let row = d.mods.iter().find(|m| m.slot == Some(sel));
     let seq = matches!(band_of(sel), Some(Band::Seq(_))) && d.seq.is_some();
     if row.is_none() && !seq {
         return y - r.y;
     }
-    y = editor(b, y);
+    b.panel(R::new(r.x, y + tk.sp.x6, r.w, 1.0), Shade::Rule);
+    y += tk.sp.x6 + 1.0 + tk.sp.x6;
     y = mod_editor(b, v, d, sel, R::new(ix, y, iw, 0.0));
     y - r.y
 }
 
-/// L'editeur d'un modulateur (son slot de LFO, son enveloppe, une source de
-/// note, une voie du sequenceur) : sous les tuiles, ou dans l'inspecteur de
-/// PATCH (le meme). Rend le bas.
+/// Un modulateur qui suit les notes de sa piste (une forme qui n'est pas
+/// une boucle).
+pub(crate) const NOT_GLOBAL_SHAPE: &str =
+    "It follows this track's notes: only a loop can become global";
+
+/// L'editeur d'un modulateur (une forme, une source de note, une voie du
+/// sequenceur) : sous les tuiles, ou dans l'inspecteur de PATCH (le meme).
+/// Rend le bas.
 pub(crate) fn mod_editor(b: &mut B, v: &View, d: &Data, sel: i32, er: R) -> f32 {
-    let idle = idle_slot();
     let row = d.mods.iter().find(|m| m.slot == Some(sel));
     let title = row.map_or_else(|| mods::default_name(sel), |m| m.name.clone());
     match band_of(sel) {
-        Some(Band::Lfo(n)) => {
-            let s = d
-                .bank
-                .and_then(|bk| bk.slots.get(n as usize - 1))
-                .unwrap_or(&idle);
-            let ext = d.bank.is_none_or(|bk| bk.ext);
-            let glob = if row.is_some_and(|m| m.global()) {
-                Glob::Global
-            } else {
-                Glob::Local
+        Some(Band::Shape(_)) => {
+            let glob = match row {
+                Some(m) if m.global() => Glob::Global,
+                Some(m)
+                    if m.shape
+                        .as_ref()
+                        .is_some_and(|s| s.mode == cp_shape::Mode::Loop) =>
+                {
+                    Glob::Local
+                }
+                _ => Glob::Fixed(NOT_GLOBAL_SHAPE),
             };
-            slot_editor(b, v, d, s, ext, er, sel, &title, glob)
+            crate::shapes::shape_editor(b, v, d, sel, &title, glob, er)
         }
-        Some(Band::Env(n)) => crate::panels::env_editor(b, d, n, &title, er),
         _ => src_editor(b, d, sel, &title, er),
     }
 }
@@ -3516,281 +3448,4 @@ pub(crate) fn targets(b: &mut B, d: &Data, slot: i32, col: Color, r: R, y0: f32)
         y += bh;
     }
     y
-}
-
-/// Le nom d'un slot d'apres sa forme.
-pub fn slot_type_name(shape: u8) -> &'static str {
-    match shape {
-        0..=4 => "LFO",
-        5 | 6 => "S&H",
-        _ => "STEP",
-    }
-}
-
-/// L'icone d'une forme de slot.
-pub fn shape_icon(k: u8) -> Icon {
-    match k {
-        0 => Icon::ShapeSine,
-        1 => Icon::ShapeTriangle,
-        2 => Icon::ShapeSawUp,
-        3 => Icon::ShapeSawDown,
-        4 => Icon::ShapeSquare,
-        5 => Icon::ShapeRandom,
-        6 => Icon::ShapeHold,
-        _ => Icon::ShapeSteps,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn slot_editor(
-    b: &mut B,
-    v: &View,
-    d: &Data,
-    s: &crate::Slot,
-    ext: bool,
-    r: R,
-    slot: i32,
-    title: &str,
-    glob: Glob,
-) -> f32 {
-    // L'editeur de la maquette : des rangees de 20 px, 5 px entre elles ;
-    // l'en-tete (le point, le nom, le globe, l'alimentation tracee), la
-    // forme en grand (44 px), les formes en un seul choix, la polarite et le
-    // tempo, les quatre boutons (54 px, 2 entre), ce que le slot mene.
-    let th = b.th;
-    let tk = b.tk;
-    let bh = tk.h.sm;
-    let gap = tk.sp.x5;
-    let col = src_color(th, slot);
-    let mut y = r.y;
-    mod_head(
-        b,
-        R::new(r.x, y, r.w, bh),
-        col,
-        title,
-        s.on,
-        true,
-        glob,
-        0.0,
-    );
-    y += bh + gap;
-    // La forme en grand, et ou elle en est.
-    let wh = tk.s(44.0);
-    let n = 96;
-    let pts: Vec<(f32, f32)> = (0..=n)
-        .map(|i| {
-            // Une periode (le dernier point juste avant la fin : sinon une
-            // dent de scie retombe a 0 au bord).
-            let t = i as f64 / n as f64;
-            (
-                t as f32,
-                crate::draw::shape_value(s.shape, s.curve, t.min(0.99999)) as f32,
-            )
-        })
-        .collect();
-    let phase = s.on.then(|| {
-        let t = s.pho.fract();
-        (
-            t as f32,
-            crate::draw::shape_value(s.shape, s.curve, t) as f32,
-        )
-    });
-    b.push(
-        R::new(r.x, y, r.w, wh),
-        Ctl::None,
-        Look::Wave {
-            pts,
-            color: if s.on { col } else { tk.c.disabled.fade(0.6) },
-            phase,
-        },
-        "",
-    );
-    y += wh + gap;
-    // Les formes : un seul choix segmente (l'accent pour la choisie).
-    let shapes: Vec<(Option<Icon>, &str)> = (0..8u8).map(|k| (Some(shape_icon(k)), "")).collect();
-    let tips: Vec<&str> = bank::SHAPES.to_vec();
-    b.seg_ic(
-        R::new(r.x, y, r.w, bh),
-        &shapes,
-        s.shape as usize,
-        |k| Ctl::ShapePick(k as u8),
-        &tips,
-    );
-    y += bh + gap;
-    // Polarite, tempo, cycle, relance, hasard.
-    let pp = tk.s(24.0);
-    let x0 = b.seg_at(
-        r.x,
-        y,
-        bh,
-        &[(None, "±"), (None, "+")],
-        &[pp, pp],
-        s.uni as usize,
-        |i| Ctl::SlotPol(i == 1),
-        &[
-            "Bipolar: swings around the base",
-            "Unipolar: only above the base",
-        ],
-        F::Label,
-    );
-    let mut x = x0 + tk.sp.x4;
-    let sync = bank::SYNCS[(s.sync as usize).min(10)];
-    let syw =
-        (tk.s(8.0) + tk.icon.md as f32 + tk.sp.x5 + tk.text_w(F::Label, sync) + tk.s(8.0) + 2.0)
-            .ceil();
-    b.push(
-        R::new(x, y, syw, bh),
-        Ctl::SlotSync,
-        Look::Button {
-            label: sync.to_string(),
-            icon: Some(if s.sync > 0 { Icon::Music } else { Icon::Clock }),
-            on: s.sync > 0,
-            enabled: true,
-            tone: Tone::Normal,
-        },
-        "Free rate or synced to the tempo",
-    );
-    x += syw + tk.sp.x4;
-    let ib = tk.h.md;
-    b.push(
-        R::new(x, y, ib, bh),
-        Ctl::SlotMode,
-        Look::Button {
-            label: String::new(),
-            icon: Some(match s.mode {
-                1 => Icon::ArrowRightToLine,
-                2 => Icon::Refresh,
-                _ => Icon::Repeat,
-            }),
-            on: s.mode > 0,
-            enabled: ext,
-            tone: Tone::Normal,
-        },
-        &format!(
-            "{} · click: loop, one-shot, or loop restarted with the transport",
-            bank::MODES[(s.mode as usize).min(2)]
-        ),
-    );
-    let rx = r.right() - ib;
-    b.icon_btn(
-        R::new(rx, y, ib, bh),
-        Ctl::SlotRnd,
-        Icon::Dices,
-        false,
-        "Random settings",
-    );
-    b.button_ex(
-        R::new(rx - ib - tk.sp.x2, y, ib, bh),
-        Ctl::SlotRetrig,
-        "",
-        Some(Icon::Refresh),
-        false,
-        ext,
-        Tone::Normal,
-        "Restart the cycle now",
-    );
-    y += bh + gap;
-    if (5..=6).contains(&s.shape) {
-        let src = if s.sh == 0 {
-            "Noise".to_string()
-        } else {
-            format!("LFO {}", s.sh)
-        };
-        b.chip(
-            R::new(r.x, y, r.w, bh),
-            Ctl::SlotSh,
-            &format!("Sample: {src}"),
-            true,
-            true,
-            "What S&H samples",
-        );
-        y += bh + gap;
-    }
-    if s.shape == 7 {
-        let sh = tk.s(56.0);
-        let lb = tk.s(8.0);
-        b.push(
-            R::new(r.x, y, r.w, lb),
-            Ctl::StepLen,
-            Look::Fader {
-                v: (s.len as f64 - 1.0) / 15.0,
-                label: String::new(),
-                enabled: true,
-                bi: None,
-            },
-            &format!("Length: {} steps", s.len),
-        );
-        y += lb + tk.sp.x2;
-        b.push(
-            R::new(r.x, y, r.w, sh),
-            Ctl::Steps,
-            Look::Steps {
-                n: 16,
-                vals: s.steps.iter().map(|&v| v as f64 / 63.0).collect(),
-                len: s.len,
-                play: s.on.then(|| ((s.pho * s.len.max(1) as f64) as u8).min(15)),
-                origin: 0.0,
-                color: col,
-                bools: false,
-            },
-            "Paint the steps",
-        );
-        y += sh + gap;
-        b.icon_btn(
-            R::new(r.x, y, ib, bh),
-            Ctl::StepRnd,
-            Icon::Dices,
-            false,
-            "New values for the steps that play",
-        );
-        y += bh + gap;
-    }
-    // Les quatre boutons : 54 x 58, 2 px entre eux, a gauche.
-    let kw = tk.s(54.0).min(((r.w - 3.0 * tk.sp.x2) / 4.0).floor());
-    let kh = tk.s(58.0);
-    let rate_label = if s.sync > 0 {
-        bank::SYNCS[(s.sync as usize).min(10)].to_string()
-    } else {
-        format!("{:.2} Hz", s.rate_hz)
-    };
-    let knobs: [(u8, f64, &str, String, bool, bool); 4] = [
-        (0, s.rate_n, "RATE", rate_label, s.sync == 0, false),
-        (1, s.phase, "PHASE", format!("{:.2}", s.phase), true, false),
-        (
-            2,
-            (s.curve + 1.0) / 2.0,
-            if s.shape == 4 { "WIDTH" } else { "CURVE" },
-            format!("{:+.2}", s.curve),
-            ext,
-            true,
-        ),
-        (
-            3,
-            s.slew_n,
-            "SLEW",
-            if s.slew_s < 0.001 {
-                "Off".into()
-            } else {
-                format!("{:.0} ms", s.slew_s * 1000.0)
-            },
-            ext,
-            false,
-        ),
-    ];
-    for (i, (k, val, label, txt, en, bip)) in knobs.into_iter().enumerate() {
-        b.knob(
-            R::new(r.x + (kw + tk.sp.x2) * i as f32, y, kw, kh),
-            Ctl::SlotKnob(k),
-            val,
-            label,
-            &txt,
-            en,
-            bip,
-            "Drop a source here to modulate it",
-        );
-    }
-    y += kh + gap;
-    // Ce que ce slot mene, et de combien.
-    let _ = v;
-    targets(b, d, slot, col, r, y)
 }

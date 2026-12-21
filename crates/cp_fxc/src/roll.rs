@@ -151,7 +151,7 @@ pub struct Settings {
     pub intensity: f64,
     pub base_min: f64,
     pub base_max: f64,
-    /// Les slots de la banque que MO tire (1..8).
+    /// Les formes que MO tire : les slots 1..n du JSFX Shapes (1..8).
     pub lfo_slots: usize,
     pub lfo_shape: bool,
     pub lfo_rate: bool,
@@ -287,8 +287,9 @@ pub fn ranges(t: &mut Track, pool: &[String], s: &Settings, rng: &mut Rng) {
     }
 }
 
-/// MO : une source de la banque locale pour certains parametres suivis ;
-/// les autres reviennent au pad. Rend vrai si la banque est voulue.
+/// MO : une forme de la piste (les slots 1..n du JSFX Shapes, des boucles
+/// tirees par [`roll_slot`]) pour certains parametres suivis ; les autres
+/// reviennent au pad. Rend vrai si les formes sont voulues.
 pub fn mods(t: &mut Track, pool: &[String], s: &Settings, rng: &mut Rng) -> bool {
     if s.mod_prob <= 0.0 {
         return false;
@@ -299,7 +300,7 @@ pub fn mods(t: &mut Track, pool: &[String], s: &Settings, rng: &mut Rng) -> bool
     for k in keys {
         let p = t.param_mut(&k);
         if rng.chance(s.mod_prob) {
-            let slot = rng.int(1, n) as i32;
+            let slot = crate::slots::shapes::code(rng.int(1, n) as usize);
             let d = p.range * if p.inv { -1.0 } else { 1.0 };
             p.srcs = vec![crate::model::Src::new(slot, d)];
             any = true;
@@ -310,14 +311,49 @@ pub fn mods(t: &mut Track, pool: &[String], s: &Settings, rng: &mut Rng) -> bool
     any
 }
 
-/// Le reglage tire d'un slot de la banque (MO).
+/// Le reglage tire d'une forme (MO) : une boucle.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotRoll {
+    /// 0..4 : Sine, Triangle, Ramp, Saw, Square ([`ROLL_PRESETS`]).
     pub shape: Option<u8>,
     /// Hz (libre).
     pub rate: Option<f64>,
+    /// 0 libre, 1..6 : 1/16, 1/8, 1/4, 1/2, 1 mesure, 2 mesures.
     pub sync: Option<u8>,
     pub phase: Option<f64>,
+}
+
+/// Les formes que MO tire.
+pub const ROLL_PRESETS: [cp_shape::Preset; 5] = [
+    cp_shape::Preset::Sine,
+    cp_shape::Preset::Triangle,
+    cp_shape::Preset::Ramp,
+    cp_shape::Preset::Saw,
+    cp_shape::Preset::Square,
+];
+
+/// Les divisions que MO tire (1..6).
+const ROLL_SYNCS: [&str; 6] = ["1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars"];
+
+/// Le tirage pose sur une forme : une boucle, son preset, sa vitesse ou sa
+/// division, sa phase ; le reste (polarite, amount, lissage, graine) reste.
+pub fn apply_roll(s: &mut cp_shape::Shape, rr: &SlotRoll) {
+    s.mode = cp_shape::Mode::Loop;
+    if let Some(k) = rr.shape {
+        ROLL_PRESETS[(k as usize).min(4)].apply(s);
+    }
+    if let Some(hz) = rr.rate {
+        s.hz = hz;
+    }
+    match rr.sync {
+        Some(0) => s.sync = None,
+        Some(k) => s.sync = cp_shape::Div::from_name(ROLL_SYNCS[(k as usize).clamp(1, 6) - 1]),
+        None => {}
+    }
+    if let Some(p) = rr.phase {
+        s.phase = p;
+    }
+    s.validate();
 }
 
 pub fn roll_slot(s: &Settings, rng: &mut Rng) -> SlotRoll {

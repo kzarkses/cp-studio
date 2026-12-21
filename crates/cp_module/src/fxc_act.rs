@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use cp_fxc::model::{MAX_SOURCES, Nav, PState, Pad, Track, pkey, split_pkey};
 use cp_fxc::preset::{Preset, Snapshot, file_name, next_snapshot_name};
 use cp_fxc::roll::{self, AXES, Axis, Settings};
-use cp_fxc::slots::{Band, FxKind, band_of, bank, bridge, keys, long_label, notes, sg};
+use cp_fxc::slots::{Band, FxKind, band_of, bank, bridge, keys, sg};
 use cp_fxcview::panels::{
     self, ARP_ORDERS, DIRS, KEYS, LANES, PAT_WHEN, RATES, ROOTS, SCALES, SEQ, SPEEDS,
 };
@@ -423,7 +423,8 @@ impl App {
 
     /// Le parametre qu'un bouton d'un effet interne tient.
     fn fxc_ikey(&self, c: &Ctl) -> Option<String> {
-        cp_fxcview::internal_key(c, &self.fxc_guids(), self.fxc.view.sel_slot)
+        let loops = self.sel_shape().is_none_or(|s| s.3.mode.loops());
+        cp_fxcview::internal_key(c, &self.fxc_guids(), self.fxc.view.sel_slot, loops)
     }
 
     /// Des sources menent-elles ce parametre ?
@@ -868,53 +869,28 @@ impl App {
                 if self.fxc.view.sel_slot != s {
                     return;
                 }
-                match band_of(s) {
-                    Some(Band::Env(1)) => self.fxc.view.show_panel("source"),
-                    Some(Band::Seq(_)) => self.fxc.view.show_panel("seq"),
-                    // Un LFO choisi : sa banque est posee s'il n'y en a pas
-                    // (aucune etape technique avant de s'en servir).
-                    Some(Band::Lfo(_)) if self.fxc.bank.is_none() => {
-                        self.fxc_ensure_bank();
-                        self.fxc_refresh_js(FxKind::Bank);
-                    }
-                    Some(Band::Global(_)) if self.fxc.gbank.is_none() => {
-                        self.fxc_ensure_global_send();
-                        self.fxc_refresh_gbank();
-                    }
-                    _ => {}
+                if let Some(Band::Seq(_)) = band_of(s) {
+                    self.fxc.view.show_panel("seq");
                 }
             }
-            Ctl::AddBank => {
-                if self.fxc.view.rack_tab == 1 {
-                    self.fxc_ensure_global_send();
-                } else {
-                    self.fxc_ensure_bank();
-                }
-                self.fxc_read_values(true);
-            }
-            Ctl::SlotOn => match band_of(self.fxc.view.sel_slot) {
-                Some(Band::Lfo(_)) | Some(Band::Global(_)) => self.fxc_slot_write(SlotW::On(None)),
-                // Une enveloppe, une note, une voie : ses liens.
-                _ => self.mods_power(self.fxc.view.sel_slot),
-            },
-            Ctl::SlotPol(uni) => {
-                self.fxc_slot_write(SlotW::Raw(SlotField::Uni, uni as u8 as f64));
-                self.fxc_changed();
-            }
-            Ctl::SlotRetrig => self.fxc_slot_write(SlotW::Raw(SlotField::Trig, 1.0)),
-            Ctl::SlotRnd => {
-                let rr = roll::roll_slot(&self.fxc.roll, &mut self.fxc.rng);
-                self.fxc_slot_apply_roll(self.fxc.view.sel_slot, &rr);
-            }
-            Ctl::StepRnd => {
-                if let Some((s, _)) = self.fxc_sel_slot_state() {
-                    let mut st = s.steps;
-                    for v in st.iter_mut().take(s.len as usize) {
-                        *v = self.fxc.rng.int(0, 63) as u8;
-                    }
-                    self.fxc_slot_write(SlotW::Steps(st));
+            // Une forme : son interrupteur ; une note, une voie : ses liens.
+            Ctl::SlotOn => self.mods_power(self.fxc.view.sel_slot),
+            Ctl::ShapeMode(m) => {
+                if let Some(mode) = cp_shape::Mode::from_index(m) {
+                    // Une forme qui suit l'ampli tient son mode de lui.
+                    self.shape_edit(false, |s| {
+                        s.mode = mode;
+                        mode != cp_shape::Mode::Sustain
+                    });
                 }
             }
+            Ctl::ShapePol(uni) => self.shape_edit(false, |s| {
+                s.bipolar = !uni;
+                false
+            }),
+            Ctl::ShapeSeed => self.shape_dice(),
+            Ctl::ShapeFollow => self.shape_follow_toggle(),
+            Ctl::ShapeExpand => self.fxc_say("Big editor: next step"),
             Ctl::LinkRemove(k, i) => {
                 self.fxc.t.param_mut(&k).remove_source(i);
                 self.fxc_changed();
@@ -1008,18 +984,12 @@ impl App {
                 self.fxc.view.kb_open = !self.fxc.view.kb_open;
                 self.fxc.prefs_dirty = true;
             }
-            Ctl::ShapePick(k) => {
-                self.fxc_slot_write(SlotW::Raw(SlotField::Shape, k.min(7) as f64));
-            }
             Ctl::HideMenu => self.fxc_settings_open(SECTION_PARAMS, &Ctl::HideMenu),
             // Les choix a plusieurs valeurs s'ouvrent en menu au clic.
             c @ (Ctl::WalkSync
             | Ctl::GrainGrid
-            | Ctl::SlotType
-            | Ctl::SlotShape
-            | Ctl::SlotSync
-            | Ctl::SlotMode
-            | Ctl::SlotSh
+            | Ctl::ShapePreset
+            | Ctl::ShapeSync
             | Ctl::JsMenu(..)
             | Ctl::SourceMore
             | Ctl::PresetField
@@ -1042,10 +1012,17 @@ impl App {
                 _ => true,
             };
             if own && self.fxc_modulated(&k) {
-                // Une enveloppe des notes : le bouton suit la loi de CP
-                // Source, le lien parle le normalise de REAPER (lineaire).
-                let v = match &c {
-                    Ctl::Js(panels::NOTES, p) => notes::env_norm(*p, notes::env_from_knob(*p, v)),
+                // Un reglage de forme : le bouton suit sa loi
+                // (`shapes::knob`), le lien parle le normalise de REAPER
+                // (lineaire sur la course du curseur).
+                let v = match (&c, split_pkey(&k)) {
+                    (Ctl::ShapeKnob(_), Some((_, p))) => {
+                        use cp_fxc::slots::shapes;
+                        match shapes::field_of(p) {
+                            Some((_, f)) => shapes::norm(p, shapes::from_knob(f, v)),
+                            None => v,
+                        }
+                    }
                     _ => v,
                 };
                 self.fxc_set_base(&k, v);
@@ -1091,18 +1068,7 @@ impl App {
                 self.fxc_pad_to(x, y);
                 self.fxc_changed();
             }
-            Ctl::SlotKnob(k) => {
-                let f = match k {
-                    0 => SlotW::Norm(SlotField::Rate, v),
-                    1 => SlotW::Raw(SlotField::Phase, v),
-                    2 => SlotW::Raw(SlotField::Curve, v * 2.0 - 1.0),
-                    _ => SlotW::Norm(SlotField::Slew, v),
-                };
-                self.fxc_slot_write(f);
-            }
-            Ctl::StepLen => {
-                self.fxc_slot_write(SlotW::Raw(SlotField::Len, cp_fxcview::len_of(v)));
-            }
+            Ctl::ShapeKnob(k) => self.shape_knob(k, v),
             Ctl::LinkDepth(k, i) => {
                 let g = self.fxc.t.pad.gesture_range;
                 self.fxc.t.param_mut(&k).set_span(i, v * 2.0 - 1.0, g);
@@ -1207,6 +1173,24 @@ impl App {
                 self.fxc.t.pad.gmax = d.gmax;
                 self.fxc_changed();
             }
+            // RATE ou TIME : le defaut depend du mode de la forme.
+            Ctl::ShapeKnob(0) => {
+                let k = self.fxc_ikey(&Ctl::ShapeKnob(0));
+                if k.as_deref().is_some_and(|k| self.fxc_modulated(k)) {
+                    let loops = self.sel_shape().is_none_or(|s| s.3.mode.loops());
+                    let d = cp_shape::Shape::default();
+                    let env = cp_shape::Preset::Adsr.shape();
+                    let (f, raw) = if loops {
+                        (cp_fxc::slots::shapes::Field::Rate, d.hz)
+                    } else {
+                        (cp_fxc::slots::shapes::Field::Time, env.ms)
+                    };
+                    self.fxc_value(Ctl::ShapeKnob(0), cp_fxc::slots::shapes::knob(f, raw));
+                } else {
+                    self.shape_knob_reset(0);
+                }
+                self.fxc_count("reset");
+            }
             c => {
                 // Un effet interne absent : l'onglet montre deja ses defauts
                 // (le double-clic ne le pose pas).
@@ -1252,31 +1236,20 @@ impl App {
     // Les sources
     // -----------------------------------------------------------------------
 
-    /// Rend une source disponible (la banque posee, le slot allume, la
-    /// piste CP MOD reliee).
+    /// Rend une source disponible (le JSFX des formes pose, la forme
+    /// allumee, le bridge pose).
     fn fxc_arm(&mut self, slot: i32) {
         match band_of(slot) {
-            Some(Band::Lfo(n)) => {
-                if self.fxc_ensure_bank().is_some() {
-                    let on = self
-                        .fxc
-                        .bank
-                        .as_ref()
-                        .is_some_and(|b| b.slots[n as usize - 1].on);
-                    if !on {
-                        self.fxc_slot_write_at(slot, SlotW::On(Some(true)));
+            // Une forme eteinte qu'on relie s'allume (le JSFX pose s'il
+            // manque).
+            Some(Band::Shape(n)) => {
+                if let (Some(t), Some(fx)) = (self.fxc_t(), self.fxc_ensure_shapes()) {
+                    let p = cp_fxc::slots::shapes::p(n as usize, cp_shape::jsfx::Field::On);
+                    if self.r.xc_get_raw(t, fx, p).0 < 0.5 {
+                        self.r.xc_set_raw(t, fx, p, 1.0);
+                        self.fxc_read_shapes(true);
+                        self.mods_refresh_rows();
                     }
-                }
-            }
-            Some(Band::Global(n)) => {
-                self.fxc_ensure_global_send();
-                let on = self
-                    .fxc
-                    .gbank
-                    .as_ref()
-                    .is_some_and(|b| b.slots[n as usize - 1].on);
-                if !on {
-                    self.fxc_slot_write_at(slot, SlotW::On(Some(true)));
                 }
             }
             Some(Band::Macro(_)) | Some(Band::PadX) | Some(Band::PadY) => {
@@ -1374,7 +1347,7 @@ impl App {
                 self.fxc_ensure_bridge();
                 self.fxc_changed();
             }
-            c @ (Ctl::Macro(_) | Ctl::SlotKnob(_) | Ctl::Js(..)) => {
+            c @ (Ctl::Macro(_) | Ctl::ShapeKnob(_) | Ctl::Js(..)) => {
                 if cp_fxcview::self_source(&c, slot, self.fxc.view.sel_slot) {
                     self.fxc_say("a source cannot drive its own settings");
                     return;
@@ -1383,18 +1356,16 @@ impl App {
                     Ctl::Macro(_) => {
                         self.fxc_ensure_bridge();
                     }
-                    // Une source lachee sur la Source ou une enveloppe : le
-                    // premier geste pose leur effet.
-                    Ctl::Js(panel @ (panels::SRC | panels::NOTES), _) => {
+                    // Une source lachee sur la Source : le premier geste la
+                    // pose.
+                    Ctl::Js(panel @ panels::SRC, _) => {
                         self.fxc_js_ready(panel);
                     }
                     _ => {}
                 }
                 let Some(k) = self.fxc_ikey(&c) else {
                     self.fxc_say(match c {
-                        Ctl::SlotKnob(_) => {
-                            "a global source's settings follow only the global bank"
-                        }
+                        Ctl::ShapeKnob(_) => "no shape chosen here",
                         Ctl::Js(SEQ, _) => "this sequencer setting cannot be modulated",
                         _ => "nothing to modulate here",
                     });
@@ -1440,7 +1411,11 @@ impl App {
             for (i, s) in ps.srcs.iter().enumerate() {
                 e.push(MenuEntry::check(
                     M_BYPASS + i as u32,
-                    format!("{}   {:+.0} %", long_label(s.slot), ps.span(i, g) * 100.0),
+                    format!(
+                        "{}   {:+.0} %",
+                        self.mods_name(s.slot),
+                        ps.span(i, g) * 100.0
+                    ),
                     !s.off,
                 ));
             }
@@ -1448,25 +1423,18 @@ impl App {
                 .srcs
                 .iter()
                 .enumerate()
-                .map(|(i, s)| MenuEntry::item(M_REMOVE + i as u32, long_label(s.slot)))
+                .map(|(i, s)| MenuEntry::item(M_REMOVE + i as u32, self.mods_name(s.slot)))
                 .collect();
             rm.push(MenuEntry::Sep);
             rm.push(MenuEntry::item(M_REMOVE + 99, "All sources"));
             e.push(MenuEntry::Sub("Remove source".into(), rm));
             // Moduler la profondeur d'un lien par une autre source : les
-            // LFO de la piste (par leur nom), l'ancienne banque globale si
-            // elle est la, les macros, les enveloppes, les voies, les notes.
-            let old_bank: Vec<(i32, String)> = if self.fxc.gbank.is_some() {
-                (101..=108).map(|n| (n, long_label(n))).collect()
-            } else {
-                Vec::new()
-            };
+            // formes de la piste (par leur nom), les macros, les voies, les
+            // notes.
             let cands: Vec<(i32, String)> = self
-                .mods_lfos()
+                .mods_shapes()
                 .into_iter()
-                .chain(old_bank)
                 .chain((211..=218).map(|n| (n, self.fxc.t.macro_name((n - 210) as usize))))
-                .chain((201..=204).map(|n| (n, self.mods_name(n))))
                 .chain((221..=222).map(|n| (n, self.mods_name(n))))
                 .chain((231..=234).map(|n| (n, self.mods_name(n))))
                 .chain([(-1, "Pad X".to_string()), (-2, "Pad Y".to_string())])
@@ -1477,7 +1445,7 @@ impl App {
                 .enumerate()
                 .map(|(i, s)| {
                     MenuEntry::Sub(
-                        format!("Depth of {}", long_label(s.slot)),
+                        format!("Depth of {}", self.mods_name(s.slot)),
                         cands
                             .iter()
                             .map(|(c, l)| {
@@ -1523,26 +1491,16 @@ impl App {
                     .collect(),
             )
         };
-        // Les LFO de la piste et les copies des globaux, par leur nom.
-        let lfos = self.mods_lfos();
-        if !lfos.is_empty() {
-            e.push(family("LFO", lfos));
-        }
-        if self.fxc.gbank.is_some() {
-            e.push(family(
-                "Old global bank",
-                (101..=108).map(|n| (n, long_label(n))).collect(),
-            ));
+        // Les formes de la piste et les copies des globaux, par leur nom.
+        let sh = self.mods_shapes();
+        if !sh.is_empty() {
+            e.push(family("Shape", sh));
         }
         e.push(family(
             "Macro",
             (211..=218)
                 .map(|n| (n, self.fxc.t.macro_name((n - 210) as usize)))
                 .collect(),
-        ));
-        e.push(family(
-            "Note Envelope",
-            (201..=204).map(|n| (n, self.mods_name(n))).collect(),
         ));
         e.push(family(
             "Sequencer",
@@ -1717,7 +1675,7 @@ impl App {
                     _ => {}
                 }
             }
-            c @ (Ctl::Js(..) | Ctl::SlotKnob(_))
+            c @ (Ctl::Js(..) | Ctl::ShapeKnob(_))
                 if self.fxc_ikey(&c).is_some_and(|k| self.fxc_modulated(&k)) =>
             {
                 if let Some(k) = self.fxc_ikey(&c) {
@@ -1781,16 +1739,10 @@ impl App {
                     self.fxc_changed();
                 }
             }
-            Ctl::SlotType | Ctl::SlotShape | Ctl::SlotSync | Ctl::SlotMode | Ctl::SlotSh => {
-                self.fxc_slot_menu(c, x, y)
-            }
+            Ctl::ShapePreset => self.shape_preset_menu(x, y),
+            Ctl::ShapeSync => self.shape_sync_menu(x, y),
             Ctl::ModTile(id) => self.mods_menu(None, Some(id), x, y),
             Ctl::Tile(s) if self.mods_has_menu(&c) => self.mods_menu(Some(s), None, x, y),
-            // L'ancienne banque globale : la sorte du slot.
-            Ctl::Tile(s) if matches!(band_of(s), Some(Band::Global(_))) => {
-                self.fxc.view.sel_slot = s;
-                self.fxc_slot_menu(Ctl::SlotType, x, y);
-            }
             Ctl::JsMenu(panel, p) => self.fxc_js_menu(panel, p, x, y),
             Ctl::SourceMore => self.fxc_source_more(x, y),
             Ctl::SeqLane(l) => self.fxc_lane_menu(l, x, y),
@@ -2264,10 +2216,10 @@ impl App {
             }
         }
         if on(Axis::Mods) && s.mod_prob > 0.0 {
-            if self.fxc_ensure_bank().is_some() {
+            if self.fxc_ensure_shapes().is_some() {
                 for i in 1..=s.lfo_slots.clamp(1, 8) {
                     let rr = roll::roll_slot(&s, &mut self.fxc.rng);
-                    self.fxc_slot_apply_roll(i as i32, &rr);
+                    self.fxc_roll_shape(i as u8, &rr);
                 }
             }
             roll::mods(&mut self.fxc.t, &pool, &s, &mut self.fxc.rng);
@@ -2347,149 +2299,35 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
-    // La banque de sources
+    // Les formes que MO tire
     // -----------------------------------------------------------------------
 
-    /// La banque d'un slot : (piste, effet, numero 1..8).
-    fn fxc_bank_of(&mut self, slot: i32) -> Option<(Tk, usize, usize)> {
-        match band_of(slot) {
-            Some(Band::Lfo(n)) => {
-                let t = self.fxc_t()?;
-                let fx = self.fxc.chain.find(FxKind::Bank)?;
-                Some((t, fx, n as usize))
-            }
-            Some(Band::Global(n)) => {
-                let (mt, fx) = self.fxc_global_bank()?;
-                Some((mt, fx, n as usize))
-            }
-            _ => None,
-        }
-    }
-
-    fn fxc_sel_slot_state(&self) -> Option<(cp_fxcview::Slot, bool)> {
-        let s = self.fxc.view.sel_slot;
-        match band_of(s) {
-            Some(Band::Lfo(n)) => self
-                .fxc
-                .bank
-                .as_ref()
-                .map(|b| (b.slots[n as usize - 1].clone(), false)),
-            Some(Band::Global(n)) => self
-                .fxc
-                .gbank
-                .as_ref()
-                .map(|b| (b.slots[n as usize - 1].clone(), true)),
-            _ => None,
-        }
-    }
-
-    fn fxc_slot_write(&mut self, w: SlotW) {
-        let s = self.fxc.view.sel_slot;
-        self.fxc_slot_write_at(s, w);
-    }
-
-    fn fxc_slot_write_at(&mut self, slot: i32, w: SlotW) {
-        let Some((t, fx, i)) = self.fxc_bank_of(slot) else {
+    /// La forme du slot `n` (1..16) tiree par MO : une boucle a la piste
+    /// (« Shape k », posee si le slot n'en a pas ; une copie d'un global
+    /// garde sa forme), son preset, sa vitesse ou sa division, sa phase.
+    fn fxc_roll_shape(&mut self, n: u8, rr: &roll::SlotRoll) {
+        use cp_fxc::slots::shapes;
+        let (Some(t), Some(fx)) = (self.fxc_t(), self.fxc.chain.find(FxKind::Shapes)) else {
             return;
         };
-        let r = self.r;
-        let field = |f: SlotField| match f {
-            SlotField::Shape => bank::shape(i),
-            SlotField::Rate => bank::rate(i),
-            SlotField::Sync => bank::sync(i),
-            SlotField::Phase => bank::phase(i),
-            SlotField::Slew => bank::slew(i),
-            SlotField::Curve => bank::curve(i),
-            SlotField::Mode => bank::mode(i),
-            SlotField::Trig => bank::trig(i),
-            SlotField::Uni => bank::uni(i),
-            SlotField::Sh => bank::sh(i),
-            SlotField::Len => bank::len(i),
-        };
-        match w {
-            SlotW::On(v) => {
-                let cur = r.xc_get_raw(t, fx, bank::on(i)).0 > 0.5;
-                let on = v.unwrap_or(!cur);
-                r.xc_set_raw(t, fx, bank::on(i), on as u8 as f64);
-            }
-            SlotW::Raw(f, v) => {
-                r.xc_set_raw(t, fx, field(f), v);
-            }
-            SlotW::Norm(f, v) => {
-                r.xc_set(t, fx, field(f), v);
-            }
-            SlotW::Steps(st) => {
-                let v = bank::pack_steps(&st);
-                for (k, x) in v.iter().enumerate() {
-                    r.xc_set_raw(t, fx, bank::steps(i, k), *x);
-                }
-            }
+        if self.mods_map(t).id_of(n).is_some() {
+            return;
         }
-        if (101..=108).contains(&slot) {
-            self.fxc_refresh_gbank();
+        let code = shapes::code(n as usize);
+        self.own_load();
+        let mut s = match self.fxc.own.shape(code) {
+            Some(pts) => self.shape_get(t, fx, n as usize, pts),
+            None => cp_shape::Preset::Sine.shape(),
+        };
+        roll::apply_roll(&mut s, rr);
+        self.shape_put(t, fx, n as usize, &s, true, Some(true));
+        if self.fxc.own.has(code) {
+            self.fxc.own.set_shape(code, s, true);
         } else {
-            self.fxc_refresh_js(FxKind::Bank);
+            self.fxc.own.add_shape(n, s);
         }
-    }
-
-    fn fxc_slot_apply_roll(&mut self, slot: i32, rr: &roll::SlotRoll) {
-        self.fxc_slot_write_at(slot, SlotW::On(Some(true)));
-        if let Some(sh) = rr.shape {
-            self.fxc_slot_write_at(slot, SlotW::Raw(SlotField::Shape, sh as f64));
-        }
-        if let Some(hz) = rr.rate {
-            let n = ((hz / 0.01).ln() / 2000f64.ln()).clamp(0.0, 1.0);
-            self.fxc_slot_write_at(slot, SlotW::Norm(SlotField::Rate, n));
-        }
-        if let Some(sy) = rr.sync {
-            self.fxc_slot_write_at(slot, SlotW::Raw(SlotField::Sync, sy as f64));
-        }
-        if let Some(ph) = rr.phase {
-            self.fxc_slot_write_at(slot, SlotW::Raw(SlotField::Phase, ph));
-        }
-    }
-
-    fn fxc_slot_menu(&mut self, c: Ctl, x: f32, y: f32) {
-        let Some((s, _)) = self.fxc_sel_slot_state() else {
-            return;
-        };
-        let e: Vec<MenuEntry> = match c {
-            Ctl::SlotType => vec![
-                MenuEntry::check(1, "LFO", s.shape <= 4),
-                MenuEntry::check(2, "S&H", s.shape == 5 || s.shape == 6),
-                MenuEntry::check(3, "STEP", s.shape == 7),
-            ],
-            Ctl::SlotShape => (0..5)
-                .map(|i| MenuEntry::check(10 + i, bank::SHAPES[i as usize], s.shape as u32 == i))
-                .collect(),
-            Ctl::SlotSync => (0..11)
-                .map(|i| MenuEntry::check(20 + i, bank::SYNCS[i as usize], s.sync as u32 == i))
-                .collect(),
-            Ctl::SlotMode => (0..3)
-                .map(|i| MenuEntry::check(40 + i, bank::MODES[i as usize], s.mode as u32 == i))
-                .collect(),
-            _ => {
-                let mut v = vec![MenuEntry::check(50, "Noise", s.sh == 0)];
-                for k in 1..=8 {
-                    v.push(MenuEntry::check(
-                        50 + k,
-                        format!("LFO {k}"),
-                        s.sh as u32 == k,
-                    ));
-                }
-                v
-            }
-        };
-        match self.fxc_popup(x, y, &e) {
-            1 => self.fxc_slot_write(SlotW::Raw(SlotField::Shape, 0.0)),
-            2 => self.fxc_slot_write(SlotW::Raw(SlotField::Shape, 6.0)),
-            3 => self.fxc_slot_write(SlotW::Raw(SlotField::Shape, 7.0)),
-            i @ 10..=14 => self.fxc_slot_write(SlotW::Raw(SlotField::Shape, (i - 10) as f64)),
-            i @ 20..=30 => self.fxc_slot_write(SlotW::Raw(SlotField::Sync, (i - 20) as f64)),
-            i @ 40..=42 => self.fxc_slot_write(SlotW::Raw(SlotField::Mode, (i - 40) as f64)),
-            i @ 50..=58 => self.fxc_slot_write(SlotW::Raw(SlotField::Sh, (i - 50) as f64)),
-            _ => {}
-        }
+        self.own_save();
+        self.mods_refresh_rows();
     }
 
     // -----------------------------------------------------------------------
@@ -2497,32 +2335,22 @@ impl App {
     // -----------------------------------------------------------------------
 
     fn fxc_step(&mut self, c: Ctl, k: u8, v: f64) {
-        match c {
-            Ctl::Steps => {
-                if let Some((s, _)) = self.fxc_sel_slot_state() {
-                    let mut st = s.steps;
-                    st[k as usize % 16] = (v * 63.0).round().clamp(0.0, 63.0) as u8;
-                    self.fxc_slot_write(SlotW::Steps(st));
+        if let Ctl::SeqLane(l) = c {
+            let Some((t, fx)) = self.fxc_js(SEQ) else {
+                return;
+            };
+            // La loi de la vue (`panels::lane_raw`) : la valeur qu'elle
+            // montre est celle qu'on ecrit.
+            let raw = panels::lane_raw(l as usize, v);
+            self.r
+                .xc_set_raw(t, fx, panels::lane_base(l as usize) + k as usize, raw);
+            if let Some(j) = self.fxc.seq.as_mut() {
+                let p = panels::lane_base(l as usize) + k as usize;
+                if p < j.raw.len() {
+                    j.raw[p] = raw;
                 }
             }
-            Ctl::SeqLane(l) => {
-                let Some((t, fx)) = self.fxc_js(SEQ) else {
-                    return;
-                };
-                // La loi de la vue (`panels::lane_raw`) : la valeur qu'elle
-                // montre est celle qu'on ecrit.
-                let raw = panels::lane_raw(l as usize, v);
-                self.r
-                    .xc_set_raw(t, fx, panels::lane_base(l as usize) + k as usize, raw);
-                if let Some(j) = self.fxc.seq.as_mut() {
-                    let p = panels::lane_base(l as usize) + k as usize;
-                    if p < j.raw.len() {
-                        j.raw[p] = raw;
-                    }
-                }
-                self.fxc.view.mark();
-            }
-            _ => {}
+            self.fxc.view.mark();
         }
     }
 
@@ -2536,7 +2364,6 @@ impl App {
             return Some((t, self.fxc_source_fx()?));
         }
         let k = match panel {
-            panels::NOTES => FxKind::Notes,
             SEQ => FxKind::Seq,
             _ => return None,
         };
@@ -2544,26 +2371,11 @@ impl App {
     }
 
     /// L'effet d'un onglet, pose s'il manque : le premier geste sur la
-    /// Source pose CP Source, le premier sur une enveloppe pose le JSFX
-    /// Notes (refait s'il est d'avant les enveloppes), puis le geste
-    /// s'applique. Le sequenceur ne se pose que par son bouton.
+    /// Source pose CP Source, puis le geste s'applique. Le sequenceur ne se
+    /// pose que par son bouton.
     fn fxc_js_ready(&mut self, panel: u8) -> Option<(Tk, usize)> {
-        match panel {
-            panels::SRC if self.fxc_source_fx().is_none() => {
-                self.fxc_source_add()?;
-            }
-            panels::NOTES => {
-                let short = self
-                    .fxc
-                    .notes
-                    .as_ref()
-                    .is_some_and(|j| !j.has(notes::ENV_OUT[3]));
-                if short {
-                    self.fxc_rebuild_notes();
-                }
-                self.fxc_ensure_notes()?;
-            }
-            _ => {}
+        if panel == panels::SRC && self.fxc_source_fx().is_none() {
+            self.fxc_source_add()?;
         }
         self.fxc_js(panel)
     }
@@ -2586,13 +2398,6 @@ impl App {
                 None => self.fxc_refresh_js(FxKind::Source),
             }
             self.fxc.view.mark();
-            return;
-        }
-        if panel == panels::NOTES {
-            // Une enveloppe : le bouton suit la loi de CP Source, le curseur
-            // est en secondes.
-            r.xc_set_raw(t, fx, p, notes::env_from_knob(p, v));
-            self.fxc_refresh_js(FxKind::Notes);
             return;
         }
         if panel == SEQ {
@@ -2653,26 +2458,6 @@ impl App {
                 self.r.xc_set(t, fx, pi, v);
             }
             self.fxc_read_values(true);
-            return;
-        }
-        // La division d'une enveloppe des notes : le JSFX se pose au choix.
-        if panel == panels::NOTES {
-            let cur = match self.fxc_js(panel) {
-                Some((t, fx)) => self.r.xc_get_raw(t, fx, p).0.round() as i64,
-                None => 0,
-            };
-            let e: Vec<MenuEntry> = cp_source::AMP_SYNC_NAMES
-                .iter()
-                .enumerate()
-                .map(|(i, l)| MenuEntry::check(1000 + i as u32, *l, cur == i as i64))
-                .collect();
-            let id = self.fxc_popup(x, y, &e);
-            if id >= 1000 {
-                if let Some((t, fx)) = self.fxc_js_ready(panel) {
-                    self.r.xc_set_raw(t, fx, p, (id - 1000) as f64);
-                    self.fxc_refresh_js(FxKind::Notes);
-                }
-            }
             return;
         }
         let Some((t, fx)) = self.fxc_js(panel) else {
@@ -3172,23 +2957,23 @@ impl App {
         };
         pool.sort();
         let settings = self.fxc.roll.clone();
-        // De la modulation : une part des parametres suivis recevra un LFO
-        // de la banque, tire au hasard (comme l'axe MO de ROLL). Seulement
-        // sur la piste suivie ; la banque s'y pose d'abord (avant de prendre
-        // le modele), et ses LFO sont tires a leur arrivee (sinon tous se
-        // ressembleraient).
-        let mut bank_ok = false;
-        if post.mods > 0.0 && here && !pool.is_empty() {
-            let fresh = self.fxc.chain.find(FxKind::Bank).is_none();
-            if self.fxc_ensure_bank().is_some() {
-                if fresh {
-                    for i in 1..=settings.lfo_slots.clamp(1, 8) {
-                        let rr = roll::roll_slot(&settings, &mut rng);
-                        self.fxc_slot_apply_roll(i as i32, &rr);
-                    }
+        // De la modulation : une part des parametres suivis recevra une
+        // forme de la piste, tiree au hasard (comme l'axe MO de ROLL).
+        // Seulement sur la piste suivie ; le JSFX des formes s'y pose d'abord
+        // (avant de prendre le modele), et les slots que rien ne tient
+        // recoivent une boucle tiree (sinon toutes se ressembleraient).
+        let mut shapes_ok = false;
+        if post.mods > 0.0 && here && !pool.is_empty() && self.fxc_ensure_shapes().is_some() {
+            let map = self.mods_map(t);
+            self.own_load();
+            for i in 1..=settings.lfo_slots.clamp(1, 8) as u8 {
+                let code = cp_fxc::slots::shapes::code(i as usize);
+                if !self.fxc.own.has(code) && map.id_of(i).is_none() {
+                    let rr = roll::roll_slot(&settings, &mut rng);
+                    self.fxc_roll_shape(i, &rr);
                 }
-                bank_ok = true;
             }
+            shapes_ok = true;
         }
         let index_of = |g: &str| places.iter().find(|p| p.1 == g).map(|p| p.0);
         let mut model = if here {
@@ -3227,7 +3012,7 @@ impl App {
             }
         }
         let mut modulated = 0;
-        if bank_ok {
+        if shapes_ok {
             let mut s = settings.clone();
             s.mod_prob = post.mods;
             roll::mods(&mut model, &pool, &s, &mut rng);
@@ -3467,13 +3252,20 @@ impl App {
                 r.xc_set_raw(t, fx, 1, 0.0);
             }
         }
+        // La banque d'un preset de la version 1 : posee comme elle etait,
+        // puis la piste migre vers ses formes (au meme son).
         if let Some(vals) = &p.bank {
-            if let Some(fx) = self.fxc_ensure_bank() {
+            let fx = match self.fxc.chain.find(FxKind::Bank) {
+                Some(fx) => Some(fx),
+                None => self.fxc_insert(bank::LFO_ADD, None),
+            };
+            if let Some(fx) = fx {
                 for (k, v) in vals.iter().enumerate() {
                     if !(40..56).contains(&k) && k < 144 {
                         r.xc_set(t, fx, k, *v);
                     }
                 }
+                self.fxc.shape_migrate = true;
             }
         }
         r.xc_set_track_ext(t, keys::ROUTES, &p.routes);
@@ -3568,13 +3360,14 @@ impl App {
                 }
             }
         }
-        if let Some(fx) = self.fxc.chain.find(FxKind::Bank) {
-            s.bank = Some(
-                (0..self.r.xc_param_count(t, fx))
-                    .map(|k| self.r.xc_get(t, fx, k))
-                    .collect(),
-            );
+        // Les formes de la piste (les siennes et les copies des globaux) :
+        // leurs points et leurs reglages.
+        for m in &self.fxc.mods_rows {
+            if let (Some(code), Some(sh)) = (m.slot, m.shape.as_ref()) {
+                s.shapes.insert(code, cp_fxc::mods::shape_line(sh));
+            }
         }
+        let _ = t;
         s.internal = self.fxc_internal_capture();
         let name = name.to_string();
         if let Some(p) = self.fxc.preset.as_mut() {
@@ -3592,7 +3385,7 @@ impl App {
 
     /// Un snapshot ne touche que les effets qu'il connait.
     fn fxc_recall_snapshot(&mut self, name: &str) {
-        let Some(s) = self
+        let Some(mut s) = self
             .fxc
             .preset
             .as_ref()
@@ -3602,6 +3395,9 @@ impl App {
             return;
         };
         let Some(t) = self.fxc_t() else { return };
+        // Un snapshot d'avant les formes : ses numeros (LFO 1..8, ENV
+        // 201..204) se recalent par la table de la piste migree.
+        self.fxc_snapshot_to_shapes(t, &mut s);
         let r = self.r;
         let known: Vec<String> = s.fx.iter().map(|f| f.0.clone()).collect();
         let labels = self.fxc_fx_labels();
@@ -3684,6 +3480,9 @@ impl App {
                 }
             }
         }
+        // Les formes du snapshot : celles que la piste tient reprennent
+        // leurs points et leurs reglages.
+        self.fxc_snapshot_shapes(t, &s.shapes);
         self.fxc.t.snapshot = name.to_string();
         self.fxc.eng_cache.clear();
         self.fxc_count("snap_load");
@@ -3886,8 +3685,8 @@ impl App {
         // ce que les effets internes portaient s'en va, et chaque reglage
         // retrouve son effet par son genre (jamais un autre effet).
         let wants = |kind: &str| int.keys().any(|(k, _)| k == kind);
-        if wants("bank") && self.fxc.chain.find(FxKind::Bank).is_none() {
-            self.fxc_ensure_bank();
+        if wants("shapes") && self.fxc.chain.find(FxKind::Shapes).is_none() {
+            self.fxc_ensure_shapes();
         }
         if wants("bridge") && self.fxc.chain.find(FxKind::Bridge).is_none() {
             self.fxc_ensure_bridge();
@@ -3957,20 +3756,8 @@ impl App {
         self.fxc_repair_links(t, &snap);
         // La chaine a change : relue avant toute place.
         self.fxc_scan_chain();
-        if let Some(fx) = self.fxc.chain.find(FxKind::Bank) {
-            for i in 1..=8 {
-                r.xc_set_raw(t, fx, bank::on(i), (i == 1) as u8 as f64);
-                r.xc_set_raw(t, fx, bank::shape(i), 0.0);
-                r.xc_set_raw(t, fx, bank::sync(i), 0.0);
-                r.xc_set_raw(t, fx, bank::phase(i), 0.0);
-                r.xc_set(
-                    t,
-                    fx,
-                    bank::rate(i),
-                    ((1.0f64 / 0.01).ln() / 2000f64.ln()).clamp(0.0, 1.0),
-                );
-            }
-        }
+        // Les formes de la piste restent (ses modulateurs) ; leurs liens
+        // sont partis avec les parametres.
         if let Some(b) = self.fxc.chain.find(FxKind::Bridge) {
             for n in 0..8 {
                 r.xc_set_raw(t, b, bridge::MACRO_IN + n, 0.0);
@@ -4036,50 +3823,30 @@ fn fx_kind_at(r: &cp_sys::reaper::Reaper, t: Tk, i: usize) -> FxKind {
     cp_fxc::slots::fx_kind(&r.xc_fx_name(t, i))
 }
 
-/// Un champ d'un slot de banque.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum SlotField {
-    Shape,
-    Rate,
-    Sync,
-    Phase,
-    Slew,
-    Curve,
-    Mode,
-    Trig,
-    Uni,
-    Sh,
-    Len,
-}
-
 /// La position (0..1) que prend au double-clic un bouton d'un effet interne
 /// ou de la fenetre (celle que `fxc_value` recoit d'un geste) : le defaut de
 /// son curseur (le texte du JSFX, la table de CP Source), le reglage d'un pad
 /// neuf, une profondeur nulle. Aucune : un parametre d'effet (`Ctl::Knob`,
 /// `fxc_param_default`) ou un controle sans defaut.
 pub(crate) fn knob_default(c: &Ctl) -> Option<f64> {
-    use crate::fxc_sync::{JS_BRIDGE, JS_LFO, JS_NOTES, JS_SEQ, own_slider};
+    use crate::fxc_sync::{JS_BRIDGE, JS_SEQ, own_slider};
     match c {
         Ctl::Js(panels::SRC, p) => cp_source::PARAMS.get(*p).map(|d| d.1),
-        // Une enveloppe : le bouton suit la loi de CP Source.
-        Ctl::Js(panels::NOTES, p) => {
-            let s = own_slider(JS_NOTES, *p)?;
-            notes::env_of(*p).map(|_| notes::env_knob(*p, s.def))
-        }
         Ctl::Js(SEQ, p) => own_slider(JS_SEQ, *p)?.norm_default(),
         Ctl::Macro(n) => {
             let m = (*n as usize).checked_sub(1)?;
             own_slider(JS_BRIDGE, bridge::MACRO_IN + m)?.norm_default()
         }
-        // RATE, PHASE, CURVE, SLEW : le bouton est le normalise de REAPER.
-        Ctl::SlotKnob(k) => {
-            let p = match k {
-                0 => bank::rate(1),
-                1 => bank::phase(1),
-                2 => bank::curve(1),
-                _ => bank::slew(1),
-            };
-            own_slider(JS_LFO, p)?.norm_default()
+        // AMOUNT, SMOOTH, RANDOM : ceux d'une forme neuve (RATE ou TIME
+        // dependent de son mode : `shape_knob_reset`).
+        Ctl::ShapeKnob(k @ 1..=3) => {
+            use cp_fxc::slots::shapes::{Field, knob};
+            let s = cp_shape::Shape::default();
+            Some(match k {
+                1 => knob(Field::Amount, s.amount),
+                2 => knob(Field::Smooth, s.smooth),
+                _ => knob(Field::Random, s.random),
+            })
         }
         Ctl::PadField(f) => Some(cp_fxcview::pad_knob(*f, &Pad::default())),
         Ctl::AxisKnob(a) => {
@@ -4090,15 +3857,6 @@ pub(crate) fn knob_default(c: &Ctl) -> Option<f64> {
         Ctl::DmodDepth(..) => Some(0.5),
         _ => None,
     }
-}
-
-/// Une ecriture dans un slot.
-#[derive(Clone, Debug)]
-pub(crate) enum SlotW {
-    On(Option<bool>),
-    Raw(SlotField, f64),
-    Norm(SlotField, f64),
-    Steps([u8; 16]),
 }
 
 #[allow(dead_code)]

@@ -27,6 +27,7 @@ pub mod links;
 pub mod migrate;
 pub mod model;
 pub mod mods;
+pub mod mods_old;
 pub mod pad;
 pub mod preset;
 pub mod roll;

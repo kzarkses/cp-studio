@@ -1531,3 +1531,97 @@ fn envelope_links_are_adopted_back() {
         None
     );
 }
+
+#[test]
+fn a_snapshot_keeps_its_shapes_and_an_old_one_finds_them_by_the_code_map() {
+    use crate::migrate::CodeMap;
+    use crate::mods::{shape_line, shape_of_line};
+    // Un snapshot d'aujourd'hui : les formes par leur source, et un reglage
+    // de forme mene (par genre, « shapes »).
+    let mut s = Snapshot::default();
+    let mut adsr = cp_shape::Preset::Adsr.shape();
+    adsr.ms = 750.0;
+    s.shapes.insert(302, shape_line(&adsr));
+    let mut led = PState::default();
+    led.add_source(231).unwrap();
+    s.internal.insert(("shapes".into(), 14), led.clone());
+    let mut p = Preset::default();
+    p.snapshots.insert("A".into(), s.clone());
+    let back = preset::decode(&preset::encode(&p)).unwrap();
+    let b = &back.snapshots["A"];
+    assert_eq!(b, &s);
+    assert_eq!(shape_of_line(&b.shapes[&302]).unwrap(), adsr);
+    let here = Internals {
+        shapes: Some("{H}".into()),
+        ..Internals::default()
+    };
+    let mut t = Track::default();
+    preset::internal_restore(&mut t, &here, &b.internal);
+    assert_eq!(t.params[&pkey("{H}", 14)], led);
+    // Un snapshot d'avant les formes : ses sources 1..8 et 201..204, et les
+    // reglages de sa banque. La table de la piste les recale ; ses liens
+    // gardent leurs profondeurs.
+    let mut old = PState::default();
+    old.add_source(3).unwrap();
+    old.add_source(202).unwrap();
+    old.srcs[1].depth = -0.3;
+    old.srcs[1].dmods.push(Src::new(3, 0.5));
+    let codes = CodeMap::from_text("3:301,202:305");
+    let mut now = old.clone();
+    codes.apply_state(&mut now);
+    assert_eq!(
+        (
+            now.srcs[0].slot,
+            now.srcs[1].slot,
+            now.srcs[1].dmods[0].slot
+        ),
+        (301, 305, 301)
+    );
+    assert_eq!((now.srcs[1].depth, now.srcs[1].dmods[0].depth), (-0.3, 0.5));
+    assert_eq!(now.range, old.range);
+}
+
+#[test]
+fn mo_rolls_shapes_of_the_track() {
+    let mut t = Track::default();
+    let keys: Vec<String> = (0..20).map(|i| pkey("{A}", i)).collect();
+    for k in &keys {
+        t.param_mut(k).sel = true;
+    }
+    let s = Settings {
+        mod_prob: 1.0,
+        lfo_slots: 3,
+        ..Settings::default()
+    };
+    let mut rng = Rng::new(9);
+    assert!(roll::mods(&mut t, &keys, &s, &mut rng));
+    for k in &keys {
+        let slot = t.params[k].srcs[0].slot;
+        assert!((301..=303).contains(&slot), "{slot}");
+    }
+    let mut sh = cp_shape::Shape::default();
+    sh.seed = 5;
+    sh.bipolar = false;
+    let rr = roll::SlotRoll {
+        shape: Some(4),
+        rate: Some(3.0),
+        sync: Some(0),
+        phase: Some(0.25),
+    };
+    roll::apply_roll(&mut sh, &rr);
+    assert_eq!(sh.points(), cp_shape::Preset::Square.points().as_slice());
+    assert_eq!(
+        (sh.hz, sh.sync, sh.phase, sh.seed, sh.bipolar),
+        (3.0, None, 0.25, 5, false)
+    );
+    roll::apply_roll(
+        &mut sh,
+        &roll::SlotRoll {
+            shape: None,
+            rate: None,
+            sync: Some(5),
+            phase: None,
+        },
+    );
+    assert_eq!(sh.sync, Some(cp_shape::Div::BAR));
+}

@@ -1,27 +1,28 @@
-//! LES MODULATEURS dans REAPER (la WorkStation) : un modulateur appartient a
-//! SA piste ; un LFO devient global sur demande ([`cp_fxc::mods`]).
+//! LES MODULATEURS dans REAPER (la WorkStation) : des formes (`cp_shape`),
+//! chacune a SA piste, dans un slot de son JSFX « FX Constellation -
+//! Shapes » ([`cp_fxc::mods`]) ; une boucle devient globale sur demande.
 //!
-//! - Les modulateurs de la piste montree (`P_EXT:CPS_TMODS`) : ses LFO (les
-//!   slots de SA banque `CP_Mod LFO`), ses enveloppes (ENV 1-4 du JSFX
-//!   Notes), ses sources de note. Une piste neuve n'en a aucun.
-//! - Les globaux vivent dans le projet (ProjExtState), relus a chaque
-//!   battement lent : un projet ouvert, un autre onglet, une annulation.
-//!   Une piste qui s'en sert en a une COPIE dans un slot de sa banque (la
-//!   table global -> slot est dans la piste, `P_EXT:CPS_MODMAP`) ; un
-//!   reglage change sur une copie passe au global, puis a toutes ses autres
-//!   copies : memes reglages, meme graine, meme valeur. Seuls les globaux se
-//!   synchronisent.
-//! - Reprise : un slot allume d'une piste qui n'est ni a elle ni a un global
-//!   devient « LFO n » ; une enveloppe ou une source de note que ses liens
-//!   lisent devient a elle.
-//! - Un projet d'avant (tous les modulateurs dans le projet) migre une fois
-//!   ([`cp_fxc::mods::migrate_track`]).
+//! - Les modulateurs de la piste montree (`P_EXT:CPS_SHAPES`) : ses formes
+//!   (leur nom, leur couleur, leur forme : points et reglages) et ses
+//!   sources de note. Une piste neuve n'en a aucun.
+//! - Les formes globales vivent dans le projet (ProjExtState), relues a
+//!   chaque battement lent : un projet ouvert, un autre onglet, une
+//!   annulation. Une piste qui s'en sert en a une COPIE dans un slot de son
+//!   JSFX (la table global -> slot est dans la piste, `P_EXT:CPS_SHAPEMAP`) ;
+//!   un reglage change sur une copie passe au global, puis a toutes ses
+//!   autres copies : meme forme, meme graine, meme valeur.
+//! - Reprise : un slot allume que rien ne tient devient « Shape n » ; une
+//!   source de note que ses liens lisent devient a la piste.
+//! - Un projet d'avant migre : ses globaux (des LFO de la banque, version 2)
+//!   deviennent des formes au premier battement ; une piste, quand elle est
+//!   montree (`fxc_shapes.rs`). Plus tot encore (version 1, tous les
+//!   modulateurs dans le projet) : [`cp_fxc::mods_old::migrate_track`].
 
-use cp_fxc::mods::{
-    self, Cat, Mods, SETTINGS, SlotMap, TrackMods, fresh_vals, seed_param, slot_params,
-};
-use cp_fxc::slots::{Band, FxKind, band_of, bank};
+use cp_fxc::mods::{self, Cat, Mods, SlotMap, TrackMods};
+use cp_fxc::mods_old;
+use cp_fxc::slots::{Band, FxKind, band_of, shapes};
 use cp_fxcview::{Ctl, ModRow};
+use cp_shape::{Mode, Preset, Shape};
 use cp_sys::fxc::Tk;
 use cp_sys::ui::MenuEntry;
 
@@ -41,25 +42,20 @@ impl App {
         self.fxc.mods = Mods::from_text(&t);
     }
 
-    /// Les globaux ecrits ; la version du modele avec eux (une liste sans
-    /// version serait migree, et ses globaux perdus).
-    fn mods_save(&mut self) {
+    /// Les globaux ecrits ; la version du modele avec eux.
+    pub(crate) fn mods_save(&mut self) {
         let t = self.fxc.mods.to_text();
         self.r.xc_set_proj_ext(mods::SECTION, mods::KEY, &t);
         self.r
             .xc_set_proj_ext(mods::SECTION, mods::VERSION_KEY, mods::VERSION);
     }
 
-    fn mods_map(&self, t: Tk) -> SlotMap {
+    pub(crate) fn mods_map(&self, t: Tk) -> SlotMap {
         SlotMap::from_text(&self.r.xc_track_ext(t, mods::MAP_KEY).unwrap_or_default())
     }
 
-    fn mods_set_map(&self, t: Tk, m: &SlotMap) {
+    pub(crate) fn mods_set_map(&self, t: Tk, m: &SlotMap) {
         self.r.xc_set_track_ext(t, mods::MAP_KEY, &m.to_text());
-    }
-
-    fn own_of(&self, t: Tk) -> TrackMods {
-        TrackMods::from_text(&self.r.xc_track_ext(t, mods::TRACK_KEY).unwrap_or_default())
     }
 
     fn own_set(&self, t: Tk, o: &TrackMods) {
@@ -68,70 +64,72 @@ impl App {
 
     /// Les modulateurs de la piste montree, relus.
     pub(crate) fn own_load(&mut self) {
-        self.fxc.own = self.fxc.tk.map(|t| self.own_of(t)).unwrap_or_default();
+        self.fxc.own = self
+            .fxc
+            .tk
+            .map(|t| self.own_of_track(t))
+            .unwrap_or_default();
     }
 
     /// Ceux de la piste montree, ecrits (l'annulation les ramene).
-    fn own_save(&mut self) {
+    pub(crate) fn own_save(&mut self) {
         if let Some(t) = self.fxc.tk {
             self.own_set(t, &self.fxc.own);
             self.r.mark_dirty();
         }
     }
 
-    fn mods_bank_of(&self, t: Tk) -> Option<usize> {
-        self.r.xc_fx_find(t, bank::LFO_NAME)
-    }
-
-    /// Les slots allumes d'une banque.
-    fn mods_lit(&self, t: Tk, fx: usize) -> Vec<u8> {
-        (1..=8u8)
-            .filter(|&s| self.r.xc_get(t, fx, bank::on(s as usize)) > 0.5)
-            .collect()
-    }
-
-    /// Les reglages d'un slot, en normalises ; un reglage module (un lien
-    /// sur lui) se lit a sa base, pas a sa valeur du moment.
-    fn mods_read(&self, t: Tk, fx: usize, slot: u8) -> [f64; SETTINGS] {
-        let mut v = [0.0; SETTINGS];
-        for (k, p) in slot_params(slot as usize).iter().enumerate() {
-            let modded = self
-                .r
-                .xc_cfg(t, fx, &format!("param.{p}.mod.active"))
-                .is_some_and(|s| s.trim() == "1");
-            let base = modded
-                .then(|| self.r.xc_cfg(t, fx, &format!("param.{p}.mod.baseline")))
-                .flatten()
-                .and_then(|s| s.trim().parse::<f64>().ok());
-            v[k] = base.unwrap_or_else(|| self.r.xc_get(t, fx, *p));
-        }
-        v
-    }
-
-    /// Ecrit des reglages dans un slot, et sa graine (0 : celle du slot).
-    fn mods_write(&self, t: Tk, fx: usize, slot: u8, seed: u32, vals: &[f64; SETTINGS]) {
-        for (k, p) in slot_params(slot as usize).iter().enumerate() {
-            self.r.xc_set(t, fx, *p, vals[k]);
-        }
-        self.r
-            .xc_set_raw(t, fx, seed_param(slot as usize), seed as f64);
+    /// La forme d'un slot telle qu'elle joue : ses points (gardes), ses
+    /// reglages et son interrupteur (lus du JSFX de la piste montree).
+    fn shape_live(&self, n: usize, points_from: &Shape) -> (Shape, bool) {
+        let Some(j) = self.fxc.shapes.as_ref() else {
+            return (points_from.clone(), false);
+        };
+        let s = cp_shape::jsfx::read(points_from, |f| j.r(shapes::p(n, f)));
+        (s, j.r(shapes::p(n, cp_shape::jsfx::Field::On)) > 0.5)
     }
 
     /// Les lignes du panneau : les modulateurs de la piste, puis les globaux
     /// (et le slot de leur copie ici).
     pub(crate) fn mods_rows(&self) -> Vec<ModRow> {
         let map = self.fxc.tk.map(|t| self.mods_map(t)).unwrap_or_default();
-        let own = self.fxc.own.list.iter().map(|m| ModRow {
-            id: 0,
-            name: m.name.clone(),
-            color: m.color,
-            slot: Some(m.slot),
+        let has_source = self.fxc.chain.find(FxKind::Source).is_some();
+        let own = self.fxc.own.list.iter().map(|m| {
+            let (shape, on) = match (&m.shape, shapes::slot(m.slot)) {
+                (Some(s), Some(n)) => {
+                    let (s, on) = self.shape_live(n, s);
+                    (Some(s), on)
+                }
+                _ => (None, true),
+            };
+            let sustain = shape.as_ref().is_some_and(|s| s.mode == Mode::Sustain);
+            ModRow {
+                id: 0,
+                name: m.name.clone(),
+                color: m.color,
+                slot: Some(m.slot),
+                shape,
+                on,
+                // « follow AMP » : une forme SUSTAIN de la piste quand CP
+                // Source est la (l'ENV 1 d'avant la suit).
+                follow_amp: (m.follow_amp || (has_source && sustain)).then_some(m.follow_amp),
+            }
         });
-        let globals = self.fxc.mods.list.iter().map(|m| ModRow {
-            id: m.id,
-            name: m.name.clone(),
-            color: m.color,
-            slot: map.slot_of(m.id).map(i32::from),
+        let globals = self.fxc.mods.list.iter().map(|m| {
+            let slot = map.slot_of(m.id).map(|s| shapes::code(s as usize));
+            let (shape, on) = match slot.and_then(shapes::slot) {
+                Some(n) => self.shape_live(n, &m.shape),
+                None => (m.shape.clone(), false),
+            };
+            ModRow {
+                id: m.id,
+                name: m.name.clone(),
+                color: m.color,
+                slot,
+                shape: Some(shape),
+                on,
+                follow_amp: None,
+            }
         });
         own.chain(globals).collect()
     }
@@ -146,7 +144,7 @@ impl App {
         // Le choix d'un modulateur qui n'existe plus tombe.
         let sel = self.fxc.view.sel_slot;
         let gone = match band_of(sel) {
-            Some(Band::Lfo(_)) | Some(Band::Env(_)) | Some(Band::Note(_)) => {
+            Some(Band::Shape(_)) | Some(Band::Note(_)) => {
                 !self.fxc.mods_rows.iter().any(|m| m.slot == Some(sel))
             }
             Some(Band::Seq(_)) => self.fxc.seq.is_none(),
@@ -171,16 +169,16 @@ impl App {
             })
     }
 
-    /// Les LFO de la piste montree (les siens et les copies des globaux) :
-    /// (slot, nom).
-    pub(crate) fn mods_lfos(&self) -> Vec<(i32, String)> {
+    /// Les formes de la piste montree (les siennes et les copies des
+    /// globaux) : (source, nom).
+    pub(crate) fn mods_shapes(&self) -> Vec<(i32, String)> {
         let mut v: Vec<(i32, String)> = self
             .fxc
             .mods_rows
             .iter()
             .filter_map(|m| {
                 m.slot
-                    .filter(|s| (1..=8).contains(s))
+                    .filter(|s| shapes::slot(*s).is_some())
                     .map(|s| (s, m.name.clone()))
             })
             .collect();
@@ -201,8 +199,7 @@ impl App {
     /// Le « + » d'une categorie.
     pub(crate) fn mods_add(&mut self, cat: Cat) {
         match cat {
-            Cat::Lfo => self.mods_new_lfo(),
-            Cat::Env => self.mods_new_env(),
+            Cat::Shape => self.mods_new_shape(),
             Cat::Note => {
                 let missing = self.fxc.own.missing_notes();
                 let pick = match missing.as_slice() {
@@ -229,52 +226,38 @@ impl App {
         }
     }
 
-    /// Un slot libre de la banque de la piste montree (la banque posee au
-    /// besoin) : ni a elle, ni a un global, ni allume ; un slot que des
-    /// liens lisent encore en dernier.
+    /// Un slot libre du JSFX Shapes de la piste montree (pose au besoin) :
+    /// ni a elle, ni a un global, ni allume ; un slot que des liens lisent
+    /// encore en dernier.
     fn mods_free_slot(&mut self) -> Option<(Tk, usize, u8)> {
         let t = self.fxc.tk?;
-        let fx = self.fxc_ensure_bank()?;
+        let fx = self.fxc_ensure_shapes()?;
         let map = self.mods_map(t);
-        let lit = self.mods_lit(t, fx);
+        let lit = self.shapes_lit(t, fx);
         let linked = mods::used_sources(&self.fxc.t);
         match mods::free_slot(&self.fxc.own, &map, &lit, &linked) {
             Some(s) => Some((t, fx, s)),
             None => {
-                self.fxc_say("Eight LFOs already on this track");
+                self.fxc_say("Sixteen shapes already on this track");
                 None
             }
         }
     }
 
-    /// « LFO n » : un sinus neuf dans un slot libre, choisi.
-    fn mods_new_lfo(&mut self) {
+    /// « Shape n » : un sinus en boucle, dans un slot libre, choisi.
+    fn mods_new_shape(&mut self) {
         let Some((t, fx, s)) = self.mods_free_slot() else {
             return;
         };
-        self.mods_write(t, fx, s, 0, &fresh_vals());
+        let mut shape = Preset::Sine.shape();
+        // Une graine a elle : deux formes au hasard ne tirent pas pareil.
+        shape.seed = self.fxc.rng.int(1, cp_shape::model::SEED_MAX as i64) as u32;
+        self.shape_put(t, fx, s as usize, &shape, true, Some(true));
         self.own_load();
-        self.fxc.own.add_lfo(s);
+        self.fxc.own.add_shape(s, shape);
         self.own_save();
-        self.fxc_refresh_js(FxKind::Bank);
-        self.fxc.view.sel_slot = s as i32;
-        self.fxc_count("mod_lfo");
-        self.mods_changed();
-    }
-
-    /// La prochaine enveloppe : le JSFX Notes se pose s'il manque (le plan,
-    /// `Ctx::keep_notes`).
-    fn mods_new_env(&mut self) {
-        if self.fxc.tk.is_none() {
-            return;
-        }
-        self.own_load();
-        let Some(s) = self.fxc.own.add_env() else {
-            return;
-        };
-        self.own_save();
-        self.fxc.view.sel_slot = s;
-        self.fxc_count("mod_env");
+        self.fxc.view.sel_slot = shapes::code(s as usize);
+        self.fxc_count("mod_shape");
         self.mods_changed();
     }
 
@@ -292,16 +275,16 @@ impl App {
         self.mods_changed();
     }
 
-    /// « Global n » : un LFO global neuf, pose ici et choisi.
+    /// « Global n » : une boucle globale neuve, posee ici et choisie.
     fn mods_new_global(&mut self) {
         self.mods_load();
         let name = self.fxc.mods.next_name("Global");
         let id = self.fxc.mods.add(&name);
         self.mods_save();
         match self.mods_place(id) {
-            Some(s) => self.fxc.view.sel_slot = s as i32,
-            // Pas de place ici : il reste dans le projet (les autres pistes
-            // le voient).
+            Some(s) => self.fxc.view.sel_slot = shapes::code(s as usize),
+            // Pas de place ici : elle reste dans le projet (les autres pistes
+            // la voient).
             None => self.mods_refresh_rows(),
         }
         self.fxc_count("mod_global");
@@ -309,77 +292,109 @@ impl App {
     }
 
     /// La copie du global `id` sur la piste montree : son slot (pose si
-    /// besoin, avec les reglages du global et sa graine).
+    /// besoin, avec la forme du global et sa graine).
     pub(crate) fn mods_place(&mut self, id: u32) -> Option<u8> {
         let t = self.fxc.tk?;
-        let vals = self.fxc.mods.get(id)?.vals;
+        let shape = self.fxc.mods.get(id)?.shape.clone();
         let mut map = self.mods_map(t);
         if let Some(s) = map.slot_of(id) {
             return Some(s);
         }
         let (t, fx, slot) = self.mods_free_slot()?;
         map.pairs.push((id, slot));
-        self.mods_write(t, fx, slot, id, &vals);
+        self.shape_put(t, fx, slot as usize, &shape, true, Some(true));
         self.mods_set_map(t, &map);
         self.r.mark_dirty();
-        self.fxc_refresh_js(FxKind::Bank);
         self.mods_refresh_rows();
         Some(slot)
+    }
+
+    /// La forme d'un global change : chacune de ses copies, sur chaque piste
+    /// (sauf `skip`, deja ecrite), la prend (ses points si `points`).
+    pub(crate) fn mods_spread(&mut self, id: u32, s: &Shape, points: bool, skip: Option<Tk>) {
+        for i in 0..self.r.xc_track_count() {
+            let Some(t2) = self.r.xc_track_index(i) else {
+                continue;
+            };
+            if Some(t2) == skip {
+                continue;
+            }
+            let Some(n) = self.mods_map(t2).slot_of(id) else {
+                continue;
+            };
+            let Some(fx) = self.shapes_fx_of(t2) else {
+                continue;
+            };
+            self.shape_put(t2, fx, n as usize, s, points, None);
+        }
+        self.r.mark_dirty();
     }
 
     // -----------------------------------------------------------------------
     // Global, local, retirer, renommer, eteindre
     // -----------------------------------------------------------------------
 
-    /// Le globe de l'editeur : le LFO choisi devient global, ou un global
-    /// revient a cette piste.
+    /// Le globe de l'editeur : la boucle choisie devient globale, ou un
+    /// global revient a cette piste.
     pub(crate) fn mods_toggle_global(&mut self) {
         let Some(t) = self.fxc.tk else { return };
-        let Some(Band::Lfo(s)) = band_of(self.fxc.view.sel_slot) else {
+        let code = self.fxc.view.sel_slot;
+        let Some(n) = shapes::slot(code) else {
             return;
         };
-        match self.mods_map(t).id_of(s) {
+        match self.mods_map(t).id_of(n as u8) {
             Some(id) => self.mods_make_local(id),
-            None => self.mods_make_global(s),
+            None => self.mods_make_global(n as u8),
         }
     }
 
-    /// Un LFO de la piste devient global : un modulateur du projet avec son
-    /// nom et ses reglages, dont ce slot est la premiere copie (ses liens ne
-    /// bougent pas).
-    fn mods_make_global(&mut self, s: u8) {
+    /// Une boucle de la piste devient globale : une forme du projet avec son
+    /// nom et sa forme (sa graine : son numero), dont ce slot est la premiere
+    /// copie (ses liens ne bougent pas). Une forme qui suit les notes reste
+    /// a sa piste.
+    fn mods_make_global(&mut self, n: u8) {
         let Some(t) = self.fxc.tk else { return };
-        let Some(fx) = self.mods_bank_of(t) else {
+        let Some(fx) = self.shapes_fx_of(t) else {
             return;
         };
         self.own_load();
-        let Some(name) = self.fxc.own.get(s as i32).map(|m| m.name.clone()) else {
+        let code = shapes::code(n as usize);
+        let Some(own) = self.fxc.own.get(code).cloned() else {
             return;
         };
+        let Some(pts) = own.shape.as_ref() else {
+            return;
+        };
+        let s = self.shape_get(t, fx, n as usize, pts);
+        if s.mode != Mode::Loop {
+            self.fxc_say("Only a loop can become global (it follows this track's notes)");
+            return;
+        }
         self.mods_load();
-        let unique = self.fxc.mods.unique_name(&name);
+        let unique = self.fxc.mods.unique_name(&own.name);
         let id = self.fxc.mods.add(&unique);
-        let vals = self.mods_read(t, fx, s);
+        let mut g = mods::as_global(s, id);
+        g.seed = id;
         if let Some(m) = self.fxc.mods.get_mut(id) {
-            m.vals = vals;
+            m.shape = g.clone();
         }
         self.mods_save();
-        self.fxc.own.remove(s as i32);
+        self.fxc.own.remove(code);
         self.own_save();
         let mut map = self.mods_map(t);
-        map.pairs.push((id, s));
+        map.pairs.push((id, n));
         self.mods_set_map(t, &map);
-        self.r.xc_set_raw(t, fx, seed_param(s as usize), id as f64);
+        self.shape_put(t, fx, n as usize, &g, false, None);
         self.fxc_count("mod_make_global");
         self.mods_changed();
     }
 
     /// Un global revient a sa piste : il quitte le projet, et chaque piste
-    /// qui en avait une copie la garde comme un LFO a elle (meme slot, meme
-    /// nom ; ses liens ne bougent pas).
+    /// qui en avait une copie la garde comme une forme a elle (meme slot,
+    /// meme nom ; ses liens ne bougent pas).
     fn mods_make_local(&mut self, id: u32) {
         self.mods_load();
-        let Some(name) = self.fxc.mods.get(id).map(|m| m.name.clone()) else {
+        let Some(g) = self.fxc.mods.get(id).cloned() else {
             return;
         };
         for i in 0..self.r.xc_track_count() {
@@ -390,8 +405,8 @@ impl App {
             let Some(s) = map.forget(id) else {
                 continue;
             };
-            let mut own = self.own_of(t);
-            own.add_named(s, &name);
+            let mut own = self.own_of_track(t);
+            own.add_named(s, &g.name, g.shape.clone());
             self.own_set(t, &own);
             self.mods_set_map(t, &map);
         }
@@ -404,13 +419,14 @@ impl App {
     }
 
     /// Retire un modulateur de la piste : ses liens se relachent, son slot
-    /// s'eteint (un LFO), il disparait.
+    /// s'eteint (une forme), il disparait.
     fn mods_remove_own(&mut self, slot: i32) {
         let Some(t) = self.fxc.tk else { return };
         mods::release(&mut self.fxc.t, slot);
-        if let (Some(Band::Lfo(s)), Some(fx)) = (band_of(slot), self.mods_bank_of(t)) {
-            self.r.xc_set(t, fx, bank::on(s as usize), 0.0);
-            self.fxc_refresh_js(FxKind::Bank);
+        if let (Some(n), Some(fx)) = (shapes::slot(slot), self.shapes_fx_of(t)) {
+            self.r
+                .xc_set_raw(t, fx, shapes::p(n, cp_shape::jsfx::Field::On), 0.0);
+            self.fxc_read_shapes(true);
         }
         self.own_load();
         self.fxc.own.remove(slot);
@@ -422,8 +438,8 @@ impl App {
         self.mods_changed();
     }
 
-    /// Retire un global du projet : sur chaque piste qui en a une copie,
-    /// ses liens se relachent et son slot s'eteint.
+    /// Retire un global du projet : sur chaque piste qui en a une copie, ses
+    /// liens se relachent et son slot s'eteint.
     fn mods_delete(&mut self, id: u32) {
         self.mods_load();
         for i in 0..self.r.xc_track_count() {
@@ -434,16 +450,17 @@ impl App {
             let Some(s) = map.forget(id) else {
                 continue;
             };
-            if let Some(fx) = self.mods_bank_of(t) {
-                self.r.xc_set(t, fx, bank::on(s as usize), 0.0);
+            if let Some(fx) = self.shapes_fx_of(t) {
+                self.r
+                    .xc_set_raw(t, fx, shapes::p(s as usize, cp_shape::jsfx::Field::On), 0.0);
             }
             self.mods_set_map(t, &map);
-            self.mods_release_on(t, s as i32);
+            self.mods_release_on(t, shapes::code(s as usize));
         }
         self.fxc.mods.remove(id);
         self.mods_save();
         self.r.mark_dirty();
-        self.fxc_refresh_js(FxKind::Bank);
+        self.fxc_read_shapes(true);
         self.fxc_count("mod_delete");
         self.mods_changed();
     }
@@ -490,9 +507,22 @@ impl App {
         self.mods_changed();
     }
 
-    /// L'interrupteur d'une source sans slot (enveloppe, note, sequenceur) :
-    /// tous ses liens se coupent, ou reprennent.
+    /// L'interrupteur du modulateur choisi : une forme, son curseur « On »
+    /// (une copie d'un global aussi : la piste n'entend plus sa copie) ; une
+    /// source sans slot (note, voie du sequenceur), tous ses liens.
     pub(crate) fn mods_power(&mut self, slot: i32) {
+        if let (Some(n), Some(t)) = (shapes::slot(slot), self.fxc.tk) {
+            let Some(fx) = self.shapes_fx_of(t) else {
+                return;
+            };
+            let p = shapes::p(n, cp_shape::jsfx::Field::On);
+            let on = self.r.xc_get_raw(t, fx, p).0 > 0.5;
+            self.r.xc_set_raw(t, fx, p, if on { 0.0 } else { 1.0 });
+            self.fxc_read_shapes(true);
+            self.mods_refresh_rows();
+            self.fxc.view.mark();
+            return;
+        }
         let off = !mods::muted(&self.fxc.t, slot);
         if mods::set_muted(&mut self.fxc.t, slot, off) > 0 {
             self.fxc_changed();
@@ -504,9 +534,8 @@ impl App {
     pub(crate) fn mods_menu(&mut self, slot: Option<i32>, id: Option<u32>, x: f32, y: f32) {
         let Some(t) = self.fxc.tk else { return };
         let gid = id.or_else(|| {
-            slot.and_then(|s| u8::try_from(s).ok())
-                .filter(|s| (1..=8).contains(s))
-                .and_then(|s| self.mods_map(t).id_of(s))
+            slot.and_then(shapes::slot)
+                .and_then(|n| self.mods_map(t).id_of(n as u8))
         });
         let name = match (gid, slot) {
             (Some(g), _) => self.fxc.mods.get(g).map(|m| m.name.clone()),
@@ -515,10 +544,14 @@ impl App {
         };
         let Some(name) = name else { return };
         let notes_fx = self.fxc.chain.find(FxKind::Notes);
+        let loops = slot
+            .and_then(|s| self.fxc.mods_rows.iter().find(|m| m.slot == Some(s)))
+            .and_then(|m| m.shape.as_ref())
+            .is_some_and(|s| s.mode == Mode::Loop);
         let mut e = vec![MenuEntry::off(name.clone()), MenuEntry::item(1, "Rename…")];
         match (gid, slot.and_then(band_of)) {
             (Some(_), Some(_)) => e.push(MenuEntry::item(2, "Make local")),
-            (None, Some(Band::Lfo(_))) => e.push(MenuEntry::item(3, "Make global")),
+            (None, Some(Band::Shape(_))) if loops => e.push(MenuEntry::item(3, "Make global")),
             (None, Some(Band::Note(k))) if notes_fx.is_some() => {
                 e.extend(self.mods_note_entries(k));
             }
@@ -542,8 +575,8 @@ impl App {
                 }
             }
             3 => {
-                if let Some(Band::Lfo(s)) = slot.and_then(band_of) {
-                    self.mods_make_global(s);
+                if let Some(n) = slot.and_then(shapes::slot) {
+                    self.mods_make_global(n as u8);
                 }
             }
             9 => match (gid, slot) {
@@ -621,17 +654,13 @@ impl App {
     // Le battement
     // -----------------------------------------------------------------------
 
-    /// LA MIGRATION d'un projet d'avant (une fois) : chaque copie d'un
-    /// modulateur du projet devient un LFO de sa piste, dans le meme slot ;
-    /// la liste ne garde que les globaux repris de la banque CP MOD. Un
-    /// projet sans liste n'a rien a migrer (rien n'y est ecrit).
+    /// LA MIGRATION DU PROJET (une fois) : un projet de la version 1 (tous
+    /// les modulateurs dans le projet) rend chaque copie a sa piste (la
+    /// liste d'avant, `CPS_TMODS`, que la migration de la piste reprend) ;
+    /// les globaux d'avant les formes (version 2) deviennent des formes.
     fn mods_migrate(&mut self) {
-        if self
-            .r
-            .xc_proj_ext(mods::SECTION, mods::VERSION_KEY)
-            .as_deref()
-            == Some(mods::VERSION)
-        {
+        let v = self.r.xc_proj_ext(mods::SECTION, mods::VERSION_KEY);
+        if v.as_deref() == Some(mods::VERSION) {
             return;
         }
         let text = self
@@ -642,120 +671,94 @@ impl App {
             return;
         }
         let mut list = Mods::from_text(&text);
-        let table = self
-            .r
-            .xc_proj_ext(mods::SECTION, mods::GLOBAL_KEY)
-            .unwrap_or_default();
-        let globals: Vec<u32> = mods::parse_globals(&table).iter().map(|p| p.1).collect();
-        let mut n = 0;
-        for i in 0..self.r.xc_track_count() {
-            let Some(t) = self.r.xc_track_index(i) else {
-                continue;
-            };
-            let mut own = self.own_of(t);
-            let mut map = self.mods_map(t);
-            // Les sources que la piste lit : son modele garde.
-            let used = if self.fxc.tk == Some(t) {
-                mods::used_sources(&self.fxc.t)
-            } else {
-                self.r
-                    .xc_guid(t)
-                    .and_then(|g| self.fxc_stored_at(t, &g))
-                    .as_deref()
-                    .and_then(cp_fxc::store::decode)
-                    .map(|st| mods::used_sources(&st))
-                    .unwrap_or_default()
-            };
-            let m = mods::migrate_track(&list, &globals, &mut own, &mut map, &used);
-            if m.changed {
-                self.own_set(t, &own);
-                self.mods_set_map(t, &map);
-                n += 1;
-            }
-            if let (false, Some(fx)) = (m.off.is_empty(), self.mods_bank_of(t)) {
-                for s in m.off {
-                    self.r.xc_set(t, fx, bank::on(s as usize), 0.0);
+        if v.is_none() {
+            // Version 1.
+            let table = self
+                .r
+                .xc_proj_ext(mods::SECTION, mods::GLOBAL_KEY)
+                .unwrap_or_default();
+            let globals: Vec<u32> = mods_old::parse_globals(&table)
+                .iter()
+                .map(|p| p.1)
+                .collect();
+            for i in 0..self.r.xc_track_count() {
+                let Some(t) = self.r.xc_track_index(i) else {
+                    continue;
+                };
+                let mut own = mods_old::TrackMods::from_text(
+                    &self
+                        .r
+                        .xc_track_ext(t, mods_old::TRACK_KEY)
+                        .unwrap_or_default(),
+                );
+                let mut map = SlotMap::from_text(
+                    &self
+                        .r
+                        .xc_track_ext(t, mods_old::MAP_KEY)
+                        .unwrap_or_default(),
+                );
+                let used = if self.fxc.tk == Some(t) {
+                    mods::used_sources(&self.fxc.t)
+                } else {
+                    self.r
+                        .xc_guid(t)
+                        .and_then(|g| self.fxc_stored_at(t, &g))
+                        .as_deref()
+                        .and_then(cp_fxc::store::decode)
+                        .map(|st| mods::used_sources(&st))
+                        .unwrap_or_default()
+                };
+                let m = mods_old::migrate_track(&list, &globals, &mut own, &mut map, &used);
+                if m.changed {
+                    self.r
+                        .xc_set_track_ext(t, mods_old::TRACK_KEY, &own.to_text());
+                    self.r
+                        .xc_set_track_ext(t, mods_old::MAP_KEY, &map.to_text());
+                }
+                if let (false, Some(fx)) = (
+                    m.off.is_empty(),
+                    self.r.xc_fx_find(t, cp_fxc::slots::bank::LFO_NAME),
+                ) {
+                    for s in m.off {
+                        self.r
+                            .xc_set(t, fx, cp_fxc::slots::bank::on(s as usize), 0.0);
+                    }
                 }
             }
+            mods_old::migrate_project(&mut list, &globals);
         }
-        mods::migrate_project(&mut list, &globals);
+        // Les globaux d'avant les formes : des formes.
+        let (num, den, _) = self.r.time_sig_at(0.0);
+        let bar = cp_shape::Clock::bar_of(num as f64, den as f64);
+        let notes = list.convert_old(bar);
         self.fxc.mods = list;
         self.mods_save();
         self.r.mark_dirty();
-        self.own_load();
-        self.host.info(&format!(
-            "FX Constellation : modulateurs rendus a leur piste ({n} piste(s)), {} global(aux)",
-            self.fxc.mods.list.len()
-        ));
+        let mut log = format!(
+            "FX Constellation : {} global(aux) repris en formes",
+            notes.len()
+        );
+        for (id, a) in notes {
+            for l in a {
+                log.push_str(&format!("\n  - global {id}: {l}"));
+            }
+        }
+        self.host.info(&log);
     }
 
-    /// LA REPRISE DE LA BANQUE GLOBALE D'AVANT (la piste cachee CP MOD) :
-    /// chaque slot global que la piste montree lit devient un global du
-    /// projet (le meme pour toutes les pistes : la table `global` du
-    /// projet), recopie dans la banque de la piste ; ses liens lisent la
-    /// copie (des liens natifs, plus le MIDI). Une piste a la fois, quand
-    /// elle est montree.
-    fn mods_adopt_global(&mut self) {
-        let globals = self.fxc.t.global_slots();
-        if globals.is_empty() {
-            return;
-        }
-        let Some((gt, gfx)) = self.fxc.gbank_at else {
-            return;
-        };
-        let table = self
-            .r
-            .xc_proj_ext(mods::SECTION, mods::GLOBAL_KEY)
-            .unwrap_or_default();
-        let mut pairs: Vec<(i32, u32)> = mods::parse_globals(&table)
-            .into_iter()
-            .filter(|(_, id)| self.fxc.mods.get(*id).is_some())
-            .collect();
-        let mut moved = 0;
-        for g in globals {
-            let gi = (g - 100) as u8;
-            let id = match pairs.iter().find(|p| p.0 == g) {
-                Some(&(_, id)) => id,
-                None => {
-                    let name = self.fxc.mods.next_name("Global");
-                    let id = self.fxc.mods.add(&name);
-                    let mut v = [0.0; SETTINGS];
-                    for (k, p) in slot_params(gi as usize).iter().enumerate() {
-                        v[k] = self.r.xc_get(gt, gfx, *p);
-                    }
-                    if let Some(m) = self.fxc.mods.get_mut(id) {
-                        m.vals = v;
-                    }
-                    pairs.push((g, id));
-                    self.mods_save();
-                    id
-                }
-            };
-            let Some(s) = self.mods_place(id) else {
-                continue;
-            };
-            moved += self.fxc.t.retarget_slot(g, s as i32);
-        }
-        self.r
-            .xc_set_proj_ext(mods::SECTION, mods::GLOBAL_KEY, &mods::globals_text(&pairs));
-        if moved > 0 {
-            self.mods_changed();
-        }
-    }
-
-    /// LE BATTEMENT DES MODULATEURS (lent, hors geste) : la migration, les
-    /// globaux et ceux de la piste relus, la reprise, puis un reglage change
-    /// sur la copie d'un global passe au global et a toutes ses copies.
+    /// LE BATTEMENT DES MODULATEURS (lent, hors geste) : la migration du
+    /// projet, les globaux et ceux de la piste relus, la reprise, puis une
+    /// forme changee sur la copie d'un global passe au global et a toutes
+    /// ses copies ; les formes qui suivent l'ampli le suivent.
     pub(crate) fn mods_tick(&mut self) {
         self.mods_migrate();
         self.mods_load();
         self.own_load();
-        self.mods_adopt_global();
         let Some(t) = self.fxc.tk else {
             self.mods_refresh_rows();
             return;
         };
-        let fx = self.mods_bank_of(t);
+        let fx = self.shapes_fx_of(t);
         let mut map = self.mods_map(t);
         // Une copie d'un global disparu s'oublie (son slot, allume, est
         // repris).
@@ -765,68 +768,61 @@ impl App {
             self.mods_set_map(t, &map);
             self.r.mark_dirty();
         }
-        // Reprise : un slot allume sans modulateur devient « LFO n » ; une
-        // enveloppe ou une source de note lue par des liens, a la piste.
-        let lit = fx.map(|f| self.mods_lit(t, f)).unwrap_or_default();
-        let used = mods::used_sources(&self.fxc.t);
-        if self.fxc.own.adopt(&lit, &map, &used) {
-            self.own_save();
-            self.fxc_changed();
+        // Reprise : un slot allume sans modulateur devient « Shape n » ; une
+        // source de note lue par des liens, a la piste. Pas tant qu'une
+        // migration attend (ses slots seraient pris).
+        if !self.fxc.shape_migrate {
+            let lit = fx.map(|f| self.shapes_lit(t, f)).unwrap_or_default();
+            let used = mods::used_sources(&self.fxc.t);
+            let shape_of = |s: u8| match fx {
+                Some(f) => self.shape_of_slot(t, f, s),
+                None => Shape::default(),
+            };
+            let mut own = self.fxc.own.clone();
+            if own.adopt(&lit, &map, &used, &shape_of) {
+                self.fxc.own = own;
+                self.own_save();
+                self.fxc_changed();
+            }
         }
         self.mods_refresh_rows();
         let Some(fx) = fx else { return };
-        // Un reglage change sur une copie d'ici : le global le prend, ses
-        // autres copies aussi.
-        let mut moved: Vec<(u32, [f64; SETTINGS])> = Vec::new();
+        // Une copie changee ici : le global la prend, ses autres copies
+        // aussi.
+        let mut moved: Vec<(u32, Shape)> = Vec::new();
         for &(id, s) in &map.pairs {
-            // D'abord les valeurs seules (un appel chacune) ; la lecture
-            // fine (la base d'un reglage module) seulement si elles bougent.
-            let stored = self.fxc.mods.get(id).map(|m| m.vals);
-            let quick: Vec<f64> = slot_params(s as usize)
-                .iter()
-                .map(|p| self.r.xc_get(t, fx, *p))
-                .collect();
-            if stored.is_some_and(|st| st.iter().zip(&quick).all(|(a, b)| (a - b).abs() <= 1e-6)) {
-                continue;
-            }
-            let v = self.mods_read(t, fx, s);
-            let Some(m) = self.fxc.mods.get_mut(id) else {
+            let Some(g) = self.fxc.mods.get(id).map(|m| m.shape.clone()) else {
                 continue;
             };
-            if m.vals
-                .iter()
-                .zip(v.iter())
-                .any(|(a, b)| (a - b).abs() > 1e-6)
-            {
-                m.vals = v;
-                moved.push((id, v));
+            let cur = self.shape_get(t, fx, s as usize, &g);
+            if !same(&cur, &g) {
+                if let Some(m) = self.fxc.mods.get_mut(id) {
+                    m.shape = cur.clone();
+                }
+                moved.push((id, cur));
             }
         }
-        if moved.is_empty() {
-            return;
-        }
-        self.mods_save();
-        for i in 0..self.r.xc_track_count() {
-            let Some(t2) = self.r.xc_track_index(i) else {
-                continue;
-            };
-            if t2 == t {
-                continue;
-            }
-            let map2 = self.mods_map(t2);
-            if map2.pairs.is_empty() {
-                continue;
-            }
-            let Some(fx2) = self.mods_bank_of(t2) else {
-                continue;
-            };
-            for (id, v) in &moved {
-                if let Some(s2) = map2.slot_of(*id) {
-                    self.mods_write(t2, fx2, s2, *id, v);
+        if !moved.is_empty() {
+            self.mods_save();
+            for (id, s) in moved {
+                for i in 0..self.r.xc_track_count() {
+                    let Some(t2) = self.r.xc_track_index(i) else {
+                        continue;
+                    };
+                    if t2 == t {
+                        continue;
+                    }
+                    let Some(n) = self.mods_map(t2).slot_of(id) else {
+                        continue;
+                    };
+                    if let Some(fx2) = self.shapes_fx_of(t2) {
+                        self.shape_put(t2, fx2, n as usize, &s, false, None);
+                    }
                 }
             }
+            self.r.mark_dirty();
+            self.mods_refresh_rows();
         }
-        self.r.mark_dirty();
     }
 
     /// Un clic sur une tuile : la choisir, ou ne plus rien choisir.
@@ -864,3 +860,18 @@ const NOTE_GLIDES: [(i64, &str); 6] = [
     (300, "300 ms"),
     (1000, "1 s"),
 ];
+
+/// Deux formes sont-elles les memes, a l'arrondi d'un curseur pres ?
+fn same(a: &Shape, b: &Shape) -> bool {
+    let near = |x: f64, y: f64| (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0);
+    a.mode == b.mode
+        && a.sync == b.sync
+        && a.bipolar == b.bipolar
+        && a.seed == b.seed
+        && near(a.hz, b.hz)
+        && near(a.ms, b.ms)
+        && near(a.amount, b.amount)
+        && near(a.smooth, b.smooth)
+        && near(a.random, b.random)
+        && a.points() == b.points()
+}

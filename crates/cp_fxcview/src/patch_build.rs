@@ -7,7 +7,7 @@
 use cp_fxc::links::mod_window;
 use cp_fxc::mods::{self, Cat};
 use cp_fxc::roll::AXES;
-use cp_fxc::slots::{Band, band_of, bank};
+use cp_fxc::slots::{Band, band_of};
 use cp_gfx::Color;
 use cp_gfx::text::Align;
 use cp_ui::{Icon, Theme, Tokens};
@@ -111,11 +111,12 @@ pub(crate) fn palette(d: &Data, g: &Graph, tk: &Tokens) -> Vec<PalFam> {
             fx.push(r);
         }
     }
-    let envs = d
+    let shapes_n = d
         .mods
         .iter()
-        .filter(|m| m.slot.and_then(Cat::of) == Some(Cat::Env))
+        .filter(|m| m.slot.and_then(Cat::of) == Some(Cat::Shape))
         .count();
+    let room = shapes_n < cp_fxc::slots::shapes::SLOTS;
     let notes: Vec<i32> = d
         .mods
         .iter()
@@ -124,22 +125,15 @@ pub(crate) fn palette(d: &Data, g: &Graph, tk: &Tokens) -> Vec<PalFam> {
     let add = |cat: Cat| PalAct::Do(Ctl::ModAdd(cat.index()));
     let mut m = vec![
         item(
-            "LFO",
+            "Shape",
             Icon::ShapeSine,
-            add(Cat::Lfo),
-            true,
-            "A new LFO on this track",
-        ),
-        item(
-            "Envelope",
-            Icon::Activity,
-            if envs < 4 {
-                add(Cat::Env)
+            if room {
+                add(Cat::Shape)
             } else {
                 PalAct::Nothing
             },
-            envs < 4,
-            "A new envelope (4 at most)",
+            room,
+            "A new shape: a loop, an envelope or steps (16 at most)",
         ),
         item(
             "Note source",
@@ -153,11 +147,11 @@ pub(crate) fn palette(d: &Data, g: &Graph, tk: &Tokens) -> Vec<PalFam> {
             "A source taken from the notes",
         ),
         item(
-            "Global LFO",
+            "Global shape",
             Icon::Globe,
             add(Cat::Global),
             true,
-            "A new global LFO: every track sees it",
+            "A new global shape: every track sees it",
         ),
     ];
     let mod_nodes: Vec<&Node> = g
@@ -170,9 +164,11 @@ pub(crate) fn palette(d: &Data, g: &Graph, tk: &Tokens) -> Vec<PalFam> {
         for n in mod_nodes {
             let mut r = item(
                 &n.title,
-                match n.modulator_slot().and_then(band_of) {
-                    Some(Band::Env(_)) => Icon::Activity,
-                    _ if n.modulator_slot().is_none() => Icon::Globe,
+                match n.modulator_slot() {
+                    None => Icon::Globe,
+                    Some(s) if crate::shapes::glyph_of(d, Some(s), 0) == Some(false) => {
+                        Icon::Activity
+                    }
                     _ => Icon::ShapeSine,
                 },
                 reveal(&n.id),
@@ -960,23 +956,26 @@ fn node_items(b: &mut B, v: &View, d: &Data, g: &Graph, i: usize, lt: &Lit) {
         Kind::Fx { house: None, .. } => {
             b.glyph(at(n.w - 17.0, 5.5, 11.0, 11.0), Icon::Puzzle, c.dim);
         }
-        Kind::Mod { slot, .. } => {
-            let env = matches!(slot.and_then(band_of), Some(Band::Env(_)));
+        Kind::Mod { slot, id } => {
             // Un global : le globe d'accent apres son nom.
             if slot.is_some() && d.mods.iter().any(|m| m.slot == *slot && m.global()) {
                 b.glyph(at(x + tw0 + 3.0, 5.5, 11.0, 11.0), Icon::Globe, c.accent);
             }
-            b.glyph(
-                at(n.w - 18.0, 5.0, 12.0, 12.0),
-                if slot.is_none() {
-                    Icon::Globe
-                } else if env {
-                    Icon::Activity
-                } else {
-                    Icon::Repeat
-                },
-                c.dim,
-            );
+            // Le glyphe de son mode (la maquette) : une boucle ou une
+            // enveloppe ; le globe pour un global pas encore ici.
+            match (slot, crate::shapes::glyph_of(d, *slot, *id)) {
+                (None, _) => b.glyph(at(n.w - 18.0, 5.0, 12.0, 12.0), Icon::Globe, c.dim),
+                (_, Some(loops)) => b.push(
+                    at(n.w - 17.0, 5.5, 11.0, 11.0),
+                    Ctl::None,
+                    Look::ModeGlyph {
+                        loops,
+                        color: c.dim,
+                    },
+                    "",
+                ),
+                _ => {}
+            }
         }
         Kind::Source => {
             b.icon_btn(
@@ -1147,9 +1146,9 @@ fn node_items(b: &mut B, v: &View, d: &Data, g: &Graph, i: usize, lt: &Lit) {
                 Align::Center,
             );
         }
-        Kind::Mod { slot, .. } => {
-            let (pts, phase, mode, rate) = mod_shape(d, *slot);
-            let on = slot.is_some();
+        Kind::Mod { slot, id } => {
+            let (pts, phase, mode, rate) = mod_shape(d, *slot, *id);
+            let on = slot.is_some_and(|s| crate::shapes::row_of(d, s).is_none_or(|m| m.on));
             b.push(
                 at(6.0, 28.0, n.w - 12.0, 40.0),
                 Ctl::None,
@@ -1400,62 +1399,30 @@ fn node_tip(n: &Node) -> String {
 /// ou il en est, son mode, sa vitesse.
 type ModShape = (Vec<(f32, f32)>, Option<(f32, f32)>, String, String);
 
-/// La forme d'un modulateur dans son noeud (voir [`ModShape`]).
-fn mod_shape(d: &Data, slot: Option<i32>) -> ModShape {
-    use crate::draw::shape_value;
-    match slot.and_then(band_of) {
-        Some(Band::Lfo(n)) | Some(Band::Global(n)) => {
-            let bk = if slot.unwrap_or(0) > 100 {
-                d.gbank
+/// La forme d'un modulateur dans son noeud (voir [`ModShape`]) : ses
+/// vrais points, sa tete de lecture, son mode, sa vitesse ou sa duree.
+fn mod_shape(d: &Data, slot: Option<i32>, id: u32) -> ModShape {
+    let row = match slot {
+        Some(s) => crate::shapes::row_of(d, s),
+        None => d.mods.iter().find(|m| m.id == id && m.global()),
+    };
+    match row.and_then(|m| m.shape.as_ref()) {
+        Some(s) => (
+            crate::shapes::wave_pts(s, 64),
+            slot.and_then(|sl| crate::shapes::head(d, sl)),
+            if slot.is_none() {
+                "GLOBAL".into()
             } else {
-                d.bank
-            };
-            let st = bk.and_then(|b| b.slots.get(n as usize - 1));
-            let (shape, curve) = st.map_or((0, 0.0), |s| (s.shape, s.curve));
-            let pts = (0..=48)
-                .map(|i| {
-                    let t = i as f64 / 48.0;
-                    (t as f32, shape_value(shape, curve, t.min(0.9999)) as f32)
-                })
-                .collect();
-            let phase = st
-                .filter(|s| s.on)
-                .map(|s| (s.pho as f32, shape_value(shape, curve, s.pho) as f32));
-            let mode = st.map_or("LOOP".to_string(), |s| {
-                bank::MODES[(s.mode as usize).min(2)].to_uppercase()
-            });
-            let rate = st.map_or("1.00 Hz".to_string(), |s| {
-                if s.sync > 0 {
-                    bank::SYNCS[(s.sync as usize).min(10)].to_string()
-                } else {
-                    format!("{:.2} Hz", s.rate_hz)
-                }
-            });
-            (pts, phase, mode, rate)
-        }
-        Some(Band::Env(n)) => {
-            let t = crate::panels::env_times(d, n);
-            let pts = crate::panels::env_curve(t);
-            (
-                pts,
-                None,
-                "ENV".into(),
-                format!(
-                    "{} · {}",
-                    crate::panels::secs(t[1]),
-                    crate::panels::secs(t[5])
-                ),
-            )
-        }
-        _ => {
-            let pts = (0..=48)
-                .map(|i| {
-                    let t = i as f64 / 48.0;
-                    (t as f32, shape_value(0, 0.0, t) as f32)
-                })
-                .collect();
-            (pts, None, "GLOBAL".into(), "—".into())
-        }
+                s.mode.label().into()
+            },
+            crate::shapes::rate_text(s),
+        ),
+        None => (
+            vec![(0.0, 0.5), (1.0, 0.5)],
+            None,
+            slot.map_or("GLOBAL".into(), cp_fxc::slots::long_label),
+            "—".into(),
+        ),
     }
 }
 
@@ -1728,11 +1695,12 @@ fn insp_head(v: &View, d: &Data, accent: Color) -> (Color, String, String, Strin
                     .filter(|c| c.from.0 == i)
                     .map(|c| format!("\u{2192} {}", crate::patch::end_name(g, c.to.0, c.to.1)))
                     .collect();
-                let global = d.mods.iter().any(|m| m.slot == *slot && m.global());
-                let kind = match slot.and_then(band_of) {
-                    Some(Band::Env(_)) => "Envelope",
-                    Some(Band::Lfo(_)) if !global => "LFO",
-                    _ => "Global LFO",
+                let global = slot.is_none() || d.mods.iter().any(|m| m.slot == *slot && m.global());
+                let mode = crate::shapes::shape_of(d, slot.unwrap_or(0)).map(|s| s.mode.label());
+                let kind = match (global, mode) {
+                    (true, _) => "Global shape".to_string(),
+                    (false, Some(m)) => format!("Shape · {}", m.to_lowercase()),
+                    (false, None) => "Shape".to_string(),
                 };
                 // Un global sans copie ici : le poser (le geste de sa tuile).
                 let buttons: Buttons = if slot.is_none() {
@@ -1748,7 +1716,7 @@ fn insp_head(v: &View, d: &Data, accent: Color) -> (Color, String, String, Strin
                 (
                     n.dot,
                     n.title.clone(),
-                    kind.into(),
+                    kind,
                     if outs.is_empty() {
                         "No link".into()
                     } else {
