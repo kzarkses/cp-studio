@@ -269,13 +269,50 @@ fn down(x: f32, y: f32, b: Button, mods: Mods) -> Ev {
 }
 
 fn up(x: f32, y: f32) -> Ev {
+    up_m(x, y, Mods::default())
+}
+
+fn up_m(x: f32, y: f32, mods: Mods) -> Ev {
     Ev::Up {
         x,
         y,
         b: Button::Left,
+        mods,
+    }
+}
+
+fn mv(x: f32, y: f32, mods: Mods) -> Ev {
+    Ev::Move { x, y, mods }
+}
+
+fn dbl(x: f32, y: f32) -> Ev {
+    Ev::Down {
+        x,
+        y,
+        b: Button::Left,
+        dbl: true,
         mods: Mods::default(),
     }
 }
+
+const CTRL: Mods = Mods {
+    shift: false,
+    ctrl: true,
+    alt: false,
+    win: false,
+};
+const ALT: Mods = Mods {
+    shift: false,
+    ctrl: false,
+    alt: true,
+    win: false,
+};
+const SHIFT: Mods = Mods {
+    shift: true,
+    ctrl: false,
+    alt: false,
+    win: false,
+};
 
 #[test]
 fn la_grille_au_repos_et_en_jeu() {
@@ -419,8 +456,23 @@ fn les_gestes_d_une_case() {
             mods: ctrl,
         },
     );
+    // Ctrl se lit au lacher (comme REAPER) : tenu au lacher, une copie ;
+    // relache en route, un deplacement ; enfonce en route, une copie.
+    assert!(matches!(
+        v.event(&ses, &strips, &th, &up_m(tx + 20.0, ty, ctrl)),
+        Some(Act::Move { copy: true, .. })
+    ));
+    v.event(&ses, &strips, &th, &down(x + 20.0, y, Button::Left, ctrl));
+    v.event(&ses, &strips, &th, &mv(tx + 20.0, ty, m));
     assert!(matches!(
         v.event(&ses, &strips, &th, &up(tx + 20.0, ty)),
+        Some(Act::Move { copy: false, .. })
+    ));
+    v.event(&ses, &strips, &th, &down(x + 20.0, y, Button::Left, m));
+    v.event(&ses, &strips, &th, &mv(tx + 20.0, ty, ctrl));
+    assert_eq!(v.cell_drag(), Some((1, 0, true)), "the ghost says copy");
+    assert!(matches!(
+        v.event(&ses, &strips, &th, &up_m(tx + 20.0, ty, ctrl)),
         Some(Act::Move { copy: true, .. })
     ));
     // Alt+clic efface ; clic droit : le menu.
@@ -950,4 +1002,429 @@ fn la_tranche_comme_la_console_de_reaper() {
     ] {
         assert!(v.label(&ses, Hit::Strip(0, p)).is_some(), "{p:?}");
     }
+}
+
+/// Une tranche haute : les quatre effets de la premiere colonne se montrent.
+fn tall(v: &mut View) {
+    v.mixer_h = 300.0;
+    v.fx_h = 85.0;
+}
+
+#[test]
+fn les_effets_comme_la_console_et_la_grammaire() {
+    let mut e = Null { now: 0 };
+    let (ses, strips) = session(&mut e);
+    let mut v = View::new();
+    tall(&mut v);
+    let mut b = Bench::new(620, 700);
+    b.draw(&mut v, &ses, &strips, 0);
+    let th = b.th.clone();
+    let m = Mods::default();
+    let fx = |k| Hit::Strip(0, Part::Fx(k));
+    // Un clic (au lacher) ouvre la fenetre de l'effet.
+    let (x, y) = center(&v, &ses, &th, fx(1));
+    assert_eq!(
+        v.event(&ses, &strips, &th, &down(x, y, Button::Left, m)),
+        None
+    );
+    assert_eq!(
+        v.event(&ses, &strips, &th, &up(x, y)),
+        Some(Act::OpenFx { col: 0, fx: 1 })
+    );
+    // Le second appui d'un double-clic ne la referme pas.
+    assert_eq!(v.event(&ses, &strips, &th, &dbl(x, y)), None);
+    assert_eq!(v.event(&ses, &strips, &th, &up(x, y)), None);
+    // Ctrl+clic (et Shift+clic) : contourner ; Alt+clic : retirer.
+    for md in [CTRL, SHIFT] {
+        v.event(&ses, &strips, &th, &down(x, y, Button::Left, md));
+        assert_eq!(
+            v.event(&ses, &strips, &th, &up_m(x, y, md)),
+            Some(Act::FxBypass { col: 0, fx: 1 })
+        );
+    }
+    assert_eq!(
+        v.event(&ses, &strips, &th, &down(x, y, Button::Left, ALT)),
+        Some(Act::FxRemove { col: 0, fx: 1 })
+    );
+    // Clic droit : son menu.
+    assert!(matches!(
+        v.event(&ses, &strips, &th, &down(x, y, Button::Right, m)),
+        Some(Act::FxMenu { col: 0, fx: 1, .. })
+    ));
+    // Glisse : deplacer dans la chaine (avant l'effet vise), Ctrl au lacher :
+    // copier ; dans une autre tranche ; apres le dernier (une ligne vide).
+    let (x0, y0) = center(&v, &ses, &th, fx(0));
+    let (x3, y3) = center(&v, &ses, &th, fx(3));
+    v.event(&ses, &strips, &th, &down(x0, y0, Button::Left, m));
+    v.event(&ses, &strips, &th, &mv(x3, y3, m));
+    assert_eq!(v.fx_drag(), Some((0, 0, false)));
+    b.shot(&mut v, &ses, &strips, 0, "19_effet_porte");
+    assert_eq!(
+        v.event(&ses, &strips, &th, &up(x3, y3)),
+        Some(Act::FxMove {
+            from: (0, 0),
+            to: (0, Some(3)),
+            copy: false
+        })
+    );
+    v.event(&ses, &strips, &th, &down(x0, y0, Button::Left, m));
+    v.event(&ses, &strips, &th, &mv(x3, y3, CTRL));
+    assert_eq!(
+        v.event(&ses, &strips, &th, &up_m(x3, y3, CTRL)),
+        Some(Act::FxMove {
+            from: (0, 0),
+            to: (0, Some(3)),
+            copy: true
+        })
+    );
+    let (xb, yb) = center(&v, &ses, &th, Hit::Strip(1, Part::Fx(0)));
+    v.event(&ses, &strips, &th, &down(x0, y0, Button::Left, m));
+    v.event(&ses, &strips, &th, &mv(xb, yb, m));
+    assert_eq!(
+        v.event(&ses, &strips, &th, &up(xb, yb)),
+        Some(Act::FxMove {
+            from: (0, 0),
+            to: (1, Some(0)),
+            copy: false
+        })
+    );
+    let (xe, ye) = center(&v, &ses, &th, Hit::Strip(1, Part::FxEmpty(2)));
+    v.event(&ses, &strips, &th, &down(x0, y0, Button::Left, m));
+    v.event(&ses, &strips, &th, &mv(xe, ye, m));
+    assert_eq!(
+        v.event(&ses, &strips, &th, &up(xe, ye)),
+        Some(Act::FxMove {
+            from: (0, 0),
+            to: (1, None),
+            copy: false
+        })
+    );
+    // Lache a sa propre place (sur lui, juste avant le suivant) : rien.
+    let (x1, y1) = center(&v, &ses, &th, fx(1));
+    for (tx, ty) in [(x0 + 30.0, y0), (x1, y1)] {
+        v.event(&ses, &strips, &th, &down(x0, y0, Button::Left, m));
+        v.event(&ses, &strips, &th, &mv(tx, ty + 6.0, m));
+        assert_eq!(v.event(&ses, &strips, &th, &up(tx, ty + 6.0)), None);
+    }
+}
+
+#[test]
+fn les_envois_un_clic_ouvre_leurs_reglages() {
+    let mut e = Null { now: 0 };
+    let (ses, strips) = session(&mut e);
+    let mut v = View::new();
+    tall(&mut v);
+    v.sends_h = 51.0;
+    let mut b = Bench::new(620, 700);
+    b.draw(&mut v, &ses, &strips, 0);
+    let th = b.th.clone();
+    let m = Mods::default();
+    let send = Hit::Strip(0, Part::Send(0));
+    let (x, y) = center(&v, &ses, &th, send);
+    // Un clic : le panneau ; Ctrl+clic : couper ; Alt+clic : retirer.
+    v.event(&ses, &strips, &th, &down(x, y, Button::Left, m));
+    assert!(matches!(
+        v.event(&ses, &strips, &th, &up(x, y)),
+        Some(Act::SendOpen { col: 0, k: 0, .. })
+    ));
+    v.event(&ses, &strips, &th, &down(x, y, Button::Left, CTRL));
+    assert_eq!(
+        v.event(&ses, &strips, &th, &up_m(x, y, CTRL)),
+        Some(Act::SendMute { col: 0, k: 0 })
+    );
+    assert_eq!(
+        v.event(&ses, &strips, &th, &down(x, y, Button::Left, ALT)),
+        Some(Act::SendRemove { col: 0, k: 0 })
+    );
+    assert!(matches!(
+        v.event(&ses, &strips, &th, &down(x, y, Button::Right, m)),
+        Some(Act::SendMenu { col: 0, k: 0, .. })
+    ));
+    // Glisse : le niveau, relatif et sans saut (le seuil passe ne compte
+    // pas) ; Shift : dix fois plus fin.
+    let level = |v: &mut View, md: Mods| -> f64 {
+        v.event(&ses, &strips, &th, &down(x, y, Button::Left, md));
+        assert_eq!(v.event(&ses, &strips, &th, &mv(x + 6.0, y, md)), None);
+        let a = v.event(&ses, &strips, &th, &mv(x + 26.0, y, md));
+        let Some(Act::SendVol {
+            vol, done: false, ..
+        }) = a
+        else {
+            panic!("{a:?}");
+        };
+        assert!(matches!(
+            v.event(&ses, &strips, &th, &up_m(x + 26.0, y, md)),
+            Some(Act::SendVol { done: true, .. })
+        ));
+        db_of(vol) - db_of(0.5)
+    };
+    let coarse = level(&mut v, m);
+    let fine = level(&mut v, SHIFT);
+    assert!((coarse - 5.0).abs() < 1e-6, "{coarse}");
+    assert!((fine - 0.5).abs() < 1e-6, "{fine}");
+    // Le panneau ouvert (le module le pose) : le second appui d'un
+    // double-clic sur l'envoi, hors du panneau, le ferme et rend 0 dB.
+    let st = route::SendState {
+        dest: "Reverb bus".into(),
+        vol: 0.5,
+        src_n: 2,
+        dst_n: 2,
+        ..Default::default()
+    };
+    v.open_pop(Pop::panel(3, route::send_panel(&st), x + 12.0, y + 12.0));
+    v.pop_from = Some(send);
+    b.shot(&mut v, &ses, &strips, 0, "20_panneau_envoi");
+    assert_eq!(
+        v.event(&ses, &strips, &th, &dbl(x, y)),
+        Some(Act::SendVol {
+            col: 0,
+            k: 0,
+            vol: 1.0,
+            done: true
+        })
+    );
+    assert!(v.pop.is_none() && v.pop_from.is_none());
+}
+
+#[test]
+fn la_sortie_portee_fait_un_envoi_ou_un_sidechain() {
+    let mut e = Null { now: 0 };
+    let (ses, strips) = session(&mut e);
+    let mut v = View::new();
+    tall(&mut v);
+    let mut b = Bench::new(620, 700);
+    b.draw(&mut v, &ses, &strips, 0);
+    let th = b.th.clone();
+    let m = Mods::default();
+    // La sortie de la basse (colonne 1), a droite de son pan.
+    let (ox, oy) = center(&v, &ses, &th, Hit::Strip(1, Part::Out));
+    assert!(v.label(&ses, Hit::Strip(1, Part::Out)).is_some());
+    // Un clic : la liste des pistes (un envoi).
+    v.event(&ses, &strips, &th, &down(ox, oy, Button::Left, m));
+    assert!(matches!(
+        v.event(&ses, &strips, &th, &up(ox, oy)),
+        Some(Act::AddSend { col: 1, .. })
+    ));
+    // Portee sur le compresseur de la batterie : un sidechain (3/4).
+    let (cx, cy) = center(&v, &ses, &th, Hit::Strip(0, Part::Fx(0)));
+    v.event(&ses, &strips, &th, &down(ox, oy, Button::Left, m));
+    v.event(&ses, &strips, &th, &mv(cx, cy, m));
+    assert_eq!(v.route_drag(), Some(1));
+    assert_eq!(v.route_target(&ses, &th, 1, cx, cy), Some((0, Some(0))));
+    b.shot(&mut v, &ses, &strips, 0, "21_sidechain");
+    assert_eq!(
+        v.event(&ses, &strips, &th, &up(cx, cy)),
+        Some(Act::Sidechain {
+            col: 1,
+            dest: 0,
+            fx: 0
+        })
+    );
+    // Portee ailleurs sur une colonne (son en-tete, sa tranche) : un envoi.
+    let (hx, hy) = center(&v, &ses, &th, Hit::Header(2));
+    v.event(&ses, &strips, &th, &down(ox, oy, Button::Left, m));
+    v.event(&ses, &strips, &th, &mv(hx, hy, m));
+    b.shot(&mut v, &ses, &strips, 0, "22_envoi_porte");
+    assert_eq!(
+        v.event(&ses, &strips, &th, &up(hx, hy)),
+        Some(Act::SendTo { col: 1, dest: 2 })
+    );
+    // Sur sa propre colonne : rien.
+    let (sx, sy) = center(&v, &ses, &th, Hit::Strip(1, Part::Fx(0)));
+    v.event(&ses, &strips, &th, &down(ox, oy, Button::Left, m));
+    v.event(&ses, &strips, &th, &mv(sx, sy, m));
+    assert_eq!(v.event(&ses, &strips, &th, &up(sx, sy)), None);
+    // Une ligne d'envoi vide se porte de meme (sur un effet : sidechain).
+    let (ex, ey) = center(&v, &ses, &th, Hit::Strip(2, Part::SendEmpty(0)));
+    v.event(&ses, &strips, &th, &down(ex, ey, Button::Left, m));
+    v.event(&ses, &strips, &th, &mv(cx, cy, m));
+    assert_eq!(
+        v.event(&ses, &strips, &th, &up(cx, cy)),
+        Some(Act::Sidechain {
+            col: 2,
+            dest: 0,
+            fx: 0
+        })
+    );
+    // Clic droit sur la sortie : la liste des pistes aussi (un menu).
+    assert!(matches!(
+        v.event(&ses, &strips, &th, &down(ox, oy, Button::Right, m)),
+        Some(Act::AddSend { col: 1, .. })
+    ));
+}
+
+#[test]
+fn les_modificateurs_de_la_tranche_et_de_la_molette() {
+    let mut e = Null { now: 0 };
+    let (mut ses, strips) = session(&mut e);
+    // Assez de scenes pour defiler.
+    let id = ses.fresh_id();
+    ses.put(1, 20, Clip::midi(id, 1.0, riff(4)));
+    let ses = ses;
+    let mut v = View::new();
+    tall(&mut v);
+    let mut b = Bench::new(620, 700);
+    b.draw(&mut v, &ses, &strips, 0);
+    let th = b.th.clone();
+    let m = Mods::default();
+    // Solo comme REAPER : seul, Ctrl toutes les pistes, Alt sans le
+    // routage, Ctrl+Alt exclusif.
+    let (x, y) = center(&v, &ses, &th, Hit::Strip(2, Part::Solo));
+    for (md, how) in [
+        (m, SoloHow::Toggle),
+        (CTRL, SoloHow::All),
+        (ALT, SoloHow::IgnoreRouting),
+        (
+            Mods {
+                ctrl: true,
+                alt: true,
+                ..m
+            },
+            SoloHow::Exclusive,
+        ),
+    ] {
+        assert_eq!(
+            v.event(&ses, &strips, &th, &down(x, y, Button::Left, md)),
+            Some(Act::Solo { col: 2, how })
+        );
+    }
+    // Le fader : double-clic 0 dB, clic droit un menu, Shift fin et relatif.
+    let (fx, fy) = center(&v, &ses, &th, Hit::Strip(1, Part::Fader));
+    assert!(matches!(
+        v.event(&ses, &strips, &th, &down(fx, fy, Button::Right, m)),
+        Some(Act::FaderMenu { col: 1, .. })
+    ));
+    assert_eq!(
+        v.event(
+            &ses,
+            &strips,
+            &th,
+            &Ev::Down {
+                x: fx,
+                y: fy,
+                b: Button::Left,
+                dbl: true,
+                mods: m
+            }
+        ),
+        Some(Act::SetVol {
+            col: 1,
+            vol: 1.0,
+            done: true
+        })
+    );
+    v.event(&ses, &strips, &th, &up(fx, fy));
+    let drag = |v: &mut View, md: Mods| -> f64 {
+        v.event(&ses, &strips, &th, &down(fx, fy, Button::Left, md));
+        let Some(Act::SetVol { vol, .. }) = v.event(&ses, &strips, &th, &mv(fx, fy - 8.0, md))
+        else {
+            panic!("fader");
+        };
+        v.event(&ses, &strips, &th, &up_m(fx, fy - 8.0, md));
+        db_of(vol) - db_of(0.5)
+    };
+    assert!((drag(&mut v, m) - 2.0).abs() < 1e-6);
+    assert!((drag(&mut v, SHIFT) - 0.2).abs() < 1e-6);
+    // Ctrl+clic sur un en-tete ou le vide d'une tranche : basculer la piste
+    // dans la selection.
+    let (hx, hy) = center(&v, &ses, &th, Hit::Header(2));
+    assert_eq!(
+        v.event(&ses, &strips, &th, &down(hx, hy, Button::Left, CTRL)),
+        Some(Act::ToggleTrack(2))
+    );
+    // Le vide d'une tranche, clic droit : le menu de la piste.
+    let l = v.layout(&th, v.size.0, v.size.1);
+    let (bx, by) = (v.col_x(&l, 3).unwrap() + 6.0, fy + 20.0);
+    assert_eq!(v.hit(&ses, &th, bx, by), Hit::Strip(3, Part::Body));
+    assert!(matches!(
+        v.event(&ses, &strips, &th, &down(bx, by, Button::Right, m)),
+        Some(Act::HeaderMenu { col: 3, .. })
+    ));
+    assert_eq!(
+        v.event(&ses, &strips, &th, &down(bx, by, Button::Left, CTRL)),
+        Some(Act::ToggleTrack(3))
+    );
+    // La molette de REAPER sur la grille : nue = scenes, Alt = colonnes,
+    // Shift = largeur (zoom horizontal), Ctrl = hauteur (zoom vertical) ;
+    // la molette horizontale : nue = colonnes, Alt = zoom.
+    let (gx, gy) = center(
+        &v,
+        &ses,
+        &th,
+        Hit::Cell {
+            col: 1,
+            scene: 1,
+            strip: false,
+        },
+    );
+    let wheel = |v: &mut View, dx: f32, dy: f32, mods: Mods| {
+        v.event(
+            &ses,
+            &strips,
+            &th,
+            &Ev::Wheel {
+                x: gx + 20.0,
+                y: gy,
+                dx,
+                dy,
+                mods,
+            },
+        );
+    };
+    let s0 = (v.scroll_row, v.scroll_col, v.col_w, v.cell_h);
+    wheel(&mut v, 0.0, -1.0, m);
+    assert_eq!(v.scroll_row, s0.0 + 1);
+    wheel(&mut v, 0.0, 1.0, m);
+    wheel(&mut v, 0.0, 1.0, SHIFT);
+    assert!(v.col_w > s0.2);
+    wheel(&mut v, 0.0, -1.0, SHIFT);
+    wheel(&mut v, 0.0, 1.0, CTRL);
+    assert!(v.cell_h > s0.3);
+    wheel(&mut v, 0.0, -1.0, CTRL);
+    wheel(&mut v, 1.0, 0.0, ALT);
+    assert!(v.col_w > s0.2, "Alt + molette horizontale : zoom");
+    wheel(&mut v, 1.0, 0.0, CTRL);
+    assert_eq!(v.col_w, s0.2, "Ctrl : zoom inverse");
+    assert_eq!((v.scroll_row, v.cell_h), (s0.0, s0.3));
+}
+
+#[test]
+fn un_pattern_porte_d_une_autre_vue_arrive_dans_une_case_libre() {
+    let mut e = Null { now: 0 };
+    let (ses, strips) = session(&mut e);
+    let mut v = View::new();
+    let mut b = Bench::new(620, 640);
+    b.draw(&mut v, &ses, &strips, 0);
+    let th = b.th.clone();
+    let cell = |col, scene| Hit::Cell {
+        col,
+        scene,
+        strip: false,
+    };
+    // Sans colonne a lui : la colonne sous la souris, la premiere case libre
+    // a partir de la scene visee (la basse a des clips en 0, 1, 2).
+    let (x, y) = center(&v, &ses, &th, cell(1, 0));
+    assert_eq!(v.landing(&ses, &th, x + 20.0, y, None), Some((1, 3)));
+    let (x5, y5) = center(&v, &ses, &th, cell(1, 5));
+    assert_eq!(v.landing(&ses, &th, x5 + 20.0, y5, None), Some((1, 5)));
+    // Sa piste a une colonne : il y va, a la scene visee.
+    let (x, y) = center(&v, &ses, &th, cell(1, 1));
+    assert_eq!(v.landing(&ses, &th, x + 20.0, y, Some(2)), Some((2, 1)));
+    // L'en-tete d'une colonne : sa premiere case libre (la batterie : 2).
+    let (hx, hy) = center(&v, &ses, &th, Hit::Header(0));
+    assert_eq!(v.landing(&ses, &th, hx, hy, None), Some((0, 2)));
+    // La gouttiere des scenes : sans colonne a lui, nulle part.
+    let (gx, gy) = center(&v, &ses, &th, Hit::Scene(4));
+    assert_eq!(v.landing(&ses, &th, gx, gy, None), None);
+    assert_eq!(v.landing(&ses, &th, gx, gy, Some(3)), Some((3, 4)));
+    assert_eq!(first_free(&ses, 1, 0), 3);
+    // La case visee s'eclaire, la pastille dit ou il va.
+    let (x, y) = center(&v, &ses, &th, cell(2, 2));
+    v.incoming = Some(Incoming {
+        x: x + 20.0,
+        y,
+        label: "Pattern 3 \u{2192} Keys \u{00b7} 3".into(),
+        cell: v.landing(&ses, &th, x + 20.0, y, None),
+    });
+    b.shot(&mut v, &ses, &strips, 0, "23_pattern_arrive");
 }

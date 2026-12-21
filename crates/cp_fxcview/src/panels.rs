@@ -1082,7 +1082,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                     kind: Chip::Cell,
                 },
                 if def {
-                    "Click: play this pattern · right-click: copy, paste, clear"
+                    "Click: play this pattern · drag onto the Session: a MIDI clip · right-click: copy, clear, send to Session"
                 } else {
                     "An empty pattern: born a copy of the current one"
                 },

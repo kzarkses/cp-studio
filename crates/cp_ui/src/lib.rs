@@ -13,6 +13,7 @@
 // parametres positionnels nombreux sont la forme juste ici.
 #![allow(clippy::too_many_arguments)]
 
+pub mod gesture;
 pub mod handle;
 pub mod icons;
 pub mod layout;

@@ -22,7 +22,9 @@
 //!   plan (les formes qui courent dans CP Source, a l'echantillon) ;
 //! - [`srcamp`] : l'ampli de CP Source en forme (la bande AMP : la forme qui
 //!   joue, ses boutons en raccourcis, ses presets, les formes qui le
-//!   suivent).
+//!   suivent) ;
+//! - [`seqclip`] : un pattern du sequenceur rendu en notes (un clip MIDI de
+//!   la Session), a la loi du JSFX.
 
 pub mod adopt;
 pub mod chain;
@@ -36,6 +38,7 @@ pub mod mods_old;
 pub mod pad;
 pub mod preset;
 pub mod roll;
+pub mod seqclip;
 pub mod slots;
 pub mod srcamp;
 pub mod srcmod;

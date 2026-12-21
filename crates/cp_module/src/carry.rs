@@ -13,8 +13,10 @@
 //!   neuve).
 //!
 //! Ce qu'on porte aujourd'hui : des effets du navigateur, vers FX
-//! Constellation. Une nouvelle charge (un effet d'une chaine, une source de
-//! modulation, un clip) ou une nouvelle vue d'arrivee s'ajoutent ici.
+//! Constellation ; un pattern du sequenceur de la WorkStation (sa puce),
+//! vers une case libre de la Session (un clip MIDI). Une nouvelle charge (un
+//! effet d'une chaine, une source de modulation, un clip) ou une nouvelle
+//! vue d'arrivee s'ajoutent ici.
 
 use cp_sys::ui;
 
@@ -25,12 +27,15 @@ use crate::App;
 pub(crate) enum Payload {
     /// Des effets du catalogue du navigateur (leurs rangs).
     Plugins(Vec<usize>),
+    /// Un pattern du sequenceur : la piste (GUID), son numero (0..15).
+    Pattern { track: String, k: u8 },
 }
 
 /// Une vue qui peut recevoir.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     Fxc,
+    Session,
 }
 
 /// Le glisser en cours.
@@ -52,6 +57,12 @@ impl App {
                 return Some((Target::Fxc, x as f32, y as f32));
             }
         }
+        if let Some(w) = self.ses.win.as_ref().map(|w| w.hwnd) {
+            if ui::is_within(w, h) && ui::is_shown(w) && self.ses_takes(p) {
+                let (x, y) = ui::screen_to_client(w, sx, sy);
+                return Some((Target::Session, x as f32, y as f32));
+            }
+        }
         None
     }
 
@@ -66,6 +77,7 @@ impl App {
         if let Some((t, x, y)) = at {
             match t {
                 Target::Fxc => self.fxc_carry_over(x, y),
+                Target::Session => self.ses_carry_over(&payload, x, y),
             }
         }
         self.carry = Some(Carry {
@@ -77,6 +89,7 @@ impl App {
     fn carry_leave(&mut self, t: Target) {
         match t {
             Target::Fxc => self.fxc_carry_leave(),
+            Target::Session => self.ses_carry_leave(),
         }
     }
 
@@ -93,7 +106,15 @@ impl App {
         };
         match t {
             Target::Fxc => self.fxc_carry_drop(c.payload, x, y),
+            Target::Session => self.ses_carry_drop(c.payload, x, y),
         }
+    }
+
+    /// Porte-t-on un pattern ? (la vue source ne coupe que sa charge.)
+    pub(crate) fn carrying_pattern(&self) -> bool {
+        self.carry
+            .as_ref()
+            .is_some_and(|c| matches!(c.payload, Payload::Pattern { .. }))
     }
 
     /// Le geste s'arrete sans lacher sur une vue : tout s'eteint.

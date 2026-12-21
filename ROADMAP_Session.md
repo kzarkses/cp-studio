@@ -156,6 +156,40 @@ n'attend). Il a trouvé 10 défauts, tous corrigés, chacun avec un essai qui
   place dans la mesure) ; sa passe suit la région. Une case Stretch attend
   son prochain lancement (sa version cuite vaut pour l'ancienne région).
   Reste : les fondus, la hauteur, le Stretch en direct.
+- ✅ La tranche suit la grammaire commune (2026-12-21, demandes de Cedric :
+  « un clic sur un insert n'ouvre pas sa fenetre », « un clic sur un envoi
+  n'ouvre pas ses reglages », « les modificateurs ne marchent pas ») :
+  - un effet : clic = sa fenetre flottante (ou la ferme, comme la console
+    de REAPER) ; Ctrl+clic (ou Shift) = contourner ; Alt+clic = retirer
+    (un pas d'annulation) ; glisser = le deplacer dans sa chaine ou dans
+    une autre tranche, Ctrl au lacher = le copier ; clic droit = son menu.
+    Le defaut : la rangee montree etait prise pour la place dans la chaine,
+    et les effets du systeme (en tete d'une piste de la WorkStation) ne se
+    montrent pas ; tout passe par la vraie place (`session/mix.rs`) ;
+  - un envoi : clic = son panneau (le notre, compact : volume, pan, coupe,
+    phase, mono, MIDI, mode, canaux de depart et d'arrivee, 3/4 toujours
+    offert ; la fenetre de routage de REAPER ne s'ouvre pas sur un envoi,
+    elle reste au menu de l'envoi) ; glisser = le niveau (Shift : fin, sans
+    saut) ; double-clic = 0 dB ; Ctrl+clic = couper ; Alt+clic = retirer ;
+    clic droit = son menu ;
+  - le solo comme REAPER (et Guitar Tab, `cp_ui::gesture::SoloHow`) ;
+    le fader : clic droit = un menu (0 dB, -6, silence, une valeur) ; le
+    vide d'une tranche : clic droit = le menu de la piste ; une case glissee
+    copie selon Ctrl AU LACHER ; la molette horizontale : Alt = zoom.
+- ✅ Le sidechain au glisser (2026-12-21) : la sortie d'une tranche (la prise
+  ronde a droite du pan) ou une ligne d'envoi vide, portee sur un effet
+  d'une autre tranche : « Sidechain → ReaComp », un envoi 1/2 → 3/4 sans
+  MIDI, la piste d'arrivee a 4 canaux, les entrees 3/4 de l'effet sur ces
+  canaux s'il en a (un pas d'annulation). Lachee ailleurs sur la colonne :
+  un envoi 1/2 simple. Reste a REAPER : le detecteur d'un compresseur
+  (ReaComp : « Detector input » sur l'auxiliaire) se regle dans l'effet.
+- ✅ Un pattern du sequenceur de la WorkStation devient un clip (2026-12-21) :
+  sa puce se glisse sur la Session (le glisser commun) ou « Send to Session
+  ▸ » dans son menu ; la colonne de sa piste, la case visee ou la premiere
+  libre en dessous. Les notes d'un tour a la loi du JSFX
+  (`cp_fxc::seqclip`, prouve par le vrai EEL2) : la chance devient la
+  probabilite de la note, le glisse un legato (un tic de recouvrement), la
+  mutation et l'arpege ne se rendent pas.
 - ☐ L'automation d'un clip (les courbes de l'ancien AUTO).
 - ☐ Le clavier virtuel de REAPER n'entre pas dans une prise : elle lit les
   entrées matérielles.

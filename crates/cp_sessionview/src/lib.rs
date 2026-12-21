@@ -12,12 +12,15 @@
 #![allow(clippy::too_many_arguments)]
 
 mod draw;
+pub mod route;
 #[cfg(test)]
 mod tests;
 
 use cp_session::{CellState, Session};
 use cp_ui::pop::{Out, Pop};
 use cp_ui::{Button, Ev, Mods, Theme};
+
+pub use cp_ui::gesture::SoloHow;
 
 /// Les boutons de la barre d'outils.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,9 +54,14 @@ pub enum Part {
     /// Plus d'effets que de lignes : ouvrir la chaine.
     FxMore,
     /// Un envoi, et une ligne d'envoi vide (un clic en ajoute un ; on la
-    /// glisse sur une piste : un envoi vers elle).
+    /// glisse sur une piste : un envoi vers elle ; sur un effet : un
+    /// sidechain).
     Send(usize),
     SendEmpty(usize),
+    /// La sortie de la tranche (a droite du pan) : on la porte sur une piste
+    /// (un envoi) ou sur un effet d'une autre tranche (un sidechain, ses
+    /// canaux 3/4).
+    Out,
     /// La ligne sous les effets, sous les envois (on la tire).
     SplitFx,
     SplitSends,
@@ -186,6 +194,9 @@ pub enum Act {
         y: f32,
     },
     SelectTrack(usize),
+    /// Ctrl+clic sur un en-tete ou une tranche : la piste entre dans la
+    /// selection de REAPER, ou en sort.
+    ToggleTrack(usize),
     Rename(usize),
     MoveTrack {
         from: usize,
@@ -275,9 +286,17 @@ pub enum Act {
         done: bool,
     },
     Mute(usize),
+    /// Comme le bouton de REAPER : seul, Ctrl toutes les pistes, Alt sans
+    /// le routage, Ctrl+Alt exclusif.
     Solo {
         col: usize,
-        exclusive: bool,
+        how: SoloHow,
+    },
+    /// Le menu du fader (clic droit).
+    FaderMenu {
+        col: usize,
+        x: f32,
+        y: f32,
     },
     AutoMenu {
         col: usize,
@@ -295,9 +314,28 @@ pub enum Act {
         y: f32,
     },
     Monitor(usize),
+    /// Un clic sur un effet : sa fenetre flottante s'ouvre (ou se ferme,
+    /// comme la console de REAPER). `fx` : sa rangee montree.
     OpenFx {
         col: usize,
         fx: usize,
+    },
+    /// Ctrl+clic (ou Shift+clic) : contourner l'effet, ou le rallumer.
+    FxBypass {
+        col: usize,
+        fx: usize,
+    },
+    /// Alt+clic : retirer l'effet (un pas d'annulation).
+    FxRemove {
+        col: usize,
+        fx: usize,
+    },
+    /// Un effet porte : avant l'effet montre `to.1` de la colonne `to.0`
+    /// (`None` : apres le dernier montre) ; Ctrl au lacher : une copie.
+    FxMove {
+        from: (usize, usize),
+        to: (usize, Option<usize>),
+        copy: bool,
     },
     FxMenu {
         col: usize,
@@ -320,6 +358,20 @@ pub enum Act {
         col: usize,
         k: usize,
     },
+    /// Un clic sur un envoi : ses reglages (un panneau sous la souris).
+    SendOpen {
+        col: usize,
+        k: usize,
+        x: f32,
+        y: f32,
+    },
+    /// Le menu d'un envoi (clic droit).
+    SendMenu {
+        col: usize,
+        k: usize,
+        x: f32,
+        y: f32,
+    },
     SendRemove {
         col: usize,
         k: usize,
@@ -329,6 +381,14 @@ pub enum Act {
     SendTo {
         col: usize,
         dest: usize,
+    },
+    /// La sortie lachee sur un effet d'une autre colonne : un envoi vers les
+    /// canaux 3/4 de sa piste, et les entrees 3/4 de l'effet sur eux (un
+    /// pas d'annulation). `fx` : la rangee montree.
+    Sidechain {
+        col: usize,
+        dest: usize,
+        fx: usize,
     },
     AddSend {
         col: usize,
@@ -408,16 +468,31 @@ enum Drag {
         x0: f32,
         v0: f64,
     },
-    /// Le volume d'un envoi (en dB, relatif).
+    /// Un envoi presse : un clic ouvre ses reglages (Ctrl : le couper) ;
+    /// au-dela de 4 px, son volume (en dB, relatif ; Shift : fin).
     Send {
         col: usize,
         k: usize,
         x0: f32,
+        y0: f32,
         db: f64,
+        mute: bool,
+        moved: bool,
     },
-    /// Une ligne d'envoi vide, pressee : au-dela de 4 px, on la porte vers
-    /// une piste.
-    SendSlot {
+    /// Un effet presse : un clic ouvre sa fenetre (Ctrl, Shift : le
+    /// contourne) ; au-dela de 4 px, on le porte (Ctrl au lacher : une
+    /// copie).
+    Fx {
+        col: usize,
+        fx: usize,
+        x0: f32,
+        y0: f32,
+        toggle: bool,
+        moved: bool,
+    },
+    /// La sortie ou une ligne d'envoi vide, pressee : au-dela de 4 px, on la
+    /// porte vers une piste (un envoi) ou un effet (un sidechain).
+    Route {
         col: usize,
         x0: f32,
         y0: f32,
@@ -480,6 +555,22 @@ pub struct View {
     /// La largeur de la gouttiere des scenes (pixels a 100 %) : plus large
     /// des qu'une scene a un nom.
     pub gutter_w: f32,
+    /// Ce qu'une autre vue porte au-dessus de la Session (le glisser
+    /// commun) : le module le pose, la vue montre ou il arriverait.
+    pub incoming: Option<Incoming>,
+    /// L'envoi dont le panneau est ouvert : un double-clic dessus (hors du
+    /// panneau) le ferme et remet l'envoi a 0 dB.
+    pub pop_from: Option<Hit>,
+}
+
+/// Une charge d'une autre vue au-dessus de la Session : la souris, ce
+/// qu'on dit, la case ou elle arriverait (aucune : pas ici).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Incoming {
+    pub x: f32,
+    pub y: f32,
+    pub label: String,
+    pub cell: Option<(usize, usize)>,
 }
 
 impl Default for View {
@@ -535,6 +626,8 @@ impl View {
             sends_h: geo::SENDS_H,
             dock: cp_ui::handle::DockTabs::new("Session"),
             gutter_w: geo::GUTTER,
+            incoming: None,
+            pop_from: None,
         }
     }
 
@@ -559,7 +652,7 @@ impl View {
         }
         match self.drag {
             Some(Drag::Seam { .. } | Drag::Split { .. }) => return Some(cp_ui::Pointer::ResizeNS),
-            Some(Drag::Send { .. }) => return Some(cp_ui::Pointer::ResizeWE),
+            Some(Drag::Send { moved: true, .. }) => return Some(cp_ui::Pointer::ResizeWE),
             Some(_) => return None,
             None => {}
         }
@@ -595,18 +688,49 @@ impl View {
         matches!(self.drag, Some(Drag::Handle { .. }))
     }
 
-    /// Un glisser de case en cours : (colonne, scene, copie).
+    /// Un glisser de case en cours : (colonne, scene, copie). Ctrl se lit
+    /// jusqu'au lacher (comme REAPER : on l'enfonce ou le relache en route).
     pub fn cell_drag(&self) -> Option<(usize, usize, bool)> {
         match self.drag {
             Some(Drag::Cell {
                 col,
                 scene,
-                copy,
                 moved: true,
                 ..
-            }) => Some((col, scene, copy || self.ctrl)),
+            }) => Some((col, scene, self.ctrl)),
             _ => None,
         }
+    }
+
+    /// Un effet porte : (colonne, rangee montree, copie).
+    pub fn fx_drag(&self) -> Option<(usize, usize, bool)> {
+        match self.drag {
+            Some(Drag::Fx {
+                col,
+                fx,
+                moved: true,
+                ..
+            }) => Some((col, fx, self.ctrl)),
+            _ => None,
+        }
+    }
+
+    /// La place ou un effet porte arriverait, au point (x, y) : la colonne
+    /// et l'effet montre avant lequel il va (`None` : apres le dernier).
+    /// Hors des effets d'une tranche : nulle part.
+    pub fn fx_target(
+        &self,
+        ses: &Session,
+        th: &Theme,
+        x: f32,
+        y: f32,
+    ) -> Option<(usize, Option<usize>)> {
+        match self.hit(ses, th, x, y) {
+            Hit::Strip(c, Part::Fx(k)) => Some((c, Some(k))),
+            Hit::Strip(c, Part::FxEmpty(_) | Part::FxMore | Part::SplitFx) => Some((c, None)),
+            _ => None,
+        }
+        .filter(|(c, _)| ses.cols.get(*c).is_some_and(|k| !k.held))
     }
 
     pub fn layout(&self, th: &Theme, w: f32, h: f32) -> Layout {
@@ -846,6 +970,10 @@ impl View {
         let nsends = self.send_counts.get(col).copied().unwrap_or(0);
         for (p, py, ph) in self.strip_rows(l, nfx, nsends) {
             if y >= py && y < py + ph {
+                // A droite du pan, sous les boutons du fader : la sortie.
+                if p == Part::Pan && x >= l.col_w - (22.0 * s).round() {
+                    return Hit::Strip(col, Part::Out);
+                }
                 if p == Part::Fader {
                     // A droite du fader, comme REAPER : l'armement, l'ecoute,
                     // M, S, et le mode d'automation.
@@ -975,20 +1103,31 @@ impl View {
                 Part::Body => return None,
                 Part::Arm => "Record arm (Ctrl+Alt: only this one)".into(),
                 Part::Monitor => "Input monitoring: off, on, auto".into(),
-                Part::Fx(_) => "Click: open · Shift: bypass · Alt: remove".into(),
+                Part::Fx(_) => {
+                    "Click: open · Ctrl+click: bypass · Alt+click: remove · drag: move (Ctrl: copy) · right-click: menu".into()
+                }
                 Part::FxEmpty(_) => "Add an effect".into(),
                 Part::FxMore => "More effects: open the FX chain".into(),
                 Part::Send(_) => {
-                    "Send: drag = level (Shift: fine) · double-click: 0 dB · Shift+click: mute · Alt+click: remove".into()
+                    "Click: settings · drag: level (Shift: fine) · double-click: 0 dB · Ctrl+click: mute · Alt+click: remove".into()
                 }
-                Part::SendEmpty(_) => "Click: add a send · drag onto a track: send to it".into(),
+                Part::SendEmpty(_) => {
+                    "Click: add a send · drag onto a track: send · onto an effect: sidechain (3/4)".into()
+                }
+                Part::Out => {
+                    "Output: drag onto a track for a send, onto an effect for a sidechain (3/4)".into()
+                }
                 Part::SplitFx | Part::SplitSends => {
                     "Drag: resize · double-click: default".into()
                 }
-                Part::Fader => "Volume (double-click: 0 dB, Shift: fine)".into(),
+                Part::Fader => {
+                    "Volume · drag (Shift: fine) · double-click: 0 dB · right-click: menu".into()
+                }
                 Part::Pan => "Pan \u{00b7} double-click: center \u{00b7} right-click: menu".into(),
                 Part::Mute => "Mute".into(),
-                Part::Solo => "Solo (Ctrl: exclusive)".into(),
+                Part::Solo => {
+                    "Solo · Ctrl: all tracks · Alt: ignore routing · Ctrl+Alt: exclusive".into()
+                }
                 Part::Auto => "Automation mode (click: Read/Latch, right-click: all)".into(),
             },
         })
@@ -1029,6 +1168,7 @@ impl View {
     pub fn open_pop(&mut self, p: Pop) {
         self.drag = None;
         self.pop = Some(p);
+        self.pop_from = None;
         self.dirty = true;
     }
 
@@ -1048,6 +1188,7 @@ impl View {
         let o = out?;
         if o.closes() {
             self.pop = None;
+            self.pop_from = None;
         }
         self.dirty = true;
         Some(Act::Pop(ctx, o))
@@ -1071,6 +1212,33 @@ impl View {
 
     pub fn event(&mut self, ses: &Session, strips: &[Strip], th: &Theme, ev: &Ev) -> Option<Act> {
         if self.pop.is_some() {
+            // Le second appui d'un double-clic sur l'envoi dont le panneau
+            // vient de s'ouvrir (le premier clic) : 0 dB, le panneau se ferme.
+            // Windows ne dit « double » que pres du premier clic : c'est
+            // l'envoi qui est double-clique, meme si le panneau le couvre.
+            if let (
+                Ev::Down {
+                    x,
+                    y,
+                    b: Button::Left,
+                    dbl: true,
+                    ..
+                },
+                Some(Hit::Strip(col, Part::Send(k))),
+            ) = (ev, self.pop_from)
+            {
+                if self.hit(ses, th, *x, *y) == Hit::Strip(col, Part::Send(k)) {
+                    self.pop = None;
+                    self.pop_from = None;
+                    self.dirty = true;
+                    return Some(Act::SendVol {
+                        col,
+                        k,
+                        vol: 1.0,
+                        done: true,
+                    });
+                }
+            }
             return self.pop_event(ev);
         }
         let (w, h) = self.size;
@@ -1144,6 +1312,20 @@ impl View {
             Ev::Up { x, y, b, mods } => self.up(ses, th, &l, *x, *y, *b, *mods),
             Ev::Wheel { x, y, dy, dx, mods } => {
                 let n = if *dy > 0.0 { -1i32 } else { 1 };
+                // La molette horizontale de REAPER : nue = defiler les
+                // colonnes ; Alt = zoom horizontal (Ctrl : inverse).
+                if *dx != 0.0 && *dy == 0.0 {
+                    let n = if *dx > 0.0 { 1 } else { -1 };
+                    if mods.alt || mods.ctrl {
+                        let n = if mods.ctrl { -n } else { n };
+                        self.col_w = (self.col_w + 8.0 * n as f32).clamp(64.0, 240.0);
+                    } else {
+                        self.scroll_col = (self.scroll_col as i32 + n).max(0) as usize;
+                    }
+                    self.clamp_scroll(ses, &l);
+                    self.dirty = true;
+                    return None;
+                }
                 // Sur un reglage de la tranche, la molette le tourne d'un cran
                 // (Shift : fin), comme sur un fader de REAPER.
                 if *dy != 0.0 {
@@ -1176,19 +1358,14 @@ impl View {
                     }
                 }
                 // Ailleurs, la molette de REAPER chez Cedric : nue = les
-                // scenes (vertical), Alt ou la molette horizontale = les
-                // colonnes, Ctrl = la hauteur des cases, Shift = la largeur
-                // des colonnes.
+                // scenes (vertical), Alt = les colonnes, Ctrl = la hauteur
+                // des cases (zoom vertical), Shift = la largeur des colonnes
+                // (zoom horizontal).
                 if mods.ctrl {
                     self.cell_h = (self.cell_h + 2.0 * -n as f32).clamp(18.0, 72.0);
                 } else if mods.shift {
                     self.col_w = (self.col_w + 8.0 * -n as f32).clamp(64.0, 240.0);
-                } else if mods.alt || *dx != 0.0 {
-                    let n = if *dx != 0.0 {
-                        if *dx > 0.0 { 1 } else { -1 }
-                    } else {
-                        n
-                    };
+                } else if mods.alt {
                     self.scroll_col = (self.scroll_col as i32 + n).max(0) as usize;
                 } else if *dy != 0.0 {
                     self.scroll_row = (self.scroll_row as i32 + n).max(0) as usize;
@@ -1231,6 +1408,13 @@ impl View {
                 Hit::Strip(col, Part::Auto) => Some(Act::AutoMenu { col, x, y }),
                 Hit::Strip(col, Part::Fx(fx)) => Some(Act::FxMenu { col, fx, x, y }),
                 Hit::Strip(col, Part::Pan) => Some(Act::PanMenu { col, x, y }),
+                Hit::Strip(col, Part::Send(k)) => Some(Act::SendMenu { col, k, x, y }),
+                Hit::Strip(col, Part::Fader) => Some(Act::FaderMenu { col, x, y }),
+                Hit::Strip(col, Part::Input) => Some(Act::InputMenu { col, x, y }),
+                Hit::Strip(col, Part::MidiOut) => Some(Act::MidiOutMenu { col, x, y }),
+                Hit::Strip(col, Part::Out | Part::SendEmpty(_)) => Some(Act::AddSend { col, x, y }),
+                // La tranche, comme la console de REAPER : le menu de la piste.
+                Hit::Strip(col, Part::Body) => Some(Act::HeaderMenu { col, x, y }),
                 Hit::Tool(Tool::Quant) => Some(Act::QuantMenu { x, y }),
                 Hit::Tool(Tool::Rec) => Some(Act::RecMenu { x, y }),
                 Hit::DockHandle => Some(Act::ViewMenu { x, y }),
@@ -1337,6 +1521,10 @@ impl View {
                 if ses.cols.get(col).is_some_and(|c| c.held) {
                     return Some(Act::HeaderMenu { col, x, y });
                 }
+                // Ctrl+clic : basculer (la grammaire commune).
+                if mods.ctrl {
+                    return Some(Act::ToggleTrack(col));
+                }
                 self.drag = Some(Drag::Header {
                     col,
                     x0: x,
@@ -1380,25 +1568,47 @@ impl View {
                 match p {
                     Part::Input => Some(Act::InputMenu { col, x, y }),
                     Part::MidiOut => Some(Act::MidiOutMenu { col, x, y }),
-                    Part::Body => Some(Act::SelectTrack(col)),
+                    Part::Body => Some(if mods.ctrl {
+                        Act::ToggleTrack(col)
+                    } else {
+                        Act::SelectTrack(col)
+                    }),
                     Part::Arm => Some(Act::Arm {
                         col,
                         add: !(mods.ctrl && mods.alt),
                     }),
                     Part::Monitor => Some(Act::Monitor(col)),
-                    Part::Fx(fx) => Some(if mods.alt || mods.shift {
-                        Act::FxMenu { col, fx, x, y }
-                    } else {
-                        Act::OpenFx { col, fx }
-                    }),
+                    // Un effet, comme la console de REAPER et la grammaire
+                    // commune : Alt+clic le retire ; un clic ouvre sa
+                    // fenetre, Ctrl+clic (ou Shift) le contourne, decides au
+                    // lacher (au-dela de 4 px, on le porte).
+                    Part::Fx(fx) => {
+                        if mods.alt {
+                            return Some(Act::FxRemove { col, fx });
+                        }
+                        // Le second appui d'un double-clic : le premier a
+                        // deja ouvert la fenetre.
+                        if dbl {
+                            return None;
+                        }
+                        self.drag = Some(Drag::Fx {
+                            col,
+                            fx,
+                            x0: x,
+                            y0: y,
+                            toggle: mods.ctrl || mods.shift,
+                            moved: false,
+                        });
+                        None
+                    }
                     Part::FxEmpty(_) => Some(Act::AddFx(col)),
                     Part::FxMore => Some(Act::OpenChain(col)),
+                    // Un envoi : Alt+clic le retire, double-clic 0 dB ; un
+                    // clic ouvre ses reglages, Ctrl+clic le coupe (au
+                    // lacher) ; glisse, son niveau (Shift : fin).
                     Part::Send(k) => {
                         if mods.alt {
                             return Some(Act::SendRemove { col, k });
-                        }
-                        if mods.shift {
-                            return Some(Act::SendMute { col, k });
                         }
                         if dbl {
                             return Some(Act::SendVol {
@@ -1413,12 +1623,15 @@ impl View {
                             col,
                             k,
                             x0: x,
+                            y0: y,
                             db: db_of(v0),
+                            mute: mods.ctrl,
+                            moved: false,
                         });
                         None
                     }
-                    Part::SendEmpty(_) => {
-                        self.drag = Some(Drag::SendSlot {
+                    Part::SendEmpty(_) | Part::Out => {
+                        self.drag = Some(Drag::Route {
                             col,
                             x0: x,
                             y0: y,
@@ -1477,7 +1690,7 @@ impl View {
                     Part::Mute => Some(Act::Mute(col)),
                     Part::Solo => Some(Act::Solo {
                         col,
-                        exclusive: mods.ctrl,
+                        how: SoloHow::of(mods),
                     }),
                     Part::Auto => Some(Act::AutoMenu { col, x, y }),
                 }
@@ -1511,7 +1724,7 @@ impl View {
                 self.dirty = true;
                 None
             }
-            Drag::SendSlot { x0, y0, moved, .. } => {
+            Drag::Route { x0, y0, moved, .. } | Drag::Fx { x0, y0, moved, .. } => {
                 if !*moved && ((x - *x0).abs() > thr || (y - *y0).abs() > thr) {
                     *moved = true;
                 }
@@ -1537,7 +1750,25 @@ impl View {
                     done: false,
                 })
             }
-            Drag::Send { col, k, x0, db } => {
+            Drag::Send {
+                col,
+                k,
+                x0,
+                y0,
+                db,
+                moved,
+                ..
+            } => {
+                // Un clic ne change rien : le niveau part au-dela de 4 px,
+                // de la ou la souris est alors (pas de saut).
+                if !*moved {
+                    if (x - *x0).abs() <= thr && (y - *y0).abs() <= thr {
+                        return None;
+                    }
+                    *moved = true;
+                    *x0 = x;
+                    return None;
+                }
                 let fine = if mods.shift { 0.1 } else { 1.0 };
                 let d = (*db + (x - *x0) as f64 / l.s as f64 * 0.25 * fine).clamp(-60.0, 12.0);
                 *x0 = x;
@@ -1622,7 +1853,9 @@ impl View {
                         Act::Open { col, scene }
                     });
                 }
-                let copy = copy || mods.ctrl;
+                // Ctrl se lit au lacher : on peut l'enfoncer ou le relacher en
+                // route, comme dans REAPER.
+                let copy = mods.ctrl;
                 if x < 0.0 || y < 0.0 || x >= l.w || y >= l.h {
                     return Some(Act::DropOut { col, scene, copy });
                 }
@@ -1649,17 +1882,44 @@ impl View {
                 };
                 (to != col).then_some(Act::MoveTrack { from: col, to })
             }
-            Drag::SendSlot {
+            Drag::Route {
                 col, x0, y0, moved, ..
             } => {
                 if !moved {
                     return Some(Act::AddSend { col, x: x0, y: y0 });
                 }
-                let dest = self.col_under(ses, th, x, y)?;
-                if dest == col {
+                Some(match self.route_target(ses, th, col, x, y)? {
+                    (dest, Some(fx)) => Act::Sidechain { col, dest, fx },
+                    (dest, None) => Act::SendTo { col, dest },
+                })
+            }
+            Drag::Fx {
+                col,
+                fx,
+                toggle,
+                moved,
+                ..
+            } => {
+                if !moved {
+                    return Some(if toggle {
+                        Act::FxBypass { col, fx }
+                    } else {
+                        Act::OpenFx { col, fx }
+                    });
+                }
+                let copy = mods.ctrl;
+                let (c2, at) = self.fx_target(ses, th, x, y)?;
+                // Lache a sa propre place : rien ne bouge.
+                let last = self.fx_counts.get(col).copied().unwrap_or(0);
+                let same = at == Some(fx) || at == Some(fx + 1) || (at.is_none() && fx + 1 >= last);
+                if c2 == col && !copy && same {
                     return None;
                 }
-                Some(Act::SendTo { col, dest })
+                Some(Act::FxMove {
+                    from: (col, fx),
+                    to: (c2, at),
+                    copy,
+                })
             }
             Drag::Fader { col, v0, .. } => Some(Act::SetVol {
                 col,
@@ -1671,11 +1931,26 @@ impl View {
                 pan: v0,
                 done: true,
             }),
-            Drag::Send { col, k, db, .. } => Some(Act::SendVol {
+            Drag::Send {
                 col,
                 k,
-                vol: vol_of(db),
-                done: true,
+                db,
+                mute,
+                moved,
+                ..
+            } => Some(if !moved {
+                if mute {
+                    Act::SendMute { col, k }
+                } else {
+                    Act::SendOpen { col, k, x, y }
+                }
+            } else {
+                Act::SendVol {
+                    col,
+                    k,
+                    vol: vol_of(db),
+                    done: true,
+                }
             }),
             Drag::Split { .. } => None,
             Drag::Seam { .. } | Drag::HScroll { .. } | Drag::Handle { .. } => None,
@@ -1693,14 +1968,59 @@ impl View {
         ses.cols.get(c).filter(|k| !k.held).map(|_| c)
     }
 
-    /// Une ligne d'envoi vide portee : (sa colonne, la souris).
-    pub fn send_drag(&self) -> Option<usize> {
+    /// La sortie (ou une ligne d'envoi vide) portee : sa colonne.
+    pub fn route_drag(&self) -> Option<usize> {
         match self.drag {
-            Some(Drag::SendSlot {
+            Some(Drag::Route {
                 col, moved: true, ..
             }) => Some(col),
             _ => None,
         }
+    }
+
+    /// Ou la sortie de la colonne `src` portee arriverait, au point (x, y) :
+    /// la colonne, et l'effet montre vise (un sidechain) ; ailleurs dans une
+    /// autre colonne, un envoi simple.
+    pub fn route_target(
+        &self,
+        ses: &Session,
+        th: &Theme,
+        src: usize,
+        x: f32,
+        y: f32,
+    ) -> Option<(usize, Option<usize>)> {
+        if let Hit::Strip(c, Part::Fx(k)) = self.hit(ses, th, x, y) {
+            if c != src && ses.cols.get(c).is_some_and(|k| !k.held) {
+                return Some((c, Some(k)));
+            }
+        }
+        let dest = self.col_under(ses, th, x, y)?;
+        (dest != src).then_some((dest, None))
+    }
+
+    /// La case libre ou un clip apporte d'ailleurs arrive (un pattern de la
+    /// WorkStation), au point (x, y) : la colonne de sa piste si elle en a
+    /// une (`home`), sinon celle sous la souris ; la scene sous la souris
+    /// (hors de la grille : la premiere), puis la premiere libre en dessous.
+    /// `None` : ni colonne a lui, ni colonne sous la souris.
+    pub fn landing(
+        &self,
+        ses: &Session,
+        th: &Theme,
+        x: f32,
+        y: f32,
+        home: Option<usize>,
+    ) -> Option<(usize, usize)> {
+        let (under, scene) = match self.hit(ses, th, x, y) {
+            Hit::Cell { col, scene, .. } => (Some(col), scene),
+            Hit::Scene(s) => (None, s),
+            _ => (self.col_under(ses, th, x, y), 0),
+        };
+        let col = home.or(under)?;
+        if ses.cols.get(col).is_none_or(|c| c.held) {
+            return None;
+        }
+        Some((col, first_free(ses, col, scene)))
     }
 
     /// Le clavier de l'ancienne Session. `None` : pas a elle (REAPER garde
@@ -1757,6 +2077,14 @@ impl View {
         }
         act
     }
+}
+
+/// La premiere case libre de la colonne `col` a partir de la scene `from`
+/// (la rangee du bas est toujours vide : il y en a une).
+pub fn first_free(ses: &Session, col: usize, from: usize) -> usize {
+    (from..)
+        .find(|&s| ses.clip(col, s).is_none())
+        .unwrap_or(from)
 }
 
 /// Le volume d'un gain lineaire, en dB.

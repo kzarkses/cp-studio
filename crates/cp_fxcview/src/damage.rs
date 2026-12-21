@@ -100,7 +100,10 @@ impl View {
     /// sachent. (La bulle d'une valeur, elle, est un element : la comparaison
     /// la voit.)
     pub(crate) fn overlay(&self) -> bool {
-        self.carry.is_some() || self.zone_preview.is_some() || self.drop_preview.is_some()
+        self.carry.is_some()
+            || self.zone_preview.is_some()
+            || self.drop_preview.is_some()
+            || self.pattern_carry().is_some()
     }
 }
 

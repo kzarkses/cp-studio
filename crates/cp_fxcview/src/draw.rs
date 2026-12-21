@@ -278,6 +278,18 @@ impl View {
             let fg = if hint { tk.c.value } else { c };
             put(text, cv, f, bx, by, w, bh, &l, fg, Align::Center);
         }
+        // Un pattern porte : sa pastille suit la souris (hors de la fenetre,
+        // la vue d'arrivee montre ou il tombe).
+        if let Some(k) = self.pattern_carry() {
+            let (x, y) = self.mouse;
+            let l = format!("Pattern {}", k + 1);
+            let f = tk.font(F::Label);
+            let w = text.measure_t(f.font, &l, f.track) + 2.0 * tk.s(6.0);
+            let (bx, by, bh) = (x + tk.s(12.0), y + tk.s(8.0), tk.h.sm);
+            rrect(cv, bx, by, w, bh, tk.r.ctl, tk.c.badge);
+            rline(cv, bx, by, w, bh, tk.r.ctl, 1.0, tk.c.accent);
+            put(text, cv, f, bx, by, w, bh, &l, tk.c.value, Align::Center);
+        }
         let (w, h) = (cv.width() as f32, cv.height() as f32);
         self.dock.draw(cv, text, th, w, h, false);
         // Un popover ouvert (menu, saisie, reglages) : par-dessus tout.

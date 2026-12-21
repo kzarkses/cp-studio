@@ -244,6 +244,76 @@ impl Reaper {
         }
     }
 
+    /// La fenetre flottante d'un effet est-elle ouverte ?
+    pub fn xc_fx_floating(&self, t: Tk, fx: usize) -> bool {
+        type F = unsafe extern "C" fn(P, i32) -> P;
+        match (self.xp(t), self.xf::<F>(c"TrackFX_GetFloatingWindow")) {
+            // SAFETY: piste vivante ; REAPER verifie l'indice (nul : aucune).
+            (Some(p), Some(f)) => !unsafe { f(p, fx as i32) }.is_null(),
+            _ => false,
+        }
+    }
+
+    /// Copie (ou deplace) l'effet `fx` de `src` a la place `to` de `dst`
+    /// (`TrackFX_CopyToTrack`). REAPER compte la place d'arrivee AVANT de
+    /// retirer l'effet (voir `fx_move`).
+    pub fn xc_fx_copy_to(&self, src: Tk, fx: usize, dst: Tk, to: usize, mv: bool) -> bool {
+        type F = unsafe extern "C" fn(P, i32, P, i32, bool);
+        match (
+            self.xp(src),
+            self.xp(dst),
+            self.xf::<F>(c"TrackFX_CopyToTrack"),
+        ) {
+            (Some(a), Some(b), Some(f)) => {
+                // SAFETY: pistes vivantes ; REAPER verifie les indices.
+                unsafe { f(a, fx as i32, b, to as i32, mv) };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Les broches d'un effet : (entrees, sorties) (`TrackFX_GetIOSize`).
+    /// `None` : pas d'effet a cette place.
+    pub fn xc_fx_io(&self, t: Tk, fx: usize) -> Option<(i32, i32)> {
+        type F = unsafe extern "C" fn(P, i32, *mut i32, *mut i32) -> i32;
+        let (p, f) = (self.xp(t)?, self.xf::<F>(c"TrackFX_GetIOSize")?);
+        let (mut i, mut o) = (0i32, 0i32);
+        // SAFETY: piste vivante ; deux entiers a remplir.
+        let kind = unsafe { f(p, fx as i32, &mut i, &mut o) };
+        (kind >= 0).then_some((i, o))
+    }
+
+    /// Les canaux de la piste que lit (`out` faux) ou qu'ecrit une broche :
+    /// un masque de 64 bits (le bit k : le canal k + 1).
+    pub fn xc_fx_pin(&self, t: Tk, fx: usize, out: bool, pin: usize) -> Option<u64> {
+        type F = unsafe extern "C" fn(P, i32, i32, i32, *mut i32) -> i32;
+        let (p, f) = (self.xp(t)?, self.xf::<F>(c"TrackFX_GetPinMappings")?);
+        let mut hi = 0i32;
+        // SAFETY: piste vivante ; un entier a remplir.
+        let lo = unsafe { f(p, fx as i32, out as i32, pin as i32, &mut hi) };
+        Some((lo as u32 as u64) | ((hi as u32 as u64) << 32))
+    }
+
+    /// Pose les canaux d'une broche (`TrackFX_SetPinMappings`).
+    pub fn xc_fx_set_pin(&self, t: Tk, fx: usize, out: bool, pin: usize, mask: u64) -> bool {
+        type F = unsafe extern "C" fn(P, i32, i32, i32, i32, i32) -> bool;
+        match (self.xp(t), self.xf::<F>(c"TrackFX_SetPinMappings")) {
+            // SAFETY: piste vivante ; REAPER verifie l'effet et la broche.
+            (Some(p), Some(f)) => unsafe {
+                f(
+                    p,
+                    fx as i32,
+                    out as i32,
+                    pin as i32,
+                    mask as u32 as i32,
+                    (mask >> 32) as u32 as i32,
+                )
+            },
+            _ => false,
+        }
+    }
+
     // -------------------------------------------------------------------
     // Les parametres
     // -------------------------------------------------------------------
@@ -832,6 +902,17 @@ impl Reaper {
                 }
             })
             .collect()
+    }
+
+    /// Une valeur d'un envoi (`D_VOL`, `D_PAN`, `I_SRCCHAN`...) ; 0 si
+    /// l'envoi n'existe pas.
+    pub fn xc_send_get(&self, src: Tk, i: usize, key: &CStr) -> f64 {
+        type Info = unsafe extern "C" fn(P, i32, i32, *const c_char) -> f64;
+        match (self.xp(src), self.xf::<Info>(c"GetTrackSendInfo_Value")) {
+            // SAFETY: piste vivante ; 0 = envois ; REAPER verifie l'indice.
+            (Some(p), Some(f)) => unsafe { f(p, 0, i as i32, key.as_ptr()) },
+            _ => 0.0,
+        }
     }
 
     /// Une valeur d'un envoi (`D_VOL`, `B_MUTE`...).
