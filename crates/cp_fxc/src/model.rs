@@ -55,7 +55,33 @@ impl Src {
     pub fn dmod_count(&self) -> usize {
         self.dmods.iter().map(|d| 1 + d.dmod_count()).sum()
     }
+
+    /// Le neutre que le lien joue : sa polarite propre, sinon `natural`
+    /// (celui de sa source).
+    pub fn center(&self, natural: f64) -> f64 {
+        self.pol.map_or(natural, |p| p.center())
+    }
+
+    /// Bascule la polarite du lien (UNI <-> BI). `natural` : le neutre de
+    /// sa source ; une polarite egale a celle de la source s'efface (le lien
+    /// la suit de nouveau).
+    pub fn toggle_pol(&mut self, natural: f64) {
+        let next = if self.center(natural) < 0.25 {
+            Pol::Bi
+        } else {
+            Pol::Uni
+        };
+        self.pol = if (next.center() - natural).abs() < 1e-9 {
+            None
+        } else {
+            Some(next)
+        };
+    }
 }
+
+/// La profondeur d'un lien sur un lien tout neuf (celle du menu « Modulate
+/// a depth » et du lacher sur une puce).
+pub const DMOD_DEPTH: f64 = 0.25;
 
 /// Un parametre suivi (ou qui a ete touche).
 #[derive(Clone, Debug, PartialEq)]
@@ -382,6 +408,17 @@ impl Track {
             n += 1;
         }
         n
+    }
+
+    /// Les liens sur des liens des parametres suivis, a toute profondeur :
+    /// chacun prend une voie de profondeur du Mod Mix.
+    pub fn depth_voices(&self) -> usize {
+        self.params
+            .values()
+            .filter(|p| p.sel)
+            .flat_map(|p| p.srcs.iter())
+            .map(Src::dmod_count)
+            .sum()
     }
 
     /// Les parametres menes par une source (pour les tuiles du rack).

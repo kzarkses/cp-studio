@@ -708,6 +708,76 @@ pub fn mod_window(base: f64, depth: f64, center: f64) -> (f64, f64) {
     (lo, hi)
 }
 
+/// Pose un lien sur un lien : `slot` module la profondeur de la source `i`
+/// du parametre `key`, par une voie de profondeur du Mod Mix (profondeur
+/// [`crate::model::DMOD_DEPTH`]). Les limites sont dites et rien ne change
+/// alors : quatre sources par profondeur, les voies du Mod Mix
+/// ([`mix::VOICES`] par piste), un bus de somme libre (`plan` : celui de la
+/// piste a cet instant).
+pub fn add_dmod(
+    t: &mut Track,
+    plan: &Plan,
+    key: &str,
+    i: usize,
+    slot: i32,
+) -> Result<(), &'static str> {
+    if slot == 0 {
+        return Err("nothing to modulate this depth with");
+    }
+    let voices = t.depth_voices();
+    let Some(ps) = t.params.get(key).filter(|p| p.sel) else {
+        return Err("this link is gone");
+    };
+    let Some(s) = ps.srcs.get(i) else {
+        return Err("this link is gone");
+    };
+    if s.dmods.iter().any(|d| d.slot == slot) {
+        return Err("it already modulates this depth");
+    }
+    if s.dmods.len() >= crate::model::MAX_SOURCES {
+        return Err("four sources at most on one depth");
+    }
+    if voices >= mix::VOICES {
+        return Err("eight depth modulations at most on one track");
+    }
+    if !plan.bus_of.contains_key(key) && plan.bus_of.len() >= mix::BUSES {
+        return Err("no sum bus left on this track");
+    }
+    if let Some(s) = t.param_mut(key).srcs.get_mut(i) {
+        s.dmods
+            .push(crate::model::Src::new(slot, crate::model::DMOD_DEPTH));
+    }
+    Ok(())
+}
+
+/// Ce que vaut la profondeur d'un lien quand des liens sur lui la modulent
+/// (le Mod Mix y ajoute `profondeur x (source - neutre)` de chacun, a toute
+/// profondeur) : (la plus basse, la plus haute, celle de l'instant). `d0` :
+/// sa profondeur posee (deja multipliee par `gesture_range`, `g`) ;
+/// `center(slot, pol)` : le neutre d'une source ; `now(slot)` : sa valeur
+/// 0..1 (aucune : a son neutre). Un lien sur un lien contourne n'ajoute
+/// rien. Sans calcul de liste : rien ne s'alloue.
+pub fn depth_reach(
+    s: &crate::model::Src,
+    d0: f64,
+    g: f64,
+    center: &dyn Fn(i32, Option<crate::slots::Pol>) -> f64,
+    now: &dyn Fn(i32) -> Option<f64>,
+) -> (f64, f64, f64) {
+    let (mut lo, mut hi, mut at) = (d0, d0, d0);
+    for dm in s.dmods.iter().filter(|d| !d.off) {
+        let (dlo, dhi, dnow) = depth_reach(dm, dm.depth * g, g, center, now);
+        let c = center(dm.slot, dm.pol);
+        // Les coins : la profondeur du modulateur a ses deux bouts, sa
+        // source a ses deux bouts.
+        let corners = [dlo * -c, dlo * (1.0 - c), dhi * -c, dhi * (1.0 - c)];
+        lo += corners.iter().copied().fold(f64::INFINITY, f64::min);
+        hi += corners.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        at += dnow * (now(dm.slot).unwrap_or(c) - c);
+    }
+    (lo, hi, at)
+}
+
 /// Le genre d'un lien existant : a nous (on peut le relacher) ou a
 /// l'utilisateur (jamais touche). `src_kind` est le genre de l'effet
 /// source ; `msg2` le second octet d'un lien MIDI.

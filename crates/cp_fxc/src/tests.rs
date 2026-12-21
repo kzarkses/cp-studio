@@ -596,6 +596,166 @@ fn a_link_on_a_link_is_a_depth_voice() {
     assert_eq!(back.params[&k], t.params[&k]);
 }
 
+/// Le lacher d'une pastille sur une puce (le popover d'un bouton module) :
+/// la source module la profondeur de CE lien, par une voie du Mod Mix ; les
+/// limites se disent et ne changent rien.
+#[test]
+fn a_dropped_source_modulates_the_depth_of_that_link() {
+    use crate::links::add_dmod;
+    use crate::model::DMOD_DEPTH;
+    let k = pkey("{A}", 4);
+    let mut ps = PState {
+        sel: true,
+        base: 0.4,
+        range: 0.35,
+        x: false,
+        y: false,
+        ..PState::default()
+    };
+    ps.add_source(2).unwrap();
+    ps.add_source(5).unwrap();
+    let mut t = track_with(&k, ps);
+    let p0 = plan(&t, &chain_mix(), &Ctx::default());
+    // Shape 2 (ici l'LFO 3) sur la profondeur de la deuxieme source.
+    add_dmod(&mut t, &p0, &k, 1, 3).unwrap();
+    let s = &t.params[&k].srcs[1];
+    assert_eq!((s.dmods.len(), s.dmods[0].slot), (1, 3));
+    assert_eq!(s.dmods[0].depth, DMOD_DEPTH);
+    assert!(t.params[&k].srcs[0].dmods.is_empty());
+    // Le plan : une voie de profondeur qui lit l'LFO 3 et vise l'entree 2
+    // du bus du parametre.
+    let p = plan(&t, &chain_mix(), &Ctx::default());
+    let b = p.bus_of[&k];
+    let raw = |param: usize| {
+        p.raws
+            .iter()
+            .rev()
+            .find(|r| r.fx == 0 && r.param == param)
+            .map(|r| r.value)
+    };
+    assert_eq!(
+        raw(mix::dm_tgt(1)),
+        Some(((b - 1) * mix::INPUTS + 2) as f64)
+    );
+    assert_eq!(raw(mix::dm_amt(1)), Some(DMOD_DEPTH));
+    let lane = p
+        .links
+        .iter()
+        .find(|l| l.fx == 0 && l.param == mix::dm_in(1))
+        .expect("la voie lit sa source");
+    assert_eq!(
+        lane.src,
+        LSrc::Fx {
+            fx: 3,
+            param: bank::out(3)
+        }
+    );
+    // Deja la : dit, rien ne change.
+    assert!(add_dmod(&mut t, &p, &k, 1, 3).is_err());
+    assert_eq!(t.params[&k].srcs[1].dmods.len(), 1);
+    // Un lien qui n'existe pas.
+    assert!(add_dmod(&mut t, &p, &k, 3, 4).is_err());
+    // Quatre sources au plus sur une profondeur.
+    for s in [4, 6, 7] {
+        add_dmod(&mut t, &p, &k, 1, s).unwrap();
+    }
+    assert_eq!(
+        add_dmod(&mut t, &p, &k, 1, 8),
+        Err("four sources at most on one depth")
+    );
+    // Huit voies au plus sur la piste.
+    for s in [3, 4, 6, 7] {
+        add_dmod(&mut t, &p, &k, 0, s).unwrap();
+    }
+    assert_eq!(t.depth_voices(), mix::VOICES);
+    let mut t2 = t.clone();
+    let k2 = pkey("{A}", 5);
+    let mut ps2 = PState {
+        sel: true,
+        x: false,
+        y: false,
+        ..PState::default()
+    };
+    ps2.add_source(2).unwrap();
+    t2.params.insert(k2.clone(), ps2);
+    assert_eq!(
+        add_dmod(&mut t2, &p, &k2, 0, 3),
+        Err("eight depth modulations at most on one track")
+    );
+    // Plus de bus libre : un parametre sans bus ne peut pas en recevoir.
+    let mut t3 = track_with(&k2, t2.params[&k2].clone());
+    let mut full = p.clone();
+    full.bus_of = (1..=mix::BUSES).map(|b| (format!("{b}"), b)).collect();
+    assert_eq!(
+        add_dmod(&mut t3, &full, &k2, 0, 3),
+        Err("no sum bus left on this track")
+    );
+    assert!(t3.params[&k2].srcs[0].dmods.is_empty());
+}
+
+/// UNI / BI d'un lien : une polarite propre, effacee quand elle redevient
+/// celle de la source ; le plan pose le neutre qu'elle dit.
+#[test]
+fn the_polarity_of_a_link_toggles_and_reaches_the_plan() {
+    let mut s = Src::new(2, 0.3);
+    // Une source bipolaire (neutre 0.5) : BI -> UNI -> BI (effacee).
+    s.toggle_pol(0.5);
+    assert_eq!(s.pol, Some(Pol::Uni));
+    assert_eq!(s.center(0.5), 0.0);
+    s.toggle_pol(0.5);
+    assert_eq!(s.pol, None);
+    // Une source unipolaire (une enveloppe, neutre 0) : UNI -> BI.
+    s.toggle_pol(0.0);
+    assert_eq!(s.pol, Some(Pol::Bi));
+    let k = pkey("{A}", 4);
+    let mut ps = PState {
+        sel: true,
+        x: false,
+        y: false,
+        ..PState::default()
+    };
+    ps.add_source(2).unwrap();
+    ps.srcs[0].toggle_pol(0.5);
+    let t = track_with(&k, ps);
+    let p = plan(&t, &chain(), &Ctx::default());
+    let l = p.links.iter().find(|l| l.fx == 0 && l.param == 4).unwrap();
+    assert_eq!(l.offset, 0.0);
+}
+
+/// Ce que vaut une profondeur modulee : ses deux bouts et l'instant, a
+/// toute profondeur (l'anneau du bouton respire entre eux).
+#[test]
+fn a_modulated_depth_reaches_its_two_ends() {
+    use crate::links::depth_reach;
+    let mut s = Src::new(2, 0.35);
+    // Un modulateur bipolaire de 0.5 : +-0.25 autour de 0.35.
+    s.dmods.push(Src::new(3, 0.5));
+    let ctr = |_: i32, p: Option<Pol>| p.map_or(0.5, |p| p.center());
+    let at = |v: f64| move |_: i32| Some(v);
+    let (lo, hi, now) = depth_reach(&s, 0.35, 1.0, &ctr, &at(0.75));
+    assert!((lo - 0.10).abs() < 1e-9 && (hi - 0.60).abs() < 1e-9);
+    assert!((now - 0.475).abs() < 1e-9, "{now}");
+    // Sans valeur : au neutre.
+    let (_, _, now) = depth_reach(&s, 0.35, 1.0, &ctr, &|_| None);
+    assert!((now - 0.35).abs() < 1e-9);
+    // Contourne : il n'ajoute rien.
+    s.dmods[0].off = true;
+    assert_eq!(
+        depth_reach(&s, 0.35, 1.0, &ctr, &at(1.0)),
+        (0.35, 0.35, 0.35)
+    );
+    // Un modulateur unipolaire dont la profondeur est elle-meme modulee.
+    s.dmods[0].off = false;
+    s.dmods[0].pol = Some(Pol::Uni);
+    s.dmods[0].dmods.push(Src::new(4, 0.2));
+    let (lo, hi, _) = depth_reach(&s, 0.35, 1.0, &ctr, &at(0.5));
+    // La profondeur du modulateur va de 0.4 a 0.6 : il ajoute de 0 a 0.6.
+    assert!(
+        (lo - 0.35).abs() < 1e-9 && (hi - 0.95).abs() < 1e-9,
+        "{lo} {hi}"
+    );
+}
+
 #[test]
 fn the_mod_window_crosses_for_a_negative_depth() {
     assert_eq!(mod_window(0.5, 0.4, 0.5), (0.3, 0.7));
