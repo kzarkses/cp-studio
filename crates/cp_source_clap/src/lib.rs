@@ -819,13 +819,15 @@ mod tests {
         let b = Bench::<Source>::new(48000.0, 512).unwrap();
         b.flush(&[
             param(p::TRIGGER, 0.75),
+            param(p::DRONE_PITCH, enum_value(p::DRONE_PITCH, 0).unwrap()),
             param(p::GATE, 1.0),
             param(p::GATE_SYNC, enum_value(p::GATE_SYNC, 7).unwrap()),
             param(p::ATTACK, 0.0),
             param(p::RELEASE, 0.05),
         ]);
-        // 120 BPM en lecture, a la moitie d'un temps : la porte est fermee
-        // jusqu'au temps suivant (12000 echantillons plus loin).
+        // Le bourdon Fixed, 120 BPM en lecture, a la moitie d'un temps : la
+        // porte est fermee jusqu'au temps suivant (12000 echantillons plus
+        // loin).
         let mut out = Vec::new();
         for k in 0..60 {
             b.set_transport(Some(Transport {
