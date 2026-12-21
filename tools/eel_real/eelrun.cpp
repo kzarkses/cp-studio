@@ -18,6 +18,12 @@
 //   note T P V       une note (canal 1) au frame T (absolu)
 //   off T P          sa fin
 //   cc T C V         un controleur
+//   raw T A B C      un message de trois octets quelconque (decimal)
+//   tempo BPM        la variable `tempo` (120)
+//   tsig N D         `ts_num` / `ts_denom` (4/4)
+//   sent             ecrit le MIDI renvoye depuis le dernier `sent`, une
+//                    ligne « sent T A B C » par message (T absolu), puis
+//                    l'oublie
 //   run N            joue N frames
 //   print N...       ecrit les curseurs demandes
 //   dump FICHIER C   ecrit dans FICHIER les canaux 0..C-1 joues depuis le
@@ -112,7 +118,8 @@ static std::vector<Ev> evq;      // a livrer (triee a l'insertion)
 static std::vector<Ev> blockq;   // ceux du bloc courant
 static size_t blockq_pos = 0;
 static long block_start = 0, block_len = 512;
-static std::vector<Ev> sent;     // ce que l'effet renvoie (compte seulement)
+static std::vector<Ev> sent;     // ce que l'effet renvoie
+static size_t sent_pos = 0;      // le premier message pas encore ecrit
 
 static void evq_add(long t, int a, int b, int c, int len) {
   Ev e; e.t = t; e.b[0] = (unsigned char)a; e.b[1] = (unsigned char)b; e.b[2] = (unsigned char)c; e.len = len;
@@ -146,6 +153,33 @@ static EEL_F NSEEL_CGEN_CALL f_midisend_buf(void *o, INT_PTR np, EEL_F **a) {
 }
 
 static EEL_F NSEEL_CGEN_CALL f_zero(void *o, INT_PTR np, EEL_F **a) { (void)o; (void)np; (void)a; return 0; }
+
+// midirecv(offset, msg1, msg2, msg3) ou midirecv(offset, msg1, msg23) : rend
+// 1 et pose le message, 0 quand le bloc n'en a plus (comme REAPER, les
+// messages longs ne passent pas par ici).
+static EEL_F NSEEL_CGEN_CALL f_midirecv(void *o, INT_PTR np, EEL_F **a) {
+  (void)o;
+  while (blockq_pos < blockq.size() && blockq[blockq_pos].len != 3) blockq_pos++;
+  if (blockq_pos >= blockq.size()) return 0;
+  const Ev &e = blockq[blockq_pos++];
+  *a[0] = (EEL_F)(e.t - block_start);
+  *a[1] = e.b[0];
+  if (np >= 4) { *a[2] = e.b[1]; *a[3] = e.b[2]; }
+  else *a[2] = (EEL_F)(e.b[1] + 256 * e.b[2]);
+  return 1;
+}
+
+// midisend(offset, msg1, msg2, msg3) ou midisend(offset, msg1, msg23).
+static EEL_F NSEEL_CGEN_CALL f_midisend(void *o, INT_PTR np, EEL_F **a) {
+  (void)o;
+  Ev e; e.t = block_start + (long)*a[0]; e.len = 3;
+  int m1 = (int)*a[1], m2, m3;
+  if (np >= 4) { m2 = (int)*a[2]; m3 = (int)*a[3]; }
+  else { int m23 = (int)*a[2]; m2 = m23 & 0xFF; m3 = (m23 >> 8) & 0xFF; }
+  e.b[0] = (unsigned char)m1; e.b[1] = (unsigned char)m2; e.b[2] = (unsigned char)m3;
+  sent.push_back(e);
+  return 1;
+}
 // slider(n) et spl(n) rendent une REFERENCE, comme dans REAPER :
 // « spl(ch) += valeur » ecrit le canal (2026-11-29 : rendus par valeur, ces
 // ecritures se perdaient et un instrument restait muet dans le harnais).
@@ -199,8 +233,8 @@ int main(int argc, char **argv) {
   gfx_register();
   NSEEL_addfunc_varparm("midirecv_buf", 3, NSEEL_PProc_THIS, &f_midirecv_buf);
   NSEEL_addfunc_varparm("midisend_buf", 3, NSEEL_PProc_THIS, &f_midisend_buf);
-  NSEEL_addfunc_varparm("midirecv", 4, NSEEL_PProc_THIS, &f_zero);
-  NSEEL_addfunc_varparm("midisend", 3, NSEEL_PProc_THIS, &f_zero);
+  NSEEL_addfunc_varparm("midirecv", 3, NSEEL_PProc_THIS, &f_midirecv);
+  NSEEL_addfunc_varparm("midisend", 3, NSEEL_PProc_THIS, &f_midisend);
   NSEEL_addfunc_retptr("slider", 1, NSEEL_PProc_THIS, &f_slider);
   NSEEL_addfunc_retptr("spl", 1, NSEEL_PProc_THIS, &f_spl);
   NSEEL_addfunc_varparm("slider_automate", 1, NSEEL_PProc_THIS, &f_zero);
@@ -217,6 +251,8 @@ int main(int argc, char **argv) {
   EEL_F *v_sb = NSEEL_VM_regvar(vm, "samplesblock");
   EEL_F *v_tempo = NSEEL_VM_regvar(vm, "tempo");
   EEL_F *v_ps = NSEEL_VM_regvar(vm, "play_state");
+  EEL_F *v_tsn = NSEEL_VM_regvar(vm, "ts_num");
+  EEL_F *v_tsd = NSEEL_VM_regvar(vm, "ts_denom");
   for (int c = 0; c < 64; c++) { char nm[16]; sprintf(nm, "spl%d", c); splv[c] = NSEEL_VM_regvar(vm, nm); }
   for (int i = 0; i < nsl; i++) {
     EEL_F *v = NSEEL_VM_regvar(vm, sl[i].name);
@@ -227,6 +263,7 @@ int main(int argc, char **argv) {
   }
   double srate = 48000;
   *v_srate = srate; *v_sb = 512; *v_tempo = 120; *v_ps = 1;
+  *v_tsn = 4; *v_tsd = 4;
 
   NSEEL_CODEHANDLE h[6] = {0}; int bad = 0;
   for (int i = 0; i < 6; i++) {
@@ -262,6 +299,20 @@ int main(int argc, char **argv) {
       else if (!strcmp(cmd, "note")) { sscanf(line, "%*s %ld %ld %ld", &a, &b, &c); evq_add(a, 0x90, (int)b, (int)c, 3); }
       else if (!strcmp(cmd, "off")) { sscanf(line, "%*s %ld %ld", &a, &b); evq_add(a, 0x80, (int)b, 0, 3); }
       else if (!strcmp(cmd, "cc")) { sscanf(line, "%*s %ld %ld %ld", &a, &b, &c); evq_add(a, 0xB0, (int)b, (int)c, 3); }
+      else if (!strcmp(cmd, "raw")) {
+        long d = 0;
+        sscanf(line, "%*s %ld %ld %ld %ld", &a, &b, &c, &d);
+        evq_add(a, (int)b, (int)c, (int)d, 3);
+      }
+      else if (!strcmp(cmd, "tempo")) { sscanf(line, "%*s %lf", &v); *v_tempo = v; }
+      else if (!strcmp(cmd, "tsig")) { sscanf(line, "%*s %ld %ld", &a, &b); *v_tsn = (EEL_F)a; *v_tsd = (EEL_F)b; }
+      else if (!strcmp(cmd, "sent")) {
+        for (; sent_pos < sent.size(); sent_pos++) {
+          const Ev &e = sent[sent_pos];
+          if (e.len == 3) printf("sent %ld %d %d %d\n", e.t, e.b[0], e.b[1], e.b[2]);
+          else printf("sent %ld buf\n", e.t);
+        }
+      }
       else if (!strcmp(cmd, "dump")) { sscanf(line, "%*s %1023s %d", dump_path, &nch_dump); }
       else if (!strcmp(cmd, "print")) {
         char *q = line + strlen(cmd);
