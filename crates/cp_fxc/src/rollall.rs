@@ -998,12 +998,19 @@ pub struct Cand {
     pub default_in: bool,
     /// Une borne de plus que la sienne (la course des bases des effets).
     pub span: (f64, f64),
+    /// Le parametre qu'un lien mene (cle du modele, celle de « Modulate ») :
+    /// un parametre d'effet, sa cle ; un bouton du systeme, le reglage de
+    /// son effet interne (la vue le pose, elle connait leurs GUID) ; aucun :
+    /// pas une destination (le pad, une division calee). Les axes de
+    /// modulation de ROLL (`crate::rollmod`) ne prennent que ceux-la.
+    pub mkey: Option<String>,
 }
 
 impl Cand {
     pub fn new(key: impl Into<String>, v: f64, law: Law) -> Cand {
         let key = key.into();
         let (area, sub) = place(&key).unwrap_or((Area::Fx, None));
+        let mkey = key::is_fx(&key).then(|| key.clone());
         Cand {
             key,
             area,
@@ -1012,6 +1019,7 @@ impl Cand {
             law,
             default_in: true,
             span: (0.0, 1.0),
+            mkey,
         }
     }
 }
@@ -1227,6 +1235,10 @@ pub struct World {
     pub pad: Option<Pad>,
     /// Les effets du pool (BYPASS en compte un par effet, ORDER un).
     pub chain: usize,
+    /// Les modulateurs de la piste que l'axe MO peut poser
+    /// (`crate::rollmod::ModSrc`) : ses formes allumees (les siennes et les
+    /// copies des globaux), ses sources de note, les voies SEQ A / B.
+    pub sources: Vec<crate::rollmod::ModSrc>,
 }
 
 /// Ce qu'un tirage change.
@@ -1540,7 +1552,9 @@ pub struct Snap {
     /// Chaque bouton et chaque pas (cle -> 0..1 ; un pas : sa valeur brute).
     pub vals: BTreeMap<String, f64>,
     /// Le modele de la piste (`store::encode`) : les parametres suivis,
-    /// leurs bases, portees, axes et sources, le pad.
+    /// leurs bases, portees, axes et sources (les liens de chaque bouton,
+    /// CP Source, le sequenceur, les formes et les macros compris : leurs
+    /// profondeurs, polarites, liens sur liens), le pad et ses sources.
     pub model: String,
     /// Les formes de la piste (source -> `mods::shape_line`).
     pub shapes: BTreeMap<i32, String>,
