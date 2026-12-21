@@ -655,6 +655,11 @@ impl App {
         );
         // Les formes : tout au battement entier, les sorties sinon.
         self.fxc_read_shapes(full);
+        // L'ampli dessine de CP Source, son preset, le tempo (une annulation
+        // les change sans le dire).
+        if full {
+            self.fxc_amp_read();
+        }
         self.fxc.sg = chain.find(FxKind::SoundGen).map(|fx| {
             let prev = self.fxc.sg.take();
             let f = full || prev.is_none();

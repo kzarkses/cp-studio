@@ -827,6 +827,10 @@ impl View {
                 }
             }
             Look::ShapeArea(a) => crate::big::draw_area(cv, text, tk, r, a),
+            Look::AmpWell(a) => crate::amp::draw_well(cv, text, tk, r, a),
+            Look::AmpPreset { label, drawn } => {
+                crate::amp::draw_preset(cv, text, icons, tk, r, hov, label, *drawn)
+            }
             Look::ShapeHead {
                 x,
                 y,

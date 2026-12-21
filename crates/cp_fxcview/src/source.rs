@@ -28,8 +28,9 @@ use cp_source::{
     unison_of, x, x_of, xfade_ms,
 };
 
+use crate::build::Item;
 use crate::build::{B, Chip, Disp, F, Look, Shade, Tone};
-use crate::panels::{Flow, SRC, env_curve, secs};
+use crate::panels::{Flow, SRC, secs};
 use crate::{Ctl, Data, Js, R, View};
 
 /// Les bandes de la Source, par un rang stable (le bit de
@@ -146,7 +147,7 @@ pub(crate) fn layers_on(j: &Js) -> Vec<usize> {
 
 /// Les reglages de CP Source quand elle n'est pas sur la piste : ses
 /// defauts, eteinte.
-fn defaults() -> Js {
+pub(crate) fn defaults() -> Js {
     let v: Vec<f64> = PARAMS.iter().map(|(_, v)| *v).collect();
     Js {
         raw: v.clone(),
@@ -423,24 +424,14 @@ fn filter_disp(j: &Js) -> Disp {
     d
 }
 
-/// L'enveloppe d'ampli (retard, attaque, maintien, chute, tenue, relache) et
-/// ce qui joue.
-fn amp_disp(j: &Js) -> Disp {
-    let v = |i: usize| j.n(i);
-    let t = [
-        dh_s(v(p::AMP_DELAY)),
-        time_s(v(p::ATTACK)),
-        dh_s(v(p::AMP_HOLD)),
-        time_s(v(p::DECAY)),
-        v(p::SUSTAIN),
-        time_s(v(p::RELEASE)),
-    ];
-    let out = v(p::ENV_OUT) as f32;
+/// Le petit dessin de l'ampli (la ligne d'une bande fermee, le noeud de
+/// PATCH) : la forme qui joue (generee, ou dessinee), sa tenue, et ce qui
+/// joue.
+fn amp_disp(j: &Js, d: &Data) -> Disp {
+    let e = crate::amp::effective(d, j);
+    let out = j.n(p::ENV_OUT) as f32;
     Disp {
-        line: env_curve(t)
-            .into_iter()
-            .map(|(a, b)| (bx(2.0 + 296.0 * a), by(58.0 - 54.0 * b)))
-            .collect(),
+        line: crate::amp::small_line(&e),
         level: (out > 0.001).then(|| by(58.0 - 54.0 * out.min(1.0))),
         ..Disp::default()
     }
@@ -513,11 +504,11 @@ fn play_band(j: &Js) -> Band {
             sub: "notes",
             layer: None,
             disp: play_disp(j, false),
+            // Vel est dans l'AMP (la note douce s'y dessine).
             knobs: vec![
                 kn(p::POLY, "Poly"),
                 kn(p::GLIDE, "Glide"),
                 kn(p::BEND_RANGE, "Bend"),
-                kn(p::VEL_AMP, "Vel"),
             ],
             rows: vec![
                 vec![
@@ -789,37 +780,76 @@ fn filter_band(j: &Js) -> Band {
     }
 }
 
-fn amp_band(j: &Js) -> Band {
+/// Les boutons de l'ampli, dans l'ordre de la maquette (une grille de
+/// trois : Delay A Hold, D S R, Level Click Vel) : des raccourcis sur sa
+/// forme.
+pub(crate) const AMP_KNOBS: [(usize, &str, &str); 9] = [
+    (
+        p::AMP_DELAY,
+        "Delay",
+        "Delay: a flat start, inserted once above zero",
+    ),
+    (p::ATTACK, "A", "A: stretches the segments before the peak"),
+    (
+        p::AMP_HOLD,
+        "Hold",
+        "Hold: a flat top, inserted once above zero",
+    ),
+    (
+        p::DECAY,
+        "D",
+        "D: stretches the segments between the peak and the SUSTAIN point",
+    ),
+    (
+        p::SUSTAIN,
+        "S",
+        "S: the level of the SUSTAIN point (the points of D and R follow)",
+    ),
+    (
+        p::RELEASE,
+        "R",
+        "R: stretches the segments after the note ends",
+    ),
+    (p::LEVEL, "Level", "Level: the height of the whole shape"),
+    (
+        p::CLICK,
+        "Click",
+        "Click: a spike at the start of the attack",
+    ),
+    (
+        p::VEL_AMP,
+        "Vel",
+        "Vel: a soft note follows the dotted shape",
+    ),
+];
+
+/// Les rangees de l'ampli (la maquette : sous ses boutons, une rangee).
+fn amp_cells(j: &Js) -> Vec<Cell> {
     let sync = idx(j, p::AMP_SYNC).min(7);
+    vec![
+        Cell::Menu {
+            ctl: Ctl::JsMenu(SRC, p::AMP_SYNC),
+            label: AMP_SYNC_NAMES[sync].into(),
+            tip: "Times locked to the tempo: Free, 1/32 … 2 bars",
+        },
+        Cell::Toggle {
+            ctl: Ctl::JsToggle(SRC, p::AUTO_GAIN),
+            label: "AUTO",
+            on: on(j, p::AUTO_GAIN),
+            tip: "Auto gain: the sum of the layers does not clip",
+        },
+    ]
+}
+
+fn amp_band(j: &Js, d: &Data) -> Band {
     Band {
         id: band::AMP,
         name: "AMP".into(),
         sub: "envelope",
         layer: None,
-        disp: amp_disp(j),
-        knobs: vec![
-            kn(p::AMP_DELAY, "Delay"),
-            kn(p::ATTACK, "A"),
-            kn(p::AMP_HOLD, "Hold"),
-            kn(p::DECAY, "D"),
-            kn(p::SUSTAIN, "S"),
-            kn(p::RELEASE, "R"),
-            kn(p::CLICK, "Click"),
-            kn(p::LEVEL, "Level"),
-        ],
-        rows: vec![
-            vec![Cell::Menu {
-                ctl: Ctl::JsMenu(SRC, p::AMP_SYNC),
-                label: AMP_SYNC_NAMES[sync].into(),
-                tip: "Times locked to the tempo: Free, 1/32 … 2 bars",
-            }],
-            vec![Cell::Toggle {
-                ctl: Ctl::JsToggle(SRC, p::AUTO_GAIN),
-                label: "AUTO",
-                on: on(j, p::AUTO_GAIN),
-                tip: "Auto gain: the sum of the layers does not clip",
-            }],
-        ],
+        disp: amp_disp(j, d),
+        knobs: AMP_KNOBS.iter().map(|(i, l, _)| kn(*i, l)).collect(),
+        rows: vec![amp_cells(j)],
         values: format!(
             "{} · {} · {} · {}",
             val(j, p::ATTACK),
@@ -838,7 +868,7 @@ fn bands(j: &Js, d: &Data) -> Vec<Band> {
         out.push(gen_band(j, l, many, d.source_waves[l]));
     }
     out.push(filter_band(j));
-    out.push(amp_band(j));
+    out.push(amp_band(j, d));
     out
 }
 
@@ -1437,14 +1467,22 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let gap = tk.sp.x4;
     let n = all.len() as f32;
     let avail = r.bottom() - y;
+    // La bande AMP a sa disposition (`amp_geo`), la meme partout.
+    let is_amp = |bd: &Band| bd.id == band::AMP;
     let rows: f32 = all
         .iter()
-        .map(|bd| row_geo(b, &m, bd, r.w, false, m.disp_h).h)
+        .map(|bd| match is_amp(bd) {
+            true => amp_geo(b, &m, bd, r.w, 0.0).h,
+            false => row_geo(b, &m, bd, r.w, false, m.disp_h).h,
+        })
         .sum::<f32>()
         + gap * (n - 1.0);
     let stacked: f32 = all
         .iter()
-        .map(|bd| stack_geo(b, &m, bd, r.w, 0.0).h)
+        .map(|bd| match is_amp(bd) {
+            true => amp_geo(b, &m, bd, r.w, 0.0).h,
+            false => stack_geo(b, &m, bd, r.w, 0.0).h,
+        })
         .sum::<f32>()
         + gap * (n - 1.0);
     let how = arrange(th, r.w, avail, rows, stacked);
@@ -1457,10 +1495,12 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         Arrange::Accordion => {
             all.iter()
                 .map(|bd| {
-                    if is_open(bd) {
-                        row_geo(b, &m, bd, r.w, true, m.disp_h).h
-                    } else {
+                    if !is_open(bd) {
                         b.s(24.0)
+                    } else if is_amp(bd) {
+                        amp_geo(b, &m, bd, r.w, 0.0).h
+                    } else {
+                        row_geo(b, &m, bd, r.w, true, m.disp_h).h
                     }
                 })
                 .sum::<f32>()
@@ -1469,6 +1509,16 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     };
     let n_open = all.iter().filter(|bd| is_open(bd)).count().max(1) as f32;
     let extra = ((avail - used) / n_open).clamp(0.0, b.s(60.0)).floor();
+    // Le puits de l'AMP prend ce que les autres laissent (la maquette : la
+    // bande ouverte s'etire, son puits avec elle).
+    let amp_open = all.iter().any(|bd| is_amp(bd) && is_open(bd));
+    let amp_extra = if amp_open {
+        (avail - used - extra * (n_open - 1.0))
+            .clamp(0.0, b.s(600.0))
+            .floor()
+    } else {
+        0.0
+    };
     for bd in &all {
         let is_sel = bd.layer == Some(sel) && many;
         let gen_ctl = if bd.layer.is_some() && many {
@@ -1478,6 +1528,11 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         };
         if !is_open(bd) {
             y += closed_line(b, bd, r, y, is_sel) + gap;
+            continue;
+        }
+        if is_amp(bd) {
+            let fold = how == Arrange::Accordion;
+            y += place_amp_band(b, v, d, j, &m, bd, r, y, fold, amp_extra) + gap;
             continue;
         }
         let (geo, row, chev, ctl) = match how {
@@ -1522,6 +1577,294 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     b.clip = None;
     b.dy = 0.0;
     y - gap - r.y + 2.0 * tk.inset.panel
+}
+
+// ---------------------------------------------------------------------------
+// La bande AMP (la maquette `SourceAmpShape.dc.html`)
+
+/// Ou se pose la bande AMP (depuis son coin, bord compris).
+struct AmpGeo {
+    h: f32,
+    /// La tete : en colonne (64 px, `col`) ou en ligne.
+    head: R,
+    col: bool,
+    well: R,
+    knobs: (f32, f32),
+    tail: (f32, f32),
+}
+
+/// La bande AMP : la tete en colonne (64), le puits (il s'etire, en largeur
+/// et de `extra` en hauteur), les boutons en grille de trois et leur rangee
+/// dessous, 8 px entre ; trop etroite, la tete en ligne, le puits sur toute
+/// la largeur (110 px, `extra` en plus), les boutons dessous, leur rangee a
+/// cote s'il y a la place. Le puits ne grandit jamais au-dela des trois
+/// quarts de sa largeur (la maquette : 674 x 274).
+fn amp_geo(b: &B, m: &M, bd: &Band, w: f32, extra: f32) -> AmpGeo {
+    let g8 = b.s(8.0);
+    let pad_y = b.s(4.0);
+    let inner = (w - 2.0 * (m.pad_x + 1.0)).max(m.kw);
+    let kw3 = 3.0 * m.kw + 2.0 * m.kg;
+    let kgrid_h = 3.0 * m.kh + 2.0 * m.kg;
+    let (tw, th) = tail_size(b, m, &bd.rows);
+    let (x0, y0) = (1.0 + m.pad_x, 1.0 + pad_y);
+    if inner >= m.head_w + b.s(220.0) + kw3 + 2.0 * g8 {
+        let ww = inner - m.head_w - kw3 - 2.0 * g8;
+        let base = (kgrid_h + m.gap + th).max(b.s(100.0));
+        let hh = (base + extra).min(base.max((ww * 0.75).floor()));
+        let well = R::new(x0 + m.head_w + g8, y0, ww, hh);
+        let kx = well.right() + g8;
+        return AmpGeo {
+            h: y0 + hh + pad_y + 1.0,
+            head: R::new(x0, y0, m.head_w, hh),
+            col: true,
+            well,
+            knobs: (kx, y0),
+            tail: (kx, y0 + kgrid_h + m.gap),
+        };
+    }
+    let head = R::new(x0, y0, inner, m.ch);
+    let wh = (b.s(110.0) + extra)
+        .min(b.s(110.0).max((inner * 0.75).floor()))
+        .max(b.s(90.0));
+    let well = R::new(x0, head.bottom() + m.gap, inner, wh);
+    let ky = well.bottom() + m.gap;
+    let side = inner >= kw3 + g8 + tw;
+    let (tail, bottom) = if side {
+        ((x0 + kw3 + g8, ky), ky + kgrid_h.max(th))
+    } else {
+        let ty = ky + kgrid_h + m.gap;
+        ((x0, ty), ty + th)
+    };
+    AmpGeo {
+        h: bottom + pad_y + 1.0,
+        head,
+        col: false,
+        well,
+        knobs: (x0, ky),
+        tail,
+    }
+}
+
+/// La tete de l'AMP : (chevron) AMP, la puce du preset, le grand editeur,
+/// le retour a l'ADSR (quand la forme est dessinee), l'aide. En colonne
+/// (la maquette) ou en ligne (etroite). `fold` : la ligne du nom ouvre ou
+/// ferme la bande (l'accordeon).
+fn place_amp_head(b: &mut B, d: &Data, r: R, col: bool, fold: bool) {
+    let tk = b.tk;
+    let c = tk.c;
+    let g4 = tk.sp.x4;
+    let g6 = tk.sp.x6;
+    let bh = tk.h.md;
+    let cs = b.s(10.0);
+    let line = b.s(16.0);
+    let drawn = d.amp.drawn.is_some();
+    let preset =
+        cp_fxc::srcamp::preset(d.amp.preset).map_or(cp_fxc::srcamp::DEFAULT_PRESET, |p| p.name);
+    let nw = tk.text_w(F::Band, "AMP").ceil() + 2.0;
+    let name_w = if fold { cs + g4 } else { 0.0 } + nw;
+    let ly = if col {
+        r.y
+    } else {
+        r.y + ((r.h - line) / 2.0).round()
+    };
+    if fold {
+        b.push(
+            R::new(r.x, ly, name_w, line),
+            Ctl::SourceFold(band::AMP),
+            Look::Panel(Shade::Nothing),
+            "Close this band",
+        );
+        b.push(
+            R::new(r.x, (ly + (line - cs) / 2.0).round(), cs, cs),
+            Ctl::None,
+            Look::Glyph {
+                icon: cp_ui::Icon::ChevronDown,
+                color: c.dim,
+            },
+            "",
+        );
+    }
+    b.text(
+        R::new(r.x + name_w - nw, ly, nw, line),
+        "AMP",
+        F::Band,
+        c.bright,
+        Align::Left,
+    );
+    let tip = if drawn {
+        "Starting preset (the shape was redrawn by hand): ADSR, Pluck, Pad, Swell, Gate"
+    } else {
+        "Preset: the starting shape (Delay, A, Hold, D, S, R set it then)"
+    };
+    let pw = b.s(64.0);
+    let (pr, ix, iy) = if col {
+        let pr = R::new(r.x, ly + line + g6, pw, bh);
+        (pr, r.x, pr.bottom() + g6)
+    } else {
+        let pr = R::new(r.x + name_w + b.s(8.0), r.y, pw, bh);
+        (pr, pr.right() + g4, r.y)
+    };
+    b.push(
+        pr,
+        Ctl::AmpPreset,
+        Look::AmpPreset {
+            label: preset.to_string(),
+            drawn,
+        },
+        tip,
+    );
+    b.button_ex(
+        R::new(ix, iy, bh, bh),
+        Ctl::AmpExpand,
+        "",
+        Some(cp_ui::Icon::Maximize),
+        false,
+        true,
+        Tone::Outline,
+        "Big editor: the same shape, with the grid, the magnet and the brush",
+    );
+    if drawn {
+        b.button_ex(
+            R::new(ix + bh + g4, iy, bh, bh),
+            Ctl::AmpReset,
+            "",
+            Some(cp_ui::Icon::RotateCcw),
+            false,
+            true,
+            Tone::Raised,
+            "Back to ADSR: the added points and the curves go, the knobs keep their values",
+        );
+    }
+    let help = if col {
+        R::new(r.x, r.bottom() - bh, bh, bh)
+    } else {
+        R::new(r.right() - bh, r.y, bh, bh)
+    };
+    b.button_ex(
+        help,
+        Ctl::AmpHelp,
+        "",
+        Some(cp_ui::Icon::Help),
+        false,
+        true,
+        Tone::Quiet,
+        crate::amp::HELP,
+    );
+}
+
+/// Les boutons de l'ampli, trois par rangee (la maquette) : ceux que le
+/// point vise du puits tourne s'allument.
+fn place_amp_knobs(b: &mut B, v: &View, j: &Js, m: &M, x: f32, y: f32) {
+    let lit = crate::amp::lit_params(v);
+    let accent = b.tk.c.accent;
+    for (k, (i, label, tip)) in AMP_KNOBS.iter().enumerate() {
+        let (cx, row) = (k % 3, k / 3);
+        let ctl = Ctl::Js(SRC, *i);
+        let live = v.hover == ctl || v.gesture_on(&ctl);
+        b.knob(
+            R::new(
+                x + (m.kw + m.kg) * cx as f32,
+                y + (m.kh + m.kg) * row as f32,
+                m.kw,
+                m.kh,
+            ),
+            ctl,
+            j.n(*i),
+            label,
+            &val(j, *i),
+            true,
+            false,
+            &format!("{tip}\nDrop a source here to modulate it"),
+        );
+        if lit.contains(i) && !live {
+            if let Some(Item {
+                look: Look::Knob { hl, .. },
+                ..
+            }) = b.items.last_mut()
+            {
+                *hl = Some(accent);
+            }
+        }
+    }
+}
+
+/// LA BANDE AMP ouverte, posee a `y` : son fond, sa tete, son puits (le
+/// dessin mis en cache de la vue), ses boutons, sa rangee. Rend sa hauteur.
+#[allow(clippy::too_many_arguments)]
+fn place_amp_band(
+    b: &mut B,
+    v: &View,
+    d: &Data,
+    j: &Js,
+    m: &M,
+    bd: &Band,
+    r: R,
+    y: f32,
+    fold: bool,
+    extra: f32,
+) -> f32 {
+    let geo = amp_geo(b, m, bd, r.w, extra);
+    let at = |q: R| R::new(r.x + q.x, y + q.y, q.w, q.h);
+    b.panel(R::new(r.x, y, r.w, geo.h), Shade::Well);
+    place_amp_head(b, d, at(geo.head), geo.col, fold);
+    // Le puits : son dessin se fait a sa place exacte a l'ecran.
+    let well = at(geo.well);
+    let tk = b.tk;
+    let look = v.amp_prepare(d, j, &tk, b.placed(well));
+    b.push(well, Ctl::AmpWell, Look::AmpWell(look), "");
+    place_amp_knobs(b, v, j, m, r.x + geo.knobs.0, y + geo.knobs.1);
+    place_rows(b, m, bd, r.x + geo.tail.0, y + geo.tail.1);
+    geo.h
+}
+
+/// Les boutons de l'ampli en une rangee, puis sa synchro et AUTO (le grand
+/// editeur ouvert sur l'ampli : ses reglages).
+pub(crate) fn amp_knob_row(b: &mut B, d: &Data, band: R) {
+    let def;
+    let j: &Js = match d.source {
+        Some(j) => j,
+        None => {
+            def = defaults();
+            &def
+        }
+    };
+    let m = metrics(b);
+    let cy = band.cy();
+    let mut x = band.x + b.s(10.0);
+    for (i, label, tip) in AMP_KNOBS {
+        b.knob(
+            R::new(x, cy - m.kh / 2.0, m.kw, m.kh),
+            Ctl::Js(SRC, i),
+            j.n(i),
+            label,
+            &val(j, i),
+            true,
+            false,
+            &format!("{tip}\nDrop a source here to modulate it"),
+        );
+        x += m.kw + b.s(8.0);
+    }
+    b.panel(
+        R::new(x, (cy - b.s(20.0)).round(), 1.0, b.s(40.0)),
+        Shade::Rule,
+    );
+    x += 1.0 + b.s(8.0);
+    let row = vec![amp_cells(j)];
+    place_rows(b, &m, &row_band(row), x, cy - m.ch / 2.0);
+}
+
+/// Une bande faite de ses seules rangees (pour [`place_rows`]).
+fn row_band(rows: Vec<Vec<Cell>>) -> Band {
+    Band {
+        id: band::AMP,
+        name: String::new(),
+        sub: "",
+        layer: None,
+        disp: Disp::default(),
+        knobs: Vec::new(),
+        rows,
+        values: String::new(),
+    }
 }
 
 /// Une bande fermee de l'accordeon : une ligne (24 px) qui resume : le

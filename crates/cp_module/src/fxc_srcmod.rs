@@ -21,8 +21,8 @@
 //!   piste se recopie avec elle ([`App::srcmod_patch`]).
 //! - L'ampli dessine de CP Source (`P_EXT:CPS_SRCAMP`, une forme) voyage
 //!   dans la table ; ses reglages DLY, A, H, D, S, R y sont des raccourcis.
-//!   L'interface pour le dessiner viendra apres la maquette :
-//!   [`App::srcmod_set_amp`] est la porte.
+//!   La bande AMP le dessine (`fxc_srcamp.rs`) ; [`App::srcmod_set_amp`]
+//!   est la porte.
 
 use cp_fxc::slots::{FxKind, is_source, shapes};
 use cp_fxc::srcmod::{self, AMP_KEY, TRACK_KEY};
@@ -54,12 +54,15 @@ impl App {
     }
 
     /// Pose (ou retire) l'ampli dessine de la piste montree : il part dans la
-    /// table au prochain battement (la porte de l'interface a venir).
-    #[allow(dead_code)]
+    /// table au prochain battement ; la vue le montre tout de suite ; les
+    /// formes qui suivent l'ampli le prennent.
     pub(crate) fn srcmod_set_amp(&mut self, s: Option<&Shape>) {
         let Some(t) = self.fxc.tk else { return };
         let text = s.map(Shape::to_text).unwrap_or_default();
         self.r.xc_set_track_ext(t, AMP_KEY, &text);
+        self.fxc.amp_drawn = s.cloned();
+        self.fxc.amp_text = text;
+        self.fxc.view.mark();
         self.r.mark_dirty();
         self.fxc.srcmod_dirty = true;
         self.fxc_follow_amp(true);

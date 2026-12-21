@@ -314,6 +314,15 @@ pub enum Look {
     /// Le dessin du grand editeur (`big::AreaLook`, refait seulement quand
     /// il change ; deux images le partagent).
     ShapeArea(std::sync::Arc<crate::big::AreaLook>),
+    /// Le puits de la bande AMP (`amp::AmpLook`, refait seulement quand il
+    /// change ; deux images le partagent).
+    AmpWell(std::sync::Arc<crate::amp::AmpLook>),
+    /// La puce du preset de l'ampli (la maquette : un point d'accent quand
+    /// la forme est dessinee, le nom, la fleche au bout).
+    AmpPreset {
+        label: String,
+        drawn: bool,
+    },
     /// La tete de lecture du grand editeur : son x, la sortie (y), le haut
     /// et le bas de son trait (a l'ecran).
     ShapeHead {
@@ -527,6 +536,13 @@ impl B<'_> {
     }
     pub fn panel(&mut self, r: R, sh: Shade) {
         self.push(r, Ctl::None, Look::Panel(sh), "");
+    }
+    /// Le rectangle qu'un element pose en `r` aura a l'ecran (le defilement
+    /// retire, des pixels entiers : comme [`B::push`]).
+    pub fn placed(&self, r: R) -> R {
+        let (x0, y0) = (r.x.round(), (r.y - self.dy).round());
+        let (x1, y1) = ((r.x + r.w).round(), (r.y - self.dy + r.h).round());
+        R::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
     }
     pub fn text(&mut self, r: R, s: &str, font: F, color: Color, align: Align) {
         self.push(

@@ -990,6 +990,7 @@ impl App {
             Ctl::SourceLayerAdd => self.fxc_source_layer(None),
             Ctl::SourceLayerOff(l) => self.fxc_source_layer(Some(l as usize)),
             Ctl::SourceRemove => self.fxc_source_remove(),
+            Ctl::AmpReset => self.amp_reset(),
             Ctl::SeqAdd => self.fxc_seq_add(),
             Ctl::SeqRemove => self.fxc_seq_remove(),
             Ctl::SeqPattern(k) => self.fxc_seq_request(1, k as u32),
@@ -1007,6 +1008,7 @@ impl App {
             | Ctl::ShapeSync
             | Ctl::JsMenu(..)
             | Ctl::SourceMore
+            | Ctl::AmpPreset
             | Ctl::PresetField
             | Ctl::SnapField) => {
                 let (x, y) = self.fxc.view.mouse;
@@ -1020,7 +1022,7 @@ impl App {
     // Valeurs, profondeurs, retours
     // -----------------------------------------------------------------------
 
-    fn fxc_value(&mut self, c: Ctl, v: f64) {
+    pub(crate) fn fxc_value(&mut self, c: Ctl, v: f64) {
         if let Some(k) = self.fxc_ikey(&c) {
             let own = match &c {
                 Ctl::Js(_, p) => k.ends_with(&format!("#{p}")),
@@ -1760,6 +1762,7 @@ impl App {
             Ctl::Tile(s) if self.mods_has_menu(&c) => self.mods_menu(Some(s), None, x, y),
             Ctl::JsMenu(panel, p) => self.fxc_js_menu(panel, p, x, y),
             Ctl::SourceMore => self.fxc_source_more(x, y),
+            Ctl::AmpPreset => self.amp_preset_menu(x, y),
             Ctl::SeqLane(l) => self.fxc_lane_menu(l, x, y),
             Ctl::SeqPattern(k) => {
                 let e = vec![

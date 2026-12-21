@@ -17,6 +17,7 @@
 //! └ barre d'etat : comptes · Release all links · Stop all engines · PAD ← X Y ─────────────┘
 //! ```
 
+pub mod amp;
 pub mod big;
 mod build;
 mod damage;
@@ -227,6 +228,30 @@ pub struct Data<'a> {
     /// note), puis les globaux du projet (`cp_fxc::mods`). Les voies SEQ A /
     /// B n'y sont pas : elles viennent avec le sequenceur ([`Data::seq`]).
     pub mods: &'a [ModRow],
+    /// L'ampli de CP Source en forme (la bande AMP, [`amp`]).
+    pub amp: AmpData<'a>,
+}
+
+/// L'ampli de CP Source tel que la piste le tient (`cp_fxc::srcamp`) : ses
+/// reglages sont ceux de [`Data::source`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AmpData<'a> {
+    /// L'ampli dessine (aucun : la forme generee de ses reglages).
+    pub drawn: Option<&'a cp_shape::Shape>,
+    /// Le preset de depart (son nom).
+    pub preset: &'a str,
+    /// Le tempo du projet (les temps cales).
+    pub tempo: cp_fxc::srcamp::Tempo,
+}
+
+impl Default for AmpData<'_> {
+    fn default() -> Self {
+        AmpData {
+            drawn: None,
+            preset: cp_fxc::srcamp::DEFAULT_PRESET,
+            tempo: cp_fxc::srcamp::Tempo::default(),
+        }
+    }
 }
 
 impl Data<'_> {
@@ -518,6 +543,17 @@ pub enum Ctl {
     /// Retirer CP Source de la piste (elle n'a plus de rangee dans EFFECTS ;
     /// Ctrl+Z la rend entiere).
     SourceRemove,
+    /// Le puits de la bande AMP : l'ampli en forme, dessine sur place (la
+    /// vue tient ses gestes, [`amp`]).
+    AmpWell,
+    /// Le preset de l'ampli (son menu : ADSR, Pluck, Pad, Swell, Gate).
+    AmpPreset,
+    /// Le grand editeur sur l'ampli. La vue s'en charge.
+    AmpExpand,
+    /// Revenir a l'ADSR : l'ampli dessine s'efface, les boutons restent.
+    AmpReset,
+    /// Les gestes du puits (une infobulle).
+    AmpHelp,
     SeqAdd,
     SeqRemove,
     SeqPattern(u8),
@@ -819,6 +855,8 @@ enum Drag {
     },
     /// Un geste dans le dessin du grand editeur (son brouillon : `big`).
     Shape(big::G),
+    /// Un geste dans le puits de l'ampli (son brouillon : `amp`).
+    Amp(amp::Grab),
 }
 
 impl View {
@@ -956,6 +994,8 @@ pub struct View {
     pub patch: patch::Patch,
     /// Le grand editeur d'une forme, par-dessus (PANELS ou PATCH).
     pub big: big::Big,
+    /// Le puits de la bande AMP (ses gestes, son dessin).
+    pub amp: amp::AmpView,
 }
 
 /// Les pistes dont la vue retient la voie ouverte.
@@ -1031,6 +1071,7 @@ impl View {
             reveal: false,
             patch: patch::Patch::default(),
             big: big::Big::default(),
+            amp: amp::AmpView::default(),
         }
     }
 
@@ -1092,8 +1133,10 @@ impl View {
                 ctl, moved: true, ..
             } => Some(Act::End(ctl)),
             Drag::Shape(_) => self.big_end(),
+            Drag::Amp(g) => self.amp_end(g),
             _ => None,
         };
+        self.amp.hold_v = None;
         self.patch.link = None;
         self.pending.extend(a);
         self.mark();
@@ -1686,6 +1729,10 @@ impl View {
                 if self.big.is_open() {
                     self.big_hover(x, y, mods);
                 }
+                // Le puits de l'ampli : le point ou le losange vise.
+                if self.hover == Ctl::AmpWell || self.amp.hot.is_some() {
+                    self.amp_hover(x, y);
+                }
                 None
             }
             Ev::Leave => {
@@ -1698,6 +1745,9 @@ impl View {
                 // Le dessin du grand editeur : plus rien de vise.
                 if self.drag.is_none() && self.big.is_open() {
                     self.big_hover(-1.0, -1.0, Mods::default());
+                }
+                if self.drag.is_none() && self.amp.hot.is_some() {
+                    self.amp_hover(-1.0, -1.0);
                 }
                 None
             }
@@ -1733,6 +1783,13 @@ impl View {
         // double-cliquee l'ouvre.
         if let Some(a) = self.big_press(x, y, b, dbl, mods, &c) {
             return a;
+        }
+        // Le puits de l'ampli : ses gestes (il n'a pas de menu).
+        if c == Ctl::AmpWell {
+            return match b {
+                Button::Left => self.amp_down(x, y, dbl, mods),
+                _ => None,
+            };
         }
         if c == Ctl::DockHandle {
             if b == Button::Right {
@@ -1905,6 +1962,9 @@ impl View {
                 if dbl && !mods.alt && !mods.shift {
                     return Some(Act::Reset(c));
                 }
+                // Un bouton de l'ampli : le puits ne se recadre pas pendant
+                // le geste.
+                self.amp_knob_down(&c);
                 self.drag = Some(Drag::Knob {
                     ctl: c,
                     y0: y,
@@ -2365,6 +2425,7 @@ impl View {
             }
             Drag::Press { .. } => None,
             Drag::Shape(g) => self.big_drag(g, x, y, mods, Instant::now()),
+            Drag::Amp(g) => self.amp_drag(g, x, y, mods, Instant::now()),
             // PATCH : ses gestes passent par `patch_drag_move`.
             Drag::PatchNode { .. }
             | Drag::PatchLink { .. }
@@ -2382,6 +2443,9 @@ impl View {
     fn up(&mut self, x: f32, y: f32, b: Button, mods: Mods) -> Option<Act> {
         let d = self.drag.take();
         self.zone_preview = None;
+        if self.amp.hold_v.take().is_some() {
+            self.mark();
+        }
         if let Some(dd) = &d {
             if let Some(a) = self.patch_up(dd, x, y) {
                 return a;
@@ -2467,6 +2531,7 @@ impl View {
             }
             Some(Drag::Paint { ctl, .. }) => Some(Act::End(ctl)),
             Some(Drag::Shape(_)) => self.big_end(),
+            Some(Drag::Amp(g)) => self.amp_end(g),
             Some(Drag::Scroll { .. }) => {
                 self.mark();
                 Some(Act::Changed)
