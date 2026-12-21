@@ -41,8 +41,11 @@ impl View {
             .collect();
         // Ce qui deborde d'un element : la lueur d'une pastille survolee,
         // l'anneau d'un bouton allume.
-        let pad = self.scale.max(0.5) * 9.0;
+        let pad0 = self.scale.max(0.5) * 9.0;
         let vis = |it: &Item| -> Option<R> {
+            // Les anneaux d'un bouton debordent plus loin quand il en a
+            // beaucoup, ou qu'un montant module y ajoute ses fantomes.
+            let pad = pad0.max(ring_over(it, self.scale));
             let r = R::new(
                 it.r.x - pad,
                 it.r.y - pad,
@@ -99,6 +102,29 @@ impl View {
     pub(crate) fn overlay(&self) -> bool {
         self.carry.is_some() || self.zone_preview.is_some() || self.drop_preview.is_some()
     }
+}
+
+/// Jusqu'ou les anneaux d'un bouton depassent sa case (px) : leur premier
+/// rayon, le pas de chacun, la place des fantomes d'un montant module, le
+/// fantome du dehors (le dessin de `draw`, borne par le haut).
+pub(crate) fn ring_over(it: &Item, scale: f32) -> f32 {
+    let Look::Knob { rings, size, .. } = &it.look else {
+        return 0.0;
+    };
+    if rings.is_empty() {
+        return 0.0;
+    }
+    let s = scale.max(0.5);
+    let reach: f32 = rings
+        .iter()
+        .map(|r| {
+            let step = if r.thin { 2.0 } else { 3.0 };
+            step + if r.swell.is_some() { 3.0 } else { 0.0 }
+        })
+        .sum::<f32>()
+        * s
+        + 4.0 * s;
+    (size / 2.0 + 2.0 * s + reach - it.r.w.min(it.r.h) / 2.0).max(0.0)
 }
 
 /// La part de `r` hors de `o` (ce qu'une carte opaque `o` laisse voir) :

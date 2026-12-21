@@ -1227,3 +1227,74 @@ fn the_inspector_shows_the_usual_controls() {
         );
     }
 }
+
+/// Un lien tire d'une sortie et lache sur la poignee de profondeur d'un
+/// cable : la source module le montant de ce lien (le meme `Act::Drop` que
+/// la puce sous un bouton). Pendant le geste, la poignee dit ce qu'elle
+/// fera. Et le popover d'un bouton module s'ouvre dans l'inspecteur.
+#[test]
+fn a_link_dropped_on_a_depth_handle_modulates_that_amount() {
+    let w = mock_world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let src = mock_source();
+    let d = Data {
+        source: Some(&src),
+        guids: mock_guids(),
+        ..data(&w, &p_)
+    };
+    let th = his_theme();
+    let mut v = patch_view();
+    v.layout(&d, &th, 1440.0, 880.0);
+    let n = v.patch.graph.node("mod:304").unwrap();
+    let out = n.out_port(304).unwrap();
+    let (ox, oy) = center(&v, &Ctl::PatchPort("mod:304".into(), out as u16));
+    // La poignee du lien de Macro 2 sur Band 2 Freq (sa deuxieme source).
+    let key = pkey("{A}", 2);
+    let id = format!("m:{key}:212");
+    let (hx, hy) = center(&v, &Ctl::PatchHandle(id.clone()));
+    press(&mut v, ox, oy);
+    v.event(&mv(ox + 30.0, oy + 30.0, none()));
+    v.event(&mv(hx, hy, none()));
+    assert_eq!(v.hover, Ctl::PatchHandle(id.clone()));
+    v.layout(&d, &th, 1440.0, 880.0);
+    let tag = v
+        .items()
+        .iter()
+        .any(|i| matches!(&i.look, Look::Tag { text, .. } if text == "Macro 2 amount"));
+    assert!(tag, "la poignee dit ce que fera le lacher");
+    let a = release(&mut v, hx, hy);
+    assert_eq!(a, Some(Act::Drop(304, Ctl::DmodDrop(key.clone(), 1))));
+    assert!(v.patch.link.is_none());
+    // La poignee d'un axe du pad n'est pas un lien : rien.
+    v.layout(&d, &th, 1440.0, 880.0);
+    let xid = format!("x:{}", pkey("{A}", 3));
+    let (px, py) = center(&v, &Ctl::PatchHandle(xid));
+    press(&mut v, ox, oy);
+    v.event(&mv(ox + 30.0, oy + 30.0, none()));
+    v.event(&mv(px, py, none()));
+    assert_eq!(release(&mut v, px, py), None);
+    // L'inspecteur d'un effet : le popover de son bouton module.
+    v.patch.sel = Some(Sel::Node("fx:{A}".into()));
+    v.layout(&d, &th, 1440.0, 880.0);
+    let k = Ctl::Knob(key.clone());
+    let r = rect(&v, &k);
+    press(&mut v, r.cx(), r.cy());
+    release(&mut v, r.cx(), r.cy());
+    v.layout(&d, &th, 1440.0, 880.0);
+    let mp = v.mod_pop().expect("ouvert dans l'inspecteur");
+    assert_eq!(mp.key, key);
+    let card = v
+        .items()
+        .iter()
+        .find_map(|i| match i.look {
+            Look::ModCard { tray: false, .. } => Some(i.r),
+            _ => None,
+        })
+        .expect("pose");
+    // L'inspecteur est en bas : la fenetre se pose au-dessus du bouton.
+    assert!(card.bottom() <= r.y, "{card:?} {r:?}");
+    assert!(card.y >= 0.0);
+    let mut b = Bench::new(1440, 880);
+    b.th = th.clone();
+    b.shot(&mut v, &d, "modpop_patch");
+}

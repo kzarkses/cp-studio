@@ -2118,6 +2118,14 @@ impl View {
                     return Some(Some(Act::Changed));
                 }
                 let target = self.hit(x, y);
+                // La poignee de profondeur d'un lien : la source module le
+                // montant de ce lien (comme une puce sous un bouton).
+                if let Ctl::PatchHandle(_) = &target {
+                    return Some(match self.drop_ctl(target) {
+                        Some(c @ Ctl::DmodDrop(..)) => Some(Act::Drop(*slot, c)),
+                        _ => None,
+                    });
+                }
                 let node = match &target {
                     Ctl::PatchNode(n) | Ctl::PatchPort(n, _) | Ctl::PatchExpose(n) => n.clone(),
                     _ => return Some(None),

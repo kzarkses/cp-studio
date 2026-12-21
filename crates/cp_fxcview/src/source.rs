@@ -146,7 +146,7 @@ pub(crate) fn layers_on(j: &Js) -> Vec<usize> {
 
 /// Les reglages de CP Source quand elle n'est pas sur la piste : ses
 /// defauts, eteinte.
-fn defaults() -> Js {
+pub(crate) fn defaults() -> Js {
     let v: Vec<f64> = PARAMS.iter().map(|(_, v)| *v).collect();
     Js {
         raw: v.clone(),
@@ -199,7 +199,12 @@ fn db(gain: f64) -> String {
 /// (`Knob.dc.html`) sur les vraies lois de CP Source. Un temps de l'AMP
 /// cale au tempo se dit en pas de sa division.
 fn val(j: &Js, i: usize) -> String {
-    let v = j.n(i);
+    val_at(j, i, j.n(i))
+}
+
+/// La valeur lisible du reglage `i` s'il valait `v` (0..1) : le popover
+/// d'un bouton module dit ainsi sa base, sa valeur jouee, sa portee.
+pub(crate) fn val_at(j: &Js, i: usize, v: f64) -> String {
     if let Some((_, gi)) = gen_of(i) {
         return match gi {
             g::VOICES => format!("{}", unison_of(v)),

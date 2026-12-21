@@ -839,6 +839,24 @@ fn field(b: &mut B, v: &View, d: &Data) {
             },
             "",
         );
+        // Sur la poignee de profondeur d'un lien : lacher ici module son
+        // montant (« Shape 1 amount »).
+        if let Ctl::PatchHandle(id) = &v.hover {
+            if let Some(CKind::Mod { slot: s, .. }) = g.cable(id).map(|c| &c.kind) {
+                let t = format!("{} amount", crate::build::label_of(d, *s));
+                let tw = (ftk.text_w(F::Small, &t) + 2.0 * ftk.s(5.0)).ceil();
+                fb.push(
+                    R::new(z.0 + ftk.s(12.0), z.1 + ftk.s(8.0), tw, ftk.s(16.0)),
+                    Ctl::None,
+                    Look::Tag {
+                        text: t,
+                        color: ftk.c.value,
+                        alpha: 1.0,
+                    },
+                    "",
+                );
+            }
+        }
     }
     b.items = fb.items;
     b.clip = None;

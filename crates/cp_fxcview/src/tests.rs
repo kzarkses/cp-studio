@@ -16,6 +16,7 @@ use super::*;
 use crate::panels::SRC;
 
 mod big;
+mod modpop;
 mod patch;
 
 struct Bench {
@@ -47,6 +48,7 @@ impl Bench {
     }
 }
 
+#[derive(Clone)]
 struct World {
     t: Track,
     fx: Vec<FxRow>,

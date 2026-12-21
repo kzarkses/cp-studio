@@ -61,6 +61,27 @@ fn arc(cv: &mut Canvas<'_>, cx: f32, cy: f32, r: f32, v0: f64, v1: f64, w: f32, 
     cv.fill_path(&p, c);
 }
 
+/// Un cercle en tirets (des tirets de `on` px, autant de vide) : la cible
+/// d'une pastille portee.
+fn dashed_circle(cv: &mut Canvas<'_>, cx: f32, cy: f32, r: f32, w: f32, on: f32, c: Color) {
+    let tau = std::f32::consts::TAU;
+    let n = ((tau * r / (2.0 * on.max(1.0))).floor() as usize).max(4);
+    let step = tau / n as f32;
+    let mut p = Path::new();
+    for k in 0..n {
+        let a0 = step * k as f32;
+        for (i, a) in [a0, a0 + step * 0.25, a0 + step * 0.5].iter().enumerate() {
+            let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
+            if i == 0 {
+                p.move_to(x, y);
+            } else {
+                p.line_to(x, y);
+            }
+        }
+    }
+    cv.stroke_path(&p, w, c);
+}
+
 /// Un texte dans sa boite, avec la police et l'espacement de son role.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn put(
@@ -94,7 +115,7 @@ fn icon_at(icons: &mut IconCache, cv: &mut Canvas<'_>, ic: Icon, r: R, sz: u16, 
 /// Un bord en tirets d'un pixel (le son d'une couche, le depot d'un effet) :
 /// des tirets sur les cotes droits, les coins pleins.
 #[allow(clippy::too_many_arguments)]
-fn dashed(cv: &mut Canvas<'_>, r: R, rr: f32, on: f32, off: f32, c: Color) {
+pub(crate) fn dashed(cv: &mut Canvas<'_>, r: R, rr: f32, on: f32, off: f32, c: Color) {
     let (x0, y0) = (r.x.round(), r.y.round());
     let (x1, y1) = (r.right().round(), r.bottom().round());
     let k = rr.ceil();
@@ -184,7 +205,7 @@ impl View {
             }
             // Hors de la zone a repeindre (et de la zone qui defile) : rien.
             let c = cv.clip();
-            let m = tk.s(16.0);
+            let m = tk.s(16.0).max(crate::damage::ring_over(it, tk.scale));
             if it.r.x - m > c.right() as f32
                 || it.r.right() + m < c.x as f32
                 || it.r.y - m > c.bottom() as f32
@@ -222,15 +243,40 @@ impl View {
         }
         if let Some((slot, x, y)) = self.carry {
             let c = src_color(th, slot);
+            // Le cable en tirets, du point de depart a la pastille (la
+            // maquette ModPopup) : il suit le point porte.
+            if let Some(crate::Drag::Source { x0, y0, .. }) = &self.drag {
+                let lift = ((x - x0).abs() * 0.25).max(tk.s(30.0));
+                let top = y0.min(y) - lift;
+                let b = [
+                    (*x0, *y0),
+                    (x0 + (x - x0) / 3.0, top),
+                    (x0 + (x - x0) * 2.0 / 3.0, top),
+                    (x, y),
+                ];
+                let pts: Vec<(f32, f32)> = (0..=32)
+                    .map(|i| crate::patch::bz(b, i as f32 / 32.0))
+                    .collect();
+                let d = crate::patch_draw::dashes(&pts, tk.s(5.0), tk.s(4.0));
+                cv.stroke_path(&d, tk.stroke(1.6), c);
+            }
             cv.fill_circle(x, y, tk.s(11.0), c.fade(0.25));
             cv.fill_circle(x, y, tk.s(5.5), c);
-            let l = long_label(slot);
+            // Ce que le lacher fera ici (« + Cutoff », « Shape 1 amount ») ;
+            // ailleurs, le nom de la source.
+            let hint = !self.carry_hint.is_empty();
+            let l = if hint {
+                self.carry_hint.clone()
+            } else {
+                long_label(slot)
+            };
             let f = tk.font(F::Label);
             let w = text.measure_t(f.font, &l, f.track) + 2.0 * tk.s(6.0);
             let (bx, by, bh) = (x + tk.s(12.0), y + tk.s(8.0), tk.h.sm);
             rrect(cv, bx, by, w, bh, tk.r.ctl, tk.c.badge);
             rline(cv, bx, by, w, bh, tk.r.ctl, 1.0, c.fade(0.6));
-            put(text, cv, f, bx, by, w, bh, &l, c, Align::Center);
+            let fg = if hint { tk.c.value } else { c };
+            put(text, cv, f, bx, by, w, bh, &l, fg, Align::Center);
         }
         let (w, h) = (cv.width() as f32, cv.height() as f32);
         self.dock.draw(cv, text, th, w, h, false);
@@ -912,27 +958,51 @@ impl View {
                 let live_txt = hov || gesture;
                 let rt = ks / 2.0 - tk.s(2.0);
                 let tw0 = if ks < tk.s(24.0) { 2.5 * s } else { 3.0 * s };
-                // Les anneaux de modulation, dehors.
+                // Les anneaux de modulation, dehors. La puce d'un lien visee
+                // pendant qu'on porte une pastille epaissit son anneau.
+                let hot_ring = self.tray_hot(&it.ctl);
                 let mut rm = rt + tk.s(4.0);
-                for g in rings {
+                for (j, g) in rings.iter().enumerate() {
                     let Ring {
                         lo,
                         hi,
                         color,
                         thin,
                         dim: rd,
+                        swell,
                     } = g;
                     let col = if *rd { c.disabled.fade(0.6) } else { *color };
-                    arc(
-                        cv,
-                        cx,
-                        cy,
-                        rm,
-                        *lo,
-                        *hi,
-                        if *thin { 1.5 * s } else { 2.5 * s },
-                        col,
-                    );
+                    let mut w = if *thin { 1.5 * s } else { 2.5 * s };
+                    if hot_ring == Some(j) {
+                        w += s;
+                    }
+                    match swell {
+                        // Un montant module (la maquette) : l'arc plein de ce
+                        // qu'il parcourt toujours, un fantome fin dedans ;
+                        // la fenetre de l'instant respire autour de lui ; un
+                        // fantome dehors, la fenetre la plus large.
+                        Some(sw) => {
+                            let room = 1.5 * s;
+                            rm += room;
+                            let (a, b) = (lo.min(*hi), lo.max(*hi));
+                            arc(cv, cx, cy, rm - w / 2.0 - s, a, b, s, col.fade(0.6));
+                            arc(cv, cx, cy, rm, sw.now.0.min(a), a, w, col.fade(0.55));
+                            arc(cv, cx, cy, rm, b, sw.now.1.max(b), w, col.fade(0.55));
+                            arc(cv, cx, cy, rm, a, b, w, col);
+                            arc(
+                                cv,
+                                cx,
+                                cy,
+                                rm + w / 2.0 + s,
+                                sw.max.0,
+                                sw.max.1,
+                                s,
+                                col.fade(0.6),
+                            );
+                            rm += room;
+                        }
+                        None => arc(cv, cx, cy, rm, *lo, *hi, w, col),
+                    }
                     rm += if *thin { 2.0 * s } else { 3.0 * s };
                 }
                 // La piste, puis la valeur (depuis le haut pour un bipolaire).
@@ -965,8 +1035,21 @@ impl View {
                 if let Some(col) = hl {
                     cv.stroke_circle(cx, cy, rt + tk.s(4.0), 1.5 * s, col.fade(0.9));
                 }
-                if hov && self.carry.is_some() {
-                    cv.stroke_circle(cx, cy, rt + tk.s(4.0), 2.0 * s, c.accent);
+                // Une pastille portee (la maquette ModPopup) : chaque bouton
+                // qui peut la recevoir porte un cercle en tirets de sa
+                // couleur, dehors ; celui qu'elle vise, un cercle plein et
+                // une teinte.
+                if let Some((slot, ..)) = self.carry {
+                    if *enabled && self.linkable(&it.ctl) {
+                        let col = crate::build::src_color_tk(tk, slot);
+                        let ro = rm - tk.s(1.0);
+                        if hov {
+                            cv.fill_circle(cx, cy, ro, col.fade(0.14));
+                            cv.stroke_circle(cx, cy, ro, 2.0 * s, col);
+                        } else {
+                            dashed_circle(cv, cx, cy, ro, 1.5 * s, tk.s(3.0), col);
+                        }
+                    }
                 }
                 // Le mode Map : chaque bouton qu'on peut lier porte un fin
                 // anneau de la couleur de la source choisie.
@@ -1263,6 +1346,26 @@ impl View {
                         Align::Left,
                     );
                 }
+            }
+            // Le popover d'un bouton module et les puces d'un lacher.
+            Look::ModCard {
+                head,
+                caret,
+                up,
+                tray,
+            } => crate::modpop::draw_card(cv, tk, r, *head, *caret, *up, *tray),
+            Look::PopShadow { card } => crate::modpop::draw_shadow(cv, tk, *card),
+            Look::Amount { v, color, enabled } => {
+                crate::modpop::draw_amount(cv, tk, r, *v, *color, *enabled)
+            }
+            Look::Elbow { arrow } => crate::modpop::draw_elbow(cv, tk, r, *arrow),
+            Look::ModRange(rl) => crate::modpop::draw_range(cv, tk, r, rl),
+            Look::DropChip { label, color } => {
+                let hot = self
+                    .carry
+                    .filter(|_| hov)
+                    .map(|c| crate::build::src_color_tk(tk, c.0));
+                crate::modpop::draw_drop_chip(cv, text, tk, r, label, *color, hot);
             }
             // Les elements de PATCH.
             _ => {

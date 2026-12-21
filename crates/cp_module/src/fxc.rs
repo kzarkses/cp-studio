@@ -504,6 +504,8 @@ impl App {
         self.fxc.preset = None;
         self.fxc.preset_modified = false;
         self.fxc.view.carry = None;
+        // La fenetre d'un bouton module est celle d'une piste.
+        self.fxc.view.close_mod_pop();
         self.fxc.view.scroll[0] = 0.0;
         // Le choix d'un modulateur est celui d'une piste : rien de choisi en
         // arrivant (jamais l'editeur d'un slot de l'autre piste).
@@ -996,6 +998,10 @@ impl App {
         if self.fxc.ticks % 3 == 0 && !down {
             self.fxc_follow();
         }
+        // Le popover d'un bouton module : s'ouvrir au survol, se fermer de
+        // lui-meme ; ses valeurs dans les unites de l'effet.
+        self.fxc.view.tick(Instant::now());
+        self.fxc_modpop_texts();
         // Les modulateurs : la migration, la reprise, les copies des globaux.
         if self.fxc.ticks % 6 == 0 && !down {
             self.mods_tick();
