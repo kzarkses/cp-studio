@@ -85,7 +85,7 @@ pub(crate) fn encode_view(v: &View) -> String {
     let mut ls = v.layouts.clone();
     ls[v.layout_class.min(2)] = v.layout.clone();
     format!(
-        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={}",
+        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={} snap={} seqopen={}",
         ls[0].to_text(),
         ls[1].to_text(),
         ls[2].to_text(),
@@ -97,8 +97,40 @@ pub(crate) fn encode_view(v: &View) -> String {
         v.left_w,
         v.right_w,
         v.pad_trail as u8,
-        v.pad_jumps as u8
+        v.pad_jumps as u8,
+        v.seq_snap as u8,
+        encode_seq_focus(&v.seq_focus)
     )
+}
+
+/// Les voies ouvertes, par sequenceur : « GUID:voie » separes par des
+/// virgules (un GUID n'a ni espace, ni virgule, ni deux-points) ; « - »
+/// aucune.
+fn encode_seq_focus(f: &[(String, u8)]) -> String {
+    let t: Vec<String> = f
+        .iter()
+        .filter(|(g, _)| !g.is_empty() && !g.contains([' ', ',', ':', '=']))
+        .map(|(g, l)| format!("{g}:{l}"))
+        .collect();
+    if t.is_empty() {
+        "-".into()
+    } else {
+        t.join(",")
+    }
+}
+
+fn decode_seq_focus(t: &str) -> Vec<(String, u8)> {
+    t.split(',')
+        .filter_map(|p| {
+            let (g, l) = p.rsplit_once(':')?;
+            let l = l
+                .parse::<u8>()
+                .ok()
+                .filter(|l| (*l as usize) < LANES.len())?;
+            (!g.is_empty()).then(|| (g.to_string(), l))
+        })
+        .take(cp_fxcview::SEQ_FOCUS_MAX)
+        .collect()
 }
 
 pub(crate) fn decode_view(t: &str, v: &mut View) {
@@ -120,6 +152,8 @@ pub(crate) fn decode_view(t: &str, v: &mut View) {
             "kb" => v.kb_open = n > 0.5,
             "trail" => v.pad_trail = n > 0.5,
             "jumps" => v.pad_jumps = n > 0.5,
+            "snap" => v.seq_snap = n > 0.5,
+            "seqopen" => v.seq_focus = decode_seq_focus(val),
             "lw" if n > 100.0 => v.left_w = n,
             "rw" if n > 100.0 => v.right_w = n,
             _ => {}
@@ -2390,13 +2424,9 @@ impl App {
                 let Some((t, fx)) = self.fxc_js(SEQ) else {
                     return;
                 };
-                let lane = &LANES[l as usize % 9];
-                let mut raw = lane.min + v * (lane.max - lane.min);
-                if lane.bools {
-                    raw = if v > 0.5 { 1.0 } else { 0.0 };
-                } else if lane.int {
-                    raw = raw.round();
-                }
+                // La loi de la vue (`panels::lane_raw`) : la valeur qu'elle
+                // montre est celle qu'on ecrit.
+                let raw = panels::lane_raw(l as usize, v);
                 self.r
                     .xc_set_raw(t, fx, panels::lane_base(l as usize) + k as usize, raw);
                 if let Some(j) = self.fxc.seq.as_mut() {
@@ -4003,5 +4033,30 @@ fn help_line(e: &MenuEntry) -> cp_ui::pop::Entry {
         }
         MenuEntry::Item { text, .. } => cp_ui::pop::Entry::head(text.clone()),
         other => other.to_pop(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Les voies ouvertes (par sequenceur) et l'aimant passent un
+    /// redemarrage ; « rien d'ouvert » se relit vide.
+    #[test]
+    fn the_open_lanes_and_the_snap_survive_a_restart() {
+        let mut v = View::new();
+        v.seq_snap = false;
+        v.seq_focus = vec![("{A1-B2}".into(), 1), ("{C3-D4}".into(), 3)];
+        let mut w = View::new();
+        decode_view(&encode_view(&v), &mut w);
+        assert!(!w.seq_snap);
+        assert_eq!(w.seq_focus, v.seq_focus);
+        let mut w = View::new();
+        w.seq_focus = vec![("{X}".into(), 2)];
+        decode_view(&encode_view(&View::new()), &mut w);
+        assert!(w.seq_focus.is_empty() && w.seq_snap);
+        // Une voie qui n'existe pas, un morceau sans GUID : ignores.
+        decode_view("seqopen={A}:12,:3,{B}:x,{C}:4", &mut w);
+        assert_eq!(w.seq_focus, vec![("{C}".to_string(), 4)]);
     }
 }
