@@ -341,6 +341,15 @@ impl ClapPlugin for Source {
 
     fn new(host: HostRef) -> Source {
         let values = std::array::from_fn(|i| AtomicU64::new(PARAM_LIST[i].default.to_bits()));
+        // La memoire partagee des tables, ouverte des la creation : le
+        // plugin s'y annonce (le module cesse alors d'ecrire les fichiers).
+        let shm = OnceLock::new();
+        let opened = shm.get_or_init(|| {
+            Shared::open(&modlive::name(cp_sys::shm::process_id()), modlive::WORDS)
+        });
+        if let Some(m) = opened {
+            modlive::announce(m.words());
+        }
         Source {
             host,
             values,
@@ -359,7 +368,7 @@ impl ClapPlugin for Source {
             mod_text: Mutex::new(String::new()),
             mod_want: AtomicU32::new(0),
             mod_loaded: AtomicU32::new(0),
-            shm: OnceLock::new(),
+            shm,
         }
     }
 

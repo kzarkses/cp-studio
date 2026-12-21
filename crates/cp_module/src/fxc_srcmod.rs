@@ -153,10 +153,16 @@ impl App {
                 break n;
             }
         };
-        let posted = self
-            .srcmod_shm()
-            .is_some_and(|m| modlive::post(m.words(), n, text));
-        if !posted {
+        let (posted, reader) = self.srcmod_shm().map_or((false, false), |m| {
+            (
+                modlive::post(m.words(), n, text),
+                modlive::has_reader(m.words()),
+            )
+        });
+        // Un plugin d'avant (installe avant la memoire partagee) ne lit que
+        // le fichier : tant qu'aucun lecteur ne s'est annonce, le fichier
+        // aussi.
+        if !posted || !reader {
             let _ = std::fs::create_dir_all(mailbox::dir());
             if std::fs::write(modu::path(n), text).is_err() {
                 self.host
@@ -169,7 +175,7 @@ impl App {
         if let Some(old) = self.fxc.srcmod_file.take().filter(|&o| o != n) {
             let _ = std::fs::remove_file(modu::path(old));
         }
-        if !posted {
+        if !posted || !reader {
             self.fxc.srcmod_file = Some(n);
         }
         if keep {
@@ -178,7 +184,7 @@ impl App {
         } else {
             self.fxc.srcmod_ext_due = true;
         }
-        self.fxc_count(if posted {
+        self.fxc_count(if posted && reader {
             "srcmod_shared"
         } else {
             "srcmod_write"

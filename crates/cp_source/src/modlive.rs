@@ -31,6 +31,12 @@
 //!
 //! Des cases atomiques de 64 bits, dans l'ordre du programme (`SeqCst`) :
 //! aucune barriere a ajouter.
+//!
+//! UN PLUGIN D'AVANT (installe avant la memoire partagee : un plugin ne se
+//! recharge pas a chaud) ne lit que les fichiers. Chaque plugin qui sait
+//! lire la memoire s'y annonce ([`announce`], des sa creation) ; tant que
+//! personne ne s'y est annonce ([`has_reader`]), le module ecrit aussi le
+//! fichier.
 
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
@@ -38,8 +44,11 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 pub const RING: usize = 64;
 /// Le texte d'une table, au plus (octets) : seize formes de 64 points.
 pub const CAP: usize = 64 * 1024;
-/// L'en-tete de la memoire.
+/// L'en-tete de la memoire : un lecteur s'est annonce.
 const HDR: usize = 8;
+const H_READER: usize = 0;
+/// La marque d'un lecteur (« CPSMOD1 »).
+const READER: u64 = 0x0031_444F_4D53_5043;
 const E_TAG: usize = 0;
 const E_WIP: usize = 1;
 const E_LEN: usize = 2;
@@ -54,6 +63,19 @@ pub const WORDS: usize = HDR + RING * ENTRY;
 /// pas ; la version de la disposition).
 pub fn name(pid: u32) -> String {
     format!("Local\\CP_Studio_SrcMod1_{pid}")
+}
+
+/// Un plugin qui lit la memoire s'y annonce (des sa creation).
+pub fn announce(m: &[AtomicU64]) {
+    if let Some(w) = m.get(H_READER) {
+        w.store(READER, SeqCst);
+    }
+}
+
+/// Un plugin qui lit la memoire s'y est-il annonce ? Sinon le module ecrit
+/// aussi le fichier (un plugin d'avant).
+pub fn has_reader(m: &[AtomicU64]) -> bool {
+    m.get(H_READER).is_some_and(|w| w.load(SeqCst) == READER)
 }
 
 fn base(n: u32) -> usize {
@@ -119,6 +141,18 @@ mod tests {
 
     fn mem() -> Vec<AtomicU64> {
         (0..WORDS).map(|_| AtomicU64::new(0)).collect()
+    }
+
+    #[test]
+    fn a_reader_announces_itself() {
+        let m = mem();
+        assert!(!has_reader(&m), "personne encore : le fichier aussi");
+        announce(&m);
+        assert!(has_reader(&m));
+        // L'annonce ne touche pas l'anneau.
+        assert!(post(&m, 1, "x"));
+        assert_eq!(fetch(&m, 1).as_deref(), Some("x"));
+        assert!(has_reader(&m));
     }
 
     #[test]
