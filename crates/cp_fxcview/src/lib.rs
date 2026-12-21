@@ -21,6 +21,9 @@ mod build;
 mod damage;
 mod draw;
 pub mod panels;
+pub mod patch;
+mod patch_build;
+mod patch_draw;
 mod source;
 
 pub use source::{band, band_layer};
@@ -69,6 +72,8 @@ use cp_gfx::text::TextCache;
 use cp_ui::handle::{DockTabs, HANDLE_DRAG_PX, Press};
 use cp_ui::pop::{Out, Pop};
 use cp_ui::{Button, Ev, Icon, Mods, Theme, vk};
+
+use crate::patch::ZONES;
 
 pub use build::{Item, Look, Ring, note_name, slot_type_name};
 
@@ -135,6 +140,11 @@ pub struct FxRow {
     pub params: Vec<ParamRow>,
     /// Les parametres que les mots caches retirent de la liste.
     pub hidden: usize,
+    /// Un effet maison (« (FX Constellation) » dans son nom complet) : son
+    /// noeud de PATCH dessine sa reponse.
+    pub house: bool,
+    /// Son format, tel que REAPER le prefixe (« VST3 », « JS », « CLAP »).
+    pub format: String,
 }
 
 /// Un slot d'une banque de sources.
@@ -193,6 +203,11 @@ impl Js {
 pub struct Data<'a> {
     /// La piste montree (aucune : « No track selected. »).
     pub track: Option<&'a str>,
+    /// Son GUID (PATCH y range ses places et ses parametres montres).
+    pub track_guid: &'a str,
+    /// La crete de sa sortie (0..1+, lineaire), lue seulement quand PATCH
+    /// est montre.
+    pub peak: Option<f32>,
     pub locked: bool,
     pub t: &'a Track,
     pub fx: &'a [FxRow],
@@ -287,6 +302,8 @@ pub struct Guids {
     pub notes: Option<String>,
     pub bank: Option<String>,
     pub bridge: Option<String>,
+    /// « FX Constellation - Keys » (le clavier de la fenetre en MIDI).
+    pub keys: Option<String>,
 }
 
 /// Un curseur d'enveloppe du JSFX des notes : (enveloppe 0..3, champ
@@ -551,6 +568,34 @@ pub enum Ctl {
     PadTrail,
     /// Montrer les sauts du pad (position au hasard, preset).
     PadJumps,
+    /// La vue de la WorkStation : 0 PANELS, 1 PATCH. La vue s'en charge.
+    ViewMode(u8),
+    /// PATCH : le fond du champ (un clic : rien de choisi).
+    PatchField,
+    /// PATCH : un noeud (son id).
+    PatchNode(String),
+    /// PATCH : un port d'un noeud (noeud, rang).
+    PatchPort(String, u16),
+    /// PATCH : un cable, et sa poignee de profondeur (l'id du cable).
+    PatchCable(String),
+    PatchHandle(String),
+    /// PATCH : « + param » d'un noeud.
+    PatchExpose(String),
+    /// PATCH : choisir un modulateur dans l'inspecteur (une sortie des
+    /// notes).
+    PatchMod(i32),
+    /// PATCH : cadrer tout le graphe, revenir a 100 %, re-ranger.
+    PatchFit,
+    PatchZoom,
+    PatchArrange,
+    /// PATCH : la Source en grand, dans PANELS.
+    PatchToPanels,
+    /// PATCH : retirer le cable choisi (par le chemin de toujours).
+    PatchRemove,
+    /// La palette : sa recherche, une famille, une rangee (famille, rang).
+    PalFind,
+    PalFam(u8),
+    PalItem(u8, u8),
 }
 
 /// Les reglages du pad qu'un bouton tourne.
@@ -746,6 +791,39 @@ enum Drag {
         s0: f32,
         k: f32,
     },
+    /// PATCH : un noeud tire (d'ou, sa place de depart).
+    PatchNode {
+        id: String,
+        x0: f32,
+        y0: f32,
+        nx: f32,
+        ny: f32,
+        moved: bool,
+    },
+    /// PATCH : un lien tire d'une sortie de source.
+    PatchLink {
+        slot: i32,
+        node: String,
+        from: (f32, f32),
+        x0: f32,
+        y0: f32,
+        moved: bool,
+    },
+    /// PATCH : la poignee de profondeur d'un cable (Shift : fin).
+    PatchDepth {
+        id: String,
+        ctl: Ctl,
+        y0: f32,
+        d0: f64,
+        moved: bool,
+        fine: bool,
+    },
+    /// PATCH : la main (le bouton du milieu).
+    PatchPan {
+        x0: f32,
+        y0: f32,
+        p0: (f32, f32),
+    },
 }
 
 impl View {
@@ -785,8 +863,9 @@ pub struct View {
     pub left_w: f32,
     pub right_w: f32,
     /// Les defilements : 0 les effets, 1 les modulateurs, 2 la
-    /// Constellation, 3 la Source, 4 le sequenceur, 5 les macros.
-    pub scroll: [f32; 6],
+    /// Constellation, 3 la Source, 4 le sequenceur, 5 les macros ; PATCH :
+    /// 7 la palette, 8 l'inspecteur (6, le champ, ne defile pas).
+    pub scroll: [f32; ZONES],
     /// La disposition des panneaux (la WorkStation) : celle de la classe de
     /// taille courante. Chaque classe garde la sienne ([`View::layouts`]).
     pub layout: cp_ui::layout::Layout,
@@ -835,7 +914,7 @@ pub struct View {
     pop_drawn: Option<PopKey>,
     pop_changed: bool,
     /// La hauteur de contenu de chaque zone qui defile (pour borner).
-    content_h: [f32; 6],
+    content_h: [f32; ZONES],
     /// Les actions en plus de celle que rend un evenement (les pas sautes
     /// d'une peinture, la fin d'un geste interrompu) : le module les vide.
     pending: Vec<Act>,
@@ -878,6 +957,8 @@ pub struct View {
     /// La prochaine image est repeinte en entier (taille, theme).
     full: bool,
     pub(crate) full_now: bool,
+    /// PATCH : la WorkStation en graphe (son etat propre).
+    pub patch: patch::Patch,
 }
 
 /// Les pistes dont la vue retient la voie ouverte.
@@ -902,7 +983,7 @@ impl View {
             sel_slot: 0,
             left_w: 300.0,
             right_w: 280.0,
-            scroll: [0.0; 6],
+            scroll: [0.0; ZONES],
             layout: cp_ui::layout::Layout::workstation_for(1),
             layouts: [0, 1, 2].map(cp_ui::layout::Layout::workstation_for),
             layout_class: 1,
@@ -927,7 +1008,7 @@ impl View {
             pop: None,
             pop_drawn: None,
             pop_changed: false,
-            content_h: [0.0; 6],
+            content_h: [0.0; ZONES],
             pending: Vec::new(),
             prev: Vec::new(),
             prev_hover: Ctl::None,
@@ -951,6 +1032,7 @@ impl View {
             wheel_at: None,
             wheel_last: None,
             reveal: false,
+            patch: patch::Patch::default(),
         }
     }
 
@@ -1008,8 +1090,12 @@ impl View {
             Drag::Pad { .. } => Some(Act::PadRelease),
             Drag::Key(n) => Some(Act::Note(n, false)),
             Drag::Seam { .. } => Some(Act::Changed),
+            Drag::PatchDepth {
+                ctl, moved: true, ..
+            } => Some(Act::End(ctl)),
             _ => None,
         };
+        self.patch.link = None;
         self.pending.extend(a);
         self.mark();
     }
@@ -1069,6 +1155,10 @@ impl View {
             self.pop = None;
         }
         self.mark();
+        // Le choix d'un parametre de PATCH : la vue s'en charge.
+        if ctx == patch::POP_PATCH {
+            return self.patch_pop_out(o);
+        }
         Some(Act::Pop(ctx, o))
     }
 
@@ -1082,6 +1172,11 @@ impl View {
             return;
         }
         let one = s.lines().next().unwrap_or("");
+        if self.patch.on && self.patch.find_focus {
+            self.patch.find.insert(one);
+            self.mark();
+            return;
+        }
         if self.search.insert(one) == cp_ui::textfield::Edit::Changed {
             self.scroll[0] = 0.0;
         }
@@ -1195,11 +1290,19 @@ impl View {
             self.full = true;
         }
         self.pad_fx(d);
+        if self.patch.on && d.track.is_some() {
+            self.patch_prepare(d, th, w, h);
+        }
         let (items, content) = build::build(self, d, th, w, h);
         self.prev = std::mem::replace(&mut self.items, items);
         self.content_h = content;
-        for z in 0..5 {
-            self.clamp_scroll(z);
+        // Seules les zones montrees se bornent : celles de l'autre vue
+        // gardent leur defilement (PANELS et PATCH ne se volent rien).
+        for z in 0..ZONES {
+            let shown = self.items.iter().any(|i| i.look == Look::Clip(z as u8));
+            if z != patch::FIELD as usize && shown {
+                self.clamp_scroll(z);
+            }
         }
         // Une voie qu'on vient d'ouvrir se montre entiere : le sequenceur
         // defile jusqu'a elle.
@@ -1294,6 +1397,7 @@ impl View {
                 && i.r.has(x, y)
                 && i.clip
                     .is_none_or(|z| clips.iter().any(|(k, r)| *k == z && r.has(x, y)))
+                && patch_draw::touches(i, x, y, self.scale)
         })
     }
 
@@ -1323,7 +1427,11 @@ impl View {
                 cp_ui::pop::KeyRoute::Pass => KeyUse::NotMine,
             };
         }
-        if self.search_focus {
+        let typing = self.search_focus || (self.patch.on && self.patch.find_focus);
+        if !typing && self.patch.on && self.patch_wants_key(vk_code) && !m.ctrl && !m.alt {
+            return KeyUse::Eat;
+        }
+        if typing {
             return match vk_code {
                 vk::ESCAPE | vk::RETURN | vk::TAB => KeyUse::Eat,
                 // AltGr (Ctrl + Alt) : un caractere (@, #, [, ]...).
@@ -1367,6 +1475,11 @@ impl View {
         if self.pop.is_some() {
             return self.pop_event(&Ev::Char(c));
         }
+        if self.patch.on && self.patch.find_focus && !c.is_control() {
+            self.patch.find.char(c);
+            self.mark();
+            return Some(Act::Changed);
+        }
         if !self.search_focus || c.is_control() {
             return None;
         }
@@ -1395,6 +1508,34 @@ impl View {
                 mods: m,
                 text: None,
             });
+        }
+        if self.patch.on && self.patch.find_focus {
+            let f = &mut self.patch.find;
+            match vk_code {
+                vk::ESCAPE => {
+                    if f.text.is_empty() {
+                        self.patch.find_focus = false;
+                    }
+                    f.clear();
+                }
+                vk::RETURN | vk::TAB => self.patch.find_focus = false,
+                0x43 if m.ctrl => {
+                    let s = f.selected().to_string();
+                    return (!s.is_empty()).then_some(Act::Clip(s));
+                }
+                0x56 if m.ctrl => return Some(Act::Paste),
+                0x5A if m.ctrl => return None,
+                k => {
+                    f.key(k, m);
+                }
+            }
+            self.mark();
+            return Some(Act::Changed);
+        }
+        if self.patch.on && !self.search_focus {
+            if let Some(a) = self.patch_key(vk_code) {
+                return Some(a);
+            }
         }
         if self.search_focus {
             match vk_code {
@@ -1472,6 +1613,9 @@ impl View {
                 b: Button::Middle,
                 ..
             } => {
+                if self.patch.on && self.patch_hand(x, y, Button::Middle) {
+                    return None;
+                }
                 self.hand = self
                     .scroll_zone_at(x, y)
                     .map(|z| (z as usize, y, self.scroll[z as usize]));
@@ -1481,6 +1625,9 @@ impl View {
                 b: Button::Middle, ..
             } => {
                 self.hand = None;
+                if matches!(self.drag, Some(Drag::PatchPan { .. })) {
+                    self.drag = None;
+                }
                 return None;
             }
             Ev::Move { y, .. } if self.hand.is_some() => {
@@ -1527,7 +1674,7 @@ impl View {
                 self.down(x, y, b, dbl, mods)
             }
             Ev::Up { x, y, b, mods } => self.up(x, y, b, mods),
-            Ev::Wheel { x, y, dy, mods, .. } => self.wheel(x, y, dy, mods),
+            Ev::Wheel { x, y, dx, dy, mods } => self.wheel(x, y, dx, dy, mods),
             Ev::Key { vk, mods, .. } => self.key(vk, mods),
             Ev::Char(c) => self.char(c),
         }
@@ -1544,6 +1691,10 @@ impl View {
         let c = self.hit(x, y);
         if self.search_focus && c != Ctl::Search {
             self.search_focus = false;
+            self.mark();
+        }
+        if self.patch.find_focus && c != Ctl::PalFind {
+            self.patch.find_focus = false;
             self.mark();
         }
         if c == Ctl::DockHandle {
@@ -1563,6 +1714,24 @@ impl View {
                 self.drag = None;
                 self.mark();
                 return (c != Ctl::None).then_some(Act::Drop(slot, c));
+            }
+        }
+        if b == Button::Right && self.patch.on {
+            if let Some(m) = self.patch_menu_ctl(&c) {
+                return m.map(|m| Act::Menu(m, x, y));
+            }
+        }
+        if b == Button::Left && self.patch.on {
+            if c == Ctl::PalFind {
+                self.patch.find_focus = true;
+                if dbl {
+                    self.patch.find.select_all();
+                }
+                self.mark();
+                return Some(Act::Changed);
+            }
+            if let Some(a) = self.patch_down(x, y, dbl, &c) {
+                return a;
             }
         }
         if b == Button::Right {
@@ -1933,6 +2102,9 @@ impl View {
     }
 
     fn drag_move(&mut self, x: f32, y: f32, mods: Mods) -> Option<Act> {
+        if let Some(a) = self.patch_drag_move(x, y, mods) {
+            return a;
+        }
         let d = self.drag.clone()?;
         match d {
             Drag::Knob {
@@ -2155,6 +2327,11 @@ impl View {
                 Some(Act::Changed)
             }
             Drag::Press { .. } => None,
+            // PATCH : ses gestes passent par `patch_drag_move`.
+            Drag::PatchNode { .. }
+            | Drag::PatchLink { .. }
+            | Drag::PatchDepth { .. }
+            | Drag::PatchPan { .. } => None,
             Drag::Scroll { z, y0, s0, k } => {
                 self.scroll[z as usize] = s0 + (y - y0) * k;
                 self.clamp_scroll(z as usize);
@@ -2167,6 +2344,11 @@ impl View {
     fn up(&mut self, x: f32, y: f32, b: Button, mods: Mods) -> Option<Act> {
         let d = self.drag.take();
         self.zone_preview = None;
+        if let Some(dd) = &d {
+            if let Some(a) = self.patch_up(dd, x, y) {
+                return a;
+            }
+        }
         match d {
             Some(Drag::Knob {
                 ctl, moved, alt, ..
@@ -2252,8 +2434,17 @@ impl View {
             }
             Some(Drag::Key(n)) => Some(Act::Note(n, false)),
             Some(Drag::Press { ctl, mods }) => {
-                if self.hit(x, y) != ctl {
+                let here = self.hit(x, y);
+                // Une rangee de la palette lachee sur le champ : comme un
+                // clic.
+                let dropped = matches!(ctl, Ctl::PalItem(..))
+                    && self.patch.on
+                    && self.patch.cam.field.has(x, y);
+                if here != ctl && !dropped {
                     return None;
+                }
+                if let Some(a) = self.patch_click(&ctl, mods) {
+                    return a;
                 }
                 if self.source_click(&ctl) || self.seq_click(&ctl) {
                     self.mark();
@@ -2289,8 +2480,16 @@ impl View {
         true
     }
 
-    fn wheel(&mut self, x: f32, y: f32, dy: f32, mods: Mods) -> Option<Act> {
+    fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, mods: Mods) -> Option<Act> {
         let c = self.hit(x, y);
+        // Le champ de PATCH : la main et le zoom (un bouton tourne garde sa
+        // molette).
+        if self.patch.on
+            && self.patch.cam.field.has(x, y)
+            && !matches!(self.look_of(&c), Some(Look::Knob { .. }))
+        {
+            return self.patch_wheel(x, y, dx, dy, mods);
+        }
         // Un pas d'une voie ouverte : un degre, une unite par cran (Shift :
         // fin sur une voie continue). Les crans d'un pave tactile
         // s'additionnent.

@@ -842,6 +842,34 @@ fn bands(j: &Js, d: &Data) -> Vec<Band> {
     out
 }
 
+/// Le resume des bandes de la Source (le noeud de PATCH) : chaque couche,
+/// FILTER et AMP, leur sous-titre court et leur petit dessin.
+pub(crate) fn summary(d: &Data) -> Vec<(String, &'static str, Disp)> {
+    let def = defaults();
+    let j = d.source.unwrap_or(&def);
+    bands(j, d)
+        .into_iter()
+        .filter(|b| b.id != band::PLAY)
+        .map(|b| {
+            let sub = match b.sub {
+                "oscillator" => "osc",
+                "wavetable" => "wave",
+                "granular" => "grain",
+                "low-pass" => "LP 12",
+                "low-pass 24" => "LP 24",
+                "band-pass" => "BP",
+                "high-pass" => "HP",
+                "no filter" => "off",
+                "envelope" => "env",
+                s => s,
+            };
+            let mut disp = b.disp;
+            disp.small = true;
+            (b.name, sub, disp)
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // La mise en place
 

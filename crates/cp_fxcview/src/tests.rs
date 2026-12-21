@@ -15,6 +15,8 @@ use cp_ui::{Button, Ev, IconCache, Mods, Theme};
 use super::*;
 use crate::panels::SRC;
 
+mod patch;
+
 struct Bench {
     s: Surface,
     k: Scratch,
@@ -80,6 +82,8 @@ fn world() -> World {
             detached: g == "{C}",
             params,
             hidden: if g == "{A}" { 2080 } else { 0 },
+            house: false,
+            format: "VST3".into(),
         });
     }
     t.params.insert(
@@ -185,6 +189,8 @@ fn chain() -> Chain {
 fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
     Data {
         track: Some("Synth lead"),
+        track_guid: "{TRACK}",
+        peak: None,
         locked: true,
         t: &w.t,
         fx: &w.fx,
@@ -1353,6 +1359,7 @@ fn a_hidden_source_still_names_its_links() {
             steps: 0,
         }],
         hidden: 0,
+        ..FxRow::default()
     }];
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = Data {

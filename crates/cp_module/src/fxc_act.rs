@@ -85,7 +85,7 @@ pub(crate) fn encode_view(v: &View) -> String {
     let mut ls = v.layouts.clone();
     ls[v.layout_class.min(2)] = v.layout.clone();
     format!(
-        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={} snap={} seqopen={}",
+        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={} snap={} seqopen={} patch={} ppos={} pexp={}",
         ls[0].to_text(),
         ls[1].to_text(),
         ls[2].to_text(),
@@ -99,8 +99,90 @@ pub(crate) fn encode_view(v: &View) -> String {
         v.pad_trail as u8,
         v.pad_jumps as u8,
         v.seq_snap as u8,
-        encode_seq_focus(&v.seq_focus)
+        encode_seq_focus(&v.seq_focus),
+        v.patch.on as u8,
+        encode_patch_pos(&v.patch.pos),
+        encode_patch_exposed(&v.patch.exposed)
     )
+}
+
+/// Une cle sans separateur (un GUID, un id de noeud, une cle de parametre
+/// n'en ont pas).
+fn plain(s: &str) -> bool {
+    !s.is_empty() && !s.contains([' ', ',', ';', '|', '>', '@', '='])
+}
+
+/// PATCH : les places tirees a la main, par piste : « piste>noeud@x,y;... »
+/// separees par « | » ; « - » aucune.
+fn encode_patch_pos(list: &[(String, cp_fxcview::patch::Places)]) -> String {
+    let t: Vec<String> = list
+        .iter()
+        .filter(|(t, v)| plain(t) && !v.is_empty())
+        .map(|(t, v)| {
+            let e: Vec<String> = v
+                .iter()
+                .filter(|(n, ..)| plain(n))
+                .map(|(n, x, y)| format!("{n}@{x:.0},{y:.0}"))
+                .collect();
+            format!("{t}>{}", e.join(";"))
+        })
+        .collect();
+    if t.is_empty() {
+        "-".into()
+    } else {
+        t.join("|")
+    }
+}
+
+fn decode_patch_pos(t: &str) -> Vec<(String, cp_fxcview::patch::Places)> {
+    t.split('|')
+        .filter_map(|p| {
+            let (tr, rest) = p.split_once('>')?;
+            let v: cp_fxcview::patch::Places = rest
+                .split(';')
+                .filter_map(|e| {
+                    let (n, xy) = e.split_once('@')?;
+                    let (x, y) = xy.split_once(',')?;
+                    Some((n.to_string(), x.parse().ok()?, y.parse().ok()?))
+                })
+                .collect();
+            (!tr.is_empty() && !v.is_empty()).then(|| (tr.to_string(), v))
+        })
+        .take(cp_fxcview::patch::TRACKS_MAX)
+        .collect()
+}
+
+/// PATCH : les parametres montres en plus, par piste : « piste>cle;cle »
+/// separees par « | ».
+fn encode_patch_exposed(list: &[(String, Vec<String>)]) -> String {
+    let t: Vec<String> = list
+        .iter()
+        .filter(|(t, v)| plain(t) && !v.is_empty())
+        .map(|(t, v)| {
+            let e: Vec<&str> = v.iter().map(String::as_str).filter(|k| plain(k)).collect();
+            format!("{t}>{}", e.join(";"))
+        })
+        .collect();
+    if t.is_empty() {
+        "-".into()
+    } else {
+        t.join("|")
+    }
+}
+
+fn decode_patch_exposed(t: &str) -> Vec<(String, Vec<String>)> {
+    t.split('|')
+        .filter_map(|p| {
+            let (tr, rest) = p.split_once('>')?;
+            let v: Vec<String> = rest
+                .split(';')
+                .filter(|k| !k.is_empty())
+                .map(str::to_string)
+                .collect();
+            (!tr.is_empty() && !v.is_empty()).then(|| (tr.to_string(), v))
+        })
+        .take(cp_fxcview::patch::TRACKS_MAX)
+        .collect()
 }
 
 /// Les voies ouvertes, par sequenceur : « GUID:voie » separes par des
@@ -154,6 +236,9 @@ pub(crate) fn decode_view(t: &str, v: &mut View) {
             "jumps" => v.pad_jumps = n > 0.5,
             "snap" => v.seq_snap = n > 0.5,
             "seqopen" => v.seq_focus = decode_seq_focus(val),
+            "patch" => v.patch.on = n > 0.5,
+            "ppos" => v.patch.pos = decode_patch_pos(val),
+            "pexp" => v.patch.exposed = decode_patch_exposed(val),
             "lw" if n > 100.0 => v.left_w = n,
             "rw" if n > 100.0 => v.right_w = n,
             _ => {}
@@ -4058,5 +4143,29 @@ mod tests {
         // Une voie qui n'existe pas, un morceau sans GUID : ignores.
         decode_view("seqopen={A}:12,:3,{B}:x,{C}:4", &mut w);
         assert_eq!(w.seq_focus, vec![("{C}".to_string(), 4)]);
+    }
+
+    /// PATCH, ses places tirees et ses parametres montres (par piste)
+    /// passent un redemarrage.
+    #[test]
+    fn patch_and_its_places_survive_a_restart() {
+        let mut v = View::new();
+        v.set_patch(true);
+        v.patch.track = "{T1}".into();
+        v.patch.place("fx:{A-1}", 120.0, -40.0);
+        v.patch.place("mod:3", 300.0, 20.0);
+        v.patch.expose("{A-1}#12");
+        v.patch.track = "{T2}".into();
+        v.patch.place("src", 10.0, 232.0);
+        let mut w = View::new();
+        decode_view(&encode_view(&v), &mut w);
+        assert!(w.patch_on());
+        assert_eq!(w.patch.pos, v.patch.pos);
+        assert_eq!(w.patch.exposed, v.patch.exposed);
+        // PANELS, rien de tire : se relit vide.
+        let mut w = View::new();
+        w.set_patch(true);
+        decode_view(&encode_view(&View::new()), &mut w);
+        assert!(!w.patch_on() && w.patch.pos.is_empty() && w.patch.exposed.is_empty());
     }
 }
