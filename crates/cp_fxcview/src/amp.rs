@@ -25,8 +25,8 @@
 //!   le tire), un losange courbe son segment, un double-clic enleve un point
 //!   ajoute ou redresse une courbe (puis rend celle de la loi). Chaque geste
 //!   par `cp_shape::edit` ; le brouillon vit dans la vue, le module le recoit
-//!   au plus toutes les [`crate::big::THROTTLE`] et au relachement (le pas
-//!   d'annulation), par `Act::ShapeDraw(AMP_SLOT, ..)`.
+//!   une fois par image au plus ([`View::shape_flush`]) et au relachement (le
+//!   pas d'annulation), par `Act::ShapeDraw(AMP_SLOT, ..)`.
 //! - Les temps se calent sur la grille du puits, a un dixieme de son pas
 //!   (Maj : libre) ; calee au tempo, sur ses pas.
 //! - LE DESSIN est mis en cache (comme celui du grand editeur) : il ne se
@@ -1058,29 +1058,23 @@ impl View {
         }
     }
 
-    /// Une ecriture pendant un geste qui dessine, au plus toutes les
-    /// [`crate::big::THROTTLE`].
-    fn amp_write(&mut self, now: Instant) -> Option<Act> {
-        let due = self
-            .amp
-            .sent
-            .is_none_or(|t| now.saturating_duration_since(t) >= crate::big::THROTTLE);
-        if !due {
-            self.amp.unsent = true;
-            return None;
-        }
-        let s = self.amp.draft.clone()?;
-        self.amp.sent = Some(now);
-        self.amp.unsent = false;
-        Some(Act::ShapeDraw(AMP_SLOT, Box::new(s), false))
+    /// Le brouillon d'un geste qui dessine a change : l'image suivante
+    /// l'ecrit ([`View::shape_flush`]), rien ne part a ce mouvement.
+    fn amp_write(&mut self) -> Option<Act> {
+        self.amp.unsent = true;
+        self.mark();
+        None
     }
 
-    /// Une ecriture retenue (la souris s'est arretee) : le son rattrape le
-    /// dessin.
+    /// L'ecriture d'un geste qui dessine, une fois par image au plus : le
+    /// dernier brouillon, s'il a change depuis la derniere.
     pub(crate) fn amp_flush(&mut self, now: Instant) -> Option<Act> {
         match self.drag {
             Some(Drag::Amp(Grab::Point(_) | Grab::Curve(_))) if self.amp.unsent => {
-                self.amp_write(now)
+                let s = self.amp.draft.clone()?;
+                self.amp.sent = Some(now);
+                self.amp.unsent = false;
+                Some(Act::ShapeDraw(AMP_SLOT, Box::new(s), false))
             }
             _ => None,
         }
@@ -1175,7 +1169,7 @@ impl View {
                 self.amp_hold();
                 self.amp.hot = Some(Hit::Pt(Role::Int(ph), i));
                 self.amp_begin(e.clone(), s, Grab::Point(i));
-                self.amp_write(Instant::now())
+                self.amp_write()
             }
         }
     }
@@ -1190,14 +1184,7 @@ impl View {
     }
 
     /// La souris bouge pendant un geste du puits.
-    pub(crate) fn amp_drag(
-        &mut self,
-        g: Grab,
-        x: f32,
-        y: f32,
-        mods: Mods,
-        now: Instant,
-    ) -> Option<Act> {
+    pub(crate) fn amp_drag(&mut self, g: Grab, x: f32, y: f32, mods: Mods) -> Option<Act> {
         let l = self.amp_look()?;
         let geo = l.geo;
         let free = mods.shift;
@@ -1228,8 +1215,7 @@ impl View {
                 if draft.points().get(i).copied() == before {
                     return None;
                 }
-                self.mark();
-                self.amp_write(now)
+                self.amp_write()
             }
             Grab::Curve(i) => {
                 let draft = self.amp.draft.as_mut()?;
@@ -1238,8 +1224,7 @@ impl View {
                 if draft.points().get(i).map(|q| q.seg) == before {
                     return None;
                 }
-                self.mark();
-                self.amp_write(now)
+                self.amp_write()
             }
         }
     }
@@ -1297,10 +1282,11 @@ impl View {
             Grab::Point(_) | Grab::Curve(_) => {
                 let s = self.amp.draft.take()?;
                 let start = self.amp.start.take();
-                self.amp.sent = None;
+                let sent = self.amp.sent.take().is_some();
                 self.amp.unsent = false;
                 if start.as_ref() == Some(&s) {
-                    return None;
+                    // Revenu a son depart : ce qui est parti se defait.
+                    return sent.then(|| Act::ShapeDraw(AMP_SLOT, Box::new(s), false));
                 }
                 Some(Act::ShapeDraw(AMP_SLOT, Box::new(s), true))
             }

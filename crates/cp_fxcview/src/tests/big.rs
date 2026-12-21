@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::big::{SNAP_SCALE, THROTTLE, Tool};
+use crate::big::{SNAP_SCALE, Tool};
 use cp_shape::edit::SnapY;
 use cp_shape::{Mode, Preset, Seg, Shape, snap_x, snap_y};
 
@@ -55,9 +55,22 @@ fn release(v: &mut View, x: f32, y: f32) -> Option<Act> {
     v.event(&up(x, y, Button::Left, none()))
 }
 
-/// Le geste suivant ne doit pas attendre la cadence d'ecriture.
-fn unthrottle(v: &mut View) {
-    v.big.sent = Some(Instant::now() - THROTTLE * 2);
+/// Un mouvement pendant un geste : rien ne part au mouvement de la souris,
+/// l'image suivante ecrit (une fois par image).
+fn move_w(v: &mut View, x: f32, y: f32, m: Mods) -> Option<Act> {
+    assert_eq!(
+        v.event(&mv(x, y, m)),
+        None,
+        "rien ne part au mouvement de la souris"
+    );
+    v.shape_flush(Instant::now())
+}
+
+/// Un clic qui commence un geste (un point pose, le pinceau) : l'image
+/// suivante l'ecrit.
+fn press_w(v: &mut View, x: f32, y: f32, m: Mods) -> Option<Act> {
+    assert_eq!(press(v, x, y, m), None, "rien ne part au clic");
+    v.shape_flush(Instant::now())
 }
 
 /// La forme du slot dans le monde (le module l'aurait ecrite).
@@ -257,7 +270,7 @@ fn every_gesture_is_an_edit_of_cp_shape() {
     assert_eq!(press(&mut v, x, y, none()), None, "un point pris");
     assert_eq!(v.big.sel, Some(2));
     let (x1, y1) = at(&v, 0.53, 0.75);
-    let (s, end) = drawn(&v.event(&mv(x1, y1, none())));
+    let (s, end) = drawn(&move_w(&mut v, x1, y1, none()));
     let (fx, fy) = (
         ((x1 - v.big.geo.plot.x) / v.big.geo.plot.w) as f64,
         ((v.big.geo.plot.bottom() - y1) / v.big.geo.plot.h) as f64,
@@ -273,14 +286,14 @@ fn every_gesture_is_an_edit_of_cp_shape() {
     let (x, y) = at(&v, 0.4, 0.6);
     press(&mut v, x, y, shift());
     let (x1, y1) = at(&v, 0.53, 0.75);
-    let (s, _) = drawn(&v.event(&mv(x1, y1, shift())));
+    let (s, _) = drawn(&move_w(&mut v, x1, y1, shift()));
     assert!((s.points()[2].x - 0.53).abs() < 1e-3, "{:?}", s.points()[2]);
     release(&mut v, x1, y1);
-    // 2. Un clic dans le vide : add_point (cale), ecrit tout de suite, la
-    //    fin au relachement.
+    // 2. Un clic dans le vide : add_point (cale), ecrit a l'image, la fin
+    //    au relachement.
     let mut v = opened(&d, 304);
     let (x, y) = at(&v, 0.71, 0.33);
-    let (s, end) = drawn(&press(&mut v, x, y, none()));
+    let (s, end) = drawn(&press_w(&mut v, x, y, none()));
     let p0 = v.big.geo.plot;
     let fx = ((x - p0.x) / p0.w) as f64;
     let fy = ((p0.bottom() - y) / p0.h) as f64;
@@ -299,7 +312,7 @@ fn every_gesture_is_an_edit_of_cp_shape() {
     let (hx, hy) = hs(&v)[1];
     assert_eq!(v.big_hit(&base, hx, hy), Some(crate::big::Hit::Crv(1)));
     assert_eq!(press(&mut v, hx, hy, none()), None);
-    let (s, _) = drawn(&v.event(&mv(hx, hy - 60.0, none())));
+    let (s, _) = drawn(&move_w(&mut v, hx, hy - 60.0, none()));
     let mut want = base.clone();
     want.bend(1, ((p0.bottom() - (hy - 60.0)) / p0.h) as f64);
     assert_eq!(s, want);
@@ -374,7 +387,7 @@ fn the_sustain_label_drags_onto_a_point() {
     assert_eq!(v.big_hit(&base, sx, y), Some(crate::big::Hit::Sus));
     assert_eq!(press(&mut v, sx, y, none()), None);
     let (x1, _) = at(&v, 0.15, 0.0);
-    let (s, _) = drawn(&v.event(&mv(x1, y, none())));
+    let (s, _) = drawn(&move_w(&mut v, x1, y, none()));
     let mut want = base.clone();
     want.sus_to(0.15);
     assert_eq!((s.sus, s.clone()), (1, want.clone()));
@@ -399,7 +412,7 @@ fn the_magnets_snap_and_shift_frees() {
     v.big.grid = 5;
     v.big.snap = 1;
     let (x, y) = at(&v, 0.31, 0.4);
-    let (s, _) = drawn(&press(&mut v, x, y, none()));
+    let (s, _) = drawn(&press_w(&mut v, x, y, none()));
     release(&mut v, x, y);
     let mut want = base.clone();
     want.add_point(0.25, 0.5).unwrap();
@@ -418,7 +431,7 @@ fn the_magnets_snap_and_shift_frees() {
         }
     );
     let (x, y) = at(&v, 0.6, 4.4 / 24.0);
-    let (s, _) = drawn(&press(&mut v, x, y, none()));
+    let (s, _) = drawn(&press_w(&mut v, x, y, none()));
     release(&mut v, x, y);
     let i = s
         .points()
@@ -434,7 +447,7 @@ fn the_magnets_snap_and_shift_frees() {
     );
     let mut v = opened(&d, 301);
     v.big.snap = SNAP_SCALE + 2;
-    let (s, _) = drawn(&press(&mut v, x, y, shift()));
+    let (s, _) = drawn(&press_w(&mut v, x, y, shift()));
     let q = s
         .points()
         .iter()
@@ -495,15 +508,14 @@ fn the_brush_paints_steps_on_grid_x_and_fills_skipped_cells() {
     v.layout(&d, &his_theme(), W, H);
     // La case 1 (1/6 .. 2/6), a 0,8 -> 0,75.
     let (x, y) = at(&v, 0.25, 0.8);
-    let (s, _) = drawn(&press(&mut v, x, y, none()));
+    let (s, _) = drawn(&press_w(&mut v, x, y, none()));
     let mut want = base.clone();
     want.brush(1.0 / 6.0, 2.0 / 6.0, 0.75);
     assert_eq!(s, want);
     // La case 4 d'un coup, a 0,3 -> 0,25 : les cases 2 et 3 prennent la
     // droite qui relie les deux (calee).
-    unthrottle(&mut v);
     let (x2, y2) = at(&v, 0.75, 0.3);
-    let (s, _) = drawn(&v.event(&mv(x2, y2, none())));
+    let (s, _) = drawn(&move_w(&mut v, x2, y2, none()));
     let lerp = |t: f64| snap_y(0.75 + (0.25 - 0.75) * t, &SnapY::Steps(4));
     want.brush(2.0 / 6.0, 3.0 / 6.0, lerp(1.0 / 3.0));
     want.brush(3.0 / 6.0, 4.0 / 6.0, lerp(2.0 / 3.0));
@@ -513,8 +525,7 @@ fn the_brush_paints_steps_on_grid_x_and_fills_skipped_cells() {
         assert_eq!(s.value_at((c as f64 + 0.5) / 6.0), y, "case {c}");
     }
     // La meme case, la meme hauteur : rien de plus.
-    unthrottle(&mut v);
-    assert_eq!(v.event(&mv(x2 + 2.0, y2, none())), None);
+    assert_eq!(move_w(&mut v, x2 + 2.0, y2, none()), None);
     assert_eq!(drawn(&release(&mut v, x2, y2)), (want, true));
     // GRID X libre : seize colonnes ; Maj : la hauteur libre.
     let mut v = opened(&d, 301);
@@ -522,7 +533,7 @@ fn the_brush_paints_steps_on_grid_x_and_fills_skipped_cells() {
     v.big.grid = 0;
     v.big.snap = 1;
     let (x, y) = at(&v, 0.53, 0.43);
-    let (s, _) = drawn(&press(&mut v, x, y, shift()));
+    let (s, _) = drawn(&press_w(&mut v, x, y, shift()));
     let mut want = base.clone();
     let fy = ((v.big.geo.plot.bottom() - y) / v.big.geo.plot.h) as f64;
     want.brush(0.5, 0.5625, fy);
@@ -530,35 +541,31 @@ fn the_brush_paints_steps_on_grid_x_and_fills_skipped_cells() {
 }
 
 #[test]
-fn a_drag_writes_at_a_sane_rate_and_always_on_release() {
+fn a_drag_writes_once_per_frame_and_always_on_release() {
     let w = world();
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let mut v = opened(&d, 304);
     let (x, y) = at(&v, 0.4, 0.6);
     press(&mut v, x, y, none());
-    // Le premier mouvement ecrit tout de suite (le son suit).
+    // Un mouvement : rien ne part, le brouillon le tient, l'image l'ecrit.
     let (x1, y1) = at(&v, 0.45, 0.7);
-    let (_, end) = drawn(&v.event(&mv(x1, y1, none())));
-    assert!(!end);
-    // Le suivant, dans la meme cadence : retenu ; le brouillon le tient.
-    let (x2, y2) = at(&v, 0.5, 0.8);
-    v.big.sent = Some(Instant::now());
-    assert_eq!(v.event(&mv(x2, y2, none())), None);
+    assert_eq!(v.event(&mv(x1, y1, none())), None);
     assert!(v.big.unsent);
+    // Trois mouvements dans la meme image : une seule ecriture, la
+    // derniere.
+    let (x2, y2) = at(&v, 0.5, 0.8);
+    assert_eq!(v.event(&mv(x1 + 3.0, y1, none())), None);
+    assert_eq!(v.event(&mv(x2, y2, none())), None);
     let near = |a: f64, b: f64| (a - b).abs() < 1e-4;
     assert!(near(v.big.shown().unwrap().points()[2].y, 0.8));
-    // L'image le rattrape quand la cadence le permet, pas avant.
-    let now = v.big.sent.unwrap();
-    assert_eq!(v.shape_flush(now + Duration::from_millis(10)), None);
-    let (s, end) = drawn(&v.shape_flush(now + THROTTLE));
+    let (s, end) = drawn(&v.shape_flush(Instant::now()));
     assert!(near(s.points()[2].y, 0.8) && !end);
     assert!(!v.big.unsent);
-    assert_eq!(v.shape_flush(now + THROTTLE * 3), None, "rien a rattraper");
-    // Un mouvement retenu puis le relachement : la fin porte le dernier
-    // dessin.
+    assert_eq!(v.shape_flush(Instant::now()), None, "rien a rattraper");
+    // Un mouvement pas encore ecrit puis le relachement : la fin porte le
+    // dernier dessin.
     let (x3, y3) = at(&v, 0.5, 0.9);
-    v.big.sent = Some(Instant::now());
     assert_eq!(v.event(&mv(x3, y3, none())), None);
     let (s, end) = drawn(&release(&mut v, x3, y3));
     assert!(near(s.points()[2].y, 0.9) && end);
@@ -566,10 +573,28 @@ fn a_drag_writes_at_a_sane_rate_and_always_on_release() {
     // Le dessin montre la forme ecrite (pas celle d'avant) jusqu'a ce que le
     // module la rende.
     assert!(near(v.big.shown().unwrap().points()[2].y, 0.9));
+    // Un aller-retour : rien a annuler, mais ce qui est parti se defait
+    // (la forme d'avant, sans pas d'annulation).
+    // (Le point du milieu du sinus, cale sur la grille et sur 4 marches :
+    // il retombe exactement a sa place.)
+    let mut v = opened(&d, 301);
+    v.big.snap = 1;
+    let base = v.big.shape.clone().unwrap();
+    let (cx, cy) = at(&v, 0.5, 0.5);
+    press(&mut v, cx, cy, none());
+    let (ax, ay) = at(&v, 0.5625, 0.75);
+    let (s, _) = drawn(&move_w(&mut v, ax, ay, none()));
+    assert_ne!(s, base);
+    assert_eq!(v.event(&mv(cx, cy, none())), None);
+    assert_eq!(drawn(&release(&mut v, cx, cy)), (base, false));
+    // Un clic sans geste : rien.
+    let mut v = opened(&d, 304);
+    press(&mut v, x, y, none());
+    assert_eq!(release(&mut v, x, y), None);
     // Une souris perdue en plein geste : la fin s'ecrit quand meme.
     let mut v = opened(&d, 304);
     press(&mut v, x, y, none());
-    drawn(&v.event(&mv(x1, y1, none())));
+    drawn(&move_w(&mut v, x1, y1, none()));
     v.cancel();
     let pend = v.take_pending();
     assert_eq!(pend.len(), 1);
@@ -577,7 +602,7 @@ fn a_drag_writes_at_a_sane_rate_and_always_on_release() {
     // Echap en plein geste : il se ferme, la fin s'ecrit.
     let mut v = opened(&d, 304);
     press(&mut v, x, y, none());
-    drawn(&v.event(&mv(x1, y1, none())));
+    drawn(&move_w(&mut v, x1, y1, none()));
     v.key(vk::ESCAPE, none());
     assert!(matches!(
         v.take_pending().as_slice(),
@@ -922,4 +947,254 @@ fn the_synced_rate_knob_steps_through_the_divisions() {
     let d = data(&w, &p);
     let v = opened(&d, 301);
     assert_eq!(label_of(&v, &Ctl::ShapeKnob(0)), "RATE|1.00 Hz");
+}
+
+/// Une forme dense comme Cedric en dessine : `n` points, des courbes, des
+/// arcs et des marches (la pire charge du dessin).
+fn dense_shape(n: usize) -> Shape {
+    use cp_shape::Point;
+    let pts: Vec<Point> = (0..n)
+        .map(|i| {
+            let x = i as f64 / (n - 1) as f64;
+            let y = 0.5 + 0.4 * (x * 9.0).sin();
+            match i % 3 {
+                0 => Point::curve(x, y, 2.5),
+                1 => Point::sine(x, y, 0.4),
+                _ => Point::step(x, y),
+            }
+        })
+        .collect();
+    let mut s = Shape::from_points(&pts);
+    s.mode = Mode::Loop;
+    s
+}
+
+/// Un compte de temps : la moyenne et le pire.
+#[derive(Default)]
+struct Took {
+    n: u32,
+    sum: f64,
+    max: f64,
+}
+
+impl Took {
+    fn add(&mut self, d: Duration) {
+        let ms = d.as_secs_f64() * 1000.0;
+        self.n += 1;
+        self.sum += ms;
+        self.max = self.max.max(ms);
+    }
+    fn say(&self, what: &str) -> String {
+        format!(
+            "{what} : {} fois, moy {:.3} ms, pire {:.3} ms",
+            self.n,
+            self.sum / self.n.max(1) as f64,
+            self.max
+        )
+    }
+}
+
+/// LE BANC D'UN GESTE A 120 HZ (« les points trainent quand je les bouge ») :
+/// la souris bouge toutes les 8,3 ms pendant deux secondes, les images
+/// tournent a 60 Hz ; chaque ecriture rendue va au « module » (la forme du
+/// monde, que l'image suivante relit). Il mesure ce que la vue coute par
+/// mouvement et par image (construction, repeinture et sa surface) et
+/// compte les ecritures (`cargo test -p cp_fxcview drag_at_120 --
+/// --nocapture`). Mesure du 2026-12-21 (1440 x 880, forme de 24 points) :
+/// avant, chaque image repeignait TOUTE la fenetre (le dessin passait le
+/// seuil de 45 %) : 10,1 ms en moyenne, 25,6 au pire, et 42 ecritures en
+/// deux secondes ; apres, 8 % de la fenetre, 0,6 ms, une ecriture par image.
+#[test]
+fn a_drag_at_120_hz_keeps_the_frame_rate() {
+    let mut w = world();
+    put_shape(&mut w, 304, dense_shape(24));
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let mut b = Bench::new(W as i32, H as i32);
+    b.th = his_theme();
+    let d = data(&w, &p);
+    let mut v = fx_view();
+    v.show_panel("mods");
+    v.sel_slot = 304;
+    v.open_big(304);
+    paint_frame(&mut b, &mut v, &d);
+    paint_frame(&mut b, &mut v, &d);
+    let s0 = the_shape(&w, 304);
+    let i = 7;
+    let q = s0.points()[i];
+    let (x0, y0) = at(&v, q.x, q.y);
+    let mut writes = 0u32;
+    let mut apply = |w: &mut World, a: Option<Act>| {
+        if let Some(Act::ShapeDraw(304, s, _)) = a {
+            put_shape(w, 304, *s);
+            writes += 1;
+        }
+    };
+    let a = press(&mut v, x0, y0, none());
+    apply(&mut w, a);
+    let (mut ev, mut lay, mut paint) = (Took::default(), Took::default(), Took::default());
+    let mut share = 0.0f64;
+    let mut frames = 0u32;
+    let t0 = Instant::now();
+    let tick = Duration::from_micros(8333);
+    let moves = 240;
+    for k in 1..=moves {
+        // La souris au rendez-vous de son pas (le temps vrai : les
+        // ecritures se cadencent sur l'horloge).
+        let due = t0 + tick * k;
+        while Instant::now() < due {
+            std::hint::spin_loop();
+        }
+        let a = 0.25 * k as f32 / moves as f32 * std::f32::consts::TAU;
+        let (mx, my) = (x0 + 60.0 * a.sin(), y0 - 50.0 * (1.0 - a.cos()));
+        let t = Instant::now();
+        let act = v.event(&mv(mx, my, none()));
+        ev.add(t.elapsed());
+        apply(&mut w, act);
+        // Une image sur deux mouvements (60 Hz) : l'ecriture retenue, puis
+        // la construction et la repeinture de ce qui a change.
+        if k % 2 == 0 {
+            frames += 1;
+            let act = v.shape_flush(Instant::now());
+            apply(&mut w, act);
+            let d = data(&w, &p);
+            let t = Instant::now();
+            v.layout(&d, &b.th, W, H);
+            lay.add(t.elapsed());
+            let rects = v.damage().unwrap_or_else(|| vec![R::new(0.0, 0.0, W, H)]);
+            share += rects.iter().map(|r| (r.w * r.h) as f64).sum::<f64>() / (W * H) as f64;
+            let t = Instant::now();
+            for r in rects {
+                let mut cv = Canvas::new(&mut b.s, &mut b.k);
+                if cv.push_clip(r.x, r.y, r.w, r.h) {
+                    v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th);
+                }
+                cv.pop_clip();
+            }
+            paint.add(t.elapsed());
+        }
+    }
+    let a = release(&mut v, x0, y0);
+    apply(&mut w, a);
+    let d = data(&w, &p);
+    paint_frame(&mut b, &mut v, &d);
+    same_as_full(&mut b, &v, "apres le geste");
+    println!("geste de {moves} mouvements a 120 Hz, {frames} images a 60 Hz");
+    println!("{}", ev.say("vue, par mouvement"));
+    println!("{}", lay.say("construction, par image"));
+    println!("{}", paint.say("repeinture, par image"));
+    println!(
+        "surface repeinte : {:.1} % de la fenetre par image",
+        100.0 * share / frames.max(1) as f64
+    );
+    println!("ecritures vers le module : {writes}");
+    // Au plus une ecriture par image (et le relachement).
+    assert!(
+        writes <= frames + 2,
+        "{writes} ecritures pour {frames} images"
+    );
+    // Chaque image ne repeint que la colonne du point tire (avant : toute
+    // la fenetre, le dessin depassait 45 % de sa surface).
+    assert!(share / (frames as f64) < 0.2, "{share}");
+    // Le geste a bien ecrit la forme tiree.
+    assert_ne!(the_shape(&w, 304), s0);
+}
+
+/// L'image repeinte en parties egale-t-elle l'image entiere ?
+fn same_as_full(b: &mut Bench, v: &View, what: &str) {
+    let full = full_px(b, v);
+    let bad =
+        b.s.px
+            .iter()
+            .zip(&full)
+            .filter(|(a, c)| {
+                (0..4).any(|s| ((**a >> (s * 8)) & 255).abs_diff((**c >> (s * 8)) & 255) > 2)
+            })
+            .count();
+    if bad > 0 {
+        let path = std::env::temp_dir().join("cp_fxc_big_gesture_partial.png");
+        std::fs::write(&path, png::encode(&b.s)).unwrap();
+    }
+    assert_eq!(
+        bad, 0,
+        "{what} : {bad} pixels differents de l'image entiere"
+    );
+}
+
+/// UN GESTE NE REPEINT QUE CE QU'IL CHANGE : le dessin refait a partir du
+/// precedent ne repeint que sa colonne changee (le point tire, ses
+/// segments, sa bulle) ; chaque image ainsi repeinte egale l'image entiere,
+/// sur une forme dense, au hasard (ses tirets courent jusqu'au bout), en
+/// SUSTAIN (le repere tire), au pinceau, et au survol.
+#[test]
+fn a_gesture_repaints_only_what_it_changes() {
+    let mut rnd = dense_shape(16);
+    rnd.random = 0.4;
+    rnd.seed = 9;
+    let env = the_shape(&world(), 304);
+    let cases: [(&str, Shape, Tool); 4] = [
+        ("dense", dense_shape(24), Tool::Point),
+        ("hasard", rnd, Tool::Point),
+        ("sustain", env, Tool::Point),
+        ("pinceau", dense_shape(24), Tool::Brush),
+    ];
+    for (name, shape, tool) in cases {
+        let mut w = world();
+        put_shape(&mut w, 304, shape.clone());
+        let p = plan(&w.t, &chain(), &Ctx::default());
+        let mut b = Bench::new(W as i32, H as i32);
+        b.th = his_theme();
+        let d = data(&w, &p);
+        let mut v = fx_view();
+        v.show_panel("mods");
+        v.sel_slot = 304;
+        v.open_big(304);
+        v.big.tool = tool;
+        paint_frame(&mut b, &mut v, &d);
+        paint_frame(&mut b, &mut v, &d);
+        let q = shape.points()[2];
+        let (x0, y0) = at(&v, q.x, q.y);
+        // Le survol d'abord (le point s'allume, sa bulle).
+        v.event(&mv(x0, y0, none()));
+        let d = data(&w, &p);
+        paint_frame(&mut b, &mut v, &d);
+        same_as_full(&mut b, &v, &format!("{name} : survol"));
+        let a = press_w(&mut v, x0, y0, none());
+        if let Some(Act::ShapeDraw(_, s, _)) = a {
+            put_shape(&mut w, 304, *s);
+        }
+        let mut worst = 0.0f32;
+        for k in 1..=10 {
+            let (mx, my) = (x0 + 9.0 * k as f32, y0 - 7.0 * k as f32);
+            if let Some(Act::ShapeDraw(_, s, _)) = move_w(&mut v, mx, my, none()) {
+                put_shape(&mut w, 304, *s);
+            }
+            let d = data(&w, &p);
+            v.layout(&d, &b.th, W, H);
+            let rects = v.damage().expect("une partie seulement");
+            let share: f32 = rects.iter().map(|r| r.w * r.h).sum::<f32>() / (W * H);
+            worst = worst.max(share);
+            for r in rects {
+                let mut cv = Canvas::new(&mut b.s, &mut b.k);
+                if cv.push_clip(r.x, r.y, r.w, r.h) {
+                    v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th);
+                }
+                cv.pop_clip();
+            }
+            same_as_full(&mut b, &v, &format!("{name} : image {k}"));
+        }
+        // Une forme dense ne repeint qu'une colonne etroite (les voisins du
+        // point sont proches) ; jamais toute la fenetre (la WorkStation
+        // dessous, l'ombre de la carte).
+        if name == "dense" || name == "pinceau" {
+            assert!(worst < 0.25, "{name} : {worst}");
+        }
+        let a = v.big.geo.area;
+        assert!(worst <= a.w * a.h / (W * H) + 1e-3, "{name} : {worst}");
+        if let Some(Act::ShapeDraw(_, s, _)) = release(&mut v, x0, y0) {
+            put_shape(&mut w, 304, *s);
+        }
+        let d = data(&w, &p);
+        paint_frame(&mut b, &mut v, &d);
+        same_as_full(&mut b, &v, &format!("{name} : relache"));
+    }
 }

@@ -5,11 +5,10 @@
 //! l'ampli ; des planches (`%TEMP%\cp_fxc_amp_*.png`) face a la maquette
 //! (`SourceAmpShape.dc.html`).
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::*;
 use crate::amp::{AMP_SLOT, Hit, Role};
-use crate::big::THROTTLE;
 use cp_fxc::srcamp::{self, Knobs, Stage, Tempo};
 use cp_shape::{Seg, Shape, amp};
 use cp_source::{PARAMS, p};
@@ -462,7 +461,8 @@ fn drawing_makes_the_amp_drawn_and_the_knobs_stay_shortcuts() {
     // Un clic dans la chute, haut : un point de plus (sous le sommet).
     let t_click = h + 0.37 * (s - h);
     let (x, y) = (g.x(t_click), g.plot.y + 0.2 * g.plot.h);
-    let first = press(&mut v, x, y, shift());
+    assert_eq!(press(&mut v, x, y, shift()), None, "rien ne part au clic");
+    let first = v.shape_flush(Instant::now());
     let (d1, end) = drawn_of(&first);
     assert!(!end);
     assert_eq!(d1.len(), l.shape.len() + 1);
@@ -473,17 +473,17 @@ fn drawing_makes_the_amp_drawn_and_the_knobs_stay_shortcuts() {
         .unwrap();
     assert!(d1.points()[i].y < 1.0 && d1.points()[i].y > 0.9);
     a.play(&first.unwrap());
-    // Tire aussitot : la prochaine ecriture attend 40 ms.
+    // Tire : rien ne part aux mouvements, l'image ecrit le dernier (une
+    // fois par image).
     lay(&mut v, &a, &w, &p_);
     assert_eq!(v.event(&mv(x + 12.0, y + 40.0, shift())), None);
-    v.amp.sent = Some(Instant::now() - THROTTLE * 2);
-    let mid = v.event(&mv(x + 14.0, y + 42.0, shift()));
+    assert_eq!(v.event(&mv(x + 14.0, y + 42.0, shift())), None);
+    let mid = v.shape_flush(Instant::now());
     let (d2, end) = drawn_of(&mid);
     assert!(!end);
     assert!(d2.points()[i].x > d1.points()[i].x);
-    // Une ecriture retenue part a la cadence de l'ecran (`shape_flush`).
+    assert_eq!(v.shape_flush(Instant::now()), None, "rien a rattraper");
     v.event(&mv(x + 16.0, y + 44.0, shift()));
-    v.amp.sent = Some(Instant::now() - Duration::from_millis(41));
     assert!(matches!(
         v.shape_flush(Instant::now()),
         Some(Act::ShapeDraw(AMP_SLOT, _, false))
@@ -519,8 +519,8 @@ fn drawing_makes_the_amp_drawn_and_the_knobs_stay_shortcuts() {
         .find(|d| d.2 == i)
         .expect("le losange du segment du point ajoute");
     assert_eq!(press(&mut v, dx, dy, none()), None);
-    v.amp.sent = Some(Instant::now() - THROTTLE * 2);
-    let bent = v.event(&mv(dx, dy - 20.0, none()));
+    assert_eq!(v.event(&mv(dx, dy - 20.0, none())), None);
+    let bent = v.shape_flush(Instant::now());
     let (b1, _) = drawn_of(&bent);
     let mut want = l.shape.clone();
     want.bend(si, l.geo.y_at(dy - 20.0));
@@ -617,8 +617,8 @@ fn the_expand_icon_opens_the_big_editor_on_the_amp() {
     let pk = played.points()[sec.peak()];
     let (x, y) = (pl.x + pl.w * pk.x as f32, pl.bottom() - pl.h * pk.y as f32);
     press(&mut v, x, y, shift());
-    v.big.sent = Some(Instant::now() - THROTTLE * 2);
-    let mv1 = v.event(&mv(x + 40.0, y, shift()));
+    assert_eq!(v.event(&mv(x + 40.0, y, shift())), None);
+    let mv1 = v.shape_flush(Instant::now());
     let (s1, end) = drawn_of(&mv1);
     assert!(!end);
     let fin = release(&mut v, x + 40.0, y);
