@@ -725,7 +725,6 @@ impl App {
             engine_runs: p.t.pad.nav_on && p.t.pad.nav != cp_fxc::model::Nav::Manual,
             bank: p.bank.as_ref(),
             gbank: p.gbank.as_ref(),
-            sg: p.sg.as_ref(),
             seq: p.seq.as_ref(),
             source: p.source.as_ref(),
             source_samples: [
@@ -733,6 +732,10 @@ impl App {
                 &p.source_samples[1],
                 &p.source_samples[2],
             ],
+            // phase 3b : les cretes du son de chaque couche.
+            source_waves: [&[], &[], &[]],
+            // phase 3b : les curseurs du JSFX des notes (ENV 1-4).
+            notes: None,
             macros: p.macros,
             preset: &p.t.preset,
             modified: p.preset_modified,
@@ -1185,6 +1188,7 @@ impl App {
             sg: g(FxKind::SoundGen),
             seq: g(FxKind::Seq),
             source: g(FxKind::Source),
+            notes: g(FxKind::Notes),
             bank: g(FxKind::Bank),
             bridge: g(FxKind::Bridge),
         }

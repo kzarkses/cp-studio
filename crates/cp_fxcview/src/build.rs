@@ -48,6 +48,8 @@ pub enum Shade {
     Head { fx: bool },
     /// Une bande dans un panneau, une carte d'effet (5 px, bordure fine).
     Well,
+    /// Une bande choisie (la couche du haut) : son bord d'accent.
+    Lit,
     /// La ou l'on depose un en-tete d'effet (tirets).
     Drop,
     /// Une teinte donnee (une case suivie, menee par la source survolee).
@@ -77,6 +79,9 @@ pub enum Chip {
     Cell,
     /// X / Y d'une rangee : creuse, 10 px, 3 px.
     Pair,
+    /// Un interrupteur en capitales (ON, HOLD, LOOP de la Source) : 10 / 700
+    /// espace, 4 px.
+    Caps,
 }
 
 /// Le ton d'un bouton.
@@ -91,6 +96,9 @@ pub enum Tone {
     Outline,
     /// Une case de la barre du haut (le fond des groupes) ; `on` : rouge.
     Bar,
+    /// Une icone discrete sans fond (retirer, eteindre) : le texte estompe,
+    /// une case posee au survol.
+    Quiet,
 }
 
 /// L'aspect d'un element.
@@ -208,6 +216,8 @@ pub enum Look {
         enabled: bool,
         kind: Chip,
     },
+    /// Le dessin d'une bande de la Source (voir [`Disp`]).
+    Display(Box<Disp>),
     /// Une courbe (forme d'onde, enveloppe) : des points 0..1.
     Curve {
         pts: Vec<(f32, f32)>,
@@ -280,6 +290,34 @@ pub enum Look {
         color: Color,
         phase: Option<(f32, f32)>,
     },
+}
+
+/// Le dessin d'une bande de la Source (la maquette : un creux de 4 px et
+/// des couches posees dans une boite de 300 x 60 etiree). Les points vont de
+/// 0 a 1, x vers la droite, y vers le BAS.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Disp {
+    /// Les cases des voix : (nombre, permises, qui sonnent).
+    pub cells: Option<(u8, u8, u8)>,
+    /// La plage jouee d'un son (x0, x1), teintee d'accent.
+    pub region: Option<(f32, f32)>,
+    /// Les barres du son : la crete (0..1) par colonne.
+    pub bars: Vec<f32>,
+    /// Les barres estompees (GRAIN) plutot que l'accent sombre (SAMPLE).
+    pub bars_dim: bool,
+    /// Des traits estompes (les images d'une table d'ondes).
+    pub dim: Vec<Vec<(f32, f32)>>,
+    /// Le trait d'accent.
+    pub line: Vec<(f32, f32)>,
+    /// Les reperes ambre : (x, y0, y1).
+    pub marks: Vec<(f32, f32, f32)>,
+    /// Les grains : (x, y, rayon en px a 100 %).
+    pub dots: Vec<(f32, f32, f32)>,
+    /// Ce qui joue (une ligne claire, y vers le bas).
+    pub level: Option<f32>,
+    /// La petite (la ligne d'une bande fermee) : 3 px d'arrondi, un trait
+    /// de 1,6, ni plage ni reperes.
+    pub small: bool,
 }
 
 /// Ce que le pad dessine.
@@ -459,7 +497,11 @@ impl B<'_> {
     }
     /// La largeur d'une puce nommee (10 px de chaque cote et son bord).
     pub fn chip_w(&self, label: &str, font: F) -> f32 {
-        (self.tk.text_w(font, label) + self.s(20.0) + 2.0).ceil()
+        self.chip_w_pad(label, font, 10.0)
+    }
+    /// La largeur d'une puce nommee, `pad` px de chaque cote et son bord.
+    pub fn chip_w_pad(&self, label: &str, font: F, pad: f32) -> f32 {
+        (self.tk.text_w(font, label) + 2.0 * self.s(pad) + 2.0).ceil()
     }
     pub fn icon_chip(&mut self, r: R, ctl: Ctl, icon: Icon, on: bool, tip: &str) {
         self.push(
@@ -476,18 +518,6 @@ impl B<'_> {
     }
     pub fn glyph(&mut self, r: R, icon: Icon, color: Color) {
         self.push(r, Ctl::None, Look::Glyph { icon, color }, "");
-    }
-    /// Un choix segmente : une part par etiquette.
-    pub fn seg(
-        &mut self,
-        r: R,
-        labels: &[&str],
-        sel: usize,
-        ctl: impl Fn(usize) -> Ctl,
-        tips: &[&str],
-    ) {
-        let parts: Vec<(Option<Icon>, &str)> = labels.iter().map(|l| (None, *l)).collect();
-        self.seg_ic(r, &parts, sel, ctl, tips);
     }
     /// Un choix segmente a icones (et etiquettes, vides si l'icone suffit),
     /// en parts egales.
@@ -619,13 +649,6 @@ pub(crate) fn seg_font<'a>(labels: impl Iterator<Item = &'a str>) -> F {
         lower |= l.chars().any(char::is_lowercase);
     }
     if upper && !lower { F::Seg } else { F::Label }
-}
-
-/// Une largeur de texte estimee, 11 px, avec 7 px de chaque cote (les
-/// mises en page n'ont pas les polices : `Tokens::text_w` les connait a peu
-/// pres).
-pub(crate) fn tw(th: &Theme, s: &str) -> f32 {
-    Tokens::of(th).text_w(F::Label, s) + th.s(14.0)
 }
 
 /// L'ambre de la maquette (un preset modifie, un effet contourne).
@@ -851,8 +874,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
             "mods" => content[1] = rack(&mut b, v, d, c),
             "constellation" => content[2] = left_zone(&mut b, v, d, c, 0),
             "macros" => content[5] = left_zone(&mut b, v, d, c, 1),
-            "source" if d.source.is_some() => content[3] = crate::source::panel(&mut b, v, d, c),
-            "source" => content[3] = crate::sgbands::sound_gen(&mut b, v, d, c),
+            "source" => content[3] = crate::source::panel(&mut b, v, d, c),
             "seq" => content[4] = crate::panels::sequencer(&mut b, v, d, c),
             "keys" => keyboard(&mut b, v, d, c),
             _ => {}
@@ -2449,6 +2471,13 @@ fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
         if ps.srcs.is_empty() || !ps.sel {
             continue;
         }
+        // Un reglage module ailleurs que sur lui-meme (le PITCH d'une couche
+        // de CP Source, par son PITCH MOD) : le bouton garde sa valeur, ses
+        // anneaux se posent autour d'elle, a l'echelle du bouton.
+        let own = match &it.ctl {
+            crate::Ctl::Js(_, p) => key.ends_with(&format!("#{p}")),
+            _ => true,
+        };
         if let Look::Knob {
             v: kv,
             depth,
@@ -2461,17 +2490,25 @@ fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
             // Le bouton montre sa base, le point la valeur jouee (comme un
             // parametre d'effet) : la valeur lue sur le JSFX est deja modulee,
             // le bouton suivait le point a chaque relecture.
-            *kv = ps.base;
-            *rings = rings_of(d, th, ps, false);
+            let k = if own { 1.0 } else { landing_scale(&it.ctl) };
+            let mut shown = ps.clone();
+            if !own {
+                shown.base = *kv;
+                for s in shown.srcs.iter_mut() {
+                    s.depth = (s.depth * k).clamp(-1.0, 1.0);
+                }
+            }
+            *kv = shown.base;
+            *rings = rings_of(d, th, &shown, false);
             *depth = knob_depth(v, d, ps);
             let g = d.t.pad.gesture_range;
             let mut sum = 0.0;
-            for (i, s) in ps.srcs.iter().enumerate() {
+            for (i, s) in shown.srcs.iter().enumerate() {
                 if let Some(sv) = d.src.get(&s.slot) {
-                    sum += ps.span_eff(i, g) * (sv - link_center(d, s.slot, s.pol));
+                    sum += shown.span_eff(i, g) * (sv - link_center(d, s.slot, s.pol));
                 }
             }
-            *live = Some((ps.base + sum).clamp(0.0, 1.0));
+            *live = Some((shown.base + sum).clamp(0.0, 1.0));
             let hover = match &v.hover {
                 Ctl::Tile(s) | Ctl::TileDot(s) => Some(*s),
                 _ => v.carry.map(|c| c.0),
@@ -2494,6 +2531,15 @@ fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
                     .join("\n")
             );
         }
+    }
+}
+
+/// L'echelle d'une profondeur posee sur la piste d'atterrissage d'un bouton,
+/// en course de ce bouton : PITCH MOD (+-48 demi-tons) sous PITCH (+-24).
+fn landing_scale(c: &crate::Ctl) -> f64 {
+    match c {
+        crate::Ctl::Js(crate::panels::SRC, p) if *p != cp_source::link_target(*p) => 2.0,
+        _ => 1.0,
     }
 }
 
@@ -2965,8 +3011,9 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
             );
             i += 1;
         }
-        // Les sources de la piste : enveloppes, sequenceur, notes.
-        let sg_on = d.sg.is_some_and(|j| j.enabled);
+        // Les sources de la piste : enveloppes, sequenceur, notes. Les
+        // enveloppes sont celles des notes : toujours la, quel que soit
+        // l'instrument.
         for n in 1..=4 {
             tile(
                 b,
@@ -2974,13 +3021,13 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
                 y,
                 200 + n,
                 format!("ENV {n}"),
-                sg_on,
+                true,
                 None,
                 None,
-                if sg_on {
-                    "A Sound Gen envelope · drag the dot onto a knob"
+                if n == 1 {
+                    "A note envelope that follows CP Source's AMP · click: edit · drag the dot onto a knob"
                 } else {
-                    "The Sound Gen is off on this track"
+                    "A note envelope · click: edit · drag the dot onto a knob"
                 },
             );
             i += 1;
@@ -3056,9 +3103,9 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
     };
     // L'enveloppe choisie (ENV 1..4) : son editeur.
     if !global {
-        if let (Some(Band::Env(n)), Some(j)) = (band_of(v.sel_slot), d.sg.filter(|j| j.enabled)) {
+        if let Some(Band::Env(n)) = band_of(v.sel_slot) {
             y = editor(b, y);
-            y = crate::panels::env_editor(b, j, n, R::new(ix, y, iw, 0.0));
+            y = crate::panels::env_editor(b, d, n, R::new(ix, y, iw, 0.0));
         }
     }
     // Le slot choisi.

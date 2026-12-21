@@ -11,7 +11,7 @@ use cp_ui::paint::{Corners, rline, rline_c, rrect, rrect_c};
 use cp_ui::tokens::Type;
 use cp_ui::{Icon, IconCache, Theme, Tokens};
 
-use crate::build::{Chip, F, Item, Look, PadLook, Ring, Shade, Tone, src_color};
+use crate::build::{Chip, Disp, F, Item, Look, PadLook, Ring, Shade, Tone, src_color};
 use crate::{Ctl, R, View};
 
 /// Une couleur plus opaque (le bord d'une teinte).
@@ -575,6 +575,7 @@ impl View {
                     Chip::Axis => (F::SmallBold, tk.r.chip, c.raised, c.text, true),
                     Chip::Cell => (F::Small, tk.r.chip, c.field, c.label, true),
                     Chip::Pair => (F::Small, tk.r.chip, c.field, c.dim, true),
+                    Chip::Caps => (F::Seg, tk.r.ctl, c.raised, c.text, false),
                 };
                 let hv = hov && *enabled;
                 let (bg, line, fg) = if !*enabled {
@@ -1104,6 +1105,12 @@ impl View {
                     cv.fill_rect(r.x, y0, r.w, 1.0, c.disabled.fade(0.6));
                 }
             }
+            Look::Display(dp) => {
+                if cv.push_clip(r.x, r.y, r.w, r.h) {
+                    draw_display(cv, tk, r, dp);
+                }
+                cv.pop_clip();
+            }
             Look::Curve { pts, color, level } => {
                 let ir = r.inset(tk.s(3.0));
                 let mut path = Path::new();
@@ -1230,6 +1237,11 @@ impl View {
                 None,
                 if alert { c.danger } else { c.text },
             ),
+            (Tone::Quiet, _) => (
+                if hv { c.raised } else { clear },
+                None,
+                if hv { c.bright } else { c.dim },
+            ),
             (_, true) => (
                 if hv { c.accent_hover } else { c.accent },
                 None,
@@ -1265,7 +1277,9 @@ impl View {
         if let Some(l) = line {
             rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, l);
         }
-        let isz = if r.h <= tk.s(20.0) {
+        let isz = if r.h <= tk.s(16.0) {
+            tk.icon.sm
+        } else if r.h <= tk.s(20.0) {
             tk.icon.md
         } else {
             tk.icon.lg
@@ -1561,6 +1575,11 @@ impl View {
                 rrect(cv, r.x, r.y, r.w, r.h, rr, col);
                 rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, c.seam);
             }
+            Shade::Lit => {
+                let rr = tk.r.band;
+                rrect(cv, r.x, r.y, r.w, r.h, rr, c.bar);
+                rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, c.accent);
+            }
             Shade::Group => {
                 rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, c.panel);
             }
@@ -1755,6 +1774,96 @@ impl View {
 }
 
 /// La valeur d'une forme de slot a la phase `t` (pour la miniature).
+/// Le dessin d'une bande de la Source, couche par couche (la maquette) : le
+/// creux, les cases des voix, la plage, les barres du son, les traits
+/// estompes, le trait d'accent, les reperes ambre, les grains.
+fn draw_display(cv: &mut Canvas<'_>, tk: &Tokens, r: R, d: &Disp) {
+    let c = &tk.c;
+    let rr = if d.small { tk.r.chip } else { tk.r.ctl };
+    rrect(cv, r.x, r.y, r.w, r.h, rr, c.field);
+    // La boite, a son arrondi des bords : rien ne deborde des coins (la
+    // maquette coupe son dessin a l'arrondi).
+    let px = |x: f32| r.x + rr + (r.w - 2.0 * rr).max(1.0) * x;
+    let py = |y: f32| r.y + r.h * y;
+    if let Some((n, allowed, on)) = d.cells {
+        // Seize cases de 14 x 20 tous les 18 (sur 300 x 60).
+        for i in 0..n {
+            let x0 = px((8.0 + 18.0 * i as f32) / 300.0).round();
+            let x1 = px((22.0 + 18.0 * i as f32) / 300.0).round();
+            let (y0, y1) = (py(20.0 / 60.0).round(), py(40.0 / 60.0).round());
+            let col = if i < on {
+                c.accent
+            } else if i < allowed {
+                c.raised
+            } else {
+                c.bg
+            };
+            rrect(
+                cv,
+                x0,
+                y0,
+                (x1 - x0).max(1.0),
+                (y1 - y0).max(1.0),
+                tk.r.cell,
+                col,
+            );
+        }
+    }
+    if let Some((a, b)) = d.region.filter(|_| !d.small) {
+        let (x0, x1) = (px(a.min(b)), px(a.max(b)));
+        cv.fill_rect(x0, r.y, (x1 - x0).max(1.0), r.h, c.accent.fade(0.13));
+    }
+    if !d.bars.is_empty() {
+        // Chaque barre : 70 % de sa colonne, centree, 4 px au moins.
+        let n = d.bars.len() as f32;
+        let bw = (r.w - 2.0 * rr).max(1.0);
+        let col = if d.bars_dim {
+            c.dim_line
+        } else {
+            c.accent_dark
+        };
+        for (i, a) in d.bars.iter().enumerate() {
+            let x0 = px(i as f32 / n);
+            let w = (bw / n * 0.7).max(1.0);
+            let h = r.h * (4.0 + a.clamp(0.0, 1.0) * 50.0) / 60.0;
+            cv.fill_rect(x0, r.cy() - h / 2.0, w, h, col);
+        }
+    }
+    let poly = |cv: &mut Canvas<'_>, pts: &[(f32, f32)], w: f32, col: Color| {
+        let mut path = Path::new();
+        for (i, (x, y)) in pts.iter().enumerate() {
+            if i == 0 {
+                path.move_to(px(*x), py(*y));
+            } else {
+                path.line_to(px(*x), py(*y));
+            }
+        }
+        cv.stroke_path(&path, w, col);
+    };
+    if !d.small {
+        for l in &d.dim {
+            poly(cv, l, tk.stroke(1.0), c.dim_line);
+        }
+    }
+    if d.line.len() > 1 {
+        let w = tk.stroke(if d.small { 1.6 } else { 2.0 });
+        poly(cv, &d.line, w, c.accent);
+    }
+    if !d.small {
+        let mw = tk.stroke(2.0);
+        for (x, y0, y1) in &d.marks {
+            let x = px(*x);
+            cv.fill_rect(x - mw / 2.0, py(*y0), mw, py(*y1) - py(*y0), c.warn);
+        }
+        for (x, y, rad) in &d.dots {
+            cv.fill_circle(px(*x), py(*y), tk.stroke(*rad), c.value.fade(0.85));
+        }
+        if let Some(l) = d.level {
+            cv.fill_rect(r.x, py(l).round(), r.w, 1.0, c.text.fade(0.7));
+        }
+    }
+}
+
 pub fn shape_value(shape: u8, curve: f64, t: f64) -> f64 {
     let pf = t.fract();
     let v = match shape {

@@ -1,18 +1,25 @@
-//! Les onglets des JSFX internes : le Sound Gen et le sequenceur. Chaque
-//! controle nomme le curseur du JSFX qu'il tient (`Ctl::Js(onglet, p)`) ; le
-//! module ecrit la valeur (normalisee pour une forme `:log` / `:sqr`).
+//! Les reglages des effets internes montres dans les panneaux : le
+//! sequenceur, et l'editeur d'une enveloppe ENV 1-4 (celles du JSFX des
+//! notes). Chaque controle nomme le curseur qu'il tient
+//! (`Ctl::Js(onglet, p)`) ; le module ecrit la valeur (normalisee pour une
+//! forme `:log` / `:sqr`).
 
+use std::borrow::Cow;
+
+use cp_fxc::slots::notes::{self, E_RELEASE, E_SUSTAIN, E_SYNC, ENV_OUT, ENV_RANGE, env_p};
 use cp_gfx::text::Align;
 
 use crate::build::{B, Chip, F, Look, Shade, note_name, src_color};
 use crate::{Ctl, Data, Js, R, View};
 
+/// L'ancien Sound Gen (le module seul s'en sert encore).
 pub const SG: u8 = 0;
 pub const SEQ: u8 = 1;
 /// « CP Source », le plugin (`source.rs`).
 pub const SRC: u8 = 2;
+/// « FX Constellation - Notes » : les enveloppes ENV 1-4.
+pub const NOTES: u8 = 3;
 
-pub const WAVES: [&str; 6] = ["Sine", "Triangle", "Square", "Saw", "Noise", "Click"];
 pub const SCALES: [&str; 17] = [
     "Off",
     "Chromatic",
@@ -35,76 +42,11 @@ pub const SCALES: [&str; 17] = [
 pub const ROOTS: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
+/// Les divisions de l'ancien Sound Gen (dans son ordre). Les enveloppes des
+/// notes ont celles de CP Source : `cp_source::AMP_SYNC_NAMES`.
 pub const ENV_SYNCS: [&str; 8] = [
     "Free", "1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "1/32",
 ];
-
-/// Les curseurs d'un oscillateur du Sound Gen.
-pub struct Osc {
-    pub on: usize,
-    pub wave: usize,
-    pub freq: usize,
-    pub width: usize,
-    pub vol: usize,
-    pub color: usize,
-    pub pan: usize,
-    pub pm: usize,
-    pub fine: usize,
-    pub scale: usize,
-    pub root: usize,
-    /// (relatif, demi-tons, cents) pour OSC 2 et 3.
-    pub rel: Option<(usize, usize, usize)>,
-}
-
-pub const OSC: [Osc; 3] = [
-    Osc {
-        on: 17,
-        wave: 1,
-        freq: 2,
-        width: 3,
-        vol: 18,
-        color: 5,
-        pan: 38,
-        pm: 86,
-        fine: 89,
-        scale: 92,
-        root: 93,
-        rel: None,
-    },
-    Osc {
-        on: 19,
-        wave: 20,
-        freq: 21,
-        width: 22,
-        vol: 23,
-        color: 24,
-        pan: 39,
-        pm: 87,
-        fine: 90,
-        scale: 94,
-        root: 95,
-        rel: Some((32, 33, 34)),
-    },
-    Osc {
-        on: 25,
-        wave: 26,
-        freq: 27,
-        width: 28,
-        vol: 29,
-        color: 30,
-        pan: 40,
-        pm: 88,
-        fine: 91,
-        scale: 96,
-        root: 97,
-        rel: Some((35, 36, 37)),
-    },
-];
-
-/// La note d'une frequence (69 = A4).
-pub fn midi_of(hz: f64) -> f64 {
-    69.0 + 12.0 * (hz.max(1.0) / 440.0).log2()
-}
 
 /// Une rangee de boutons tournes sur des curseurs du JSFX.
 #[allow(clippy::type_complexity)]
@@ -138,66 +80,79 @@ pub(crate) fn knobs(
     y + kh
 }
 
-pub(crate) fn wave_curve(wave: u8, color: f64) -> Vec<(f32, f32)> {
-    (0..=128)
-        .map(|i| {
-            let t = i as f32 / 128.0;
-            let ph = (t * 2.0).fract();
-            let v = match wave {
-                0 => (ph * std::f32::consts::TAU).cos(),
-                1 => {
-                    let tri = 4.0 * ph - 1.0;
-                    if tri > 1.0 { 2.0 - tri } else { tri }
-                }
-                2 => {
-                    if ph < 0.5 {
-                        1.0
-                    } else {
-                        -1.0
-                    }
-                }
-                3 => 1.0 - 2.0 * ph,
-                4 => {
-                    // Un bruit stable (le meme a chaque image).
-                    let h = ((i as u32).wrapping_mul(2_654_435_761) >> 16) as f32 / 65535.0;
-                    (h * 2.0 - 1.0) * (1.0 - color as f32 * 0.6)
-                }
-                _ => {
-                    if t < 0.05 {
-                        1.0 - t / 0.05
-                    } else {
-                        0.0
-                    }
-                }
-            };
-            (t, 0.5 + 0.45 * v)
-        })
-        .collect()
+/// Les curseurs d'une enveloppe des notes (`n` = 1..4) : (DLY, A, H, D, S,
+/// R, SYNC).
+pub fn env_params(n: u8) -> [usize; 7] {
+    let e = (n.clamp(1, 4) - 1) as usize;
+    std::array::from_fn(|k| env_p(e, k))
 }
 
-/// Les curseurs d'une enveloppe du Sound Gen : (DLY, A, H, D, S, R, SYNC).
-pub fn env_params(n: u8) -> [usize; 7] {
-    match n {
-        2 => [77, 59, 78, 60, 61, 62, 79],
-        3 => [80, 64, 81, 65, 66, 67, 82],
-        4 => [83, 69, 84, 70, 71, 72, 85],
-        _ => [74, 11, 75, 12, 13, 14, 76],
+/// Le reglage par defaut d'un champ d'enveloppe (unites du JSFX), quand le
+/// JSFX des notes n'est pas encore sur la piste : ENV 1 = l'AMP de CP
+/// Source, ENV 2 « pluck », ENV 3 « swell », ENV 4 l'ADSR du Sound Gen.
+pub fn env_default(e: usize, k: usize) -> f64 {
+    use cp_source::{PARAMS, dh_s, p, time_s};
+    if e == 0 {
+        let v = |i: usize| PARAMS[i].1;
+        return match k {
+            0 => dh_s(v(p::AMP_DELAY)),
+            1 => time_s(v(p::ATTACK)),
+            2 => dh_s(v(p::AMP_HOLD)),
+            3 => time_s(v(p::DECAY)),
+            4 => v(p::SUSTAIN),
+            5 => time_s(v(p::RELEASE)),
+            _ => 0.0,
+        };
+    }
+    let t: [f64; 6] = match e {
+        1 => [0.0, 0.001, 0.0, 0.40, 0.0, 0.30],
+        2 => [0.0, 0.80, 0.0, 1.0, 1.0, 1.0],
+        _ => [0.0, 0.010, 0.0, 0.10, 0.7, 0.20],
+    };
+    t.get(k).copied().unwrap_or(0.0)
+}
+
+/// Les curseurs du JSFX des notes, ou leurs defauts tant qu'il n'a pas le
+/// bloc des enveloppes (la valeur normalisee : la course de ses bornes).
+pub(crate) fn notes_or_default<'a>(d: &Data<'a>) -> Cow<'a, Js> {
+    if let Some(j) = d.notes.filter(|j| j.has(env_p(3, notes::E_OUT))) {
+        return Cow::Borrowed(j);
+    }
+    let mut j = Js {
+        raw: vec![0.0; notes::COUNT_ENV],
+        norm: vec![0.0; notes::COUNT_ENV],
+        enabled: false,
+    };
+    for e in 0..4 {
+        for (k, (lo, hi)) in ENV_RANGE.iter().enumerate() {
+            let raw = env_default(e, k);
+            j.raw[env_p(e, k)] = raw;
+            j.norm[env_p(e, k)] = ((raw - lo) / (hi - lo).max(1e-9)).clamp(0.0, 1.0);
+        }
+    }
+    Cow::Owned(j)
+}
+
+/// Une duree lisible (la maquette : en ms sous la seconde).
+pub(crate) fn secs(t: f64) -> String {
+    if t < 0.9995 {
+        format!("{:.0} ms", (t * 1000.0).max(0.0))
+    } else {
+        format!("{t:.2} s")
     }
 }
 
-pub(crate) fn env_curve(j: &Js) -> Vec<(f32, f32)> {
-    env_curve_of(j, env_params(1))
-}
-
-fn env_curve_of(j: &Js, e: [usize; 7]) -> Vec<(f32, f32)> {
+/// La forme d'une enveloppe DAHDSR (secondes ; la tenue 0..1), des points
+/// 0..1 (y vers le haut) : les etages au prorata de la racine de leur duree.
+pub(crate) fn env_curve(t: [f64; 6]) -> Vec<(f32, f32)> {
     let sh = |t: f64, max: f64| (t / max).clamp(0.0, 1.0).sqrt() as f32;
     let (dl, a, h, dc, s, rl) = (
-        sh(j.r(e[0]), 2.0) * 0.12,
-        sh(j.r(e[1]), 2.0) * 0.22 + 0.01,
-        sh(j.r(e[2]), 2.0) * 0.12,
-        sh(j.r(e[3]), 2.0) * 0.22 + 0.01,
-        j.r(e[4]) as f32,
-        sh(j.r(e[5]), 5.0) * 0.20 + 0.01,
+        sh(t[0], 2.0) * 0.12,
+        sh(t[1], 5.0) * 0.22 + 0.01,
+        sh(t[2], 2.0) * 0.12,
+        sh(t[3], 5.0) * 0.22 + 0.01,
+        t[4].clamp(0.0, 1.0) as f32,
+        sh(t[5], 5.0) * 0.20 + 0.01,
     );
     let mut x = 0.0;
     let mut pts = vec![(0.0, 0.0)];
@@ -218,71 +173,130 @@ fn env_curve_of(j: &Js, e: [usize; 7]) -> Vec<(f32, f32)> {
 }
 
 /// L'editeur d'une enveloppe (ENV 1..4) dans le rack : sa courbe, ses six
-/// boutons, sa synchronisation. Rend le bas.
-pub(crate) fn env_editor(b: &mut B, j: &Js, n: u8, r: R) -> f32 {
+/// boutons, sa division. Les enveloppes vivent dans le JSFX des notes ;
+/// ENV 1 suit l'AMP de CP Source : CP Source posee, ses boutons sont ceux de
+/// l'AMP (ce qu'on y tourne, ENV 1 le suit) et « AMP » ouvre la bande. Rend
+/// le bas.
+pub(crate) fn env_editor(b: &mut B, d: &Data, n: u8, r: R) -> f32 {
+    use cp_source::{AMP_ENV, AMP_SYNC_NAMES, dh_s, env_steps, time_s};
     let th = b.th;
     let tk = b.tk;
-    let e = env_params(n);
+    let e = (n.clamp(1, 4) - 1) as usize;
     let mut y = r.y;
     let col = src_color(th, 200 + n as i32);
+    let title = format!("ENV {n}");
+    let tw0 = tk.text_w(F::Strong, &title).ceil() + 2.0;
     b.text(
-        R::new(r.x, y, r.w, tk.h.sm),
-        &if n == 1 {
-            "ENV 1 (amp)".to_string()
-        } else {
-            format!("ENV {n}")
-        },
+        R::new(r.x, y, tw0, tk.h.sm),
+        &title,
         F::Strong,
         col,
         Align::Left,
     );
+    // ENV 1 avec CP Source : ses reglages sont ceux de l'AMP.
+    let amp = d.source.filter(|_| e == 0);
+    if amp.is_some() {
+        let nx = r.x + tw0 + tk.sp.x6;
+        let aw = b.chip_w("AMP", F::Seg);
+        b.text(
+            R::new(nx, y, (r.right() - nx - aw - tk.sp.x4).max(0.0), tk.h.sm),
+            "follows AMP",
+            F::Label,
+            tk.c.dim,
+            Align::Left,
+        );
+        b.chip_k(
+            R::new(r.right() - aw, y, aw, tk.h.sm),
+            Ctl::SourceOpen(crate::band::AMP),
+            "AMP",
+            false,
+            true,
+            Chip::Caps,
+            "Open the AMP band of the Source: ENV 1 follows it",
+        );
+    }
     y += tk.h.sm + tk.sp.x5;
+    let nj = notes_or_default(d);
+    let (panel, list, secs_of, sync, sync_ctl): (u8, [usize; 6], [f64; 6], usize, Ctl) = match amp {
+        Some(j) => {
+            let v = |i: usize| j.n(i);
+            let t = [
+                dh_s(v(AMP_ENV[0])),
+                time_s(v(AMP_ENV[1])),
+                dh_s(v(AMP_ENV[2])),
+                time_s(v(AMP_ENV[3])),
+                v(AMP_ENV[4]),
+                time_s(v(AMP_ENV[5])),
+            ];
+            let k = cp_source::enum_index(AMP_ENV[6], v(AMP_ENV[6])).unwrap_or(0);
+            (
+                SRC,
+                std::array::from_fn(|i| AMP_ENV[i]),
+                t,
+                k,
+                Ctl::JsMenu(SRC, AMP_ENV[6]),
+            )
+        }
+        None => {
+            let p = env_params(n);
+            let t = std::array::from_fn(|k| nj.r(p[k]));
+            let k = (nj.r(p[6]).round().clamp(0.0, 7.0)) as usize;
+            (
+                NOTES,
+                std::array::from_fn(|i| p[i]),
+                t,
+                k,
+                Ctl::JsMenu(NOTES, p[E_SYNC]),
+            )
+        }
+    };
     let gh = tk.s(44.0);
     b.panel(R::new(r.x, y, r.w, gh), Shade::Sunk);
-    let out = [31usize, 63, 68, 73][(n as usize - 1).min(3)];
+    let out = nj.r(ENV_OUT[e]) as f32;
     b.push(
         R::new(r.x, y, r.w, gh),
         Ctl::None,
         Look::Curve {
-            pts: env_curve_of(j, e),
+            pts: env_curve(secs_of),
             color: col,
-            level: Some(j.r(out) as f32),
+            level: d.notes.is_some().then_some(out),
         },
         "",
     );
     y += gh + tk.sp.x5;
-    let sy = j.r(e[6]).round().clamp(0.0, 7.0) as usize;
-    let t = |p: usize, max: f64| {
-        if sy > 0 {
-            format!(
-                "{}x{}",
-                (j.r(p) * 16.0 / max).round().clamp(0.0, 16.0),
-                ENV_SYNCS[sy]
-            )
+    let src_j = amp.map(Cow::Borrowed).unwrap_or_else(|| nj.clone());
+    let div = AMP_SYNC_NAMES[sync.min(7)];
+    let text = |k: usize| -> String {
+        if k == E_SUSTAIN {
+            return format!("{:.0} %", secs_of[k] * 100.0);
+        }
+        if sync > 0 {
+            let lo = usize::from(k == 1 || k == 3 || k == E_RELEASE);
+            format!("{} × {div}", env_steps(src_j.n(list[k]), lo))
         } else {
-            format!("{:.3} s", j.r(p))
+            secs(secs_of[k])
         }
     };
-    let list = [
-        (e[0], "DLY", t(e[0], 2.0), true, false),
-        (e[1], "A", t(e[1], 2.0), true, false),
-        (e[2], "H", t(e[2], 2.0), true, false),
-        (e[3], "D", t(e[3], 2.0), true, false),
-        (e[4], "S", format!("{:.2}", j.r(e[4])), true, false),
-        (e[5], "R", t(e[5], 5.0), true, false),
-    ];
-    y = knobs(b, SG, j, r.x, y, r.w, &list) + tk.sp.x5;
-    let label = format!("SYNC {}", ENV_SYNCS[sy]);
-    b.chip(
-        R::new(r.x, y, b.chip_w(&label, F::Label), tk.h.sm),
-        Ctl::JsMenu(SG, e[6]),
-        &label,
-        sy > 0,
-        true,
-        "Envelope timing: seconds or tempo divisions",
+    let names = ["DLY", "A", "H", "D", "S", "R"];
+    let row: Vec<(usize, &str, String, bool, bool)> = (0..6)
+        .map(|k| (list[k], names[k], text(k), true, false))
+        .collect();
+    y = knobs(b, panel, &src_j, r.x, y, r.w, &row) + tk.sp.x5;
+    let label = format!("SYNC {div}");
+    b.push(
+        R::new(r.x, y, b.menu_w(&label), tk.h.sm),
+        sync_ctl,
+        Look::Menu {
+            label,
+            on: sync > 0,
+            enabled: true,
+            small: false,
+        },
+        "Envelope timing: seconds, or steps of a tempo division",
     );
     y + tk.h.sm
 }
+
 // ---------------------------------------------------------------------------
 // Le sequenceur
 // ---------------------------------------------------------------------------
