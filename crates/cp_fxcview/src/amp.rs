@@ -27,8 +27,8 @@
 //!   par `cp_shape::edit` ; le brouillon vit dans la vue, le module le recoit
 //!   au plus toutes les [`crate::big::THROTTLE`] et au relachement (le pas
 //!   d'annulation), par `Act::ShapeDraw(AMP_SLOT, ..)`.
-//! - Les temps se calent sur la grille du puits (Maj : libre) ; calee au
-//!   tempo, sur ses pas.
+//! - Les temps se calent sur la grille du puits, a un dixieme de son pas
+//!   (Maj : libre) ; calee au tempo, sur ses pas.
 //! - LE DESSIN est mis en cache (comme celui du grand editeur) : il ne se
 //!   refait que quand la forme, la taille, un survol ou un bouton changent ;
 //!   deux images le partagent (`Arc`).
@@ -70,6 +70,9 @@ const TICKS: [f64; 13] = [
 const PLATEAU: f64 = 0.16;
 /// L'enveloppe tient dans 82 % de la vue (la tenue en plus).
 const FILL: f64 = 0.82;
+/// L'aimant du temps : un dixieme du pas de la grille (des temps ronds :
+/// 50 ms quand la grille marque 500 ms, 8 px au moins).
+pub const SNAP_DIV: f64 = 10.0;
 /// Un point ajoute reste sous le sommet (au-dessus, il deviendrait le
 /// sommet : les sections changeraient).
 const UNDER_PEAK: f64 = 1e-3;
@@ -704,9 +707,10 @@ impl AmpLook {
         .map(|(ph, _)| ph)
     }
 
-    /// Le temps cale sur la grille (le relachement : depuis la fin de la
-    /// note) ; libre avec Maj, ou cale au tempo (ses pas le calent).
-    fn snap(&self, t: f64, after_off: bool, free: bool) -> f64 {
+    /// Le temps cale sur la grille, a un dixieme de son pas pres
+    /// ([`SNAP_DIV`] ; le relachement : depuis la fin de la note) ; libre
+    /// avec Maj, ou cale au tempo (ses pas le calent).
+    pub fn snap(&self, t: f64, after_off: bool, free: bool) -> f64 {
         if free || self.knobs.is_some_and(|k| k.sync > 0) || self.tick <= 0.0 {
             return t;
         }
@@ -715,7 +719,8 @@ impl AmpLook {
         } else {
             0.0
         };
-        o + ((t - o) / self.tick).round() * self.tick
+        let q = self.tick / SNAP_DIV;
+        o + ((t - o) / q).round() * q
     }
 }
 

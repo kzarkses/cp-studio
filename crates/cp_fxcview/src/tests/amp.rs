@@ -354,10 +354,12 @@ fn key_points_turn_their_knobs() {
     let l = look(&v);
     let pk = l.point(Role::Peak).unwrap();
     assert!((pk.t - (k.t + 0.4)).abs() < 2e-3, "{} {}", pk.t, k.t + 0.4);
-    // Sans Maj : cale sur la grille (le pas du puits).
+    // Sans Maj : cale sur la grille (un dixieme de son pas : des temps
+    // ronds).
     let (acts, _, g, k) = run(&mut v, &mut a, Role::Peak, 0.13, 0.0, none());
-    let tick = look(&v).tick;
-    let snapped = ((g.t_at(g.x(k.t + 0.13))) / tick).round() * tick;
+    let q = look(&v).tick / crate::amp::SNAP_DIV;
+    let snapped = ((g.t_at(g.x(k.t + 0.13))) / q).round() * q;
+    assert!((snapped / q - (snapped / q).round()).abs() < 1e-9);
     assert_eq!(
         acts,
         [Act::Value(
