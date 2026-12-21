@@ -304,7 +304,17 @@ impl App {
         )
     }
 
+    /// Le scenario principal, avec les reglages de ROLL par defaut : ceux de
+    /// Cedric (jusqu'a 40 parametres) feraient mentir le compte des
+    /// parametres suivis. Les siens reviennent apres.
     fn fxc_selftest_run(&mut self) -> String {
+        let his = std::mem::take(&mut self.fxc.roll);
+        let out = self.fxc_selftest_run_body();
+        self.fxc.roll = his;
+        out
+    }
+
+    fn fxc_selftest_run_body(&mut self) -> String {
         let r = self.r;
         crate::fxc_sync::install_jsfx(&r, &self.host);
         // La piste du test, choisie, avec ReaEQ.
