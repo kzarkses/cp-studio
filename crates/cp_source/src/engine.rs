@@ -38,7 +38,7 @@ use std::sync::Arc;
 use cp_shape::{Clock, Shape, amp};
 
 use crate::dsp::{self, CUT_OCT, Decimator, GTable, Rng, Smooth, TICK, Tables};
-use crate::modrt::{Amp, ModRt, VoiceMod};
+use crate::modrt::{AMP_FIX_S, Amp, ModRt, VoiceMod};
 use crate::modu::{self, Dst, ROUTES, Table};
 use crate::sample::Sample;
 use crate::wavetable::{self, WtMips};
@@ -346,8 +346,8 @@ struct Structure {
 
 /// L'ampli du moment : sa forme (generee des reglages DAHDSR, ou dessinee et
 /// menee par eux), le pole du palier (la vitesse de la chute : un Sustain
-/// qu'on tourne glisse) et celui du relacher (une forme finie qui tient un
-/// niveau apres le note-off).
+/// qu'on tourne glisse, jamais plus vite qu'en `AMP_FIX_S`) et celui du
+/// relacher (une forme finie qui tient un niveau apres le note-off).
 #[derive(Clone, Debug)]
 struct AmpC {
     shape: Shape,
@@ -1812,7 +1812,10 @@ impl Engine {
                 amp::free(&times)
             }
         };
-        self.ampc.dec = 1.0 - (-4.0 / (d * sr)).exp();
+        // Le pole de la chute, borne : l'ecart d'un ampli qui change sous une
+        // note ne retombe jamais plus vite qu'en AMP_FIX_S (une chute de 2 ms
+        // rattrapait un point tire en un claquement).
+        self.ampc.dec = (1.0 - (-4.0 / (d * sr)).exp()).min(1.0 - (-1.0 / (AMP_FIX_S * sr)).exp());
         self.ampc.rel = 1.0 - (-4.0 / (rl * sr)).exp();
         if shape != self.ampc.shape {
             let old = std::mem::replace(&mut self.ampc.shape, shape);
@@ -2035,7 +2038,6 @@ impl Engine {
             // Rien ne sonne : la sortie est deja nulle, et le prochain tick
             // qui sonne repart des valeurs du moment, sans glissade.
             self.rfresh = true;
-            self.mrt.after_tick(n);
             return;
         }
         let mut c = self.ctx(n, kk);
@@ -2095,7 +2097,6 @@ impl Engine {
             out_l[s] = (acc[0][s] * g) as f32;
             out_r[s] = (acc[1][s] * g) as f32;
         }
-        self.mrt.after_tick(n);
     }
 
     /// Ce qui est pose pour le tick.

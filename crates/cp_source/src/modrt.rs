@@ -30,9 +30,11 @@
 //!
 //! - Une table neuve dont les routes ne changent pas (une forme redessinee,
 //!   25 fois par seconde dans le grand editeur) : les formes changent tout de
-//!   suite ; le saut de valeur d'une forme rendue a l'echantillon est
-//!   rattrape par une correction qui retombe a zero en [`FIX_S`] (une forme
-//!   au rythme de controle glisse deja depuis sa valeur d'avant).
+//!   suite, leur etat et leur phase restent ; la sortie de chaque coeur s'y
+//!   RACCORDE (`cp_shape::GLIDE_S`, le meme raccord que le JSFX de la piste :
+//!   l'ecart retombe en ligne droite a zero en 20 ms), a l'echantillon comme
+//!   au rythme de controle, dans chaque voix. Un autre mode (TRIGGER ->
+//!   SUSTAIN) aussi : le coeur repart au repos, raccorde.
 //! - Une route qui change (une autre forme, une autre cible) s'eteint en
 //!   [`FADE_S`], change, puis se rallume en [`FADE_S`] ; les autres routes
 //!   continuent.
@@ -50,8 +52,11 @@ use crate::modu::{Dst, ROUTES, SLOTS, Table, To};
 
 /// Le fondu d'une route qui change, chaque sens.
 pub(crate) const FADE_S: f64 = 0.003;
-/// La correction d'un saut de forme retombe a zero en ce temps.
-pub(crate) const FIX_S: f64 = 0.005;
+/// L'ecart d'un ampli qui change sous une note retombe au pole de la chute
+/// (la loi de la v0.3), mais jamais plus vite qu'avec cette constante de
+/// temps : une chute de 2 ms (pole de 0,5 ms) rattrapait un point de l'ampli
+/// tire en un claquement.
+pub(crate) const AMP_FIX_S: f64 = 0.005;
 /// Au-dela de ce nombre de segments par seconde, une forme se calcule a
 /// l'echantillon quelle que soit sa destination.
 pub(crate) const FAST_SEGS: f64 = 64.0;
@@ -107,8 +112,6 @@ pub(crate) struct VoiceMod {
     /// La valeur a la fin du dernier tick (le rythme de controle glisse
     /// depuis elle).
     pub prev: [f64; SLOTS],
-    /// La correction d'un saut, au moment du saut.
-    pub fix: [f64; SLOTS],
 }
 
 impl Default for VoiceMod {
@@ -116,18 +119,19 @@ impl Default for VoiceMod {
         VoiceMod {
             cores: [Core::blank(); SLOTS],
             prev: [0.0; SLOTS],
-            fix: [0.0; SLOTS],
         }
     }
 }
 
 /// L'ampli d'une voix : la forme qui court, le niveau entendu.
 ///
-/// LA CORRECTION : quand la forme change sous une note (un reglage tourne),
-/// l'ecart entre le niveau entendu et la nouvelle forme retombe au pole de la
-/// chute. C'est exactement la loi de la v0.3 pour un Sustain qu'on tourne
-/// (pendant la chute comme au palier : la voix le rejoint a la vitesse de la
-/// chute), et une glissade douce pour un temps qui change.
+/// LA CORRECTION : quand la forme change sous une note (un reglage tourne,
+/// un point de l'ampli dessine tire), l'ecart entre le niveau entendu et la
+/// nouvelle forme retombe au pole de la chute. C'est exactement la loi de la
+/// v0.3 pour un Sustain qu'on tourne (pendant la chute comme au palier : la
+/// voix le rejoint a la vitesse de la chute), et une glissade douce pour un
+/// temps qui change ; jamais plus vite qu'en [`AMP_FIX_S`] (le pole que
+/// l'engin passe a [`Amp::render`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Amp {
     pub core: Core,
@@ -183,7 +187,11 @@ impl Amp {
     }
 
     /// La forme de l'ampli a change : la voix garde sa place (la meme part
-    /// de la meme section), l'ecart qui reste retombe au pole de la chute.
+    /// de la meme section) et avance desormais a la duree de la nouvelle
+    /// forme (un temps tourne : le reste de la note suit) ; l'ecart qui reste
+    /// retombe au pole de la chute (pas le raccord des formes : la loi de la
+    /// v0.3). Une forme finie qui tient sa fin sous la note aussi : sa fin
+    /// redessinee ne saute pas.
     pub fn reshape(&mut self, old: &Shape, new: &Shape) {
         let st = self.core.state();
         if matches!(st, State::Run | State::Release) {
@@ -191,8 +199,9 @@ impl Amp {
             self.core.place_at(x);
         }
         self.core.reshape(new);
+        self.core.retime(new);
         self.core.finish(new);
-        if st != State::End {
+        if !(self.rel && st == State::End) {
             self.fix = self.env - self.core.output();
         }
     }
@@ -303,11 +312,7 @@ pub(crate) struct ModRt {
     gcore: [Core; SLOTS],
     pub gbuf: [[f64; TICK]; SLOTS],
     gprev: [f64; SLOTS],
-    gfix: [f64; SLOTS],
     gfresh: [bool; SLOTS],
-    /// La correction d'un saut : les echantillons qui restent, par slot.
-    pub fix_left: [f64; SLOTS],
-    pub fix_len: f64,
     /// Le rang des notes depuis le Play (le hasard des formes par voix).
     pub rank: f64,
     was_playing: bool,
@@ -360,10 +365,7 @@ impl ModRt {
             gcore: [Core::blank(); SLOTS],
             gbuf: [[0.0; TICK]; SLOTS],
             gprev: [0.0; SLOTS],
-            gfix: [0.0; SLOTS],
             gfresh: [true; SLOTS],
-            fix_left: [0.0; SLOTS],
-            fix_len: (FIX_S * sr).max(1.0),
             rank: 0.0,
             was_playing: false,
             clock: Clock::stopped(sr, 120.0),
@@ -463,7 +465,8 @@ impl ModRt {
     }
 
     /// Les formes qui ont change entre la table d'avant et celle-ci : leurs
-    /// coeurs prennent la nouvelle ; un saut se rattrape.
+    /// coeurs prennent la nouvelle, leur phase reste, leur sortie s'y
+    /// raccorde (`cp_shape::Core::reshape_from`).
     pub fn reshape_globals(&mut self) {
         for s in 0..SLOTS {
             let (old, new) = (&self.pending.slots[s], &self.table.slots[s]);
@@ -473,25 +476,11 @@ impl ModRt {
             let Some(sh) = new.as_ref() else {
                 continue;
             };
-            let global = self.kind[s] == Kind::Global;
             match old {
-                Some(o) if o.mode == sh.mode => {
-                    // Le compte de la correction sert aussi aux voix.
-                    self.fix_left[s] = self.fix_len;
-                    if global && self.kind_before[s] == Kind::Global {
-                        let before = self.gcore[s].output();
-                        self.gcore[s].reshape(sh);
-                        self.gcore[s].finish(sh);
-                        self.gfix[s] = before - self.gcore[s].output();
-                    } else {
-                        self.gcore[s].reshape(sh);
-                        self.gfix[s] = 0.0;
-                    }
-                }
+                Some(o) if o.mode == sh.mode => self.gcore[s].reshape_from(o, sh),
                 _ => {
                     self.gcore[s] = Core::new(sh);
                     self.gfresh[s] = true;
-                    self.gfix[s] = 0.0;
                 }
             }
         }
@@ -649,12 +638,6 @@ impl ModRt {
             let buf = &mut self.gbuf[s];
             if self.fast[s] {
                 core.render(sh, &mut buf[..n]);
-                if self.fix_left[s] > 0.0 {
-                    let f = self.gfix[s];
-                    for (i, v) in buf[..n].iter_mut().enumerate() {
-                        *v += f * ((self.fix_left[s] - (i + 1) as f64).max(0.0) / self.fix_len);
-                    }
-                }
                 self.gprev[s] = buf[n - 1];
             } else {
                 core.advance(sh, n as u32);
@@ -698,13 +681,6 @@ impl ModRt {
         }
     }
 
-    /// La fin d'un tick : les corrections avancent.
-    pub fn after_tick(&mut self, n: usize) {
-        for f in self.fix_left.iter_mut() {
-            *f = (*f - n as f64).max(0.0);
-        }
-    }
-
     /// Une voix part : ses formes partent de zero, a la note (au rang de
     /// cette note).
     pub fn voice_start(&self, vm: &mut VoiceMod) {
@@ -721,7 +697,6 @@ impl ModRt {
             c.strike_at(sh, None, Some(self.rank));
             c.finish(sh);
             vm.prev[s] = c.output();
-            vm.fix[s] = 0.0;
         }
     }
 
@@ -750,7 +725,9 @@ impl ModRt {
     }
 
     /// Une table posee : les formes changees de chaque voix prennent la
-    /// nouvelle (un saut se rattrape), une forme neuve part au repos.
+    /// nouvelle (leur etat et leur phase restent, leur sortie s'y raccorde ;
+    /// un autre mode repart au repos, raccorde lui aussi), une forme neuve
+    /// part au repos.
     pub fn voice_reshape(&self, vm: &mut VoiceMod) {
         for s in 0..SLOTS {
             let (old, new) = (&self.pending.slots[s], &self.table.slots[s]);
@@ -762,20 +739,13 @@ impl ModRt {
                 continue;
             };
             match old {
-                Some(o) if o.mode == sh.mode && was => {
-                    let c = &mut vm.cores[s];
-                    let before = c.output();
-                    c.reshape(sh);
-                    c.finish(sh);
-                    vm.fix[s] = before - c.output();
-                }
+                Some(o) if was => vm.cores[s].reshape_from(o, sh),
                 _ => {
                     let c = &mut vm.cores[s];
                     *c = Core::new(sh);
                     c.begin(sh, &self.clock);
                     c.finish(sh);
                     vm.prev[s] = c.output();
-                    vm.fix[s] = 0.0;
                 }
             }
         }
@@ -795,12 +765,6 @@ impl ModRt {
             let b = &mut buf[s];
             if self.fast[s] {
                 c.render(sh, &mut b[..n]);
-                if self.fix_left[s] > 0.0 && vm.fix[s] != 0.0 {
-                    let f = vm.fix[s];
-                    for (i, v) in b[..n].iter_mut().enumerate() {
-                        *v += f * ((self.fix_left[s] - (i + 1) as f64).max(0.0) / self.fix_len);
-                    }
-                }
                 vm.prev[s] = b[n - 1];
             } else {
                 c.advance(sh, n as u32);
