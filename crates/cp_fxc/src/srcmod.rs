@@ -335,4 +335,49 @@ mod tests {
         let b = build(&[], 2, &|_| None, Some(&a));
         assert!(b.table.amp.is_some() && !b.table.is_empty());
     }
+
+    /// L'AMPLI DESSINE DE LA BANDE AMP part dans la boite aux lettres : le
+    /// texte de la table le porte tel quel, et CP Source, la table posee,
+    /// fait jouer ce dessin (ses reglages en raccourcis : la forme de la
+    /// bande).
+    #[test]
+    fn the_drawn_amp_of_the_band_reaches_cp_source() {
+        use crate::srcamp::{self, Knobs, Tempo};
+        use cp_source::{Engine, N_PARAMS, PARAMS};
+        let mut vals = [0.0; N_PARAMS];
+        for (i, v) in vals.iter_mut().enumerate() {
+            *v = PARAMS[i].1;
+        }
+        // Le preset ADSR (un maintien), puis un point de plus dans la chute
+        // (le geste de la bande).
+        let pr = srcamp::preset("ADSR").unwrap();
+        for st in srcamp::Stage::ALL {
+            vals[st.param()] = pr.v[st as usize];
+        }
+        let k = Knobs::of(|i| vals[i]);
+        let mut e = srcamp::shape(&k, None, Tempo::default());
+        let sec = cp_shape::amp::sections(&e);
+        let (a, b) = (e.points()[sec.decay.0].x, e.points()[sec.decay.1].x);
+        e.add_point(0.5 * (a + b), 0.1).unwrap();
+        let d = srcamp::normalize(&e);
+        let built = build(&[], 2, &|_| None, Some(&d));
+        let text = built.table.to_text();
+        assert!(text.contains("amp\n"), "{text}");
+        let back = Table::from_text(&text).unwrap();
+        assert_eq!(back.amp.as_ref(), Some(&d));
+        let mut eng = Engine::new(48000.0);
+        eng.init_params(&vals);
+        eng.set_mod_table(&back);
+        let (mut l, mut r) = ([0f32; 16], [0f32; 16]);
+        eng.process(&mut l, &mut r);
+        let got = eng.amp_shape();
+        let want = srcamp::shape(&k, Some(&d), Tempo::default());
+        assert_eq!(got.len(), want.len());
+        for (p, q) in got.points().iter().zip(want.points()) {
+            assert!(
+                (p.x - q.x).abs() < 1e-4 && (p.y - q.y).abs() < 1e-9,
+                "{p:?} {q:?}"
+            );
+        }
+    }
 }
