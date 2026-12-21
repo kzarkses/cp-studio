@@ -13,11 +13,14 @@
 //! - [`preset`] : les presets et snapshots ;
 //! - [`chain`] : la chaine d'une piste en texte (le rappel exact) ;
 //! - [`convert`] : une piste du Sound Gen convertie en CP Source (et en
-//!   enveloppes du JSFX Notes).
+//!   enveloppes du JSFX Notes) ;
+//! - [`jsfx`] : les curseurs d'un JSFX lus dans son texte (leur defaut, leur
+//!   course, leur forme).
 
 pub mod adopt;
 pub mod chain;
 pub mod convert;
+pub mod jsfx;
 pub mod links;
 pub mod model;
 pub mod mods;
