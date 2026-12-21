@@ -11,9 +11,10 @@ use cp_fxc::jsfx::Slider;
 use cp_fxc::links::{Chain, ChainFx, Ctx, LSrc, Link, plan};
 use cp_fxc::model::{Nav, pkey, split_pkey};
 use cp_fxc::slots::{
-    FxKind, bank, bridge, fx_kind, kbd, keys, mix, notes, seq, sg, short_fx_name, source_modulable,
+    FxKind, bank, bridge, fx_kind, kbd, keys, mix, notes, seq, sg, shapes, short_fx_name,
+    source_modulable,
 };
-use cp_fxcview::{Bank, FxRow, Js, ParamRow, Slot};
+use cp_fxcview::{FxRow, Js, ParamRow};
 use cp_sys::fxc::Tk;
 use cp_sys::reaper::Reaper;
 
@@ -21,8 +22,10 @@ use crate::App;
 use crate::fxc_smooth::PHASE_KEY;
 use cp_sys::module::HostRef;
 
-/// Les JSFX de FX Constellation, tels que CP Studio les garde.
-pub(crate) const FILES: [(&str, &str); 8] = [
+/// Les JSFX de FX Constellation, tels que CP Studio les garde. La banque
+/// `CP_Mod LFO` / `CP_Mod MIDI` et le Sound Gen restent installes : un projet
+/// d'avant les charge, et ses modulateurs migrent vers les formes.
+pub(crate) const FILES: [(&str, &str); 9] = [
     (
         "FX Constellation Bridge.jsfx",
         include_str!("fxc_jsfx/FX Constellation Bridge.jsfx"),
@@ -51,6 +54,10 @@ pub(crate) const FILES: [(&str, &str); 8] = [
     (
         "FX Constellation - Sound Generator.jsfx",
         include_str!("fxc_jsfx/FX Constellation - Sound Generator.jsfx"),
+    ),
+    (
+        "FX Constellation - Shapes.jsfx",
+        include_str!("fxc_jsfx/FX Constellation - Shapes.jsfx"),
     ),
 ];
 
@@ -90,9 +97,13 @@ pub(crate) fn install_jsfx(r: &Reaper, host: &HostRef) {
 
 /// Les fichiers des JSFX dont la WorkStation tourne les boutons.
 pub(crate) const JS_SEQ: &str = "FX Constellation - Sequencer.jsfx";
+#[cfg(test)]
 pub(crate) const JS_NOTES: &str = "FX Constellation - Notes.jsfx";
 pub(crate) const JS_BRIDGE: &str = "FX Constellation Bridge.jsfx";
+#[cfg(test)]
 pub(crate) const JS_LFO: &str = "CP_Mod LFO.jsfx";
+#[cfg(test)]
+pub(crate) const JS_SHAPES: &str = "FX Constellation - Shapes.jsfx";
 
 /// Les curseurs d'un JSFX que CP Studio garde (ceux de FX Constellation, les
 /// effets maison), lus une fois dans leur texte ; `file` : le nom du
@@ -161,41 +172,14 @@ pub(crate) fn put_live(kind: FxKind, j: &mut Js, p: usize, v: f64) -> bool {
             let raw = notes::env_from_norm(p, v);
             (raw, notes::env_knob(p, raw))
         }
+        // Un reglage de forme : les unites du curseur (lineaire).
+        FxKind::Shapes if shapes::modulable(p) => (shapes::raw(p, v), v),
         _ => return false,
     };
     let moved = (j.raw[p] - raw).abs() > 1e-9 || (j.norm[p] - norm).abs() > 1e-9;
     j.raw[p] = raw;
     j.norm[p] = norm;
     moved
-}
-
-/// La valeur jouee `v` d'un reglage de LFO de la banque (RATE, PHASE,
-/// CURVE, SLEW), dans ses champs tels que `fxc_read_bank` les lit. Vrai si
-/// la banque a change.
-pub(crate) fn put_bank_live(b: &mut Bank, p: usize, v: f64) -> bool {
-    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9;
-    for (i, s) in b.slots.iter_mut().enumerate() {
-        let i = i + 1;
-        let was = (s.rate_n, s.phase, s.curve, s.slew_n);
-        if p == bank::rate(i) {
-            s.rate_n = v;
-            s.rate_hz = 0.01 * 2000f64.powf(v);
-        } else if p == bank::phase(i) {
-            s.phase = v;
-        } else if p == bank::curve(i) {
-            s.curve = v * 2.0 - 1.0;
-        } else if p == bank::slew(i) {
-            s.slew_n = v;
-            s.slew_s = 2.0 * v * v;
-        } else {
-            continue;
-        }
-        return !(near(was.0, s.rate_n)
-            && near(was.1, s.phase)
-            && near(was.2, s.curve)
-            && near(was.3, s.slew_n));
-    }
-    false
 }
 
 /// Les curseurs courbes du Sound Gen (lu pour sa conversion) : `:log` (le
@@ -255,6 +239,7 @@ fn inner_name(k: FxKind) -> Option<&'static str> {
         FxKind::SoundGen => Some("Sound Gen"),
         FxKind::Seq => Some("Sequencer"),
         FxKind::Bank => Some("Modulators"),
+        FxKind::Shapes => Some("Shapes"),
         FxKind::Bridge => Some("Macros"),
         // Les reglages des enveloppes ENV 1-4.
         FxKind::Notes => Some("Envelopes"),
@@ -509,70 +494,6 @@ impl App {
     // Les valeurs
     // -----------------------------------------------------------------------
 
-    /// `key0` : le numero de source de la premiere case (1 pour la banque de
-    /// la piste, 101 pour la globale) ; ses sorties sont lissees pour l'ecran.
-    fn fxc_read_bank(
-        &mut self,
-        key0: i32,
-        t: Tk,
-        fx: usize,
-        full: bool,
-        prev: Option<&Bank>,
-    ) -> Bank {
-        let r = self.r;
-        let np = r.xc_param_count(t, fx);
-        let mut b = prev.cloned().unwrap_or_else(|| Bank {
-            slots: vec![Slot::default(); 8],
-            ext: np >= bank::EXT_COUNT,
-        });
-        b.ext = np >= bank::EXT_COUNT;
-        let now = self.fxc.smooth.now();
-        for i in 1..=8 {
-            let s = &mut b.slots[i - 1];
-            let k = key0 + i as i32 - 1;
-            let sm = &mut self.fxc.smooth;
-            s.out = sm.feed(k, r.xc_get(t, fx, bank::out(i)), now, false);
-            s.pho = sm.feed(PHASE_KEY + k, r.xc_get(t, fx, bank::pho(i)), now, true);
-            if !full {
-                continue;
-            }
-            s.on = r.xc_get_raw(t, fx, bank::on(i)).0 > 0.5;
-            s.shape = r
-                .xc_get_raw(t, fx, bank::shape(i))
-                .0
-                .round()
-                .clamp(0.0, 9.0) as u8;
-            s.rate_n = r.xc_get(t, fx, bank::rate(i));
-            s.rate_hz = 0.01 * (2000f64).powf(s.rate_n);
-            s.sync = r
-                .xc_get_raw(t, fx, bank::sync(i))
-                .0
-                .round()
-                .clamp(0.0, 10.0) as u8;
-            s.phase = r.xc_get_raw(t, fx, bank::phase(i)).0;
-            if np >= bank::EXT_COUNT {
-                s.slew_n = r.xc_get(t, fx, bank::slew(i));
-                s.slew_s = 2.0 * s.slew_n * s.slew_n;
-                s.curve = r.xc_get_raw(t, fx, bank::curve(i)).0;
-                s.mode = r.xc_get_raw(t, fx, bank::mode(i)).0.round().clamp(0.0, 2.0) as u8;
-            }
-            if np >= bank::UNI_COUNT {
-                s.uni = r.xc_get_raw(t, fx, bank::uni(i)).0 > 0.5;
-            }
-            if np >= bank::SH_COUNT {
-                s.sh = r.xc_get_raw(t, fx, bank::sh(i)).0.round().clamp(0.0, 8.0) as u8;
-            }
-            if np >= bank::ST_COUNT {
-                let v = [0, 1, 2, 3].map(|k| r.xc_get_raw(t, fx, bank::steps(i, k)).0);
-                s.steps = bank::unpack_steps(v);
-                s.len = r.xc_get_raw(t, fx, bank::len(i)).0.round().clamp(1.0, 16.0) as u8;
-            } else {
-                s.len = 16;
-            }
-        }
-        b
-    }
-
     pub(crate) fn fxc_read_js(
         &self,
         t: Tk,
@@ -724,8 +645,7 @@ impl App {
         let r = self.r;
         let chain = self.fxc.chain.clone();
         let before = (
-            self.fxc.bank.clone(),
-            self.fxc.gbank.clone(),
+            self.fxc.shapes.clone(),
             self.fxc.sg.clone(),
             self.fxc.seq.clone(),
             self.fxc.macros,
@@ -733,21 +653,8 @@ impl App {
             self.fxc.source_samples.clone(),
             self.fxc.notes.clone(),
         );
-        // Les banques.
-        self.fxc.bank = chain.find(FxKind::Bank).map(|fx| {
-            let prev = self.fxc.bank.take();
-            self.fxc_read_bank(1, t, fx, full || prev.is_none(), prev.as_ref())
-        });
-        if full || self.fxc.ticks % 30 == 0 {
-            let gb = self.fxc_global_bank();
-            self.fxc.gbank_at = gb;
-            self.fxc.gbank = gb.map(|(mt, fx)| {
-                let prev = self.fxc.gbank.take();
-                self.fxc_read_bank(101, mt, fx, true, prev.as_ref())
-            });
-        } else {
-            self.fxc_read_gbank_outs();
-        }
+        // Les formes : tout au battement entier, les sorties sinon.
+        self.fxc_read_shapes(full);
         self.fxc.sg = chain.find(FxKind::SoundGen).map(|fx| {
             let prev = self.fxc.sg.take();
             let f = full || prev.is_none();
@@ -791,8 +698,7 @@ impl App {
         self.fxc_relive_inner();
         let mut changed = before
             != (
-                self.fxc.bank.clone(),
-                self.fxc.gbank.clone(),
+                self.fxc.shapes.clone(),
                 self.fxc.sg.clone(),
                 self.fxc.seq.clone(),
                 self.fxc.macros,
@@ -866,26 +772,6 @@ impl App {
         }
     }
 
-    /// Les sorties de la banque globale seules (sa place est connue).
-    fn fxc_read_gbank_outs(&mut self) {
-        let Some((mt, fx)) = self.fxc.gbank_at else {
-            return;
-        };
-        if self.r.xc_guid(mt).is_none() {
-            self.fxc.gbank_at = None;
-            return;
-        }
-        if self
-            .fxc
-            .gbank
-            .as_ref()
-            .is_some_and(|b| b.slots.iter().any(|s| s.on))
-        {
-            let prev = self.fxc.gbank.take();
-            self.fxc.gbank = Some(self.fxc_read_bank(101, mt, fx, false, prev.as_ref()));
-        }
-    }
-
     /// Une source lue hors d'une image, lissee comme les autres.
     fn fxc_src_feed(&mut self, k: i32, raw: f64) {
         let now = self.fxc.smooth.now();
@@ -899,15 +785,23 @@ impl App {
         let r = self.r;
         let chain = &self.fxc.chain;
         let mut src = BTreeMap::new();
-        if let Some(b) = &self.fxc.bank {
-            for (i, s) in b.slots.iter().enumerate() {
-                src.insert(i as i32 + 1, s.out);
+        // Les formes allumees : leur sortie, et leur tete (lissee pour
+        // l'ecran, comme une phase : elle reboucle).
+        let mut heads = BTreeMap::new();
+        if let Some(j) = &self.fxc.shapes {
+            let now = self.fxc.smooth.now();
+            for n in 1..=shapes::SLOTS {
+                if j.r(shapes::p(n, shapes::Field::On)) < 0.5 {
+                    continue;
+                }
+                let code = shapes::code(n);
+                src.insert(code, j.r(shapes::out(n)));
+                let ph = j.r(shapes::p(n, shapes::Field::Phase));
+                heads.insert(code, self.fxc.smooth.feed(PHASE_KEY + code, ph, now, true));
             }
         }
-        if let Some(b) = &self.fxc.gbank {
-            for (i, s) in b.slots.iter().enumerate() {
-                src.insert(101 + i as i32, s.out);
-            }
+        if heads != self.fxc.heads {
+            self.fxc.heads = heads;
         }
         // Les enveloppes ENV 1-4 : le JSFX Notes ; un Sound Gen d'avant les
         // porte tant que la piste n'a pas de JSFX Notes a enveloppes.
@@ -940,11 +834,10 @@ impl App {
                 src.insert(231 + k as i32, j.r(k));
             }
         }
-        // Lissees pour l'ecran (celles des banques le sont a leur lecture ;
-        // la position du pad reste celle du modele).
+        // Lissees pour l'ecran (la position du pad reste celle du modele).
         let now = self.fxc.smooth.now();
         for (k, v) in src.iter_mut() {
-            if !matches!(*k, 1..=8 | 101..=108 | -2..=-1) {
+            if !matches!(*k, -2..=-1) {
                 *v = self.fxc.smooth.feed(*k, *v, now, false);
             }
         }
@@ -963,12 +856,7 @@ impl App {
     /// sources bougent a la cadence de l'ecran, comme pendant un geste.
     pub(crate) fn fxc_frame_sources(&mut self) {
         let Some(t) = self.fxc_tk() else { return };
-        if let Some(fx) = self.fxc.chain.find(FxKind::Bank) {
-            let prev = self.fxc.bank.take();
-            let full = prev.is_none();
-            self.fxc.bank = Some(self.fxc_read_bank(1, t, fx, full, prev.as_ref()));
-        }
-        self.fxc_read_gbank_outs();
+        self.fxc_read_shapes(false);
         if let Some(fx) = self.fxc.chain.find(FxKind::SoundGen) {
             let prev = self.fxc.sg.take();
             let full = prev.is_none();
@@ -1029,16 +917,7 @@ impl App {
         // PATCH : le vu-metre de OUT bouge tant que la piste sonne.
         (self.fxc.view.patch_on() && self.fxc.peak > 1e-4)
             || self.fxc_animating()
-            || self
-                .fxc
-                .bank
-                .as_ref()
-                .is_some_and(|b| b.slots.iter().any(|s| s.on))
-            || self
-                .fxc
-                .gbank
-                .as_ref()
-                .is_some_and(|b| b.slots.iter().any(|s| s.on))
+            || !self.fxc.heads.is_empty()
             || c.find(FxKind::SoundGen).is_some()
             || c.find(FxKind::Source).is_some()
             || c.find(FxKind::Seq).is_some()
@@ -1069,13 +948,11 @@ impl App {
                 self.fxc_src_feed(222, j.r(seq::MOD_OUT[1]));
                 self.fxc.seq = Some(j);
             }
-            FxKind::Bank => {
-                let prev = self.fxc.bank.take();
-                let b = self.fxc_read_bank(1, t, fx, true, prev.as_ref());
-                for (i, s) in b.slots.iter().enumerate() {
-                    self.fxc.src.insert(i as i32 + 1, s.out);
-                }
-                self.fxc.bank = Some(b);
+            FxKind::Shapes => {
+                let _ = fx;
+                self.fxc_read_shapes(true);
+                self.fxc_collect_src(t);
+                self.mods_refresh_rows();
             }
             FxKind::Notes => {
                 let prev = self.fxc.notes.take();
@@ -1218,7 +1095,7 @@ impl App {
             FxKind::Seq,
             FxKind::Notes,
             FxKind::Bridge,
-            FxKind::Bank,
+            FxKind::Shapes,
         ];
         if self.fxc.plan.links.is_empty() {
             return false;
@@ -1264,30 +1141,15 @@ impl App {
                     }
                     None => false,
                 },
-                FxKind::Bank => self
+                FxKind::Shapes => self
                     .fxc
-                    .bank
+                    .shapes
                     .as_mut()
-                    .is_some_and(|b| put_bank_live(b, p, v)),
+                    .is_some_and(|j| put_live(kind, j, p, v)),
                 _ => false,
             };
         }
         moved
-    }
-
-    /// La banque globale relue seule.
-    pub(crate) fn fxc_refresh_gbank(&mut self) {
-        let gb = self.fxc_global_bank();
-        self.fxc.gbank = gb.map(|(mt, fx)| {
-            let prev = self.fxc.gbank.take();
-            self.fxc_read_bank(101, mt, fx, true, prev.as_ref())
-        });
-        if let Some(b) = &self.fxc.gbank {
-            for (i, s) in b.slots.iter().enumerate() {
-                self.fxc.src.insert(101 + i as i32, s.out);
-            }
-        }
-        self.fxc.view.mark();
     }
 
     /// La valeur qu'un parametre joue : un lien rend sa base a
@@ -1312,19 +1174,12 @@ impl App {
             let Some(v) = self.fxc.src.get(&s.slot) else {
                 continue;
             };
-            let uni = match s.slot {
-                1..=8 => self
-                    .fxc
-                    .bank
+            let uni = shapes::slot(s.slot).is_some_and(|n| {
+                self.fxc
+                    .shapes
                     .as_ref()
-                    .is_some_and(|b| b.slots[(s.slot - 1) as usize].uni),
-                101..=108 => self
-                    .fxc
-                    .gbank
-                    .as_ref()
-                    .is_some_and(|b| b.slots[(s.slot - 101) as usize].uni),
-                _ => false,
-            };
+                    .is_some_and(|j| j.r(shapes::p(n, shapes::Field::Polarity)) < 0.5)
+            });
             let c = s
                 .pol
                 .map_or(cp_fxc::slots::source_center(s.slot, uni), |p| p.center());
@@ -1538,23 +1393,6 @@ impl App {
         Ok(())
     }
 
-    /// La banque locale (posee au premier geste qui en a besoin).
-    pub(crate) fn fxc_ensure_bank(&mut self) -> Option<usize> {
-        if let Some(i) = self.fxc.chain.find(FxKind::Bank) {
-            return Some(i);
-        }
-        let i = self.fxc_insert(bank::LFO_ADD, None)?;
-        // Le JSFX allume son LFO 1 par defaut : une banque posee n'a aucun
-        // slot allume (un slot allume deviendrait un modulateur de la piste,
-        // le « LFO » fantome). Celui qui la pose allume ce qu'il lui faut.
-        if let Some(t) = self.fxc_tk() {
-            self.r.xc_set_raw(t, i, bank::on(1), 0.0);
-        }
-        self.fxc_count("bank");
-        self.fxc_read_values(true);
-        Some(i)
-    }
-
     /// Le bridge (le pad et les macros), pose a la fin de la chaine.
     pub(crate) fn fxc_ensure_bridge(&mut self) -> Option<usize> {
         if let Some(i) = self.fxc.chain.find(FxKind::Bridge) {
@@ -1666,19 +1504,20 @@ impl App {
             }
         }
         let raw = |fx: usize, p: usize| r.xc_get_raw(t, fx, p).0;
-        let uni = self
-            .fxc
-            .bank
-            .as_ref()
-            .map(|b| std::array::from_fn(|i| b.slots[i].uni))
-            .unwrap_or([false; 8]);
-        let guni = self
-            .fxc
-            .gbank
-            .as_ref()
-            .map(|b| std::array::from_fn(|i| b.slots[i].uni))
-            .unwrap_or([false; 8]);
-        let n = adopt(&mut self.fxc.t, &chain, &links, &raw, &uni, &guni);
+        // Les polarites : celles des formes, et des banques d'avant (lues sur
+        // leurs curseurs : une piste d'avant s'adopte avant de migrer).
+        let bank_uni = |bt: Tk, fx: Option<usize>| -> [bool; 8] {
+            std::array::from_fn(|i| {
+                fx.is_some_and(|fx| r.xc_get_raw(bt, fx, bank::uni(i + 1)).0 > 0.5)
+            })
+        };
+        let gb = self.fxc_global_bank();
+        let unis = cp_fxc::adopt::Unis {
+            bank: bank_uni(t, chain.find(FxKind::Bank)),
+            gbank: gb.map_or([false; 8], |(mt, fx)| bank_uni(mt, Some(fx))),
+            shapes: self.fxc_shape_unis(),
+        };
+        let n = adopt(&mut self.fxc.t, &chain, &links, &raw, &unis);
         // Le pad : ce que le bridge tient.
         if let Some(bfx) = chain.find(FxKind::Bridge) {
             let np = r.xc_param_count(t, bfx);
@@ -1787,18 +1626,17 @@ impl App {
         let r = self.r;
         let chain = self.fxc.chain.clone();
         let mut ctx = Ctx::default();
-        if let Some(b) = &self.fxc.bank {
-            ctx.uni = std::array::from_fn(|i| b.slots[i].uni);
+        // Les banques d'avant (une piste qui n'a pas encore migre).
+        if let Some(fx) = chain.find(FxKind::Bank) {
+            ctx.uni = std::array::from_fn(|i| r.xc_get_raw(t, fx, bank::uni(i + 1)).0 > 0.5);
         }
-        if let Some(b) = &self.fxc.gbank {
-            ctx.guni = std::array::from_fn(|i| b.slots[i].uni);
+        if let Some((mt, fx)) = self.fxc_global_bank() {
+            ctx.guni = std::array::from_fn(|i| r.xc_get_raw(mt, fx, bank::uni(i + 1)).0 > 0.5);
         }
-        // Les enveloppes et les sources de note de la piste gardent le JSFX
-        // Notes (et le posent), meme sans lien.
-        ctx.keep_notes = self
-            .fxc
-            .own
-            .wants_notes(chain.find(FxKind::SoundGen).is_some());
+        ctx.suni = self.fxc_shape_unis();
+        // Les sources de note de la piste gardent le JSFX Notes (et le
+        // posent), meme sans lien.
+        ctx.keep_notes = self.fxc.own.wants_notes();
         // Les bus deja tenus (relus des liens).
         if let Some(m) = chain.find(FxKind::Mix) {
             for k in self.fxc.t.params.keys() {
@@ -1980,6 +1818,14 @@ impl App {
                 }
             }
         }
+        if p.shapes_missing && !self.fxc.refused.contains_key(&format!("{guid}|shapes")) {
+            if self.fxc_ensure_shapes().is_none() {
+                self.fxc
+                    .refused
+                    .insert(format!("{guid}|shapes"), "not added".into());
+            }
+            return true;
+        }
         if p.notes_missing && !self.fxc.refused.contains_key(&format!("{guid}|notes")) {
             self.fxc_ensure_notes();
             self.fxc_count("notes");
@@ -2057,8 +1903,6 @@ impl App {
                 }
                 self.r.xc_set_track_ext(t, notes::PARK, "");
             }
-            // ENV 1 copie l'ampli de CP Source tout de suite.
-            self.fxc_mirror_amp(true);
         }
         self.fxc_refresh_js(FxKind::Notes);
         Some(i)
@@ -2094,87 +1938,17 @@ impl App {
         true
     }
 
-    /// Un reglage d'enveloppe du JSFX Notes s'ecarte-t-il de son defaut
-    /// (ENV 1 aussi, sauf quand il copie l'ampli de CP Source) ? Une
-    /// enveloppe reglee garde son JSFX, meme sans lien.
+    /// Un reglage des sources de note du JSFX Notes s'ecarte-t-il de son
+    /// defaut (l'etendue, un glisse) ? Il garde son JSFX, meme sans lien. Ses
+    /// enveloppes ENV 1-4 d'avant sont des formes : elles ne comptent plus.
     fn fxc_notes_tuned(&self) -> bool {
-        let Some(j) = self.fxc.notes.as_ref().filter(|j| j.has(notes::ENV_OUT[3])) else {
+        let Some(j) = self.fxc.notes.as_ref() else {
             return false;
         };
-        let mirrored = self.fxc.chain.find(FxKind::Source).is_some();
-        (0..4).filter(|&e| !(e == 0 && mirrored)).any(|e| {
-            (0..notes::E_OUT).any(|k| {
-                let d = cp_fxcview::panels::env_default(e, k);
-                (j.r(notes::env_p(e, k)) - d).abs() > 1e-4 * d.abs().max(1.0)
-            })
-        })
-    }
-
-    /// ENV 1 copie l'ampli de CP Source (DLY, A, H, D, S, R, SYNC ;
-    /// `convert::amp_mirror`) quand elle est la : seulement ce qui differe,
-    /// jamais un reglage qu'une source mene. `now` : sans attendre la
-    /// lecture du battement (un JSFX Notes qu'on vient de poser).
-    pub(crate) fn fxc_mirror_amp(&mut self, now: bool) {
-        let (Some(t), Some(nfx), Some(sfx)) = (
-            self.fxc_tk(),
-            self.fxc.chain.find(FxKind::Notes),
-            self.fxc.chain.find(FxKind::Source),
-        ) else {
-            return;
-        };
-        let r = self.r;
-        if r.xc_param_count(t, nfx) <= notes::ENV_OUT[3] {
-            return;
-        }
-        let mut src: Vec<f64> = match (&self.fxc.source, now) {
-            (Some(j), false) => j.norm.clone(),
-            _ => (0..cp_source::p::AMP_SYNC + 1)
-                .map(|p| r.xc_get(t, sfx, p))
-                .collect(),
-        };
-        // Un reglage de l'ampli qu'une source mene : sa base (la valeur lue
-        // bouge avec la source ; ENV 1 ne la poursuit pas).
-        let sguid = self.fxc.chain.fx[sfx].guid.clone();
-        for p in cp_source::AMP_ENV {
-            if let Some(ps) = self
-                .fxc
-                .t
-                .params
-                .get(&pkey(&sguid, p))
-                .filter(|ps| ps.sel && !ps.srcs.is_empty())
-            {
-                if let Some(v) = src.get_mut(p) {
-                    *v = ps.base;
-                }
-            }
-        }
-        let nguid = self.fxc.chain.fx[nfx].guid.clone();
-        let mut wrote = false;
-        for (p, v) in cp_fxc::convert::amp_mirror(&src) {
-            let led = self
-                .fxc
-                .t
-                .params
-                .get(&pkey(&nguid, p))
-                .is_some_and(|ps| ps.sel && !ps.srcs.is_empty());
-            if led {
-                continue;
-            }
-            let cur = match (&self.fxc.notes, now) {
-                (Some(j), false) if j.has(p) => j.r(p),
-                _ => r.xc_get_raw(t, nfx, p).0,
-            };
-            if (cur - v).abs() > 1e-6 * v.abs().max(1.0) {
-                r.xc_set_raw(t, nfx, p, v);
-                wrote = true;
-            }
-        }
-        if wrote {
-            self.fxc_count("amp_mirror");
-            if let Some(j) = self.fxc.notes.take() {
-                self.fxc.notes = Some(self.fxc_read_notes(t, nfx, Some(&j), true));
-            }
-        }
+        notes::NOTE_SET_DEFAULTS
+            .iter()
+            .enumerate()
+            .any(|(k, d)| j.has(notes::LO + k) && (j.r(notes::LO + k) - d).abs() > 1e-6)
     }
 
     // -----------------------------------------------------------------------
@@ -2276,9 +2050,18 @@ impl App {
             self.fxc.sg_convert = false;
             self.fxc_convert_sg(true);
         }
-        // ENV 1 suit l'ampli de CP Source.
+        // Des modulateurs d'avant : la migration vers les formes, REAPER a
+        // l'arret (apres la conversion du Sound Gen, qui fait ses ENV).
+        if self.fxc.shape_migrate
+            && !self.fxc.sg_convert
+            && !down
+            && self.r.xc_play_state() & 5 == 0
+        {
+            self.fxc_shapes_migrate(true);
+        }
+        // Les formes qui suivent l'ampli de CP Source.
         if !down {
-            self.fxc_mirror_amp(false);
+            self.fxc_follow_amp(false);
         }
         self.fxc_push_engine();
         // Le pad suit le bridge quand il marche ou qu'un axe est mene.
@@ -2314,7 +2097,12 @@ impl App {
         } else if !down && self.fxc.ticks % 10 == 5 {
             // Ce que le plan demande a la chaine et qu'un geste a retarde.
             let p = &self.fxc.plan;
-            if (p.mix_missing || p.mix_unused || p.notes_missing || p.notes_unused || p.notes_short)
+            if (p.mix_missing
+                || p.mix_unused
+                || p.notes_missing
+                || p.notes_unused
+                || p.notes_short
+                || p.shapes_missing)
                 && self.fxc_restructure()
             {
                 self.fxc_apply();
@@ -2404,7 +2192,7 @@ pub(crate) fn preset_dir(r: &Reaper) -> Option<std::path::PathBuf> {
 mod tests {
     use super::*;
     use crate::fxc_act::knob_default;
-    use cp_fxcview::panels::{NOTES, SEQ, SRC};
+    use cp_fxcview::panels::{SEQ, SRC};
     use cp_fxcview::{Ctl, PadF};
 
     #[test]
@@ -2423,7 +2211,7 @@ mod tests {
         assert!(own_sliders("Un JSFX de quelqu'un d'autre").is_empty());
         // Les JSFX de FX Constellation sont numerotes sans trou : le
         // parametre p est le curseur p + 1.
-        for f in [JS_SEQ, JS_NOTES, JS_BRIDGE, JS_LFO] {
+        for f in [JS_SEQ, JS_NOTES, JS_BRIDGE, JS_LFO, JS_SHAPES] {
             let sl = own_sliders(f);
             assert!(sl.iter().enumerate().all(|(i, s)| s.n == i + 1), "{f}");
         }
@@ -2441,23 +2229,22 @@ mod tests {
         // Le sequenceur : le swing a 0 %, la transposition au milieu.
         assert!(near(knob_default(&Ctl::Js(SEQ, 4)), 0.0));
         assert!(near(knob_default(&Ctl::Js(SEQ, 9)), 0.5));
-        // Une enveloppe : la position du bouton (loi de CP Source) de son
-        // defaut en secondes (ENV 2, chute de 0,4 s).
-        let dec = notes::env_p(1, notes::E_DECAY);
-        assert!(near(
-            knob_default(&Ctl::Js(NOTES, dec)),
-            notes::env_knob(dec, 0.4)
-        ));
         // Les macros : 0.
         assert!(near(knob_default(&Ctl::Macro(1)), 0.0));
         assert!(near(knob_default(&Ctl::Macro(8)), 0.0));
-        // Un LFO : 1 Hz (le normalise de sa course `:log`), la phase et la
-        // courbe au repos, sans lissage.
-        let rate = knob_default(&Ctl::SlotKnob(0)).unwrap();
-        assert!((0.01 * 2000f64.powf(rate) - 1.0).abs() < 1e-9, "{rate}");
-        assert!(near(knob_default(&Ctl::SlotKnob(1)), 0.0));
-        assert!(near(knob_default(&Ctl::SlotKnob(2)), 0.5));
-        assert!(near(knob_default(&Ctl::SlotKnob(3)), 0.0));
+        // Une forme : amount entier, sans lissage ni hasard (RATE ou TIME
+        // suivent son mode : `shape_knob_reset`).
+        assert!(near(knob_default(&Ctl::ShapeKnob(1)), 1.0));
+        assert!(near(knob_default(&Ctl::ShapeKnob(2)), 0.0));
+        assert!(near(knob_default(&Ctl::ShapeKnob(3)), 0.0));
+        assert_eq!(knob_default(&Ctl::ShapeKnob(0)), None);
+        // Les curseurs du JSFX des formes : leur defaut est celui que
+        // cp_shape annonce.
+        for (p, s) in own_sliders(JS_SHAPES).iter().enumerate() {
+            if let Some((_, f)) = shapes::field_of(p) {
+                assert_eq!(s.def, f.default_value(), "{p}");
+            }
+        }
         // Le pad : celui d'un pad neuf.
         let d = cp_fxc::model::Pad::default();
         assert!(near(
@@ -2513,18 +2300,23 @@ mod tests {
         let secs = notes::env_from_norm(dec, 0.5);
         assert!((n.raw[dec] - secs).abs() < 1e-12);
         assert!((n.norm[dec] - notes::env_knob(dec, secs)).abs() < 1e-12);
-        // Un LFO : les champs que `fxc_read_bank` remplit.
-        let mut b = Bank {
-            slots: vec![Slot::default(); 8],
-            ext: true,
+        // Une forme : les unites de son curseur (la vitesse, lineaire sur
+        // 0,01..1000 Hz) ; ni son mode ni ses sorties.
+        let mut h = Js {
+            raw: vec![0.0; shapes::COUNT],
+            norm: vec![0.0; shapes::COUNT],
+            enabled: true,
         };
-        assert!(put_bank_live(&mut b, bank::rate(2), 0.5));
-        assert!((b.slots[1].rate_hz - 0.01 * 2000f64.sqrt()).abs() < 1e-9);
-        assert!(put_bank_live(&mut b, bank::curve(2), 0.75));
-        assert!((b.slots[1].curve - 0.5).abs() < 1e-12);
-        assert!(put_bank_live(&mut b, bank::slew(2), 0.5));
-        assert!((b.slots[1].slew_s - 0.5).abs() < 1e-12);
-        assert!(!put_bank_live(&mut b, bank::slew(2), 0.5), "rien de neuf");
-        assert!(!put_bank_live(&mut b, bank::on(2), 0.5), "pas un bouton");
+        let rate = shapes::p(3, shapes::Field::Rate);
+        assert!(put_live(FxKind::Shapes, &mut h, rate, 0.5));
+        assert!((h.raw[rate] - (0.01 + 0.5 * 999.99)).abs() < 1e-12);
+        assert!(!put_live(FxKind::Shapes, &mut h, rate, 0.5), "rien de neuf");
+        assert!(!put_live(
+            FxKind::Shapes,
+            &mut h,
+            shapes::p(3, shapes::Field::Mode),
+            0.5
+        ));
+        assert!(!put_live(FxKind::Shapes, &mut h, shapes::out(3), 0.5));
     }
 }

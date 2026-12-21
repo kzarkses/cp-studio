@@ -53,8 +53,13 @@ pub struct Snapshot {
     pub fx: Vec<(String, bool)>,
     /// « nom de l'effet||nom du parametre » → ce qu'il porte.
     pub params: BTreeMap<String, PState>,
-    /// Les reglages de la banque locale (normalises), s'il y en avait une.
+    /// Les reglages de la banque locale (normalises), s'il y en avait une :
+    /// un snapshot d'avant les formes (le module les rend aux formes qui ont
+    /// pris ses slots, `mods::CODES_KEY`).
     pub bank: Option<Vec<f64>>,
+    /// Les formes de la piste : (source 301..316, texte de la forme sur une
+    /// ligne, `mods::shape_line`).
+    pub shapes: BTreeMap<i32, String>,
     /// Les reglages internes menes par des sources (comme le preset).
     pub internal: BTreeMap<(String, usize), PState>,
 }
@@ -228,6 +233,9 @@ pub fn encode(p: &Preset) -> String {
         if let Some(v) = &s.bank {
             out.push(format!("snap.bank\t{}", list(v)));
         }
+        for (code, line) in &s.shapes {
+            out.push(format!("snap.shape {code}\t{}", clean(line)));
+        }
         for ((k, i), ps) in &s.internal {
             let e = encode_param("_", ps);
             let rest = e.trim_start_matches("p _ ");
@@ -366,6 +374,13 @@ pub fn decode(s: &str) -> Option<Preset> {
                 }
                 snap = Some((tail.to_string(), Snapshot::default()));
             }
+            "snap.shape" => {
+                if let (Some((_, s)), Some(code)) =
+                    (snap.as_mut(), w.next().and_then(|x| x.parse::<i32>().ok()))
+                {
+                    s.shapes.insert(code, tail.to_string());
+                }
+            }
             "snap.pad" | "snap.macro" | "snap.fx" | "snap.p" | "snap.bank" => {
                 let Some((_, s)) = snap.as_mut() else {
                     continue;
@@ -399,7 +414,8 @@ pub fn decode(s: &str) -> Option<Preset> {
 /// Les effets internes d'une piste dont un snapshot (ou un preset v1) garde
 /// les reglages menes : le GUID de chacun (aucun : il n'y est pas). Les GUID
 /// changent d'une piste ou d'un rappel a l'autre ; le snapshot les range par
-/// genre (« sg », « seq », « source », « notes », « bank », « bridge »).
+/// genre (« sg », « seq », « source », « notes », « bank », « bridge »,
+/// « shapes »).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Internals {
     pub sg: Option<String>,
@@ -410,11 +426,13 @@ pub struct Internals {
     pub notes: Option<String>,
     pub bank: Option<String>,
     pub bridge: Option<String>,
+    /// « FX Constellation - Shapes » : les reglages des formes.
+    pub shapes: Option<String>,
 }
 
 impl Internals {
     /// (genre, GUID) de chaque effet interne.
-    fn kinds(&self) -> [(&'static str, Option<&str>); 6] {
+    fn kinds(&self) -> [(&'static str, Option<&str>); 7] {
         [
             ("sg", self.sg.as_deref()),
             ("seq", self.seq.as_deref()),
@@ -422,6 +440,7 @@ impl Internals {
             ("notes", self.notes.as_deref()),
             ("bank", self.bank.as_deref()),
             ("bridge", self.bridge.as_deref()),
+            ("shapes", self.shapes.as_deref()),
         ]
     }
 }

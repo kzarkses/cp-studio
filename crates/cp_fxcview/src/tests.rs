@@ -49,12 +49,26 @@ impl Bench {
 struct World {
     t: Track,
     fx: Vec<FxRow>,
-    bank: Bank,
     seq: Js,
     roll: Settings,
     src: BTreeMap<i32, f64>,
+    /// Les tetes de lecture des formes.
+    heads: BTreeMap<i32, f64>,
     /// Les modulateurs de la piste (et les globaux).
     mods: Vec<ModRow>,
+}
+
+/// Une forme de la piste (ou un global, `id` non nul) pour les tests.
+fn shape_row(id: u32, name: &str, slot: Option<i32>, s: cp_shape::Shape) -> ModRow {
+    ModRow {
+        id,
+        name: name.into(),
+        color: slot.map_or(2, |s| ((s - 301).rem_euclid(8)) as u8),
+        slot,
+        shape: Some(s),
+        on: true,
+        follow_amp: None,
+    }
 }
 
 fn world() -> World {
@@ -105,7 +119,7 @@ fn world() -> World {
         y: false,
         ..PState::default()
     };
-    ps.add_source(2).unwrap();
+    ps.add_source(302).unwrap();
     ps.add_source(211).unwrap();
     ps.srcs[1].depth = -0.4;
     t.params.insert(pkey("{A}", 3), ps);
@@ -113,20 +127,6 @@ fn world() -> World {
     t.pad.y = 0.35;
     t.pad.zone = [0.1, 0.9, 0.2, 0.8];
     t.macro_names[0] = "Cutoff".into();
-    let mut bank = Bank {
-        slots: vec![Slot::default(); 8],
-        ext: true,
-    };
-    for (i, s) in bank.slots.iter_mut().enumerate() {
-        s.on = i < 3;
-        s.shape = (i % 8) as u8;
-        s.rate_hz = 1.0;
-        s.rate_n = 0.5;
-        s.len = 16;
-        s.steps = [31; 16];
-        s.pho = 0.3;
-    }
-    bank.slots[2].shape = 7;
     let mut seq = Js {
         raw: vec![0.0; 230],
         norm: vec![0.5; 230],
@@ -149,21 +149,36 @@ fn world() -> World {
         }
     }
     seq.raw[220] = 5.0;
+    use cp_shape::Preset;
+    let mut env = Preset::Adsr.shape();
+    env.ms = 900.0;
+    let mut mods = vec![
+        shape_row(0, "LFO 1", Some(301), Preset::Sine.shape()),
+        shape_row(0, "LFO 2", Some(302), Preset::Triangle.shape()),
+        shape_row(0, "Steps 3", Some(303), Preset::ShSteps.shape()),
+        shape_row(0, "ENV 1", Some(304), env),
+    ];
+    mods[3].follow_amp = Some(true);
+    for s in [231, 233] {
+        mods.push(ModRow {
+            id: 0,
+            name: cp_fxc::mods::default_name(s),
+            color: (s - 231) as u8,
+            slot: Some(s),
+            shape: None,
+            on: true,
+            follow_amp: None,
+        });
+    }
+    let heads: BTreeMap<i32, f64> = [(301, 0.3), (302, 0.55), (303, 0.7), (304, 0.2)].into();
     World {
         t,
         fx,
-        bank,
         seq,
         roll: Settings::default(),
         src: BTreeMap::new(),
-        mods: [1, 2, 3, 201, 202, 231, 233]
-            .map(|s| ModRow {
-                id: 0,
-                name: cp_fxc::mods::default_name(s),
-                color: (s.clamp(1, 8) - 1) as u8,
-                slot: Some(s),
-            })
-            .to_vec(),
+        heads,
+        mods,
     }
 }
 
@@ -198,13 +213,11 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
         plan: p,
         bridge: true,
         engine_runs: false,
-        bank: Some(&w.bank),
-        gbank: None,
+        heads: &w.heads,
         seq: Some(&w.seq),
         source: None,
         source_samples: ["", "", ""],
         source_waves: [&[], &[], &[]],
-        notes: None,
         macros: [0.2, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
         preset: "Big one",
         modified: true,
@@ -273,9 +286,9 @@ fn the_three_tabs_draw() {
     v.kb_open = true;
     b.shot(&mut v, &d, "seq");
     v.show_panel("fx");
-    v.sel_slot = 3;
+    v.sel_slot = 303;
     b.shot(&mut v, &d, "step");
-    v.sel_slot = 202;
+    v.sel_slot = 304;
     b.shot(&mut v, &d, "env");
     let mut small = Bench::new(820, 640);
     small.shot(&mut v, &d, "narrow");
@@ -385,12 +398,12 @@ fn gestures_become_acts() {
     );
     v.event(&up(r.cx(), r.cy() + 25.0, Button::Left, alt));
     // Une pastille de source tiree sur ce bouton.
-    let dot = rect(&v, &Ctl::TileDot(1));
+    let dot = rect(&v, &Ctl::TileDot(301));
     v.event(&down(dot.cx(), dot.cy(), Button::Left, none()));
     v.event(&mv(r.cx(), r.cy(), none()));
     assert!(v.carrying());
     let a = v.event(&up(r.cx(), r.cy(), Button::Left, none()));
-    assert_eq!(a, Some(Act::Drop(1, k)));
+    assert_eq!(a, Some(Act::Drop(301, k)));
     // Une zone tiree au clic droit sur le pad.
     let r = rect(&v, &Ctl::Pad);
     v.event(&down(
@@ -875,12 +888,11 @@ fn le_cout_d_une_image_de_sources() {
             let mut fulls = 0;
             for k in 0..12 {
                 let ph = (k as f64 * 0.083) % 1.0;
-                w.src.insert(1, ph);
-                w.src.insert(2, 1.0 - ph);
+                w.src.insert(301, ph);
+                w.src.insert(302, 1.0 - ph);
                 w.src.insert(211, 0.5 + 0.4 * (ph - 0.5));
-                for (i, s) in w.bank.slots.iter_mut().enumerate() {
-                    s.out = (ph + i as f64 * 0.1) % 1.0;
-                    s.pho = (ph + i as f64 * 0.1) % 1.0;
+                for (i, h) in w.heads.values_mut().enumerate() {
+                    *h = (ph + i as f64 * 0.1) % 1.0;
                 }
                 let d = data(&w, &p);
                 let t0 = std::time::Instant::now();
@@ -981,13 +993,18 @@ fn shift_in_the_middle_of_a_gesture_does_not_jump() {
     assert!((e - c).abs() < 1e-9);
 }
 
-/// Un modulateur de la piste (ou un global, `id` non nul) pour les tests.
+/// Un modulateur de la piste (ou un global, `id` non nul) pour les tests :
+/// une forme (le sinus) ou une source de note.
 fn row(id: u32, name: &str, slot: Option<i32>) -> crate::ModRow {
+    let is_shape = slot.is_none_or(|s| s > 300);
     crate::ModRow {
         id,
         name: name.into(),
-        color: slot.map_or(2, |s| (s.clamp(1, 8) - 1) as u8),
+        color: slot.map_or(2, |s| ((s - 1).rem_euclid(8)) as u8),
         slot,
+        shape: is_shape.then(cp_shape::Shape::default),
+        on: true,
+        follow_amp: None,
     }
 }
 
@@ -1029,21 +1046,19 @@ fn readable(v: &View) -> Vec<String> {
 
 #[test]
 fn the_modulators_sit_in_their_categories() {
-    // La maquette : LFO 1, LFO 2, Steps 3 ; ENV 1 ; SEQ A / B ; NOTE, RAND ;
-    // Wobble, un global copie ici, et Drift, un global pas encore ici.
+    // La maquette : LFO 1, LFO 2, Steps 3, ENV 1 dans SHAPES ; SEQ A / B ;
+    // NOTE, RAND ; Wobble, un global copie ici, et Drift, un global pas
+    // encore ici.
+    use cp_shape::{Mode, Preset};
     let mut w = world();
-    w.bank.slots[3].on = true;
-    w.bank.slots[3].shape = 0;
-    w.mods = vec![
-        row(0, "LFO 1", Some(1)),
-        row(0, "LFO 2", Some(2)),
-        row(0, "Steps 3", Some(3)),
-        row(0, "ENV 1", Some(201)),
-        row(0, "NOTE", Some(231)),
-        row(0, "RAND", Some(233)),
-        row(7, "Wobble", Some(4)),
-        row(9, "Drift", None),
-    ];
+    w.mods.push(shape_row(
+        7,
+        "Wobble",
+        Some(305),
+        Preset::RandomSmooth.shape(),
+    ));
+    w.mods
+        .push(shape_row(9, "Drift", None, Preset::Saw.shape()));
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let th = his_theme();
@@ -1053,41 +1068,63 @@ fn the_modulators_sit_in_their_categories() {
     v.show_panel("mods");
     b.shot(&mut v, &d, "mods_cats");
     v.layout(&d, &th, 1500.0, 820.0);
-    assert_eq!(
-        cat_heads(&v),
-        ["LFO", "ENVELOPES", "SEQUENCER", "NOTES", "GLOBAL"]
-    );
-    // Un « + » par categorie ou l'on cree ; aucun pour SEQUENCER, et plus
-    // de « + » en haut a droite.
+    assert_eq!(cat_heads(&v), ["SHAPES", "SEQUENCER", "NOTES", "GLOBAL"]);
+    // Un « + » par categorie ou l'on cree ; aucun pour SEQUENCER.
     let adds: Vec<Ctl> = v
         .items()
         .iter()
         .filter(|i| matches!(i.ctl, Ctl::ModAdd(_)))
         .map(|i| i.ctl.clone())
         .collect();
-    assert_eq!(
-        adds,
-        vec![
-            Ctl::ModAdd(0),
-            Ctl::ModAdd(1),
-            Ctl::ModAdd(3),
-            Ctl::ModAdd(4)
-        ]
-    );
-    let r = rect(&v, &Ctl::ModAdd(3));
+    assert_eq!(adds, vec![Ctl::ModAdd(0), Ctl::ModAdd(2), Ctl::ModAdd(3)]);
+    let r = rect(&v, &Ctl::ModAdd(0));
     assert!(r.w <= 18.5 && r.h <= 16.5, "{r:?}");
     v.event(&down(r.cx(), r.cy(), Button::Left, none()));
     assert!(matches!(
         v.event(&up(r.cx(), r.cy(), Button::Left, none())),
-        Some(Act::Click(Ctl::ModAdd(3), _))
+        Some(Act::Click(Ctl::ModAdd(0), _))
     ));
-    // Le global copie ici est dans GLOBAL, sous NOTES, nomme par lui.
     let at = |v: &View, c: Ctl| v.items().iter().find(|i| i.ctl == c).cloned().unwrap();
-    let wob = at(&v, Ctl::Tile(4));
+    // Chaque tuile d'une forme : ses VRAIS points et le glyphe de son mode.
+    match &at(&v, Ctl::Tile(301)).look {
+        Look::Tile {
+            pts, glyph, phase, ..
+        } => {
+            let s = Preset::Sine.shape();
+            assert!(pts.len() > 20 && *glyph == Some(true) && phase.is_some());
+            for (x, y) in pts {
+                assert!((s.value_at(*x as f64) - *y as f64).abs() < 1e-3, "{x} {y}");
+            }
+        }
+        l => panic!("{l:?}"),
+    }
+    match &at(&v, Ctl::Tile(303)).look {
+        // Des marches : un palier puis une contremarche par pas.
+        Look::Tile { pts, .. } => assert!(pts.len() >= 16),
+        l => panic!("{l:?}"),
+    }
+    assert!(matches!(
+        at(&v, Ctl::Tile(304)).look,
+        Look::Tile {
+            glyph: Some(false),
+            ..
+        }
+    ));
+    assert!(matches!(
+        at(&v, Ctl::Tile(231)).look,
+        Look::Tile { glyph: None, .. }
+    ));
+    assert_eq!(w.mods[3].shape.as_ref().unwrap().mode, Mode::Sustain);
+    // Le global copie ici est dans GLOBAL, sous NOTES, nomme par lui.
+    let wob = at(&v, Ctl::Tile(305));
     assert!(matches!(&wob.look, Look::Tile { title, .. } if title == "Wobble"));
     assert!(wob.r.y > at(&v, Ctl::Tile(231)).r.y);
     assert!(at(&v, Ctl::Tile(222)).r.y < at(&v, Ctl::Tile(231)).r.y);
-    // Un global pas encore ici : un clic l'y pose.
+    // Un global pas encore ici : sa forme (le Saw), et un clic l'y pose.
+    assert!(
+        matches!(&at(&v, Ctl::ModTile(9)).look, Look::Tile { pts, on: false, .. }
+        if pts.first() == Some(&(0.0, 1.0)) && pts.last() == Some(&(1.0, 0.0)))
+    );
     let r = rect(&v, &Ctl::ModTile(9));
     v.event(&down(r.cx(), r.cy(), Button::Left, none()));
     assert!(matches!(
@@ -1095,19 +1132,19 @@ fn the_modulators_sit_in_their_categories() {
         Some(Act::Click(Ctl::ModTile(9), _))
     ));
     // Quatre tuiles de front.
-    let (t1, t2) = (at(&v, Ctl::Tile(1)), at(&v, Ctl::Tile(2)));
+    let (t1, t2) = (at(&v, Ctl::Tile(301)), at(&v, Ctl::Tile(302)));
     assert!((t1.r.y - t2.r.y).abs() < 0.5 && t2.r.x > t1.r.x);
-    // Quatre enveloppes : plus de « + » ; les quatre notes : non plus.
+    // Seize formes : plus de « + » ; les quatre notes : non plus.
     let mut w2 = world();
-    w2.mods = (201..=204)
-        .chain(231..=234)
+    w2.mods = (301..=316)
         .map(|s| row(0, &cp_fxc::mods::default_name(s), Some(s)))
+        .chain((231..=234).map(|s| row(0, &cp_fxc::mods::default_name(s), Some(s))))
         .collect();
     let d2 = data(&w2, &p);
     v.layout(&d2, &th, 1500.0, 820.0);
     let has = |v: &View, c: Ctl| v.items().iter().any(|i| i.ctl == c);
-    assert!(!has(&v, Ctl::ModAdd(1)) && !has(&v, Ctl::ModAdd(3)));
-    assert!(has(&v, Ctl::ModAdd(0)) && has(&v, Ctl::ModAdd(4)));
+    assert!(!has(&v, Ctl::ModAdd(0)) && !has(&v, Ctl::ModAdd(2)));
+    assert!(has(&v, Ctl::ModAdd(3)));
     b.shot(&mut v, &d2, "mods_full");
 }
 
@@ -1127,31 +1164,30 @@ fn a_fresh_track_has_a_blank_workstation() {
     v.show_panel("mods");
     b.shot(&mut v, &d, "mods_fresh");
     v.layout(&d, &th, 1500.0, 820.0);
-    // Aucune tuile, aucun editeur (rien n'est choisi par defaut), meme si
-    // la banque a des slots allumes que personne ne tient encore.
+    // Aucune tuile, aucun editeur (rien n'est choisi par defaut).
     assert_eq!(v.sel_slot, 0);
     assert!(!v.items().iter().any(|i| matches!(
         i.ctl,
         Ctl::Tile(_) | Ctl::TileDot(_) | Ctl::ModTile(_) | Ctl::SlotOn | Ctl::ModGlobal
     )));
     // Les tetes ou l'on cree, sans compte ; pas de SEQUENCER sans
-    // sequenceur ; plus de ligne « aucun modulateur ».
-    assert_eq!(cat_heads(&v), ["LFO", "ENVELOPES", "NOTES", "GLOBAL"]);
+    // sequenceur.
+    assert_eq!(cat_heads(&v), ["SHAPES", "NOTES", "GLOBAL"]);
     assert!(!readable(&v).iter().any(|s| s.contains("No modulator")));
-    // Un slot choisi sans modulateur (l'ancien « CP LFO 3 ») : pas
-    // d'editeur fantome.
-    v.sel_slot = 3;
-    v.layout(&d, &th, 1500.0, 820.0);
-    assert!(!v.items().iter().any(|i| i.ctl == Ctl::SlotOn));
-    v.sel_slot = 202;
-    v.layout(&d, &th, 1500.0, 820.0);
-    assert!(!v.items().iter().any(|i| i.ctl == Ctl::SlotOn));
+    // Un slot choisi sans modulateur : pas d'editeur fantome.
+    for sel in [303, 3, 202] {
+        v.sel_slot = sel;
+        v.layout(&d, &th, 1500.0, 820.0);
+        assert!(!v.items().iter().any(|i| i.ctl == Ctl::SlotOn), "{sel}");
+    }
 }
 
 #[test]
-fn the_editor_shows_the_chosen_modulator_by_its_name() {
+fn the_editor_shows_the_chosen_shape_as_on_the_mockup() {
+    use cp_shape::{Div, Preset};
     let mut w = world();
-    w.mods.push(row(7, "Wobble", Some(4)));
+    w.mods
+        .push(shape_row(7, "Wobble", Some(305), Preset::Sine.shape()));
     let p = plan(&w.t, &chain(), &Ctx::default());
     let d = data(&w, &p);
     let th = his_theme();
@@ -1177,33 +1213,168 @@ fn the_editor_shows_the_chosen_modulator_by_its_name() {
             })
             .collect()
     };
-    // Un LFO de la piste : son nom, le globe pour le rendre global.
-    v.sel_slot = 1;
+    let has = |v: &View, c: Ctl| v.items().iter().any(|i| i.ctl == c);
+    // Une boucle de la piste : son nom, l'agrandissement, le globe pour la
+    // rendre globale, l'interrupteur ; la forme, le mode, le preset, la
+    // synchro, la polarite, le de, les quatre boutons.
+    v.sel_slot = 301;
     b.shot(&mut v, &d, "mods_editor_lfo");
     v.layout(&d, &th, 1500.0, 820.0);
     assert!(strong(&v).iter().any(|s| s == "LFO 1"), "{:?}", strong(&v));
     assert_eq!(button(&v, Ctl::ModGlobal), Some((false, true)));
     assert_eq!(button(&v, Ctl::SlotOn), Some((true, true)));
+    let exp = v
+        .items()
+        .iter()
+        .find(|i| i.ctl == Ctl::ShapeExpand)
+        .unwrap();
+    assert!(exp.tip.contains("next step"));
+    for c in [
+        Ctl::ShapeMode(0),
+        Ctl::ShapeMode(3),
+        Ctl::ShapePreset,
+        Ctl::ShapeSync,
+        Ctl::ShapePol(false),
+        Ctl::ShapePol(true),
+        Ctl::ShapeSeed,
+        Ctl::ShapeKnob(0),
+        Ctl::ShapeKnob(1),
+        Ctl::ShapeKnob(2),
+        Ctl::ShapeKnob(3),
+    ] {
+        assert!(has(&v, c.clone()), "{c:?}");
+    }
+    assert!(!has(&v, Ctl::ShapeFollow), "pas d'ampli a suivre");
+    let label = |v: &View, c: Ctl| {
+        v.items()
+            .iter()
+            .find(|i| i.ctl == c)
+            .map(|i| match &i.look {
+                Look::Knob { label, value, .. } => (label.clone(), value.clone()),
+                Look::Menu { label, .. } | Look::Button { label, .. } => {
+                    (label.clone(), String::new())
+                }
+                Look::Seg { label, sel, .. } => (label.clone(), sel.to_string()),
+                l => panic!("{l:?}"),
+            })
+    };
+    assert_eq!(label(&v, Ctl::ShapePreset).unwrap().0, "Sine");
+    assert_eq!(label(&v, Ctl::ShapeSync).unwrap().0, "1 bar");
+    assert_eq!(
+        label(&v, Ctl::ShapeKnob(0)).unwrap(),
+        ("RATE".into(), "1 bar".into())
+    );
+    assert_eq!(
+        label(&v, Ctl::ShapeMode(0)).unwrap(),
+        ("LOOP".into(), "true".into())
+    );
+    // Une enveloppe (l'ENV 1 d'avant) : TIME, SUSTAIN, l'ampli suivi, et
+    // jamais globale (elle suit les notes de sa piste).
+    v.sel_slot = 304;
+    b.shot(&mut v, &d, "mods_editor_env");
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert_eq!(button(&v, Ctl::ModGlobal), Some((false, false)));
+    assert_eq!(
+        label(&v, Ctl::ShapeKnob(0)).unwrap(),
+        ("TIME".into(), "900 ms".into())
+    );
+    assert_eq!(label(&v, Ctl::ShapeMode(3)).unwrap().1, "true");
+    assert_eq!(label(&v, Ctl::ShapePreset).unwrap().0, "ADSR");
+    assert!(matches!(
+        v.items()
+            .iter()
+            .find(|i| i.ctl == Ctl::ShapeFollow)
+            .map(|i| &i.look),
+        Some(Look::Chip { on: true, .. })
+    ));
+    // Une forme a soi (un point bouge) : « Custom » ; libre : sa vitesse.
+    let mut w3 = world();
+    let s = w3.mods[0].shape.as_mut().unwrap();
+    s.move_point(1, 0.3, 0.9);
+    s.sync = None;
+    s.hz = 2.5;
+    let d3 = data(&w3, &p);
+    v.sel_slot = 301;
+    v.layout(&d3, &th, 1500.0, 820.0);
+    assert_eq!(label(&v, Ctl::ShapePreset).unwrap().0, "Custom");
+    assert_eq!(label(&v, Ctl::ShapeKnob(0)).unwrap().1, "2.50 Hz");
+    // Les vitesses audio (jusqu'a 1 kHz) : en Hz entiers, puis en kHz ; le
+    // bouton suit une loi logarithmique sur 0,01..1000 Hz (1 Hz aux deux
+    // cinquiemes de sa course).
+    let at = |hz: f64| {
+        let mut s = cp_shape::Shape::default();
+        s.sync = None;
+        s.hz = hz;
+        s.validate();
+        crate::shapes::rate_text(&s)
+    };
+    assert_eq!(
+        [
+            at(0.25),
+            at(17.0),
+            at(250.0),
+            at(999.9),
+            at(1000.0),
+            at(5000.0)
+        ],
+        [
+            "0.250 Hz", "17.00 Hz", "250 Hz", "1.0 kHz", "1.0 kHz", "1.0 kHz"
+        ]
+        .map(String::from)
+    );
+    {
+        use cp_fxc::slots::shapes::{Field, from_knob, knob};
+        assert!((knob(Field::Rate, 1.0) - 0.4).abs() < 1e-12);
+        assert_eq!(
+            (knob(Field::Rate, 0.01), knob(Field::Rate, 1000.0)),
+            (0.0, 1.0)
+        );
+        assert!((from_knob(Field::Rate, 0.6) - 10.0).abs() < 1e-9);
+        assert!((from_knob(Field::Rate, 0.8) - 100.0).abs() < 1e-9);
+    }
+    assert_eq!(label(&v, Ctl::ShapeSync).unwrap().0, "Free");
+    let _ = Div::BAR;
     // Un global : le globe allume.
-    v.sel_slot = 4;
+    v.sel_slot = 305;
     b.shot(&mut v, &d, "mods_editor_global");
     v.layout(&d, &th, 1500.0, 820.0);
     assert!(strong(&v).iter().any(|s| s == "Wobble"));
     assert_eq!(button(&v, Ctl::ModGlobal), Some((true, true)));
-    // Une enveloppe suit les notes de sa piste : jamais globale.
-    v.sel_slot = 201;
-    v.layout(&d, &th, 1500.0, 820.0);
-    assert_eq!(button(&v, Ctl::ModGlobal), Some((false, false)));
     // Une source de note : sa tete et ce qu'elle mene (rien encore).
     v.sel_slot = 231;
     b.shot(&mut v, &d, "mods_editor_note");
     v.layout(&d, &th, 1500.0, 820.0);
     assert!(strong(&v).iter().any(|s| s == "NOTE"));
     assert_eq!(button(&v, Ctl::SlotOn), Some((true, false)));
+    // Les reglages d'une forme se modulent (par le JSFX Shapes), jamais par
+    // elle-meme ; RATE ou TIME selon le mode.
+    let guids = Guids {
+        shapes: Some("{H}".into()),
+        ..Guids::default()
+    };
+    use cp_fxc::slots::shapes::{Field, p as sp};
+    assert_eq!(
+        crate::internal_key(&Ctl::ShapeKnob(0), &guids, 301, true),
+        Some(pkey("{H}", sp(1, Field::Rate)))
+    );
+    assert_eq!(
+        crate::internal_key(&Ctl::ShapeKnob(0), &guids, 304, false),
+        Some(pkey("{H}", sp(4, Field::Time)))
+    );
+    assert_eq!(
+        crate::internal_key(&Ctl::ShapeKnob(3), &guids, 302, true),
+        Some(pkey("{H}", sp(2, Field::Random)))
+    );
+    assert_eq!(
+        crate::internal_key(&Ctl::ShapeKnob(1), &guids, 231, true),
+        None
+    );
+    assert!(crate::self_source(&Ctl::ShapeKnob(1), 302, 302));
+    assert!(!crate::self_source(&Ctl::ShapeKnob(1), 301, 302));
     // L'ecran ne dit jamais « CP ».
-    for sel in [0, 1, 4, 201, 231, 221] {
+    for sel in [0, 301, 304, 305, 231, 221] {
         v.sel_slot = sel;
-        for tab in ["fx", "source", "seq"] {
+        for tab in ["fx", "source", "seq", "mods"] {
             v.show_panel(tab);
             v.layout(&d, &th, 1500.0, 820.0);
             let cp: Vec<String> = readable(&v)
@@ -1261,7 +1432,7 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
         }
         // Chaque bouton se module ; le PITCH par son PITCH MOD.
         for k in &knobs {
-            let key = crate::internal_key(&Ctl::Js(SRC, *k), &d2.guids, 0);
+            let key = crate::internal_key(&Ctl::Js(SRC, *k), &d2.guids, 0, true);
             assert_eq!(key, Some(pkey("{SRC}", link_target(*k))), "{name} {k}");
             assert!(v.linkable(&Ctl::Js(SRC, *k)), "{name} {k}");
         }
@@ -1273,7 +1444,7 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
         );
     }
     assert_eq!(
-        crate::internal_key(&Ctl::Js(SRC, cp_source::layer_param(1, 4)), &guids, 0),
+        crate::internal_key(&Ctl::Js(SRC, cp_source::layer_param(1, 4)), &guids, 0, true),
         Some(pkey(
             "{SRC}",
             cp_source::layer_x(1, cp_source::x::PITCH_MOD)
@@ -1312,20 +1483,20 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
     );
     // Sans GUID, rien a moduler encore.
     assert_eq!(
-        crate::internal_key(&Ctl::Js(SRC, p::CUTOFF), &d.guids, 0),
+        crate::internal_key(&Ctl::Js(SRC, p::CUTOFF), &d.guids, 0, true),
         None
     );
     // Ni les boites aux lettres, ni HOLD, ni les sorties.
     for k in [22, 39, 55, p::HOLD, p::ENV_OUT, p::PEAK_OUT, p::VOICES_OUT] {
         assert_eq!(
-            crate::internal_key(&Ctl::Js(SRC, k), &guids, 0),
+            crate::internal_key(&Ctl::Js(SRC, k), &guids, 0, true),
             None,
             "{k}"
         );
         assert!(!v.linkable(&Ctl::Js(SRC, k)), "{k}");
     }
     assert_eq!(
-        crate::internal_key(&Ctl::Js(SRC, cp_source::N_PARAMS), &guids, 0),
+        crate::internal_key(&Ctl::Js(SRC, cp_source::N_PARAMS), &guids, 0, true),
         None
     );
 }
@@ -1333,7 +1504,7 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
 #[test]
 fn a_hidden_source_still_names_its_links() {
     // CP Source n'a pas de rangee dans EFFECTS ; un de ses reglages, mene par
-    // l'LFO 2, se nomme quand meme (l'onglet Links, ce que le slot mene).
+    // LFO 2, se nomme quand meme (l'onglet Links, ce que la forme mene).
     let mut w = world();
     let mut ps = PState {
         sel: true,
@@ -1343,7 +1514,7 @@ fn a_hidden_source_still_names_its_links() {
         y: false,
         ..PState::default()
     };
-    ps.add_source(2).unwrap();
+    ps.add_source(302).unwrap();
     w.t.params.insert(pkey("{SRC}", 5), ps);
     let inner = vec![FxRow {
         guid: "{SRC}".into(),
@@ -1396,7 +1567,7 @@ fn a_hidden_source_still_names_its_links() {
     assert!(t.iter().any(|s| s == "Shape · Source"), "{t:?}");
     assert!(!t.iter().any(|s| s.starts_with("? ")), "{t:?}");
     v.rack_tab = 0;
-    v.sel_slot = 2;
+    v.sel_slot = 302;
     v.layout(&d, &th, 1500.0, 820.0);
     let t = texts(&v);
     assert!(t.iter().any(|s| s == "Shape"), "{t:?}");
@@ -1418,7 +1589,7 @@ fn in_map_mode_a_click_links_the_chosen_source() {
     assert_eq!(v.event(&up(r.cx(), r.cy(), Button::Left, none())), None);
     // En mode Map, il lie (ou delie) la source choisie.
     v.map = true;
-    v.sel_slot = 2;
+    v.sel_slot = 302;
     v.layout(&d, &th, 1500.0, 820.0);
     v.event(&down(r.cx(), r.cy(), Button::Left, none()));
     assert_eq!(
@@ -1991,117 +2162,6 @@ fn a_dragged_tab_preview_repaints_whole_frames() {
     assert_eq!(v.damage(), None);
 }
 
-/// ENV 1-4 : des enveloppes de note (le JSFX des notes), toujours la : les
-/// tuiles allumees, l'editeur sur le bloc ENV (secondes) ; ENV 1 suit l'AMP
-/// de CP Source quand elle est la.
-#[test]
-fn the_envelopes_live_in_the_notes_jsfx() {
-    use cp_fxc::slots::notes::{COUNT_ENV, E_ATTACK, E_SUSTAIN, E_SYNC, env_p};
-    use cp_source::{AMP_ENV, PARAMS, p};
-    let w = world();
-    let p_ = plan(&w.t, &chain(), &Ctx::default());
-    let th = his_theme();
-    let mut b = Bench::new(1500, 820);
-    b.th = th.clone();
-    let mut v = fx_view();
-    v.show_panel("mods");
-    let d = data(&w, &p_);
-    v.layout(&d, &th, 1500.0, 820.0);
-    // Les tuiles des enveloppes de la piste (ENV 1, ENV 2) : allumees sans
-    // Sound Gen ni JSFX des notes ; ENV 3 n'existe pas sur cette piste.
-    for s in 201..=202 {
-        let lit = v
-            .items()
-            .iter()
-            .any(|i| i.ctl == Ctl::Tile(s) && matches!(i.look, Look::Tile { on: true, .. }));
-        assert!(lit, "ENV {}", s - 200);
-    }
-    assert!(!v.items().iter().any(|i| i.ctl == Ctl::Tile(203)));
-    // L'editeur d'ENV 2 sans le JSFX : ses defauts, ses gestes sur NOTES.
-    v.sel_slot = 202;
-    v.layout(&d, &th, 1500.0, 820.0);
-    b.shot(&mut v, &d, "env2_default");
-    let has = |v: &View, c: Ctl| v.items().iter().any(|i| i.ctl == c);
-    assert!(has(&v, Ctl::Js(panels::NOTES, env_p(1, E_ATTACK))));
-    assert!(has(&v, Ctl::JsMenu(panels::NOTES, env_p(1, E_SYNC))));
-    // Avec le JSFX : ses valeurs (ENV 2 en 25 ms d'attaque).
-    let mut notes = Js {
-        raw: vec![0.0; COUNT_ENV],
-        norm: vec![0.0; COUNT_ENV],
-        enabled: true,
-    };
-    notes.raw[env_p(1, E_ATTACK)] = 0.025;
-    notes.norm[env_p(1, E_ATTACK)] = 0.3;
-    notes.raw[env_p(1, E_SUSTAIN)] = 0.5;
-    let guids = Guids {
-        notes: Some("{N}".into()),
-        ..Guids::default()
-    };
-    let d2 = Data {
-        notes: Some(&notes),
-        guids: guids.clone(),
-        ..data(&w, &p_)
-    };
-    v.layout(&d2, &th, 1500.0, 820.0);
-    let k = v
-        .items()
-        .iter()
-        .find(|i| i.ctl == Ctl::Js(panels::NOTES, env_p(1, E_ATTACK)))
-        .cloned()
-        .unwrap();
-    assert!(
-        matches!(&k.look, Look::Knob { v, value, .. } if (*v - 0.3).abs() < 1e-9 && value == "25 ms"),
-        "{:?}",
-        k.look
-    );
-    // Ses temps se modulent, jamais par elle-meme ; la division non.
-    let a2 = Ctl::Js(panels::NOTES, env_p(1, E_ATTACK));
-    assert_eq!(
-        crate::internal_key(&a2, &guids, 0),
-        Some(pkey("{N}", env_p(1, E_ATTACK)))
-    );
-    assert!(v.linkable(&a2));
-    assert!(crate::self_source(&a2, 202, 0) && !crate::self_source(&a2, 203, 0));
-    assert!(!v.linkable(&Ctl::Js(panels::NOTES, env_p(1, E_SYNC))));
-    assert!(!v.linkable(&Ctl::Js(panels::NOTES, cp_fxc::slots::notes::ENV_OUT[1])));
-    // ENV 1 avec la Source : ses boutons sont ceux de l'AMP, « AMP » ouvre
-    // la bande de la Source.
-    let src = Js {
-        raw: PARAMS.iter().map(|(_, v)| *v).collect(),
-        norm: PARAMS.iter().map(|(_, v)| *v).collect(),
-        enabled: true,
-    };
-    let d3 = Data {
-        source: Some(&src),
-        notes: Some(&notes),
-        ..data(&w, &p_)
-    };
-    v.sel_slot = 201;
-    v.layout(&d3, &th, 1500.0, 820.0);
-    b.shot(&mut v, &d3, "env1_amp");
-    assert!(has(&v, Ctl::SourceOpen(crate::band::AMP)));
-    for k in &AMP_ENV[..6] {
-        assert!(has(&v, Ctl::Js(SRC, *k)), "{k}");
-    }
-    assert!(has(&v, Ctl::JsMenu(SRC, p::AMP_SYNC)));
-    let open = Ctl::SourceOpen(crate::band::AMP);
-    let r = rect(&v, &open);
-    v.src_open = 0;
-    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
-    assert_eq!(
-        v.event(&up(r.cx(), r.cy(), Button::Left, none())),
-        Some(Act::Changed)
-    );
-    assert_ne!(v.src_open & (1 << crate::band::AMP), 0);
-    v.layout(&d3, &th, 1500.0, 820.0);
-    assert!(v.solve_now().content_of("source").is_some());
-    // Sans CP Source, ENV 1 est une enveloppe comme les autres.
-    v.sel_slot = 201;
-    v.layout(&d2, &th, 1500.0, 820.0);
-    assert!(!has(&v, Ctl::SourceOpen(crate::band::AMP)));
-    assert!(has(&v, Ctl::Js(panels::NOTES, env_p(0, E_ATTACK))));
-}
-
 /// Un son de batterie (cretes 0..1) pour les planches.
 fn kick_wave() -> Vec<f32> {
     (0..600)
@@ -2391,9 +2451,8 @@ fn knob_kind(c: &Ctl) -> &'static str {
         Ctl::Knob(_) => "effect",
         Ctl::Js(SRC, _) => "source",
         Ctl::Js(panels::SEQ, _) => "sequencer",
-        Ctl::Js(panels::NOTES, _) => "envelope",
         Ctl::Macro(_) => "macro",
-        Ctl::SlotKnob(_) => "lfo",
+        Ctl::ShapeKnob(_) => "shape",
         Ctl::PadField(_) => "pad",
         _ => "other",
     }
@@ -2413,7 +2472,7 @@ fn a_double_click_resets_every_knob() {
         source: Some("{SRC}".into()),
         seq: Some("{SEQ}".into()),
         notes: Some("{NT}".into()),
-        bank: Some("{BK}".into()),
+        shapes: Some("{H}".into()),
         bridge: Some("{BR}".into()),
         ..Guids::default()
     };
@@ -2422,15 +2481,15 @@ fn a_double_click_resets_every_knob() {
     v.src_open = 0xff;
     let mut seen = std::collections::BTreeSet::new();
     // (panneau, modulateur choisi) : EFFECTS, la Source, le sequenceur, les
-    // macros, le pad, l'editeur d'un LFO, celui d'une enveloppe.
+    // macros, le pad, l'editeur d'une boucle, celui d'une enveloppe.
     for (panel, sel) in [
         ("fx", 0),
         ("source", 0),
         ("seq", 0),
         ("macros", 0),
         ("constellation", 0),
-        ("mods", 1),
-        ("mods", 202),
+        ("mods", 301),
+        ("mods", 304),
     ] {
         let d = Data {
             source: Some(&src),
@@ -2454,15 +2513,7 @@ fn a_double_click_resets_every_knob() {
             seen.insert(knob_kind(&c));
         }
     }
-    for k in [
-        "effect",
-        "source",
-        "sequencer",
-        "envelope",
-        "macro",
-        "lfo",
-        "pad",
-    ] {
+    for k in ["effect", "source", "sequencer", "macro", "shape", "pad"] {
         assert!(seen.contains(k), "{k} : {seen:?}");
     }
 }
@@ -2540,7 +2591,7 @@ fn a_modulated_source_knob_and_its_drawing_follow_every_frame() {
         range: 0.5,
         ..PState::default()
     };
-    ps.add_source(1).unwrap();
+    ps.add_source(301).unwrap();
     w.t.params.insert(pkey("{SRC}", p::CUTOFF), ps);
     let pl = plan(&w.t, &chain(), &Ctx::default());
     let mut src = Js {
@@ -2559,7 +2610,7 @@ fn a_modulated_source_knob_and_its_drawing_follow_every_frame() {
     let k = Ctl::Js(SRC, p::CUTOFF);
     let mut frames: Vec<(f64, Option<f64>, Vec<Look>)> = Vec::new();
     for (i, lfo) in [0.2, 0.2, 0.8].into_iter().enumerate() {
-        w.src.insert(1, lfo);
+        w.src.insert(301, lfo);
         // Ce que le module pose a chaque image : base + profondeur x ecart.
         let live = 0.5 + 0.5 * (lfo - 0.5);
         src.norm[p::CUTOFF] = live;
@@ -2623,7 +2674,7 @@ fn le_cout_d_une_image_de_source_modulee() {
             range: 0.5,
             ..PState::default()
         };
-        ps.add_source(1).unwrap();
+        ps.add_source(301).unwrap();
         w.t.params.insert(pkey("{SRC}", k), ps);
     }
     let pl = plan(&w.t, &chain(), &Ctx::default());
@@ -2646,7 +2697,7 @@ fn le_cout_d_une_image_de_source_modulee() {
             let n = 40;
             for i in 0..n + 2 {
                 let lfo = 0.5 + 0.5 * (i as f64 * 0.37).sin();
-                w.src.insert(1, lfo);
+                w.src.insert(301, lfo);
                 if follow {
                     for k in [p::CUTOFF, p::ATTACK] {
                         src.norm[k] = 0.5 + 0.5 * (lfo - 0.5);

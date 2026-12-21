@@ -1058,17 +1058,37 @@ impl View {
                     cv.fill_circle(r.cx(), r.cy(), rr, *color);
                 }
             }
+            Look::ModeGlyph { loops, color } => {
+                mode_glyph(cv, r, *loops, tk.stroke(1.3), *color);
+            }
             Look::Tile {
                 title,
                 color,
                 on,
                 count,
-                shape,
+                pts,
+                glyph,
                 phase,
                 sel,
                 hl,
             } => self.draw_tile(
-                cv, text, tk, it, r, hov, title, *color, *on, *count, *shape, *phase, *sel, *hl,
+                cv,
+                text,
+                tk,
+                it,
+                r,
+                hov,
+                TileArt {
+                    title,
+                    color: *color,
+                    on: *on,
+                    count: *count,
+                    pts,
+                    glyph: *glyph,
+                    phase: *phase,
+                    sel: *sel,
+                    hl: *hl,
+                },
             ),
             Look::Steps {
                 n,
@@ -1366,25 +1386,19 @@ impl View {
         it: &Item,
         r: R,
         hov: bool,
-        title: &str,
-        color: Color,
-        on: bool,
-        count: usize,
-        shape: Option<(u8, f64)>,
-        phase: Option<f64>,
-        sel: bool,
-        hl: bool,
+        a: TileArt<'_>,
     ) {
         // Une tuile de la maquette : 36 px, 3 / 5 px dedans ; sa tete (le
-        // point, le nom en 10 px, le compte a droite), sa petite onde de
-        // 13 px dans la couleur de la source. Choisie : le fond d'un corps
-        // de bouton et le bord de sa couleur.
+        // point, le nom en 10 px, le compte a droite), puis le glyphe de son
+        // mode (9 px) et sa petite onde de 13 px dans la couleur de la
+        // source. Choisie : le fond d'un corps de bouton et le bord de sa
+        // couleur.
         let c = &tk.c;
         let s = tk.scale;
         let rr = tk.r.ctl;
-        let (bg, line) = if sel {
-            (c.select, color)
-        } else if hl || hov {
+        let (bg, line) = if a.sel {
+            (c.select, a.color)
+        } else if a.hl || hov {
             (tk.hover(c.bar), c.seam)
         } else {
             (c.bar, c.seam)
@@ -1395,7 +1409,7 @@ impl View {
         let head = tk.s(14.0);
         let f = tk.font(F::Small);
         let tx = r.x + px + tk.s(6.0) + tk.sp.x4;
-        let cw = if count > 0 { tk.s(12.0) } else { 0.0 };
+        let cw = if a.count > 0 { tk.s(12.0) } else { 0.0 };
         put(
             text,
             cv,
@@ -1404,15 +1418,15 @@ impl View {
             r.y + py,
             r.right() - px - cw - tx,
             head,
-            title,
-            if on { c.text } else { c.dim },
+            a.title,
+            if a.on { c.text } else { c.dim },
             Align::Left,
         );
-        if count > 0 {
-            let t = if count > 9 {
+        if a.count > 0 {
+            let t = if a.count > 9 {
                 "9+".to_string()
             } else {
-                count.to_string()
+                a.count.to_string()
             };
             put(
                 text,
@@ -1427,16 +1441,21 @@ impl View {
                 Align::Right,
             );
         }
+        // Le glyphe du mode : une boucle (une fleche qui tourne) ou une
+        // enveloppe (une attaque, un palier, un relacher), 9 px, estompe.
+        let wh = (r.h - 2.0 * py - head - tk.sp.x1).max(tk.s(6.0));
+        let gy = r.y + py + head + tk.sp.x1;
+        let mut wx = r.x + px;
+        if let Some(loops) = a.glyph {
+            let g = tk.s(9.0);
+            let gr = R::new(wx, gy + (wh - g) / 2.0, g, g);
+            mode_glyph(cv, gr, loops, tk.stroke(1.2), c.dim);
+            wx += g + tk.sp.x3;
+        }
         // La petite onde : 13 px, l'amplitude a 40 % de part et d'autre du
         // milieu (la maquette).
-        let wh = (r.h - 2.0 * py - head - tk.sp.x1).max(tk.s(6.0));
-        let vr = R::new(
-            r.x + px,
-            r.y + py + head + tk.sp.x1 + wh * 0.1,
-            r.w - 2.0 * px,
-            wh * 0.8,
-        );
-        let col = if on { color } else { c.disabled.fade(0.6) };
+        let vr = R::new(wx, gy + wh * 0.1, r.right() - px - wx, wh * 0.8);
+        let col = if a.on { a.color } else { c.disabled.fade(0.6) };
         let slot = match it.ctl {
             Ctl::Tile(sl) => sl,
             _ => 0,
@@ -1452,56 +1471,30 @@ impl View {
                 path.line_to(px, py);
             }
         };
-        match (shape, band_of(slot)) {
-            (Some((sh, curve)), _) => {
-                if on {
-                    for i in 0..=48 {
-                        let t = i as f64 / 48.0;
-                        to(
-                            t as f32,
-                            shape_value(sh, curve, t.min(0.99999)) as f32,
-                            &mut path,
-                        );
-                    }
-                } else {
-                    to(0.0, 0.5, &mut path);
-                    to(1.0, 0.5, &mut path);
-                }
+        if !a.pts.is_empty() {
+            for (x, y) in a.pts {
+                to(*x, *y, &mut path);
             }
-            (None, Some(Band::Env(_))) => {
-                for (x, y) in [(0.0, 0.0), (0.12, 1.0), (0.3, 0.6), (0.7, 0.6), (1.0, 0.0)] {
-                    to(x, y, &mut path);
-                }
+        } else if let Some(Band::Seq(n)) = band_of(slot) {
+            let hs = seq_heights(n);
+            for (i, h) in hs.iter().enumerate() {
+                let x = vr.x + vr.w * (i as f32 + 0.5) / 8.0;
+                cv.fill_rect(
+                    (x - s).round(),
+                    vr.bottom() - vr.h * h,
+                    (2.0 * s).max(1.0),
+                    vr.h * h,
+                    col,
+                );
             }
-            (None, Some(Band::Seq(n))) => {
-                let hs = seq_heights(n);
-                for (i, h) in hs.iter().enumerate() {
-                    let x = vr.x + vr.w * (i as f32 + 0.5) / 8.0;
-                    cv.fill_rect(
-                        (x - s).round(),
-                        vr.bottom() - vr.h * h,
-                        (2.0 * s).max(1.0),
-                        vr.h * h,
-                        col,
-                    );
-                }
-            }
-            _ => {
-                for (x, y) in note_pts(slot) {
-                    to(*x, *y, &mut path);
-                }
+        } else {
+            for (x, y) in note_pts(slot) {
+                to(*x, *y, &mut path);
             }
         }
         cv.stroke_path(&path, tk.stroke(1.3), col);
-        if let (Some((sh, curve)), Some(ph), true) = (shape, phase, on) {
-            let t = ph.fract();
-            let v = shape_value(sh, curve, t);
-            cv.fill_circle(
-                vr.x + vr.w * t as f32,
-                vr.bottom() - vr.h * v as f32,
-                2.2 * s,
-                c.bright,
-            );
+        if let (Some((x, y)), true) = (a.phase, a.on) {
+            cv.fill_circle(vr.x + vr.w * x, vr.bottom() - vr.h * y, 2.2 * s, c.bright);
         }
     }
 
@@ -1850,34 +1843,58 @@ fn draw_display(cv: &mut Canvas<'_>, tk: &Tokens, r: R, d: &Disp) {
     }
 }
 
-pub fn shape_value(shape: u8, curve: f64, t: f64) -> f64 {
-    let pf = t.fract();
-    let v = match shape {
-        0 => 0.5 + 0.5 * (std::f64::consts::TAU * pf).sin(),
-        1 => {
-            if pf < 0.5 {
-                2.0 * pf
+/// Ce qu'une tuile montre (voir `Look::Tile`).
+pub(crate) struct TileArt<'a> {
+    pub title: &'a str,
+    pub color: Color,
+    pub on: bool,
+    pub count: usize,
+    pub pts: &'a [(f32, f32)],
+    pub glyph: Option<bool>,
+    pub phase: Option<(f32, f32)>,
+    pub sel: bool,
+    pub hl: bool,
+}
+
+/// Le glyphe du mode d'une forme (la maquette) : une boucle, un cercle aux
+/// trois quarts et sa pointe ; une enveloppe, une montee, un palier, une
+/// descente.
+pub(crate) fn mode_glyph(cv: &mut Canvas<'_>, r: R, loops: bool, w: f32, col: Color) {
+    let at = |x: f32, y: f32| (r.x + r.w * x / 12.0, r.y + r.h * y / 12.0);
+    let mut p = Path::new();
+    if loops {
+        let (cx, cy, rad) = (6.0f32, 6.0f32, 4.0f32);
+        for i in 0..=20 {
+            let a = 0.35 * std::f32::consts::PI + 1.5 * std::f32::consts::PI * i as f32 / 20.0;
+            let (x, y) = at(cx + rad * a.cos(), cy - rad * a.sin());
+            if i == 0 {
+                p.move_to(x, y);
             } else {
-                2.0 - 2.0 * pf
+                p.line_to(x, y);
             }
         }
-        2 => pf,
-        3 => 1.0 - pf,
-        4 => {
-            if pf < 0.5 + curve * 0.45 {
-                1.0
-            } else {
-                0.0
-            }
-        }
-        5 | 6 => [0.2, 0.8, 0.45, 0.65][((pf * 4.0) as usize).min(3)],
-        _ => [0.3, 0.7, 0.5, 0.9, 0.2, 0.6, 0.4, 0.8][((pf * 8.0) as usize).min(7)],
-    };
-    if shape == 4 {
-        v
+        let (x0, y0) = at(9.6, 1.2);
+        let (x1, y1) = at(9.6, 3.6);
+        let (x2, y2) = at(7.2, 3.6);
+        p.move_to(x0, y0).line_to(x1, y1).line_to(x2, y2);
     } else {
-        v.clamp(0.0, 1.0).powf(2f64.powf(curve * 3.0))
+        let pts = [
+            (1.0, 10.5),
+            (3.5, 2.0),
+            (6.0, 5.5),
+            (8.5, 5.5),
+            (11.0, 10.5),
+        ];
+        for (i, (x, y)) in pts.iter().enumerate() {
+            let (x, y) = at(*x, *y);
+            if i == 0 {
+                p.move_to(x, y);
+            } else {
+                p.line_to(x, y);
+            }
+        }
     }
+    cv.stroke_path(&p, w, col);
 }
 
 /// Les hauteurs des barres d'une voie du sequenceur (MOD A : 1, MOD B : 2)

@@ -1,12 +1,11 @@
 //! Les reglages des effets internes montres dans les panneaux : le
-//! sequenceur, et l'editeur d'une enveloppe ENV 1-4 (celles du JSFX des
-//! notes). Chaque controle nomme le curseur qu'il tient
+//! sequenceur. Chaque controle nomme le curseur qu'il tient
 //! (`Ctl::Js(onglet, p)`) ; le module ecrit la valeur (normalisee pour une
-//! forme `:log` / `:sqr`).
+//! forme `:log` / `:sqr`). Les enveloppes ENV 1-4 d'avant sont des formes
+//! (`crate::shapes`) ; leurs reglages par defaut restent ici pour la
+//! conversion du Sound Gen.
 
-use std::borrow::Cow;
-
-use cp_fxc::slots::notes::{self, E_RELEASE, E_SUSTAIN, E_SYNC, ENV_OUT, ENV_RANGE, env_p};
+use cp_fxc::slots::notes::env_p;
 use cp_gfx::text::Align;
 use cp_gfx::{Canvas, Color};
 use cp_ui::Tokens;
@@ -20,8 +19,6 @@ pub const SG: u8 = 0;
 pub const SEQ: u8 = 1;
 /// « CP Source », le plugin (`source.rs`).
 pub const SRC: u8 = 2;
-/// « FX Constellation - Notes » : les enveloppes ENV 1-4.
-pub const NOTES: u8 = 3;
 
 pub const SCALES: [&str; 17] = [
     "Off",
@@ -50,38 +47,6 @@ pub const ROOTS: [&str; 12] = [
 pub const ENV_SYNCS: [&str; 8] = [
     "Free", "1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "1/32",
 ];
-
-/// Une rangee de boutons tournes sur des curseurs du JSFX.
-#[allow(clippy::type_complexity)]
-pub(crate) fn knobs(
-    b: &mut B,
-    panel: u8,
-    j: &Js,
-    x: f32,
-    y: f32,
-    w: f32,
-    list: &[(usize, &str, String, bool, bool)],
-) -> f32 {
-    // La maquette : des boutons de 54 x 58, 2 px entre eux, a gauche (plus
-    // serres si la place manque).
-    let n = list.len().max(1) as f32;
-    let g = b.tk.sp.x2;
-    let kw = b.s(54.0).min(((w + g) / n).floor() - g);
-    let kh = b.s(58.0);
-    for (i, (p, label, val, en, bip)) in list.iter().enumerate() {
-        b.knob(
-            R::new(x + (kw + g) * i as f32, y, kw, kh),
-            Ctl::Js(panel, *p),
-            j.n(*p),
-            label,
-            val,
-            *en && j.has(*p),
-            *bip,
-            "Drop a source here to modulate it",
-        );
-    }
-    y + kh
-}
 
 /// Les curseurs d'une enveloppe des notes (`n` = 1..4) : (DLY, A, H, D, S,
 /// R, SYNC).
@@ -113,53 +78,6 @@ pub fn env_default(e: usize, k: usize) -> f64 {
         _ => [0.0, 0.010, 0.0, 0.10, 0.7, 0.20],
     };
     t.get(k).copied().unwrap_or(0.0)
-}
-
-/// Les curseurs du JSFX des notes, ou leurs defauts tant qu'il n'a pas le
-/// bloc des enveloppes. La valeur « normalisee » d'un reglage d'enveloppe
-/// est la position de son bouton (`notes::env_knob` : la loi de CP Source
-/// pour les temps, qu'un temps court se regle ; le module la remplit de
-/// meme).
-pub(crate) fn notes_or_default<'a>(d: &Data<'a>) -> Cow<'a, Js> {
-    if let Some(j) = d.notes.filter(|j| j.has(env_p(3, notes::E_OUT))) {
-        return Cow::Borrowed(j);
-    }
-    let mut j = Js {
-        raw: vec![0.0; notes::COUNT_ENV],
-        norm: vec![0.0; notes::COUNT_ENV],
-        enabled: false,
-    };
-    for e in 0..4 {
-        for k in 0..ENV_RANGE.len() {
-            let p = env_p(e, k);
-            let raw = env_default(e, k);
-            j.raw[p] = raw;
-            j.norm[p] = notes::env_knob(p, raw);
-        }
-    }
-    Cow::Owned(j)
-}
-
-/// Les temps d'une enveloppe des notes (`n` = 1..4 : DLY, A, H, D en
-/// secondes, S de 0 a 1, R) : ENV 1 avec la Source, ceux de son AMP.
-pub(crate) fn env_times(d: &Data, n: u8) -> [f64; 6] {
-    use cp_source::{AMP_ENV, dh_s, time_s};
-    if n <= 1 {
-        if let Some(j) = d.source {
-            let v = |i: usize| j.n(i);
-            return [
-                dh_s(v(AMP_ENV[0])),
-                time_s(v(AMP_ENV[1])),
-                dh_s(v(AMP_ENV[2])),
-                time_s(v(AMP_ENV[3])),
-                v(AMP_ENV[4]),
-                time_s(v(AMP_ENV[5])),
-            ];
-        }
-    }
-    let nj = notes_or_default(d);
-    let p = env_params(n);
-    std::array::from_fn(|k| nj.r(p[k]))
 }
 
 /// Une duree lisible (la maquette : en ms sous la seconde).
@@ -199,132 +117,6 @@ pub(crate) fn env_curve(t: [f64; 6]) -> Vec<(f32, f32)> {
     pts.push((x, 0.0));
     let k = 1.0 / x.max(0.01);
     pts.into_iter().map(|(a, b)| (a * k, b)).collect()
-}
-
-/// L'editeur d'une enveloppe (ENV 1..4) dans le rack : sa tete (son nom,
-/// le globe eteint : elle suit les notes de sa piste, son interrupteur), sa
-/// courbe, ses six boutons, sa division. Les enveloppes vivent dans le JSFX
-/// des notes ; ENV 1 suit l'AMP de la Source : la Source posee, ses boutons
-/// sont ceux de l'AMP (ce qu'on y tourne, ENV 1 le suit) et « AMP » ouvre
-/// la bande. Rend le bas.
-pub(crate) fn env_editor(b: &mut B, d: &Data, n: u8, title: &str, r: R) -> f32 {
-    use cp_source::{AMP_ENV, AMP_SYNC_NAMES, dh_s, env_steps, time_s};
-    let th = b.th;
-    let tk = b.tk;
-    let e = (n.clamp(1, 4) - 1) as usize;
-    let mut y = r.y;
-    let slot = 200 + n as i32;
-    let col = src_color(th, slot);
-    // ENV 1 avec la Source : ses reglages sont ceux de l'AMP.
-    let amp = d.source.filter(|_| e == 0);
-    let aw = if amp.is_some() {
-        b.chip_w("AMP", F::Seg) + tk.sp.x6
-    } else {
-        0.0
-    };
-    let ax = crate::build::mod_head(
-        b,
-        R::new(r.x, y, r.w, tk.h.sm),
-        col,
-        title,
-        !cp_fxc::mods::muted(d.t, slot),
-        cp_fxc::mods::used_sources(d.t).contains(&slot),
-        crate::build::Glob::Fixed(crate::build::NOT_GLOBAL_NOTES),
-        aw,
-    );
-    if amp.is_some() {
-        b.chip_k(
-            R::new(ax, y, aw - tk.sp.x6, tk.h.sm),
-            Ctl::SourceOpen(crate::band::AMP),
-            "AMP",
-            false,
-            true,
-            Chip::Caps,
-            "ENV 1 follows the AMP of the Source · click: open it",
-        );
-    }
-    y += tk.h.sm + tk.sp.x5;
-    let nj = notes_or_default(d);
-    let (panel, list, secs_of, sync, sync_ctl): (u8, [usize; 6], [f64; 6], usize, Ctl) = match amp {
-        Some(j) => {
-            let v = |i: usize| j.n(i);
-            let t = [
-                dh_s(v(AMP_ENV[0])),
-                time_s(v(AMP_ENV[1])),
-                dh_s(v(AMP_ENV[2])),
-                time_s(v(AMP_ENV[3])),
-                v(AMP_ENV[4]),
-                time_s(v(AMP_ENV[5])),
-            ];
-            let k = cp_source::enum_index(AMP_ENV[6], v(AMP_ENV[6])).unwrap_or(0);
-            (
-                SRC,
-                std::array::from_fn(|i| AMP_ENV[i]),
-                t,
-                k,
-                Ctl::JsMenu(SRC, AMP_ENV[6]),
-            )
-        }
-        None => {
-            let p = env_params(n);
-            let t = std::array::from_fn(|k| nj.r(p[k]));
-            let k = (nj.r(p[6]).round().clamp(0.0, 7.0)) as usize;
-            (
-                NOTES,
-                std::array::from_fn(|i| p[i]),
-                t,
-                k,
-                Ctl::JsMenu(NOTES, p[E_SYNC]),
-            )
-        }
-    };
-    let gh = tk.s(44.0);
-    b.panel(R::new(r.x, y, r.w, gh), Shade::Sunk);
-    let out = nj.r(ENV_OUT[e]) as f32;
-    b.push(
-        R::new(r.x, y, r.w, gh),
-        Ctl::None,
-        Look::Curve {
-            pts: env_curve(secs_of),
-            color: col,
-            level: d.notes.is_some().then_some(out),
-        },
-        "",
-    );
-    y += gh + tk.sp.x5;
-    let src_j = amp.map(Cow::Borrowed).unwrap_or_else(|| nj.clone());
-    let div = AMP_SYNC_NAMES[sync.min(7)];
-    let text = |k: usize| -> String {
-        if k == E_SUSTAIN {
-            return format!("{:.0} %", secs_of[k] * 100.0);
-        }
-        if sync > 0 {
-            let lo = usize::from(k == 1 || k == 3 || k == E_RELEASE);
-            format!("{} × {div}", env_steps(src_j.n(list[k]), lo))
-        } else {
-            secs(secs_of[k])
-        }
-    };
-    let names = ["DLY", "A", "H", "D", "S", "R"];
-    let row: Vec<(usize, &str, String, bool, bool)> = (0..6)
-        .map(|k| (list[k], names[k], text(k), true, false))
-        .collect();
-    y = knobs(b, panel, &src_j, r.x, y, r.w, &row) + tk.sp.x5;
-    let label = format!("SYNC {div}");
-    b.push(
-        R::new(r.x, y, b.menu_w(&label), tk.h.sm),
-        sync_ctl,
-        Look::Menu {
-            label,
-            on: sync > 0,
-            enabled: true,
-            small: false,
-        },
-        "Envelope timing: seconds, or steps of a tempo division",
-    );
-    // Ce qu'elle mene, et de combien.
-    let y = y + tk.h.sm + tk.sp.x5;
-    crate::build::targets(b, d, slot, col, r, y)
 }
 
 // ---------------------------------------------------------------------------

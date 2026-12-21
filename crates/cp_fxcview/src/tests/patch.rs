@@ -84,13 +84,13 @@ fn mock_world() -> World {
     w.fx[1].params[0].live = 0.68;
     w.fx[1].params[1].live = 0.35;
     let p = &mut w.t.params;
-    p.insert(pkey("{A}", 2), linked(0.3, &[(1, 0.0), (212, 0.35)]));
+    p.insert(pkey("{A}", 2), linked(0.3, &[(301, 0.0), (212, 0.35)]));
     let mut gain = linked(0.4, &[]);
     gain.x = true;
     p.insert(pkey("{A}", 3), gain);
-    p.insert(pkey("{F}", 0), linked(0.45, &[(201, 0.0)]));
+    p.insert(pkey("{F}", 0), linked(0.45, &[(304, 0.0)]));
     p.insert(pkey("{F}", 3), linked(0.5, &[]));
-    p.insert(pkey("{C}", 0), linked(0.2, &[(2, 0.0)]));
+    p.insert(pkey("{C}", 0), linked(0.2, &[(302, 0.0)]));
     let mut size = linked(0.25, &[]);
     size.y = true;
     p.insert(pkey("{C}", 1), size);
@@ -102,37 +102,24 @@ fn mock_world() -> World {
         pkey("{SRC}", layer_param(1, g::START)),
         linked(0.6, &[(211, 0.0)]),
     );
+    let mut lfo = cp_shape::Preset::Sine.shape();
+    lfo.sync = cp_shape::Div::from_name("1/4");
+    let mut env = cp_shape::Preset::Adsr.shape();
+    env.ms = 700.0;
     w.mods = vec![
-        ModRow {
-            id: 0,
-            name: "Shape 1".into(),
-            color: 0,
-            slot: Some(1),
-        },
-        ModRow {
-            id: 0,
-            name: "ENV 1".into(),
-            color: 0,
-            slot: Some(201),
-        },
-        ModRow {
-            id: 7,
-            name: "Wobble".into(),
-            color: 1,
-            slot: Some(2),
-        },
+        shape_row(0, "Shape 1", Some(301), lfo),
+        shape_row(0, "ENV 1", Some(304), env),
+        shape_row(7, "Wobble", Some(302), cp_shape::Preset::Saw.shape()),
         ModRow {
             id: 0,
             name: "RAND".into(),
             color: 0,
             slot: Some(233),
+            shape: None,
+            on: true,
+            follow_amp: None,
         },
     ];
-    w.bank.slots[0].on = true;
-    w.bank.slots[0].shape = 0;
-    w.bank.slots[0].sync = 3;
-    w.bank.slots[1].on = true;
-    w.bank.slots[1].shape = 2;
     w
 }
 
@@ -156,7 +143,7 @@ fn mock_guids() -> Guids {
         source: Some("{SRC}".into()),
         seq: Some("{SEQ}".into()),
         notes: Some("{NT}".into()),
-        bank: Some("{BK}".into()),
+        shapes: Some("{H}".into()),
         bridge: Some("{BR}".into()),
         ..Guids::default()
     }
@@ -201,8 +188,8 @@ fn the_graph_is_the_track() {
     assert_eq!(
         ids,
         [
-            "midi", "seq", "notes", "src", "fx:{A}", "fx:{F}", "fx:{C}", "out", "mod:1", "mod:201",
-            "mod:2", "mac", "pad", "roll"
+            "midi", "seq", "notes", "src", "fx:{A}", "fx:{F}", "fx:{C}", "out", "mod:301",
+            "mod:304", "mod:302", "mac", "pad", "roll"
         ]
     );
     let flow: Vec<&str> = g
@@ -372,7 +359,7 @@ fn pan_zoom_and_hit_testing() {
         .graph
         .cables
         .iter()
-        .find(|c| matches!(c.kind, CKind::Mod { slot: 1, .. }))
+        .find(|c| matches!(c.kind, CKind::Mod { slot: 301, .. }))
         .unwrap()
         .clone();
     let mid = cb.pts[cb.pts.len() / 3];
@@ -459,11 +446,11 @@ fn a_choice_lights_its_cables_and_dims_the_rest() {
     assert_eq!(veils(&v), 0, "rien de choisi : rien d'estompe");
     // Un clic sur ENV 1 : il est choisi, ses cables s'allument, le reste
     // s'estompe ; dans le panneau des modulateurs aussi (le meme objet).
-    let (x, y) = center(&v, &Ctl::PatchNode("mod:201".into()));
+    let (x, y) = center(&v, &Ctl::PatchNode("mod:304".into()));
     press(&mut v, x, y);
     release(&mut v, x, y);
-    assert_eq!(v.patch.sel, Some(Sel::Node("mod:201".into())));
-    assert_eq!(v.sel_slot, 201);
+    assert_eq!(v.patch.sel, Some(Sel::Node("mod:304".into())));
+    assert_eq!(v.sel_slot, 304);
     v.layout(&d, &th, 1440.0, 880.0);
     let lit_alpha = |v: &View, id: &str| {
         v.items()
@@ -474,8 +461,8 @@ fn a_choice_lights_its_cables_and_dims_the_rest() {
             })
             .unwrap()
     };
-    let env = format!("m:{}:201", pkey("{F}", 0));
-    let other = format!("m:{}:2", pkey("{C}", 0));
+    let env = format!("m:{}:304", pkey("{F}", 0));
+    let other = format!("m:{}:302", pkey("{C}", 0));
     assert_eq!(lit_alpha(&v, &env), 1.0);
     assert!(lit_alpha(&v, &other) < 0.3);
     // ENV 1, le filtre : allumes ; la reverbe, estompee.
@@ -484,7 +471,7 @@ fn a_choice_lights_its_cables_and_dims_the_rest() {
         let r = rect(v, &Ctl::PatchNode(id.into()));
         v.items().iter().any(|i| i.look == Look::Veil && i.r == r)
     };
-    assert!(!veiled(&v, "mod:201") && !veiled(&v, "fx:{F}"));
+    assert!(!veiled(&v, "mod:304") && !veiled(&v, "fx:{F}"));
     assert!(veiled(&v, "fx:{C}"));
     // ROLL choisi : chaque parametre qu'il tire s'allume.
     // (sur sa bande de titre : le bouton ROLL, lui, tire)
@@ -547,9 +534,9 @@ fn dragging_a_link_drops_through_the_usual_act() {
     let mut v = patch_view();
     v.layout(&d, &th, 1440.0, 880.0);
     // De la sortie de Shape 1 au port de Band 2 Gain.
-    let n = v.patch.graph.node("mod:1").unwrap();
-    let out = n.out_port(1).unwrap();
-    let (ox, oy) = center(&v, &Ctl::PatchPort("mod:1".into(), out as u16));
+    let n = v.patch.graph.node("mod:301").unwrap();
+    let out = n.out_port(301).unwrap();
+    let (ox, oy) = center(&v, &Ctl::PatchPort("mod:301".into(), out as u16));
     let eq = v.patch.graph.node("fx:{A}").unwrap();
     let gain = eq.param_port(&pkey("{A}", 3)).unwrap();
     let (tx, ty) = center(&v, &Ctl::PatchPort("fx:{A}".into(), gain as u16));
@@ -558,7 +545,7 @@ fn dragging_a_link_drops_through_the_usual_act() {
     assert!(v.patch.link.is_some(), "le lien suit la souris");
     v.event(&mv(tx, ty, none()));
     let a = release(&mut v, tx, ty);
-    assert_eq!(a, Some(Act::Drop(1, Ctl::Knob(pkey("{A}", 3)))));
+    assert_eq!(a, Some(Act::Drop(301, Ctl::Knob(pkey("{A}", 3)))));
     assert!(v.patch.link.is_none());
     // Lache sur un noeud : la liste de ses parametres s'ouvre, le choix
     // pose le lien par le meme `Act::Drop`.
@@ -576,7 +563,7 @@ fn dragging_a_link_drops_through_the_usual_act() {
         mods: none(),
         text: None,
     });
-    assert_eq!(a, Some(Act::Drop(1, Ctl::Knob(pkey("{C}", 0)))));
+    assert_eq!(a, Some(Act::Drop(301, Ctl::Knob(pkey("{C}", 0)))));
     assert!(v.pop.is_none());
     // Un reglage de la Source passe par son bouton de toujours (`Js`) :
     // le module y pose ce qu'il pose depuis le panneau.
@@ -591,7 +578,7 @@ fn dragging_a_link_drops_through_the_usual_act() {
     assert_eq!(
         release(&mut v, tx, ty),
         Some(Act::Drop(
-            1,
+            301,
             Ctl::Js(SRC, cp_source::layer_x(0, cp_source::x::FINE))
         ))
     );
@@ -666,7 +653,7 @@ fn panels_and_patch_keep_their_state() {
     let th = his_theme();
     let mut v = View::new();
     v.show_panel("seq");
-    v.sel_slot = 1;
+    v.sel_slot = 301;
     v.scroll[3] = 40.0;
     v.layout(&d, &th, 1440.0, 880.0);
     // (le defilement se borne a la premiere image)
@@ -698,7 +685,7 @@ fn panels_and_patch_keep_their_state() {
     assert!(!v.patch_on());
     v.layout(&d, &th, 1440.0, 880.0);
     assert_eq!(v.layout.to_text(), layout);
-    assert_eq!(v.sel_slot, 1);
+    assert_eq!(v.sel_slot, 301);
     // Seul le segment change.
     let differ: Vec<&Item> = v
         .items()
@@ -835,7 +822,7 @@ fn the_palette_uses_the_usual_actions() {
         click(&mut v, r),
         Some(Act::Click(Ctl::AddFx(false), none()))
     );
-    let (_, r) = find(&v, "LFO");
+    let (_, r) = find(&v, "Shape");
     assert_eq!(click(&mut v, r), Some(Act::Click(Ctl::ModAdd(0), none())));
     // Pas de sequenceur : son geste de toujours le pose.
     let (_, r) = find(&v, "Sequencer");
@@ -889,8 +876,8 @@ fn patch_boards() {
     b.shot(&mut v, &d, "patch_1440");
     // Un modulateur choisi : ses cables, le reste estompe ; l'inspecteur
     // montre son editeur de toujours.
-    v.patch.sel = Some(Sel::Node("mod:201".into()));
-    v.sel_slot = 201;
+    v.patch.sel = Some(Sel::Node("mod:304".into()));
+    v.sel_slot = 304;
     b.shot(&mut v, &d, "patch_1440_env");
     v.patch.sel = Some(Sel::Node("fx:{A}".into()));
     b.shot(&mut v, &d, "patch_1440_fx");
@@ -906,14 +893,14 @@ fn patch_boards() {
         ("notes", "notes"),
         ("midi", "midi"),
         ("out", "out"),
-        ("mod:1", "lfo"),
+        ("mod:301", "lfo"),
     ] {
         v.patch.sel = Some(Sel::Node(n.into()));
         if n == "notes" {
             v.sel_slot = 233;
         }
-        if n == "mod:1" {
-            v.sel_slot = 1;
+        if n == "mod:301" {
+            v.sel_slot = 301;
         }
         b.shot(&mut v, &d, &format!("patch_1440_{name}"));
     }
@@ -966,7 +953,7 @@ fn a_moving_handle_repaints_only_around_it() {
     assert_eq!(v.damage(), Some(vec![]), "rien n'a bouge");
     // Le LFO tourne : seule sa forme se repeint.
     let mut w2 = mock_world();
-    w2.bank.slots[0].pho = 0.6;
+    w2.heads.insert(301, 0.6);
     let d2 = Data {
         source: Some(&src),
         guids: mock_guids(),
@@ -1082,9 +1069,12 @@ fn a_right_click_opens_the_usual_menus() {
         right(&mut v, at),
         Some(Act::Menu(Ctl::FxHead("{C}".into()), at.0, at.1))
     );
-    let at = center(&v, &Ctl::PatchNode("mod:1".into()));
-    assert_eq!(right(&mut v, at), Some(Act::Menu(Ctl::Tile(1), at.0, at.1)));
-    let id = format!("m:{}:2", pkey("{C}", 0));
+    let at = center(&v, &Ctl::PatchNode("mod:301".into()));
+    assert_eq!(
+        right(&mut v, at),
+        Some(Act::Menu(Ctl::Tile(301), at.0, at.1))
+    );
+    let id = format!("m:{}:302", pkey("{C}", 0));
     let at = center(&v, &Ctl::PatchHandle(id));
     assert_eq!(
         right(&mut v, at),
@@ -1170,7 +1160,7 @@ fn the_inspector_shows_the_usual_controls() {
     let mut v = patch_view();
     // Rien de choisi : les liens en puces ; une puce choisit son cable.
     v.layout(&d, &th, 1440.0, 880.0);
-    let id = format!("m:{}:2", pkey("{C}", 0));
+    let id = format!("m:{}:302", pkey("{C}", 0));
     let chip = v
         .items()
         .iter()
@@ -1219,13 +1209,13 @@ fn the_inspector_shows_the_usual_controls() {
     for (n, c) in [
         ("src", Ctl::SourceOn),
         ("seq", Ctl::SeqRollAll),
-        ("mod:1", Ctl::SlotKnob(0)),
+        ("mod:301", Ctl::ShapeKnob(0)),
         ("pad", Ctl::Pad),
         ("mac", Ctl::MacroDot(1)),
     ] {
         v.patch.sel = Some(Sel::Node(n.into()));
-        if n == "mod:1" {
-            v.sel_slot = 1;
+        if n == "mod:301" {
+            v.sel_slot = 301;
         }
         v.layout(&d, &th, 1440.0, 880.0);
         let insp = v.patch.inspector;

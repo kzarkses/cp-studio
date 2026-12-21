@@ -5,11 +5,15 @@
 //!
 //! Les numeros (`P_EXT:FXC_ROUTES`, les presets) :
 //! - 0 : le pad (selon les pastilles X / Y du parametre) ;
-//! - 1..8 : la banque locale `CP_Mod LFO` de la piste ;
+//! - 301..316 : les FORMES de la piste (les 16 slots du JSFX « FX
+//!   Constellation - Shapes », [`shapes`]) : les modulateurs d'aujourd'hui ;
+//! - 1..8 : la banque locale `CP_Mod LFO` de la piste (d'avant les formes :
+//!   lue pour la migration, `crate::migrate`) ;
 //! - 101..108 : la banque globale `CP_Mod MIDI` de la piste cachee « CP MOD »
 //!   (elle arrive par un CC MIDI 14 bits) ;
 //! - 201..204 : les enveloppes ENV 1-4 du JSFX Notes (celles du Sound Gen
-//!   tant qu'une piste d'avant n'a pas de JSFX Notes) ;
+//!   tant qu'une piste d'avant n'a pas de JSFX Notes) ; d'avant les formes,
+//!   lues pour la migration ;
 //! - 211..218 : les macros du bridge ;
 //! - 221..222 : MOD A / MOD B du sequenceur ;
 //! - 231..234 : les sources de note (NOTE, VEL, RAND, OCT) ;
@@ -31,6 +35,8 @@ pub enum Band {
     Seq(u8),
     /// NOTE (1), VEL (2), RAND (3), OCT (4).
     Note(u8),
+    /// Une forme de la piste, slot 1..16 du JSFX Shapes.
+    Shape(u8),
     PadX,
     PadY,
 }
@@ -46,6 +52,7 @@ pub fn band_of(slot: i32) -> Option<Band> {
         -1 => Some(Band::PadX),
         -2 => Some(Band::PadY),
         0 => Some(Band::Pad),
+        s if s > 300 => n(300, shapes::SLOTS as i32).map(Band::Shape),
         s if s > 230 => n(230, 4).map(Band::Note),
         s if s > 220 => n(220, 2).map(Band::Seq),
         s if s > 210 => n(210, 8).map(Band::Macro),
@@ -66,6 +73,7 @@ pub fn slot_of(b: Band) -> i32 {
         Band::Macro(n) => 210 + n as i32,
         Band::Seq(n) => 220 + n as i32,
         Band::Note(n) => 230 + n as i32,
+        Band::Shape(n) => 300 + n as i32,
         Band::PadX => -1,
         Band::PadY => -2,
     }
@@ -81,6 +89,7 @@ pub fn short_label(slot: i32) -> String {
         Some(Band::Macro(n)) => format!("M{n}"),
         Some(Band::Seq(n)) => format!("S{n}"),
         Some(Band::Note(n)) => ["NT", "VL", "RN", "OC"][(n - 1) as usize].into(),
+        Some(Band::Shape(n)) => format!("SH{n}"),
         Some(Band::PadX) => "PX".into(),
         Some(Band::PadY) => "PY".into(),
         None => "?".into(),
@@ -101,6 +110,7 @@ pub fn long_label(slot: i32) -> String {
         Some(Band::Note(n)) => {
             ["Note", "Velocity", "Random per note", "Note in octave"][(n - 1) as usize].into()
         }
+        Some(Band::Shape(n)) => format!("Shape {n}"),
         Some(Band::PadX) => "Pad X".into(),
         Some(Band::PadY) => "Pad Y".into(),
         None => format!("source {slot}"),
@@ -149,6 +159,11 @@ pub fn color(slot: i32, accent: Rgb) -> Rgb {
         Some(Band::Env(n)) => ENV_PALETTE[(n - 1) as usize],
         Some(Band::Seq(n)) => SEQ_PALETTE[(n - 1) as usize],
         Some(Band::Note(n)) => NOTE_PALETTE[(n - 1) as usize],
+        // Une forme : la palette des LFO ; les slots 9..16, plus clairs.
+        Some(Band::Shape(n)) => {
+            let c = PALETTE[((n - 1) % 8) as usize];
+            if n <= 8 { c } else { scale(c, 0.8, 0.22) }
+        }
         Some(Band::PadX) | Some(Band::Pad) => accent,
         Some(Band::PadY) => scale(accent, 0.8, 0.2),
         None => (153, 153, 153),
@@ -188,10 +203,11 @@ impl Pol {
 }
 
 /// Le neutre propre d'une source (`sourceCenter`) : `uni` dit si le slot de
-/// banque est unipolaire (son curseur `lfoI_uni`).
+/// banque est unipolaire (son curseur `lfoI_uni`), ou si la forme l'est (son
+/// curseur « Polarity » a 0).
 pub fn source_center(slot: i32, uni: bool) -> f64 {
     match band_of(slot) {
-        Some(Band::Lfo(_)) | Some(Band::Global(_)) => {
+        Some(Band::Lfo(_)) | Some(Band::Global(_)) | Some(Band::Shape(_)) => {
             if uni {
                 0.0
             } else {
@@ -338,6 +354,109 @@ pub mod bank {
             *o = w as f64;
         }
         out
+    }
+}
+
+/// « FX Constellation - Shapes » : les 16 formes d'une piste (`cp_shape`,
+/// sa carte de curseurs : `cp_shape::jsfx`). Une forme du slot `n` (1..16)
+/// est la source `300 + n` ; un lien lit son curseur « Out ».
+///
+/// Une forme tourne jusqu'a 1 kHz, mais un lien de REAPER lit « Out » une
+/// fois par bloc audio : au-dela de 50 a 80 Hz, un effet tiers recoit une
+/// valeur par bloc, en marches. La modulation a la frequence audio passera
+/// par un chemin interne (CV), dans une etape suivante.
+pub mod shapes {
+    use cp_shape::jsfx::param;
+    pub use cp_shape::jsfx::{ADD, COUNT, Field, NAME, PER_SLOT, field_of};
+
+    /// Les slots.
+    pub const SLOTS: usize = cp_shape::jsfx::SLOTS;
+    /// Le premier numero de source, moins un.
+    pub const BASE: i32 = 300;
+
+    /// Le numero de source du slot `n` (1..16).
+    pub fn code(n: usize) -> i32 {
+        BASE + n as i32
+    }
+
+    /// Le slot (1..16) d'un numero de source.
+    pub fn slot(code: i32) -> Option<usize> {
+        let n = code - BASE;
+        (1..=SLOTS as i32).contains(&n).then_some(n as usize)
+    }
+
+    /// Le curseur `f` du slot `n` (1..16).
+    pub fn p(n: usize, f: Field) -> usize {
+        param(n - 1, f)
+    }
+
+    /// LA sortie qu'un lien lit.
+    pub fn out(n: usize) -> usize {
+        p(n, Field::Out)
+    }
+
+    /// Les reglages d'une forme qu'une source peut mener : la vitesse, la
+    /// duree, amount, le lissage, le hasard (pas le mode, la synchro, la
+    /// polarite, ni les curseurs caches).
+    pub const MODULABLE: [Field; 5] = [
+        Field::Rate,
+        Field::Time,
+        Field::Amount,
+        Field::Smooth,
+        Field::Random,
+    ];
+
+    /// Un curseur que les liens peuvent mener.
+    pub fn modulable(p: usize) -> bool {
+        field_of(p).is_some_and(|(_, f)| MODULABLE.contains(&f))
+    }
+
+    /// La valeur normalisee de REAPER d'une valeur brute : les curseurs du
+    /// JSFX n'ont pas de forme (lineaires sur leur course).
+    pub fn norm(p: usize, raw: f64) -> f64 {
+        match field_of(p) {
+            Some((_, f)) => {
+                let (lo, hi) = f.range();
+                ((raw - lo) / (hi - lo)).clamp(0.0, 1.0)
+            }
+            None => raw,
+        }
+    }
+
+    /// La valeur brute d'une valeur normalisee ([`norm`]).
+    pub fn raw(p: usize, v: f64) -> f64 {
+        match field_of(p) {
+            Some((_, f)) => {
+                let (lo, hi) = f.range();
+                lo + v.clamp(0.0, 1.0) * (hi - lo)
+            }
+            None => v,
+        }
+    }
+
+    /// La position (0..1) du bouton d'un reglage brut : la vitesse (0,01 Hz
+    /// a 1 kHz, sept decades) et la duree en echelle logarithmique (une
+    /// vitesse lente, un temps court se reglent finement), le lissage en
+    /// racine, le reste lineaire (comme le curseur).
+    pub fn knob(f: Field, raw: f64) -> f64 {
+        let (lo, hi) = f.range();
+        let v = match f {
+            Field::Rate | Field::Time => (raw.max(lo) / lo).ln() / (hi / lo).ln(),
+            Field::Smooth => (raw.max(0.0) / hi).sqrt(),
+            _ => (raw - lo) / (hi - lo),
+        };
+        v.clamp(0.0, 1.0)
+    }
+
+    /// La valeur brute d'une position de bouton ([`knob`]).
+    pub fn from_knob(f: Field, v: f64) -> f64 {
+        let (lo, hi) = f.range();
+        let v = v.clamp(0.0, 1.0);
+        match f {
+            Field::Rate | Field::Time => lo * (hi / lo).powf(v),
+            Field::Smooth => hi * v * v,
+            _ => lo + v * (hi - lo),
+        }
     }
 }
 
@@ -570,8 +689,13 @@ pub mod keys {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FxKind {
     Bridge,
-    /// `CP_Mod LFO` (ou `CP_Mod MIDI` sur la piste CP MOD).
+    /// `CP_Mod LFO` (ou `CP_Mod MIDI` sur la piste CP MOD) : la banque
+    /// d'avant les formes.
     Bank,
+    /// « FX Constellation - Shapes » : les formes de la piste, un effet du
+    /// systeme (jamais liste, jamais tire, garde par Init) dont les reglages
+    /// se menent.
+    Shapes,
     Mix,
     Notes,
     /// « FX Constellation - Keys », le clavier de la fenetre en MIDI : un
@@ -599,6 +723,8 @@ pub fn fx_kind(name: &str) -> FxKind {
     let l = name.to_lowercase();
     if l.contains("fx constellation bridge") {
         FxKind::Bridge
+    } else if l.contains("fx constellation - shapes") {
+        FxKind::Shapes
     } else if l.contains("cp_mod") {
         FxKind::Bank
     } else if l.contains("fx constellation - mod mix") {

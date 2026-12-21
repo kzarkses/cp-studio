@@ -14,6 +14,8 @@
 //! - [`chain`] : la chaine d'une piste en texte (le rappel exact) ;
 //! - [`convert`] : une piste du Sound Gen convertie en CP Source (et en
 //!   enveloppes du JSFX Notes) ;
+//! - [`migrate`] : les LFO de la banque et les enveloppes ENV 1-4 d'avant
+//!   deviennent des formes (`cp_shape`), au meme son ;
 //! - [`jsfx`] : les curseurs d'un JSFX lus dans son texte (leur defaut, leur
 //!   course, leur forme).
 
@@ -22,8 +24,10 @@ pub mod chain;
 pub mod convert;
 pub mod jsfx;
 pub mod links;
+pub mod migrate;
 pub mod model;
 pub mod mods;
+pub mod mods_old;
 pub mod pad;
 pub mod preset;
 pub mod roll;

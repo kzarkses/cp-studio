@@ -178,8 +178,11 @@ impl State {
 /// - SUSTAIN : chaque note la lance jusqu'au point SUSTAIN, qu'elle tient ;
 ///   au relacher, elle joue la fin.
 /// - Une note neuve en ONE-SHOT / SUSTAIN part DU NIVEAU COURANT quand le
-///   premier segment y passe (comme l'ampli de CP Source et les ENV du JSFX
-///   Notes) : pas de saut. Un relacher avant le point SUSTAIN joue la fin
+///   premier segment y passe, son bout compris (comme l'ampli de CP Source
+///   et les ENV du JSFX Notes) : pas de saut. Un premier segment en MARCHE
+///   (le retard d'une enveloppe) suivi d'une montee qui passe par le niveau
+///   courant : la marche TIENT ce niveau, puis la montee repart de lui (le
+///   retard d'ENV refrappee). Un relacher avant le point SUSTAIN joue la fin
 ///   depuis le niveau atteint (la fin mise a l'echelle).
 /// - Le hasard tire chaque point par (graine, rang de la note, cycle) ; le
 ///   rang des notes repart de 0 a chaque Play.
@@ -205,6 +208,12 @@ pub struct Runner {
     g: f64,
     d: f64,
     ye: f64,
+    /// Le retard tenu : la marche du debut tient `hold` ; passe le premier
+    /// point, la position saute de `skip` (la ou la montee passe par
+    /// `hold`).
+    hold_on: bool,
+    hold: f64,
+    skip: f64,
     /// Le mode vu au bloc precedent (aucun : jamais).
     mode: Option<Mode>,
     // Les reglages du bloc.
@@ -245,6 +254,9 @@ impl Runner {
             g: 1.0,
             d: 0.0,
             ye: 0.0,
+            hold_on: false,
+            hold: 0.0,
+            skip: 0.0,
             mode: None,
             inc: 0.0,
             a: 1.0,
@@ -315,6 +327,7 @@ impl Runner {
             self.st = State::Rest;
             self.g = 1.0;
             self.d = 0.0;
+            self.hold_on = false;
             if !mode.loops() {
                 self.set_pos(0.0);
             }
@@ -443,17 +456,25 @@ impl Runner {
         match self.st {
             State::Run => {
                 self.cnt += kf;
-                let p = self.base + self.inc * self.cnt;
+                let mut p = self.base + self.inc * self.cnt;
+                // Le retard tenu passe : la montee reprend la ou elle passe
+                // par le niveau tenu (la base ne bouge pas : la position
+                // reste la meme quelle que soit la decoupe en blocs).
+                if self.hold_on && p >= self.x1() {
+                    p += self.skip;
+                }
                 if self.shape.mode == Mode::OneShot {
                     if p >= 1.0 {
                         self.set_pos(1.0);
                         self.st = State::End;
+                        self.hold_on = false;
                     } else {
                         self.pos = p;
                     }
                 } else if p >= self.xs {
                     self.set_pos(self.xs);
                     self.st = State::Hold;
+                    self.hold_on = false;
                 } else {
                     self.pos = p;
                 }
@@ -495,6 +516,9 @@ impl Runner {
     pub fn raw(&self) -> f64 {
         let sh = &self.shape;
         let (x, n, c, loops) = self.place();
+        if self.hold_on && self.st == State::Run && x < self.x1() {
+            return self.hold;
+        }
         let d = Draw::of(sh, n, c, loops);
         let mut v = eval(sh.points(), x, |j| d.y(sh, j));
         if sh.mode == Mode::Sustain && matches!(self.st, State::Release | State::End) {
@@ -538,20 +562,41 @@ impl Runner {
                 self.cur_n = self.n_count;
                 self.g = 1.0;
                 self.d = 0.0;
+                self.hold_on = false;
                 let mut p = self.legato(l);
+                if let Some(x) = self.delay_hold(l) {
+                    self.hold_on = true;
+                    self.hold = l;
+                    self.skip = x - self.x1();
+                }
                 self.st = State::Run;
                 if self.shape.mode == Mode::Sustain && p >= self.xs {
                     p = self.xs;
                     self.st = State::Hold;
+                    self.hold_on = false;
                 }
                 self.set_pos(p);
             }
         }
     }
 
+    /// Le x du point 1 (le bout du premier segment).
+    fn x1(&self) -> f64 {
+        self.shape.points()[1].x
+    }
+
+    /// Une note court encore (elle va au point SUSTAIN ou le tient) : une
+    /// refrappe au bout du premier segment y reste (le sommet d'une attaque,
+    /// comme ENV refrappee dans son maintien). Une forme finie qui tient son
+    /// bout repart, elle, du debut.
+    fn running(&self) -> bool {
+        matches!(self.st, State::Run | State::Hold)
+    }
+
     /// Le depart d'une note neuve : le x du premier segment ou il passe par
-    /// le niveau courant `l`, s'il y passe (strictement entre ses deux
-    /// bouts) ; sinon 0. Pas en SUSTAIN quand le point SUSTAIN est le premier.
+    /// le niveau courant `l`, s'il y passe (apres son depart ; son bout aussi
+    /// tant que la note court, [`Runner::running`]) ; sinon 0. Pas en
+    /// SUSTAIN quand le point SUSTAIN est le premier.
     fn legato(&self, l: f64) -> f64 {
         let sh = &self.shape;
         if sh.mode == Mode::Sustain && sh.sus < 1 {
@@ -566,11 +611,41 @@ impl Runner {
             return 0.0;
         }
         let f = (l - y0) / (y1 - y0);
-        if f > 0.0 && f < 1.0 {
+        if f > 0.0 && (f < 1.0 || (f <= 1.0 && self.running())) {
             let t = seg.inv(f).unwrap_or(0.0);
             pts[0].x + (pts[1].x - pts[0].x) * t
         } else {
             0.0
+        }
+    }
+
+    /// LE RETARD TENU : un premier segment en marche (le retard d'une
+    /// enveloppe), puis une montee (pas une marche) qui passe par le niveau
+    /// courant `l` (comme [`Runner::legato`]). Rend le x ou la
+    /// montee passe par `l` : la marche tient `l`, puis la forme reprend la.
+    /// Rien ailleurs (et pas en SUSTAIN quand le point SUSTAIN est dans le
+    /// retard ou a son bout).
+    fn delay_hold(&self, l: f64) -> Option<f64> {
+        let sh = &self.shape;
+        let pts = sh.points();
+        if pts.len() < 3 || pts[0].seg != Seg::Step || pts[1].seg == Seg::Step {
+            return None;
+        }
+        if sh.mode == Mode::Sustain && sh.sus < 2 {
+            return None;
+        }
+        let d = Draw::of(sh, self.cur_n, 0.0, false);
+        let y1 = d.y(sh, 1);
+        let y2 = d.y(sh, 2);
+        if (y2 - y1).abs() <= 0.000000001 {
+            return None;
+        }
+        let f = (l - y1) / (y2 - y1);
+        if f > 0.0 && (f < 1.0 || (f <= 1.0 && self.running())) {
+            let t = pts[1].seg.inv(f).unwrap_or(0.0);
+            Some(pts[1].x + (pts[2].x - pts[1].x) * t)
+        } else {
+            None
         }
     }
 
@@ -592,6 +667,7 @@ impl Runner {
             self.d = l - ys;
         }
         self.ye = ye;
+        self.hold_on = false;
         self.set_pos(self.xs);
         self.st = if self.xs >= 1.0 {
             State::End

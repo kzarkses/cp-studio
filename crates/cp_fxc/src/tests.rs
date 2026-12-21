@@ -1,4 +1,4 @@
-use crate::adopt::{ReadLink, adopt};
+use crate::adopt::{ReadLink, Unis, adopt};
 use crate::links::{Chain, ChainFx, Ctx, LSrc, link_value, mod_window, plan};
 use crate::model::{Grain, PState, Pad, Src, Track, pkey};
 use crate::pad::{figure_point, granular_values, init_grains, pad_value};
@@ -89,11 +89,124 @@ fn bands_follow_the_contract() {
     assert_eq!(band_of(234), Some(Band::Note(4)));
     assert_eq!(band_of(235), None);
     assert_eq!(band_of(-1), Some(Band::PadX));
+    assert_eq!(band_of(300), None);
+    assert_eq!(band_of(301), Some(Band::Shape(1)));
+    assert_eq!(band_of(316), Some(Band::Shape(16)));
+    assert_eq!(band_of(317), None);
     for s in [
-        0, 1, 8, 101, 108, 201, 204, 211, 218, 221, 222, 231, 234, -1, -2,
+        0, 1, 8, 101, 108, 201, 204, 211, 218, 221, 222, 231, 234, 301, 316, -1, -2,
     ] {
         assert_eq!(slot_of(band_of(s).unwrap()), s);
     }
+}
+
+/// Une piste a formes : le JSFX Shapes (0), un effet de l'utilisateur (1),
+/// le Mod Mix (2), le bridge (3).
+fn chain_shapes() -> Chain {
+    Chain {
+        fx: vec![
+            fx(
+                "{H}",
+                "JS: FX Constellation - Shapes",
+                crate::slots::shapes::COUNT,
+            ),
+            fx("{A}", "VST3: Pro-Q 3 (FabFilter)", 50),
+            fx("{M}", "JS: FX Constellation - Mod Mix", 240),
+            fx("{B}", "JS: FX Constellation Bridge", 35),
+        ],
+    }
+}
+
+#[test]
+fn a_shape_is_read_at_its_out_slider_and_adopted_back() {
+    use crate::slots::shapes;
+    let c = chain_shapes();
+    assert_eq!(c.kind(0), FxKind::Shapes);
+    let mut t = Track::default();
+    // Une forme seule (unipolaire), une autre sur un bus avec un lien sur sa
+    // profondeur, et un reglage de forme mene (la vitesse du slot 2).
+    let mut a = PState::default();
+    a.add_source(303).unwrap();
+    a.range = 0.4;
+    a.base = 0.3;
+    (a.x, a.y) = (false, false);
+    t.params.insert(pkey("{A}", 1), a);
+    let mut b = PState::default();
+    b.add_source(301).unwrap();
+    b.add_source(231).unwrap();
+    b.srcs[0].dmods.push(Src::new(316, 0.25));
+    t.params.insert(pkey("{A}", 2), b);
+    let rate2 = shapes::p(2, shapes::Field::Rate);
+    let mut r = PState::default();
+    r.add_source(301).unwrap();
+    (r.x, r.y) = (false, false);
+    t.params.insert(pkey("{H}", rate2), r);
+    // Pas un reglage qu'on mene : le mode.
+    let mut m = PState::default();
+    m.add_source(301).unwrap();
+    t.params
+        .insert(pkey("{H}", shapes::p(2, shapes::Field::Mode)), m);
+    let mut ctx = Ctx::default();
+    ctx.suni[2] = true;
+    let p = plan(&t, &c, &ctx);
+    assert!(!p.shapes_missing);
+    let one = p.links.iter().find(|l| l.fx == 1 && l.param == 1).unwrap();
+    assert_eq!(
+        one.src,
+        LSrc::Fx {
+            fx: 0,
+            param: shapes::out(3)
+        }
+    );
+    assert_eq!((one.offset, one.scale, one.baseline), (0.0, 0.4, 0.3));
+    let led = p
+        .links
+        .iter()
+        .find(|l| l.fx == 0 && l.param == rate2)
+        .unwrap();
+    assert_eq!(led.offset, -0.5);
+    assert!(
+        !p.links
+            .iter()
+            .any(|l| l.fx == 0 && l.param == shapes::p(2, shapes::Field::Mode))
+    );
+    // Sans le JSFX : il manque.
+    let bare = Chain {
+        fx: vec![fx("{A}", "VST3: Pro-Q 3 (FabFilter)", 50)],
+    };
+    assert!(plan(&t, &bare, &ctx).shapes_missing);
+    // L'adoption relit les memes sources (la forme 3 unipolaire sans
+    // polarite propre).
+    let reads: Vec<ReadLink> = p
+        .links
+        .iter()
+        .map(|l| ReadLink {
+            fx: l.fx,
+            param: l.param,
+            src: l.src,
+            offset: l.offset,
+            scale: l.scale,
+            baseline: l.baseline,
+        })
+        .collect();
+    let raws = p.raws.clone();
+    let raw = |fx: usize, prm: usize| {
+        raws.iter()
+            .rev()
+            .find(|w| w.fx == fx && w.param == prm)
+            .map_or(0.0, |w| w.value)
+    };
+    let mut unis = Unis::default();
+    unis.shapes[2] = true;
+    let mut back = Track::default();
+    adopt(&mut back, &c, &reads, &raw, &unis);
+    let a = &back.params[&pkey("{A}", 1)];
+    assert_eq!((a.srcs[0].slot, a.srcs[0].pol), (303, None));
+    let b = &back.params[&pkey("{A}", 2)];
+    assert_eq!(b.srcs[0].slot, 301);
+    assert_eq!(b.srcs[0].dmods[0].slot, 316);
+    assert!((b.srcs[0].dmods[0].depth - 0.25).abs() < 1e-9);
+    assert_eq!(back.params[&pkey("{H}", rate2)].srcs[0].slot, 301);
 }
 
 #[test]
@@ -638,7 +751,7 @@ fn a_track_adopts_its_links() {
             .map_or(0.0, |r| r.value)
     };
     let mut back = Track::default();
-    let n = adopt(&mut back, &c, &reads, &raw, &[false; 8], &[false; 8]);
+    let n = adopt(&mut back, &c, &reads, &raw, &Unis::default());
     assert_eq!(n, 4);
     assert_eq!((back.pad.ax, back.pad.ay), (0.3, 0.6));
     // Les voies de profondeur reviennent a leur place.
@@ -712,10 +825,7 @@ fn cp_source_stays_a_destination_and_adoptable() {
             .map_or(0.0, |r| r.value)
     };
     let mut back = Track::default();
-    assert_eq!(
-        adopt(&mut back, &c, &reads, &raw, &[false; 8], &[false; 8]),
-        2
-    );
+    assert_eq!(adopt(&mut back, &c, &reads, &raw, &Unis::default()), 2);
     for k in [pkey("{S}", 5), pkey("{S}", 26)] {
         let (a, b) = (&t.params[&k], &back.params[&k]);
         assert_eq!((a.sel, a.x, a.y, a.inv), (b.sel, b.x, b.y, b.inv), "{k}");
@@ -739,10 +849,7 @@ fn cp_source_stays_a_destination_and_adoptable() {
     };
     let mut t3 = Track::default();
     let none = |_: usize, _: usize| 0.0;
-    assert_eq!(
-        adopt(&mut t3, &c, &[stray], &none, &[false; 8], &[false; 8]),
-        0
-    );
+    assert_eq!(adopt(&mut t3, &c, &[stray], &none, &Unis::default()), 0);
     assert!(t3.params.is_empty());
 }
 
@@ -1373,10 +1480,7 @@ fn envelope_links_are_adopted_back() {
     let reads = as_read(&p);
     let none = |_: usize, _: usize| 0.0;
     let mut back = Track::default();
-    assert_eq!(
-        adopt(&mut back, &c, &reads, &none, &[false; 8], &[false; 8]),
-        3
-    );
+    assert_eq!(adopt(&mut back, &c, &reads, &none, &Unis::default()), 3);
     for k in [pkey("{A}", 4), pkey("{S}", 13), pkey("{N}", a2)] {
         let (a, b) = (&t.params[&k], &back.params[&k]);
         let sa: Vec<i32> = a.srcs.iter().map(|s| s.slot).collect();
@@ -1398,10 +1502,7 @@ fn envelope_links_are_adopted_back() {
         baseline: 0.5,
     };
     let mut t3 = Track::default();
-    assert_eq!(
-        adopt(&mut t3, &c, &[stray], &none, &[false; 8], &[false; 8]),
-        0
-    );
+    assert_eq!(adopt(&mut t3, &c, &[stray], &none, &Unis::default()), 0);
     // Les sources : 201..204 du JSFX Notes, 231..234 toujours.
     for n in 0..4 {
         assert_eq!(
@@ -1429,4 +1530,98 @@ fn envelope_links_are_adopted_back() {
         ),
         None
     );
+}
+
+#[test]
+fn a_snapshot_keeps_its_shapes_and_an_old_one_finds_them_by_the_code_map() {
+    use crate::migrate::CodeMap;
+    use crate::mods::{shape_line, shape_of_line};
+    // Un snapshot d'aujourd'hui : les formes par leur source, et un reglage
+    // de forme mene (par genre, « shapes »).
+    let mut s = Snapshot::default();
+    let mut adsr = cp_shape::Preset::Adsr.shape();
+    adsr.ms = 750.0;
+    s.shapes.insert(302, shape_line(&adsr));
+    let mut led = PState::default();
+    led.add_source(231).unwrap();
+    s.internal.insert(("shapes".into(), 14), led.clone());
+    let mut p = Preset::default();
+    p.snapshots.insert("A".into(), s.clone());
+    let back = preset::decode(&preset::encode(&p)).unwrap();
+    let b = &back.snapshots["A"];
+    assert_eq!(b, &s);
+    assert_eq!(shape_of_line(&b.shapes[&302]).unwrap(), adsr);
+    let here = Internals {
+        shapes: Some("{H}".into()),
+        ..Internals::default()
+    };
+    let mut t = Track::default();
+    preset::internal_restore(&mut t, &here, &b.internal);
+    assert_eq!(t.params[&pkey("{H}", 14)], led);
+    // Un snapshot d'avant les formes : ses sources 1..8 et 201..204, et les
+    // reglages de sa banque. La table de la piste les recale ; ses liens
+    // gardent leurs profondeurs.
+    let mut old = PState::default();
+    old.add_source(3).unwrap();
+    old.add_source(202).unwrap();
+    old.srcs[1].depth = -0.3;
+    old.srcs[1].dmods.push(Src::new(3, 0.5));
+    let codes = CodeMap::from_text("3:301,202:305");
+    let mut now = old.clone();
+    codes.apply_state(&mut now);
+    assert_eq!(
+        (
+            now.srcs[0].slot,
+            now.srcs[1].slot,
+            now.srcs[1].dmods[0].slot
+        ),
+        (301, 305, 301)
+    );
+    assert_eq!((now.srcs[1].depth, now.srcs[1].dmods[0].depth), (-0.3, 0.5));
+    assert_eq!(now.range, old.range);
+}
+
+#[test]
+fn mo_rolls_shapes_of_the_track() {
+    let mut t = Track::default();
+    let keys: Vec<String> = (0..20).map(|i| pkey("{A}", i)).collect();
+    for k in &keys {
+        t.param_mut(k).sel = true;
+    }
+    let s = Settings {
+        mod_prob: 1.0,
+        lfo_slots: 3,
+        ..Settings::default()
+    };
+    let mut rng = Rng::new(9);
+    assert!(roll::mods(&mut t, &keys, &s, &mut rng));
+    for k in &keys {
+        let slot = t.params[k].srcs[0].slot;
+        assert!((301..=303).contains(&slot), "{slot}");
+    }
+    let mut sh = cp_shape::Shape::default();
+    sh.seed = 5;
+    sh.bipolar = false;
+    let rr = roll::SlotRoll {
+        shape: Some(4),
+        rate: Some(3.0),
+        sync: Some(0),
+        phase: Some(0.25),
+    };
+    roll::apply_roll(&mut sh, &rr);
+    assert_eq!(sh.points(), cp_shape::Preset::Square.points().as_slice());
+    assert_eq!(
+        (sh.hz, sh.sync, sh.phase, sh.seed, sh.bipolar),
+        (3.0, None, 0.25, 5, false)
+    );
+    roll::apply_roll(
+        &mut sh,
+        &roll::SlotRoll {
+            shape: None,
+            rate: None,
+            sync: Some(5),
+            phase: None,
+        },
+    );
+    assert_eq!(sh.sync, Some(cp_shape::Div::BAR));
 }

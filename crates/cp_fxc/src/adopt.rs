@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 
 use crate::links::{Chain, LSrc};
 use crate::model::{PState, Src, Track, pkey};
-use crate::slots::{FxKind, Pol, bank, bridge, mix, notes, sg, source_center, source_modulable};
+use crate::slots::{
+    FxKind, Pol, bank, bridge, mix, notes, sg, shapes, source_center, source_modulable,
+};
 
 /// Un lien lu sur (`fx`, `param`).
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +39,11 @@ pub fn slot_of_source(chain: &Chain, src: LSrc) -> Option<(i32, Option<usize>)> 
             FxKind::Bank => (40..48)
                 .contains(&param)
                 .then_some((param as i32 - 39, None)),
+            // La sortie d'une forme (301..316).
+            FxKind::Shapes => match shapes::field_of(param) {
+                Some((s, shapes::Field::Out)) => Some((shapes::code(s + 1), None)),
+                _ => None,
+            },
             FxKind::Bridge => match param {
                 bridge::X_OUT | bridge::Y_OUT | bridge::XY_MIX => Some((0, Some(param))),
                 p if (bridge::MACRO_OUT..bridge::MACRO_OUT + 8).contains(&p) => {
@@ -92,6 +99,25 @@ fn src_at<'a>(s: &'a mut Src, path: &[usize]) -> Option<&'a mut Src> {
     }
 }
 
+/// Les polarites des sources a slot : la banque locale et la globale
+/// d'avant, les formes (vrai : unipolaire).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Unis {
+    pub bank: [bool; 8],
+    pub gbank: [bool; 8],
+    pub shapes: [bool; shapes::SLOTS],
+}
+
+impl Unis {
+    pub fn of(&self, slot: i32) -> bool {
+        match slot {
+            1..=8 => self.bank[(slot - 1) as usize],
+            101..=108 => self.gbank[(slot - 101) as usize],
+            s => shapes::slot(s).is_some_and(|n| self.shapes[n - 1]),
+        }
+    }
+}
+
 /// Le modele d'une piste depuis ses liens. `raw(fx, param)` lit une valeur
 /// brute (les profondeurs et neutres du bus). Rend le nombre de parametres
 /// adoptes.
@@ -100,19 +126,14 @@ pub fn adopt(
     chain: &Chain,
     links: &[ReadLink],
     raw: &dyn Fn(usize, usize) -> f64,
-    uni: &[bool; 8],
-    guni: &[bool; 8],
+    unis: &Unis,
 ) -> usize {
     let g = if t.pad.gesture_range.abs() < 1e-9 {
         1.0
     } else {
         t.pad.gesture_range
     };
-    let uni_of = |slot: i32| match slot {
-        1..=8 => uni[(slot - 1) as usize],
-        101..=108 => guni[(slot - 101) as usize],
-        _ => false,
-    };
+    let uni_of = |slot: i32| unis.of(slot);
     let mix_fx = chain.find(FxKind::Mix);
     // Les entrees des bus : (bus, entree) → (source, pastille du pad).
     let mut inputs: BTreeMap<(usize, usize), (i32, Option<usize>)> = BTreeMap::new();
@@ -144,6 +165,7 @@ pub fn adopt(
             FxKind::Bank => (1..=8).any(|i| {
                 [bank::rate(i), bank::phase(i), bank::curve(i), bank::slew(i)].contains(&l.param)
             }),
+            FxKind::Shapes => shapes::modulable(l.param),
             FxKind::Bridge => (bridge::MACRO_IN..bridge::MACRO_IN + 8).contains(&l.param),
             _ => false,
         };

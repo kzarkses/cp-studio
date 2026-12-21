@@ -18,7 +18,7 @@ use cp_abi::{
 use cp_fxc::links::{Chain, Plan};
 use cp_fxc::model::Track;
 use cp_fxc::roll::{Rng, Settings};
-use cp_fxcview::{Act, Bank, Ctl, Data, FxRow, Js, KeyUse, View};
+use cp_fxcview::{Act, Ctl, Data, FxRow, Js, KeyUse, View};
 use cp_gfx::IRect;
 use cp_sys::fxc::Tk;
 use cp_sys::module::key_event;
@@ -67,8 +67,17 @@ pub(crate) struct CPart {
     /// nomment leurs reglages (l'onglet Links, un slot, l'en-tete d'un menu).
     pub(crate) inner_rows: Vec<FxRow>,
     pub(crate) plan: Plan,
-    pub(crate) bank: Option<Bank>,
-    pub(crate) gbank: Option<Bank>,
+    /// « FX Constellation - Shapes » : ses curseurs (les reglages des
+    /// formes, leur sortie, leur tete).
+    pub(crate) shapes: Option<Js>,
+    /// La tete de lecture de chaque forme allumee (source -> 0..1).
+    pub(crate) heads: BTreeMap<i32, f64>,
+    /// La derniere boite aux lettres des formes ecrite.
+    pub(crate) shape_box: u32,
+    /// La piste montree porte des modulateurs d'avant (la banque, les
+    /// enveloppes ENV 1-4) : la migration vers les formes attend (que
+    /// REAPER s'arrete de jouer).
+    pub(crate) shape_migrate: bool,
     pub(crate) sg: Option<Js>,
     pub(crate) seq: Option<Js>,
     /// « CP Source » sur la piste : ses reglages, et le nom de son son.
@@ -162,9 +171,6 @@ pub(crate) struct CPart {
     pub(crate) last_frame: Option<std::time::Instant>,
     /// Le pad a bouge seul recemment : les images tournent jusque-la.
     pub(crate) anim_until: Option<std::time::Instant>,
-    /// La banque globale (piste CP MOD, effet), retrouvee a chaque lecture
-    /// entiere : les images lisent ses sorties sans la rechercher.
-    pub(crate) gbank_at: Option<(cp_sys::fxc::Tk, usize)>,
     /// Les sources montrees, lissees entre deux blocs audio.
     pub(crate) smooth: crate::fxc_smooth::Smooth,
     /// Les globaux du projet, les modulateurs de la piste montree, et
@@ -243,8 +249,15 @@ impl CPart {
             rows: Vec::new(),
             inner_rows: Vec::new(),
             plan: Plan::default(),
-            bank: None,
-            gbank: None,
+            shapes: None,
+            heads: BTreeMap::new(),
+            // Une boite par session et par ecriture : le compte part d'une
+            // valeur qui change d'une session a l'autre.
+            shape_box: (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |d| d.as_secs())
+                % 900_000) as u32,
+            shape_migrate: false,
             sg: None,
             seq: None,
             source: None,
@@ -289,7 +302,6 @@ impl CPart {
             show_hidden: r.ext_get(SECTION, "fxc_show_hidden").as_deref() == Some("1"),
             last_frame: None,
             anim_until: None,
-            gbank_at: None,
             smooth: Default::default(),
             mods: Default::default(),
             own: Default::default(),
@@ -482,7 +494,9 @@ impl App {
         self.fxc.inner_rows.clear();
         self.fxc.plan = Plan::default();
         self.fxc_flush_unsaved();
-        // Ses modulateurs.
+        // Ses modulateurs (le JSFX des formes de l'autre piste s'oublie).
+        self.fxc.shapes = None;
+        self.fxc.heads.clear();
         self.own_load();
         self.mods_refresh_rows();
         let Some(t) = tk else {
@@ -491,6 +505,7 @@ impl App {
             return;
         };
         self.fxc_scan_chain();
+        self.mods_refresh_rows();
         let raw_state = self.fxc_stored(t);
         let stored = raw_state.as_deref().and_then(cp_fxc::store::decode);
         match stored {
@@ -522,6 +537,9 @@ impl App {
         let c = &self.fxc.chain;
         self.fxc.sg_convert =
             c.find(FxKind::SoundGen).is_some() && c.find(FxKind::Source).is_none();
+        // Des modulateurs d'avant (la banque, ENV 1-4) : la piste migre vers
+        // ses formes (apres la conversion du Sound Gen, REAPER a l'arret).
+        self.fxc_migrate_flag();
         self.fxc.links_dirty = true;
         self.fxc.view.mark();
     }
@@ -765,8 +783,7 @@ impl App {
             plan: &p.plan,
             bridge: p.chain.find(cp_fxc::slots::FxKind::Bridge).is_some(),
             engine_runs: p.t.pad.nav_on && p.t.pad.nav != cp_fxc::model::Nav::Manual,
-            bank: p.bank.as_ref(),
-            gbank: p.gbank.as_ref(),
+            heads: &p.heads,
             seq: p.seq.as_ref(),
             source: p.source.as_ref(),
             source_samples: [
@@ -775,7 +792,6 @@ impl App {
                 &p.source_samples[2],
             ],
             source_waves: [&p.source_waves[0], &p.source_waves[1], &p.source_waves[2]],
-            notes: p.notes.as_ref(),
             macros: p.macros,
             preset: &p.t.preset,
             modified: p.preset_modified,
@@ -1229,7 +1245,7 @@ impl App {
             seq: g(FxKind::Seq),
             source: g(FxKind::Source),
             notes: g(FxKind::Notes),
-            bank: g(FxKind::Bank),
+            shapes: g(FxKind::Shapes),
             bridge: g(FxKind::Bridge),
             keys: g(FxKind::Keys),
         }
@@ -1237,14 +1253,21 @@ impl App {
 
     /// Les effets internes dont un snapshot garde les reglages menes.
     pub(crate) fn fxc_internals(&self) -> cp_fxc::preset::Internals {
+        use cp_fxc::slots::FxKind;
         let g = self.fxc_guids();
+        let c = &self.fxc.chain;
         cp_fxc::preset::Internals {
             sg: g.sg,
             seq: g.seq,
             source: g.source,
             notes: g.notes,
-            bank: g.bank,
+            // La banque d'avant (un snapshot d'avant la cite).
+            bank: c
+                .find(FxKind::Bank)
+                .and_then(|i| c.fx.get(i))
+                .map(|f| f.guid.clone()),
             bridge: g.bridge,
+            shapes: g.shapes,
         }
     }
 
@@ -1252,13 +1275,13 @@ impl App {
     pub(crate) fn fxc_state_line(&self) -> String {
         let p = &self.fxc;
         format!(
-            "open={} track={} tracked={} links={} fx={} bank={} mix={} sg={} src={} notes={} seq={} pad={:.2},{:.2} nav={} stats={:?}",
+            "open={} track={} tracked={} links={} fx={} shapes={} mix={} sg={} src={} notes={} seq={} pad={:.2},{:.2} nav={} stats={:?}",
             p.win.is_some() as u8,
             if p.guid.is_empty() { "-" } else { &p.guid },
             p.t.tracked_count(),
             p.plan.links.len(),
             p.rows.len(),
-            p.bank.is_some() as u8,
+            p.shapes.is_some() as u8,
             p.chain.find(cp_fxc::slots::FxKind::Mix).is_some() as u8,
             p.sg.as_ref().is_some_and(|j| j.enabled) as u8,
             p.source.as_ref().is_some_and(|j| j.enabled) as u8,

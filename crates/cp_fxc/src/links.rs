@@ -20,7 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{Track, split_pkey};
 use crate::slots::{
-    Band, FxKind, band_of, bank, bridge, mix, notes, seq, sg, source_center, source_modulable,
+    Band, FxKind, band_of, bank, bridge, mix, notes, seq, sg, shapes, source_center,
+    source_modulable,
 };
 
 /// Un effet de la chaine, tel que le module l'a lu.
@@ -60,12 +61,14 @@ pub struct Ctx {
     pub uni: [bool; 8],
     /// Ceux de la banque globale (CP MOD).
     pub guni: [bool; 8],
+    /// Les formes unipolaires (curseur « Polarity » a 0), slot 1..16.
+    pub suni: [bool; shapes::SLOTS],
     /// Les bus deja tenus par un parametre (relu des liens : « le lien est
     /// la verite »).
     pub prev_bus: BTreeMap<String, usize>,
-    /// La piste tient des sources de note ou des enveloppes (ses
-    /// modulateurs, `mods::TrackMods::wants_notes`) : le JSFX Notes reste,
-    /// et se pose s'il manque, meme sans lien.
+    /// La piste tient des sources de note (ses modulateurs,
+    /// `mods::TrackMods::wants_notes`) : le JSFX Notes reste, et se pose
+    /// s'il manque, meme sans lien.
     pub keep_notes: bool,
 }
 
@@ -119,6 +122,8 @@ pub struct Plan {
     pub wants_global: bool,
     /// Un lien local est voulu et la banque manque.
     pub bank_missing: bool,
+    /// Une forme est voulue et le JSFX Shapes manque.
+    pub shapes_missing: bool,
     /// Les axes du pad menes par une source (le fait, pas l'intention).
     pub pad_link_x: bool,
     pub pad_link_y: bool,
@@ -146,6 +151,19 @@ fn resolve(slot: i32, chain: &Chain, ctx: &Ctx, plan: &mut Plan) -> Option<Resol
             }),
             None => {
                 plan.bank_missing = true;
+                None
+            }
+        },
+        Band::Shape(n) => match chain.find(FxKind::Shapes) {
+            Some(fx) if chain.np(fx) >= shapes::COUNT => Some(Resolved {
+                src: LSrc::Fx {
+                    fx,
+                    param: shapes::out(n as usize),
+                },
+                center: center(ctx.suni[(n - 1) as usize]),
+            }),
+            _ => {
+                plan.shapes_missing = true;
                 None
             }
         },
@@ -279,6 +297,8 @@ pub fn plan(t: &Track, chain: &Chain, ctx: &Ctx) -> Plan {
             let fx = chain.index_of(gd)?;
             let ok = match chain.kind(fx) {
                 FxKind::User | FxKind::SoundGen | FxKind::Seq | FxKind::Bank => true,
+                // Les formes : leurs reglages continus.
+                FxKind::Shapes => shapes::modulable(i),
                 // CP Source, cachee mais menee : ses reglages, jamais ses
                 // boites aux lettres.
                 FxKind::Source => source_modulable(i),
@@ -703,6 +723,7 @@ pub fn owned(src_kind: Option<FxKind>, midi_msg2: Option<i32>) -> bool {
         Some(
             FxKind::Bridge
                 | FxKind::Bank
+                | FxKind::Shapes
                 | FxKind::Mix
                 | FxKind::Notes
                 | FxKind::Seq

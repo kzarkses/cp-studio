@@ -24,6 +24,7 @@ pub mod panels;
 pub mod patch;
 mod patch_build;
 mod patch_draw;
+pub mod shapes;
 mod source;
 
 pub use source::{band, band_layer};
@@ -75,7 +76,7 @@ use cp_ui::{Button, Ev, Icon, Mods, Theme, vk};
 
 use crate::patch::ZONES;
 
-pub use build::{Item, Look, Ring, note_name, slot_type_name};
+pub use build::{Item, Look, Ring, note_name};
 
 /// Un rectangle de la vue.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -147,36 +148,6 @@ pub struct FxRow {
     pub format: String,
 }
 
-/// Un slot d'une banque de sources.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Slot {
-    pub on: bool,
-    pub shape: u8,
-    pub rate_hz: f64,
-    pub rate_n: f64,
-    pub sync: u8,
-    pub phase: f64,
-    pub slew_s: f64,
-    pub slew_n: f64,
-    pub curve: f64,
-    pub mode: u8,
-    pub uni: bool,
-    pub sh: u8,
-    pub len: u8,
-    pub steps: [u8; 16],
-    /// La sortie (0..1) et la phase du cycle.
-    pub out: f64,
-    pub pho: f64,
-}
-
-/// Une banque (`CP_Mod LFO` de la piste, ou `CP_Mod MIDI` de CP MOD).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Bank {
-    pub slots: Vec<Slot>,
-    /// La bande des reglages etendus (courbe, lissage, mode...).
-    pub ext: bool,
-}
-
 /// Un effet interne montre dans un onglet (le sequenceur, CP Source, le JSFX
 /// des notes) : ses curseurs.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -220,8 +191,8 @@ pub struct Data<'a> {
     pub bridge: bool,
     /// Walk ou Figures tourne dans le bridge.
     pub engine_runs: bool,
-    pub bank: Option<&'a Bank>,
-    pub gbank: Option<&'a Bank>,
+    /// La tete de lecture de chaque forme (source 301..316 -> x, 0..1).
+    pub heads: &'a BTreeMap<i32, f64>,
     pub seq: Option<&'a Js>,
     /// « CP Source » (le plugin) sur la piste : ses reglages, 0..1. Absent :
     /// l'onglet Source montre ses defauts (ON eteint) et chaque geste rend
@@ -232,10 +203,6 @@ pub struct Data<'a> {
     /// La forme du son de chaque couche : la crete (0..1) par colonne, sur
     /// tout le fichier (vide : inconnue). Les barres de SAMPLE et GRAIN.
     pub source_waves: [&'a [f32]; cp_source::LAYERS],
-    /// « FX Constellation - Notes » : ses curseurs, dont les enveloppes
-    /// ENV 1-4 (`cp_fxc::slots::notes`, en secondes). Absent : l'editeur
-    /// d'une enveloppe montre ses defauts.
-    pub notes: Option<&'a Js>,
     pub macros: [f64; 8],
     pub preset: &'a str,
     pub modified: bool,
@@ -255,9 +222,9 @@ pub struct Data<'a> {
     pub guids: Guids,
     /// Les sources armees pour la capture.
     pub capture: usize,
-    /// Les modulateurs de la piste montree, puis les globaux du projet
-    /// (`cp_fxc::mods`). Les voies SEQ A / B n'y sont pas : elles viennent
-    /// avec le sequenceur ([`Data::seq`]).
+    /// Les modulateurs de la piste montree (ses formes, ses sources de
+    /// note), puis les globaux du projet (`cp_fxc::mods`). Les voies SEQ A /
+    /// B n'y sont pas : elles viennent avec le sequenceur ([`Data::seq`]).
     pub mods: &'a [ModRow],
 }
 
@@ -278,10 +245,18 @@ pub struct ModRow {
     pub name: String,
     /// Le rang de sa couleur (la palette des sources).
     pub color: u8,
-    /// Sa source sur la piste montree : 1..8 (un LFO de la piste ou la
-    /// copie d'un global), 201..204 (une enveloppe), 231..234 (une source
-    /// de note). Aucune : un global qui n'a pas encore de copie ici.
+    /// Sa source sur la piste montree : 301..316 (une forme de la piste ou
+    /// la copie d'un global), 231..234 (une source de note). Aucune : un
+    /// global qui n'a pas encore de copie ici.
     pub slot: Option<i32>,
+    /// Sa forme : ses points, ses reglages tels que le JSFX les tient (un
+    /// global sans copie : celle du projet). Aucune : une source de note.
+    pub shape: Option<cp_shape::Shape>,
+    /// Allumee (une forme : le curseur « On » de son slot).
+    pub on: bool,
+    /// Une forme qui peut suivre l'ampli de CP Source (l'ENV 1 d'avant) : si
+    /// elle le suit.
+    pub follow_amp: Option<bool>,
 }
 
 impl ModRow {
@@ -298,26 +273,13 @@ pub struct Guids {
     pub sg: Option<String>,
     pub seq: Option<String>,
     pub source: Option<String>,
-    /// « FX Constellation - Notes » (les enveloppes ENV 1-4).
+    /// « FX Constellation - Notes » (les sources de note).
     pub notes: Option<String>,
-    pub bank: Option<String>,
+    /// « FX Constellation - Shapes » (les reglages des formes).
+    pub shapes: Option<String>,
     pub bridge: Option<String>,
     /// « FX Constellation - Keys » (le clavier de la fenetre en MIDI).
     pub keys: Option<String>,
-}
-
-/// Un curseur d'enveloppe du JSFX des notes : (enveloppe 0..3, champ
-/// `cp_fxc::slots::notes::E_*`).
-pub fn env_field(p: usize) -> Option<(usize, usize)> {
-    use cp_fxc::slots::notes::{ENV_BASE, ENV_STRIDE};
-    let r = p.checked_sub(ENV_BASE)?;
-    (r < 4 * ENV_STRIDE).then_some((r / ENV_STRIDE, r % ENV_STRIDE))
-}
-
-/// Un reglage d'enveloppe qu'une source peut moduler : un temps ou la tenue
-/// (jamais la division ni la sortie).
-pub fn env_modulable(p: usize) -> bool {
-    env_field(p).is_some_and(|(_, k)| k <= cp_fxc::slots::notes::E_RELEASE)
 }
 
 /// Les parametres du sequenceur qu'une source peut moduler : le swing, la
@@ -340,14 +302,30 @@ pub fn seq_modulable(p: usize) -> bool {
     }
 }
 
+/// Le curseur du JSFX Shapes qu'un bouton de l'editeur d'une forme tient
+/// ([`Ctl::ShapeKnob`] : 0 la vitesse ou la duree selon `loops`, 1 amount,
+/// 2 le lissage, 3 le hasard) pour la forme `slot` (301..316).
+pub fn shape_knob_param(k: u8, slot: i32, loops: bool) -> Option<usize> {
+    use cp_fxc::slots::shapes::{Field, p, slot as of};
+    let n = of(slot)?;
+    let f = match k {
+        0 if loops => Field::Rate,
+        0 => Field::Time,
+        1 => Field::Amount,
+        2 => Field::Smooth,
+        _ => Field::Random,
+    };
+    Some(p(n, f))
+}
+
 /// Le parametre (cle du modele) qu'un bouton d'un effet interne tient : un
-/// reglage du sequenceur, de CP Source ou d'une enveloppe des notes, un
-/// reglage du slot choisi de la banque locale, une macro. Le PITCH d'une
-/// couche de CP Source se module par son PITCH MOD
-/// ([`cp_source::link_target`] : continu, en demi-tons).
-pub fn internal_key(c: &Ctl, g: &Guids, sel_slot: i32) -> Option<String> {
+/// reglage du sequenceur ou de CP Source, un reglage de la forme choisie,
+/// une macro. Le PITCH d'une couche de CP Source se module par son PITCH MOD
+/// ([`cp_source::link_target`] : continu, en demi-tons). `loops` : la forme
+/// choisie tourne (son premier bouton est sa vitesse, sinon sa duree).
+pub fn internal_key(c: &Ctl, g: &Guids, sel_slot: i32, loops: bool) -> Option<String> {
     use cp_fxc::model::pkey;
-    use cp_fxc::slots::{bank, bridge};
+    use cp_fxc::slots::bridge;
     match c {
         Ctl::Js(panels::SEQ, p) => {
             if !seq_modulable(*p) {
@@ -358,32 +336,21 @@ pub fn internal_key(c: &Ctl, g: &Guids, sel_slot: i32) -> Option<String> {
         Ctl::Js(panels::SRC, p) if cp_source::is_modulable(*p) => {
             Some(pkey(g.source.as_ref()?, cp_source::link_target(*p)))
         }
-        Ctl::Js(panels::NOTES, p) if env_modulable(*p) => Some(pkey(g.notes.as_ref()?, *p)),
-        Ctl::SlotKnob(k) => {
-            if !(1..=8).contains(&sel_slot) {
-                return None;
-            }
-            let i = sel_slot as usize;
-            let p = match k {
-                0 => bank::rate(i),
-                1 => bank::phase(i),
-                2 => bank::curve(i),
-                _ => bank::slew(i),
-            };
-            Some(pkey(g.bank.as_ref()?, p))
-        }
+        Ctl::ShapeKnob(k) => Some(pkey(
+            g.shapes.as_ref()?,
+            shape_knob_param(*k, sel_slot, loops)?,
+        )),
         Ctl::Macro(n) => Some(pkey(g.bridge.as_ref()?, bridge::MACRO_IN + *n as usize - 1)),
         _ => None,
     }
 }
 
 /// Une source peut-elle moduler ce reglage ? (Jamais ses propres reglages :
-/// une enveloppe ENV n ne mene pas ses temps.)
+/// une forme ne mene pas sa vitesse.)
 pub fn self_source(c: &Ctl, slot: i32, sel_slot: i32) -> bool {
     match c {
-        Ctl::SlotKnob(_) => slot == sel_slot,
+        Ctl::ShapeKnob(_) => slot == sel_slot,
         Ctl::Macro(n) => slot == 210 + *n as i32,
-        Ctl::Js(panels::NOTES, p) => env_field(*p).is_some_and(|(n, _)| slot == 201 + n as i32),
         Ctl::Js(panels::SEQ, p) => {
             let l = p.saturating_sub(20) / 22;
             (*p >= 20 && l == 7 && slot == 221) || (*p >= 20 && l == 8 && slot == 222)
@@ -463,21 +430,26 @@ pub enum Ctl {
     Fold,
     Tile(i32),
     TileDot(i32),
-    AddBank,
+    /// L'interrupteur du modulateur choisi (une forme : son curseur « On » ;
+    /// une source sans slot : tous ses liens).
     SlotOn,
-    SlotType,
-    SlotShape,
-    SlotPol(bool),
-    SlotRetrig,
-    SlotRnd,
-    SlotSync,
-    SlotMode,
-    SlotSh,
-    /// RATE, PHASE, CURVE, SLEW du slot choisi.
-    SlotKnob(u8),
-    Steps,
-    StepLen,
-    StepRnd,
+    /// L'editeur d'une forme : son mode (0 LOOP, 1 TRIGGER, 2 ONE-SHOT, 3
+    /// SUSTAIN).
+    ShapeMode(u8),
+    /// Le menu des presets (les douze de `cp_shape::Preset`).
+    ShapePreset,
+    /// Le menu de la synchro (libre, ou une des 30 divisions).
+    ShapeSync,
+    /// La polarite : vrai unipolaire.
+    ShapePol(bool),
+    /// RATE ou TIME, AMOUNT, SMOOTH, RANDOM ([`shape_knob_param`]).
+    ShapeKnob(u8),
+    /// Le de : une graine neuve (de nouvelles valeurs au hasard).
+    ShapeSeed,
+    /// Ouvrir le grand editeur (l'etape suivante).
+    ShapeExpand,
+    /// Suivre l'ampli de CP Source (l'ENV 1 d'avant).
+    ShapeFollow,
     /// Une ligne de l'onglet Links : (parametre, rang de la source).
     LinkDepth(String, usize),
     LinkRemove(String, usize),
@@ -545,12 +517,12 @@ pub enum Ctl {
     Seam(u8),
     /// Un global du projet sans copie sur cette piste : un clic l'y pose.
     ModTile(u32),
-    /// Le « + » d'une categorie (`cp_fxc::mods::Cat::index`) : un LFO, une
-    /// enveloppe, une source de note (un menu s'il en manque plusieurs), un
-    /// global.
+    /// Le « + » d'une categorie (`cp_fxc::mods::Cat::index`) : une forme
+    /// (« Shape n », un sinus en boucle), une source de note (un menu s'il en
+    /// manque plusieurs), une forme globale.
     ModAdd(u8),
-    /// Le globe de l'editeur : rendre global le LFO choisi, ou le rendre a
-    /// cette piste.
+    /// Le globe de l'editeur : rendre globale la boucle choisie, ou la rendre
+    /// a cette piste.
     ModGlobal,
     /// L'onglet d'un panneau (son rang dans [`PANELS`]).
     PanelTab(u8),
@@ -562,8 +534,6 @@ pub enum Ctl {
     HideMenu,
     /// La barre de defilement d'une zone.
     ScrollBar(u8),
-    /// Une forme de slot choisie d'un clic (0..7, `bank::SHAPES`).
-    ShapePick(u8),
     /// Montrer le sillage du pad.
     PadTrail,
     /// Montrer les sauts du pad (position au hasard, preset).
@@ -1255,9 +1225,8 @@ impl View {
             Ctl::Knob(_) | Ctl::Macro(_) => true,
             Ctl::Js(panels::SEQ, p) => seq_modulable(*p),
             Ctl::Js(panels::SRC, p) => cp_source::is_modulable(*p),
-            Ctl::Js(panels::NOTES, p) => env_modulable(*p),
             Ctl::Js(..) => false,
-            Ctl::SlotKnob(_) => !self_source(c, self.sel_slot, self.sel_slot),
+            Ctl::ShapeKnob(_) => !self_source(c, self.sel_slot, self.sel_slot),
             _ => false,
         }
     }
@@ -1951,7 +1920,7 @@ impl View {
                 });
                 self.paint(x, y, mods.shift)
             }
-            (Ctl::Steps | Ctl::SeqLane(_), Some(Look::Steps { n, vals, bools, .. })) => {
+            (Ctl::SeqLane(_), Some(Look::Steps { n, vals, bools, .. })) => {
                 let r = self.rect_of(&c)?;
                 let k = step_at(r, n, x);
                 if let (Ctl::SeqLane(l), true, false) = (&c, dbl, bools) {

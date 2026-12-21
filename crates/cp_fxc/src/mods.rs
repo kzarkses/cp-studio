@@ -1,119 +1,56 @@
-//! LES MODULATEURS (la WorkStation, 21 decembre) : un modulateur appartient
-//! a SA piste ; un LFO peut devenir global sur demande.
+//! LES MODULATEURS (la WorkStation, 21 decembre) : des FORMES (`cp_shape`).
+//! « Un seul modele global, et chaque type devient un preset » : un LFO, une
+//! enveloppe, un pas a pas sont des formes, chacune dans un slot du JSFX
+//! « FX Constellation - Shapes » de SA piste (la source `300 + slot`).
 //!
-//! - [`TrackMods`] : les modulateurs d'une piste (`P_EXT:CPS_TMODS`) : ses
-//!   LFO (les slots de SA banque `CP_Mod LFO`), ses enveloppes (ENV 1-4 du
-//!   JSFX Notes), ses sources de note (NOTE, VEL, RAND, OCT). Un nom, une
-//!   couleur ; la numerotation est celle de la piste (« LFO 1 » d'abord).
-//! - [`Mods`] : les modulateurs GLOBAUX du projet (ProjExtState), des LFO
-//!   seulement : un nom, une couleur, ses reglages (ceux d'un slot de
-//!   `CP_Mod LFO`), une graine. Sur chaque piste qui s'en sert, une COPIE
-//!   vit dans un slot de la banque de la piste (REAPER ne lie un parametre
-//!   qu'a un effet de sa propre chaine) ; toutes les copies ont les memes
-//!   reglages et la meme graine, donc la meme valeur (la phase libre repart
-//!   a chaque Play, le hasard est hache du numero de cycle et de la graine).
+//! - [`TrackMods`] : les modulateurs d'une piste (`P_EXT:CPS_SHAPES`) : ses
+//!   formes (un nom, une couleur, le slot, la forme elle-meme : ses points
+//!   et ses reglages, pour l'editeur et la boite aux lettres du JSFX) et ses
+//!   sources de note (NOTE, VEL, RAND, OCT, du JSFX Notes). La numerotation
+//!   est celle de la piste (« Shape 1 » d'abord).
+//! - [`Mods`] : les formes GLOBALES du projet (ProjExtState), des boucles
+//!   (LOOP) seulement : un nom, une couleur, la forme. Sur chaque piste qui
+//!   s'en sert, une COPIE vit dans un slot de son JSFX Shapes (REAPER ne lie
+//!   un parametre qu'a un effet de sa propre chaine) ; toutes les copies ont
+//!   la meme forme et la meme graine (le numero du global), donc la meme
+//!   valeur : calees, leur position EST `beat / division` (le coureur le
+//!   garantit), et le hasard se hache de la graine et du cycle.
 //! - [`SlotMap`] : sur une piste, quel global tient quel slot
-//!   (`P_EXT:CPS_MODMAP`).
-//! - [`migrate_track`] / [`migrate_project`] : un projet d'avant (tous les
-//!   modulateurs dans le projet, partages) passe au modele par piste.
+//!   (`P_EXT:CPS_SHAPEMAP`).
+//! - [`to_shapes`] : la migration d'une piste d'avant (les LFO de la banque
+//!   `CP_Mod LFO`, les enveloppes ENV 1-4 du JSFX Notes, leurs noms de
+//!   `CPS_TMODS` et `CPS_MODMAP`, [`crate::mods_old`]) vers ses formes.
 //!
-//! Une enveloppe ou une source de note suit les notes de SA piste : elle
-//! n'est jamais globale. Une piste porte 8 LFO a la fois (une banque).
+//! Une forme qui suit les notes (TRIGGER, ONE-SHOT, SUSTAIN) ou une source
+//! de note reste a SA piste : seule une boucle devient globale. Une piste
+//! porte 16 formes a la fois.
 
+use cp_shape::{Mode, Preset, Shape};
+
+use crate::migrate::{CodeMap, Conv, Env, Lfo, env_shape, lfo_shape};
 use crate::model::{Src, Track};
-use crate::slots::{Band, band_of, bank};
+use crate::slots::{Band, band_of, shapes};
 
 /// La section de projet (ProjExtState) et sa cle.
 pub const SECTION: &str = "CPS_MODS";
 pub const KEY: &str = "list";
-/// La cle de piste (`P_EXT`) de la table global -> slot.
-pub const MAP_KEY: &str = "CPS_MODMAP";
-/// La cle de piste (`P_EXT`) des modulateurs de la piste ([`TrackMods`]).
-pub const TRACK_KEY: &str = "CPS_TMODS";
-/// La cle de projet de la version du modele : [`VERSION`], les modulateurs
-/// appartiennent a leur piste et la liste du projet ne garde que les
-/// globaux (absente : un projet d'avant, a migrer).
+/// La cle de projet de la version du modele : [`VERSION`] (les globaux sont
+/// des formes). « 2 » : des LFO de la banque, a convertir ; absente : un
+/// projet d'avant les modulateurs par piste ([`crate::mods_old`]).
 pub const VERSION_KEY: &str = "v";
-pub const VERSION: &str = "2";
+pub const VERSION: &str = "3";
+/// La version d'avant les formes.
+pub const VERSION_LFO: &str = "2";
 /// La cle de projet de la table des globaux repris de la banque cachee
 /// « CP MOD » d'avant : `slot:id,slot:id` (slot 101..108).
 pub const GLOBAL_KEY: &str = "global";
-
-/// Les reglages qu'une copie recoit : les curseurs d'un slot de la banque,
-/// dans cet ordre (allume, forme, vitesse, synchro, phase, lissage, courbe,
-/// mode, polarite, source du S&H, les 4 mots des pas, le nombre de pas).
-pub const SETTINGS: usize = 15;
-
-/// Les curseurs du slot `i` (1..8) qui portent ses reglages, dans l'ordre
-/// de [`SETTINGS`].
-pub fn slot_params(i: usize) -> [usize; SETTINGS] {
-    [
-        bank::on(i),
-        bank::shape(i),
-        bank::rate(i),
-        bank::sync(i),
-        bank::phase(i),
-        bank::slew(i),
-        bank::curve(i),
-        bank::mode(i),
-        bank::uni(i),
-        bank::sh(i),
-        bank::steps(i, 0),
-        bank::steps(i, 1),
-        bank::steps(i, 2),
-        bank::steps(i, 3),
-        bank::len(i),
-    ]
-}
-
-/// Le curseur de la graine du slot `i` (le hasard partage des copies).
-pub fn seed_param(i: usize) -> usize {
-    147 + i - 1
-}
-
-/// Un modulateur du projet.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Modulator {
-    /// Jamais 0 ; c'est aussi sa graine.
-    pub id: u32,
-    pub name: String,
-    /// Le rang de sa couleur (la palette des sources).
-    pub color: u8,
-    /// Ses reglages, en valeurs NORMALISEES des curseurs ([`slot_params`]).
-    pub vals: [f64; SETTINGS],
-}
-
-impl Modulator {
-    /// Un LFO neuf : un sinus allume, cale sur la mesure (une mesure),
-    /// bipolaire, sans lissage ni courbe (les normalises des curseurs de
-    /// `CP_Mod LFO`). Cale sur la mesure, ses copies tournent ensemble.
-    pub fn fresh(id: u32, name: &str, color: u8) -> Modulator {
-        Modulator {
-            id,
-            name: name.to_string(),
-            color,
-            vals: fresh_vals(),
-        }
-    }
-}
-
-/// Les reglages d'un LFO neuf (normalises, dans l'ordre de [`SETTINGS`]) :
-/// un sinus allume, cale sur la mesure, bipolaire, sans lissage ni courbe.
-pub fn fresh_vals() -> [f64; SETTINGS] {
-    // La vitesse (1 Hz) d'un curseur `:log` 0,01..20 Hz.
-    let rate = (1.0f64 / 0.01).ln() / (20.0f64 / 0.01).ln();
-    // Les pas par defaut du JSFX (8255455 sur 2^24 - 1).
-    let st = 8_255_455.0 / 16_777_215.0;
-    [
-        1.0, 0.0, rate, 0.5, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, st, st, st, st, 1.0,
-    ]
-}
-
-/// La liste des modulateurs du projet.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Mods {
-    pub list: Vec<Modulator>,
-}
+/// La cle de piste (`P_EXT`) des modulateurs de la piste ([`TrackMods`]).
+pub const TRACK_KEY: &str = "CPS_SHAPES";
+/// La cle de piste de la table global -> slot du JSFX Shapes.
+pub const MAP_KEY: &str = "CPS_SHAPEMAP";
+/// La cle de piste de la table des numeros d'avant vers ceux des formes
+/// ([`CodeMap`]) : un instantane ou un preset d'avant se rappelle par elle.
+pub const CODES_KEY: &str = "CPS_SHAPE_FROM";
 
 /// Un nom ou une valeur sans les separateurs du texte.
 fn clean(s: &str) -> String {
@@ -130,28 +67,98 @@ fn clean(s: &str) -> String {
         .to_string()
 }
 
+/// Le texte d'une forme sur une seule ligne (`;` a la place des sauts).
+pub fn shape_line(s: &Shape) -> String {
+    s.to_text().trim_end().replace('\n', ";")
+}
+
+/// Une forme relue d'une ligne ([`shape_line`]).
+pub fn shape_of_line(s: &str) -> Option<Shape> {
+    Shape::from_text(&s.replace(';', "\n"))
+}
+
+// ---------------------------------------------------------------------------
+// Les globaux du projet
+// ---------------------------------------------------------------------------
+
+/// Une forme globale du projet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Modulator {
+    /// Jamais 0 ; c'est aussi la graine de ses copies.
+    pub id: u32,
+    pub name: String,
+    /// Le rang de sa couleur (la palette des sources).
+    pub color: u8,
+    /// Sa forme : une boucle (LOOP), sa graine est `id`.
+    pub shape: Shape,
+    /// Un global d'avant les formes : les reglages normalises d'un slot de la
+    /// banque (`mods_old::slot_params`), a convertir ([`Mods::convert_old`]).
+    pub old: Option<[f64; crate::mods_old::SETTINGS]>,
+}
+
+impl Modulator {
+    /// Une forme globale neuve : le sinus, en boucle calee sur la mesure,
+    /// bipolaire ; sa graine est son numero.
+    pub fn fresh(id: u32, name: &str, color: u8) -> Modulator {
+        let mut shape = Preset::Sine.shape();
+        shape.seed = id;
+        Modulator {
+            id,
+            name: name.to_string(),
+            color,
+            shape,
+            old: None,
+        }
+    }
+}
+
+/// Une forme globale tient la regle des globaux : une boucle, la graine de
+/// son numero.
+pub fn as_global(mut s: Shape, id: u32) -> Shape {
+    s.mode = Mode::Loop;
+    s.seed = id.min(cp_shape::model::SEED_MAX);
+    s
+}
+
+/// La liste des formes globales du projet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mods {
+    pub list: Vec<Modulator>,
+}
+
 impl Mods {
-    /// Une ligne par modulateur : `id|couleur|nom|v0;v1;...`.
+    /// Une ligne par global : `id|couleur|nom|forme` (la forme sur une
+    /// ligne, [`shape_line`]).
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         for m in &self.list {
-            let vals: Vec<String> = m.vals.iter().map(|v| format!("{v}")).collect();
+            let tail = match &m.old {
+                Some(v) => v
+                    .iter()
+                    .map(|x| format!("{x}"))
+                    .collect::<Vec<_>>()
+                    .join(";"),
+                None => shape_line(&m.shape),
+            };
             out.push_str(&format!(
                 "{}|{}|{}|{}\n",
                 m.id,
                 m.color,
                 clean(&m.name),
-                vals.join(";")
+                tail
             ));
         }
         out
     }
 
+    /// Relue. Une ligne d'avant les formes (`v0;v1;...`, les normalises d'un
+    /// slot de la banque) garde ses valeurs dans `old` (le module la
+    /// convertit, [`Mods::convert_old`]).
     pub fn from_text(s: &str) -> Mods {
         let mut list = Vec::new();
         for l in s.lines() {
             let mut it = l.splitn(4, '|');
-            let (Some(id), Some(col), Some(name), Some(vals)) =
+            let (Some(id), Some(col), Some(name), Some(tail)) =
                 (it.next(), it.next(), it.next(), it.next())
             else {
                 continue;
@@ -162,18 +169,47 @@ impl Mods {
             if id == 0 || list.iter().any(|m: &Modulator| m.id == id) {
                 continue;
             }
-            let mut v = [0.0; SETTINGS];
-            for (k, x) in vals.split(';').take(SETTINGS).enumerate() {
-                v[k] = x.trim().parse::<f64>().unwrap_or(0.0);
-            }
+            let tail = tail.trim();
+            let (shape, old) = if tail.starts_with(cp_shape::text::HEADER) {
+                match shape_of_line(tail) {
+                    Some(s) => (as_global(s, id), None),
+                    None => continue,
+                }
+            } else {
+                let mut v = [0.0; crate::mods_old::SETTINGS];
+                for (k, x) in tail.split(';').take(v.len()).enumerate() {
+                    v[k] = x.trim().parse::<f64>().unwrap_or(0.0);
+                }
+                (as_global(Shape::default(), id), Some(v))
+            };
             list.push(Modulator {
                 id,
                 name: name.to_string(),
                 color: col.trim().parse().unwrap_or(0),
-                vals: v,
+                shape,
+                old,
             });
         }
         Mods { list }
+    }
+
+    /// LES GLOBAUX D'AVANT LES FORMES deviennent des formes (une boucle : un
+    /// « une fois par Play » d'avant reste une boucle). `bar` : la mesure du
+    /// projet en noires. Rend, par global converti, ce qui ne s'est pas repris
+    /// exactement.
+    pub fn convert_old(&mut self, bar: f64) -> Vec<(u32, Vec<String>)> {
+        let mut out = Vec::new();
+        for m in self.list.iter_mut() {
+            let Some(v) = m.old.take() else { continue };
+            let lfo = Lfo {
+                mode: 0,
+                ..Lfo::from_norm(&v, m.id)
+            };
+            let c = lfo_shape(&lfo, bar);
+            m.shape = as_global(c.shape, m.id);
+            out.push((m.id, c.approx));
+        }
+        out
     }
 
     pub fn get(&self, id: u32) -> Option<&Modulator> {
@@ -184,7 +220,7 @@ impl Mods {
         self.list.iter_mut().find(|m| m.id == id)
     }
 
-    /// Un modulateur neuf (sa graine : un numero jamais pris).
+    /// Un global neuf (sa graine : un numero jamais pris).
     pub fn add(&mut self, name: &str) -> u32 {
         let id = self.list.iter().map(|m| m.id).max().unwrap_or(0) + 1;
         let color = (self.list.len() % 8) as u8;
@@ -215,7 +251,8 @@ impl Mods {
     }
 }
 
-/// Sur une piste : quel global tient quel slot de la banque (1..8).
+/// Sur une piste : quel global tient quel slot (1..16 du JSFX Shapes ; la
+/// table d'avant, `CPS_MODMAP`, tenait des slots 1..8 de la banque).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SlotMap {
     pub pairs: Vec<(u32, u8)>,
@@ -240,7 +277,9 @@ impl SlotMap {
             let (Ok(id), Ok(slot)) = (a.trim().parse::<u32>(), b.trim().parse::<u8>()) else {
                 continue;
             };
-            if id == 0 || !(1..=8).contains(&slot) || pairs.iter().any(|q| q.0 == id || q.1 == slot)
+            if id == 0
+                || !(1..=shapes::SLOTS as u8).contains(&slot)
+                || pairs.iter().any(|q| q.0 == id || q.1 == slot)
             {
                 continue;
             }
@@ -257,18 +296,6 @@ impl SlotMap {
         self.pairs.iter().find(|p| p.1 == slot).map(|p| p.0)
     }
 
-    /// Le slot du modulateur `id` sur cette piste : le sien, ou le premier
-    /// libre (ni pris par un modulateur, ni dans `busy` : un slot que la
-    /// piste utilise deja autrement). Rien : la banque est pleine.
-    pub fn place(&mut self, id: u32, busy: &[u8]) -> Option<u8> {
-        if let Some(s) = self.slot_of(id) {
-            return Some(s);
-        }
-        let s = (1..=8u8).find(|s| self.id_of(*s).is_none() && !busy.contains(s))?;
-        self.pairs.push((id, s));
-        Some(s)
-    }
-
     pub fn forget(&mut self, id: u32) -> Option<u8> {
         let s = self.slot_of(id)?;
         self.pairs.retain(|p| p.0 != id);
@@ -280,25 +307,23 @@ impl SlotMap {
 // Les modulateurs de la piste
 // ---------------------------------------------------------------------------
 
-/// Les categories du panneau, dans leur ordre (la maquette : LFO,
-/// ENVELOPES, SEQUENCER, NOTES, GLOBAL).
+/// Les categories du panneau, dans leur ordre (la maquette : SHAPES,
+/// SEQUENCER, NOTES, GLOBAL).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cat {
-    Lfo,
-    Env,
+    Shape,
     Seq,
     Note,
     Global,
 }
 
 impl Cat {
-    pub const ALL: [Cat; 5] = [Cat::Lfo, Cat::Env, Cat::Seq, Cat::Note, Cat::Global];
+    pub const ALL: [Cat; 4] = [Cat::Shape, Cat::Seq, Cat::Note, Cat::Global];
 
     /// Le titre de sa tete.
     pub fn title(self) -> &'static str {
         match self {
-            Cat::Lfo => "LFO",
-            Cat::Env => "ENVELOPES",
+            Cat::Shape => "SHAPES",
             Cat::Seq => "SEQUENCER",
             Cat::Note => "NOTES",
             Cat::Global => "GLOBAL",
@@ -318,8 +343,7 @@ impl Cat {
     /// [`Cat::Global`] vient de la liste du projet, pas du numero).
     pub fn of(slot: i32) -> Option<Cat> {
         match band_of(slot)? {
-            Band::Lfo(_) => Some(Cat::Lfo),
-            Band::Env(_) => Some(Cat::Env),
+            Band::Shape(_) => Some(Cat::Shape),
             Band::Seq(_) => Some(Cat::Seq),
             Band::Note(_) => Some(Cat::Note),
             _ => None,
@@ -335,8 +359,7 @@ pub const NOTE_MENU: [&str; 4] = ["Note", "Velocity", "Random", "Octave"];
 /// Le nom par defaut d'une source de la piste.
 pub fn default_name(slot: i32) -> String {
     match band_of(slot) {
-        Some(Band::Lfo(n)) => format!("LFO {n}"),
-        Some(Band::Env(n)) => format!("ENV {n}"),
+        Some(Band::Shape(n)) => format!("Shape {n}"),
         Some(Band::Seq(1)) => "SEQ A".into(),
         Some(Band::Seq(_)) => "SEQ B".into(),
         Some(Band::Note(n)) => NOTE_NAMES[(n - 1) as usize].into(),
@@ -352,14 +375,21 @@ pub fn next_numbered<'a>(names: impl Iterator<Item = &'a str> + Clone, base: &st
         .unwrap_or_else(|| base.to_string())
 }
 
-/// Un modulateur de la piste : sa source (1..8 un LFO de la banque de la
-/// piste, 201..204 une enveloppe du JSFX Notes, 231..234 une source de
-/// note), son nom, le rang de sa couleur.
+/// Un modulateur de la piste : une forme (301..316) ou une source de note
+/// (231..234).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Own {
     pub slot: i32,
     pub name: String,
+    /// Le rang de sa couleur.
     pub color: u8,
+    /// La forme (ses points, ses reglages tels qu'ecrits la derniere fois) ;
+    /// aucune pour une source de note.
+    pub shape: Option<Shape>,
+    /// ENV 1 d'avant : la forme copie l'ampli de CP Source tant que
+    /// l'utilisateur ne la redessine pas (l'interrupteur « follow AMP » de
+    /// l'editeur la rend).
+    pub follow_amp: bool,
 }
 
 /// Les modulateurs d'une piste (une piste neuve n'en a aucun).
@@ -370,28 +400,45 @@ pub struct TrackMods {
 
 /// Une source qu'une piste peut tenir en propre.
 fn ownable(slot: i32) -> bool {
-    matches!(
-        band_of(slot),
-        Some(Band::Lfo(_)) | Some(Band::Env(_)) | Some(Band::Note(_))
-    )
+    matches!(band_of(slot), Some(Band::Shape(_)) | Some(Band::Note(_)))
+}
+
+/// La couleur d'un slot de forme (celle des anneaux et des fils).
+fn color_of(slot: i32) -> u8 {
+    match band_of(slot) {
+        Some(Band::Shape(n)) => (n - 1) % 8,
+        Some(Band::Note(n)) => n - 1,
+        _ => 0,
+    }
 }
 
 impl TrackMods {
-    /// Une ligne par modulateur : `source|couleur|nom`.
+    /// Une ligne par modulateur : `source|couleur|drapeaux|nom|forme` (`a` :
+    /// suit l'ampli ; la forme sur une ligne, vide pour une source de note).
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         for m in &self.list {
-            out.push_str(&format!("{}|{}|{}\n", m.slot, m.color, clean(&m.name)));
+            out.push_str(&format!(
+                "{}|{}|{}|{}|{}\n",
+                m.slot,
+                m.color,
+                if m.follow_amp { "a" } else { "" },
+                clean(&m.name),
+                m.shape.as_ref().map(shape_line).unwrap_or_default()
+            ));
         }
         out
     }
 
-    /// Relu ; une source en double ou qu'une piste ne tient pas est ignoree.
+    /// Relue ; une source en double, qu'une piste ne tient pas, ou une forme
+    /// sans points lisibles est ignoree.
     pub fn from_text(s: &str) -> TrackMods {
         let mut list: Vec<Own> = Vec::new();
         for l in s.lines() {
-            let mut it = l.splitn(3, '|');
-            let (Some(slot), Some(col), Some(name)) = (it.next(), it.next(), it.next()) else {
+            let mut it = l.splitn(5, '|');
+            let (Some(slot), Some(col), Some(flags), Some(name), Some(tail)) =
+                (it.next(), it.next(), it.next(), it.next(), it.next())
+            else {
                 continue;
             };
             let Ok(slot) = slot.trim().parse::<i32>() else {
@@ -400,6 +447,13 @@ impl TrackMods {
             if !ownable(slot) || list.iter().any(|m| m.slot == slot) {
                 continue;
             }
+            let shape = match band_of(slot) {
+                Some(Band::Shape(_)) => match shape_of_line(tail.trim()) {
+                    Some(s) => Some(s),
+                    None => continue,
+                },
+                _ => None,
+            };
             let name = name.trim();
             list.push(Own {
                 slot,
@@ -409,8 +463,11 @@ impl TrackMods {
                     name.to_string()
                 },
                 color: col.trim().parse().unwrap_or(0),
+                shape,
+                follow_amp: flags.contains('a'),
             });
         }
+        list.sort_by_key(|m| m.slot);
         TrackMods { list }
     }
 
@@ -418,25 +475,31 @@ impl TrackMods {
         self.list.iter().find(|m| m.slot == slot)
     }
 
+    pub fn get_mut(&mut self, slot: i32) -> Option<&mut Own> {
+        self.list.iter_mut().find(|m| m.slot == slot)
+    }
+
     pub fn has(&self, slot: i32) -> bool {
         self.get(slot).is_some()
     }
 
-    /// Les slots de la banque que ses LFO tiennent.
-    pub fn lfo_slots(&self) -> Vec<u8> {
+    /// La forme d'un modulateur.
+    pub fn shape(&self, slot: i32) -> Option<&Shape> {
+        self.get(slot).and_then(|m| m.shape.as_ref())
+    }
+
+    /// Les slots du JSFX Shapes (1..16) que ses formes tiennent.
+    pub fn shape_slots(&self) -> Vec<u8> {
         self.list
             .iter()
-            .filter(|m| (1..=8).contains(&m.slot))
-            .map(|m| m.slot as u8)
+            .filter_map(|m| shapes::slot(m.slot))
+            .map(|n| n as u8)
             .collect()
     }
 
-    /// Ses enveloppes.
-    pub fn env_count(&self) -> usize {
-        self.list
-            .iter()
-            .filter(|m| (201..=204).contains(&m.slot))
-            .count()
+    /// Ses formes.
+    pub fn shape_count(&self) -> usize {
+        self.shape_slots().len()
     }
 
     /// Les sources de note qu'elle n'a pas encore (231..234).
@@ -445,13 +508,11 @@ impl TrackMods {
     }
 
     /// Le JSFX Notes doit-il rester sur la piste ? Ses sources de note le
-    /// demandent ; ses enveloppes aussi, sauf sur une piste d'avant dont le
-    /// Sound Gen les porte encore (`sound_gen`).
-    pub fn wants_notes(&self, sound_gen: bool) -> bool {
-        self.list.iter().any(|m| {
-            matches!(band_of(m.slot), Some(Band::Note(_)))
-                || (!sound_gen && matches!(band_of(m.slot), Some(Band::Env(_))))
-        })
+    /// demandent.
+    pub fn wants_notes(&self) -> bool {
+        self.list
+            .iter()
+            .any(|m| matches!(band_of(m.slot), Some(Band::Note(_))))
     }
 
     /// Le prochain « base n » de la piste.
@@ -459,35 +520,29 @@ impl TrackMods {
         next_numbered(self.list.iter().map(|m| m.name.as_str()), base)
     }
 
-    /// Un LFO neuf dans le slot `slot` (1..8) : « LFO n », la couleur du
-    /// slot. Rend son nom.
-    pub fn add_lfo(&mut self, slot: u8) -> String {
-        let name = self.next_name("LFO");
-        self.push(slot as i32, name.clone());
-        name
+    /// Une forme neuve dans le slot `n` (1..16) : « Shape k », la couleur du
+    /// slot. Rend son nom (rien : le slot est deja a elle).
+    pub fn add_shape(&mut self, n: u8, shape: Shape) -> Option<String> {
+        let name = self.next_name("Shape");
+        self.add_named(n, &name, shape).then_some(name)
     }
 
-    /// Un LFO qui garde son nom (un global rendu a sa piste) ; un nom deja
-    /// pris sur la piste devient « LFO n ». Faux si le slot est deja a elle.
-    pub fn add_named(&mut self, slot: u8, name: &str) -> bool {
-        if !(1..=8).contains(&slot) || self.has(slot as i32) {
+    /// Une forme qui garde son nom (un global rendu a sa piste, une forme
+    /// migree) ; un nom deja pris sur la piste devient « Shape k ». Faux si
+    /// le slot est deja a elle.
+    pub fn add_named(&mut self, n: u8, name: &str, shape: Shape) -> bool {
+        let slot = shapes::code(n as usize);
+        if shapes::slot(slot).is_none() || self.has(slot) {
             return false;
         }
         let name = clean(name);
         let name = if name.is_empty() || self.list.iter().any(|m| m.name == name) {
-            self.next_name("LFO")
+            self.next_name("Shape")
         } else {
             name
         };
-        self.push(slot as i32, name);
+        self.push(slot, name, Some(shape));
         true
-    }
-
-    /// La premiere enveloppe que la piste n'a pas (aucune : elle a les 4).
-    pub fn add_env(&mut self) -> Option<i32> {
-        let s = (201..=204).find(|s| !self.has(*s))?;
-        self.push(s, default_name(s));
-        Some(s)
     }
 
     /// Une source de note (231..234) ; faux si elle l'a deja.
@@ -495,21 +550,38 @@ impl TrackMods {
         if !(231..=234).contains(&slot) || self.has(slot) {
             return false;
         }
-        self.push(slot, default_name(slot));
+        self.push(slot, default_name(slot), None);
         true
     }
 
-    fn push(&mut self, slot: i32, name: String) {
+    fn push(&mut self, slot: i32, name: String, shape: Option<Shape>) {
         if self.has(slot) || !ownable(slot) {
             return;
         }
-        // La couleur du slot (celle des anneaux et des fils).
-        let color = match band_of(slot) {
-            Some(Band::Lfo(n)) | Some(Band::Env(n)) | Some(Band::Note(n)) => n - 1,
-            _ => 0,
-        };
-        self.list.push(Own { slot, name, color });
+        self.list.push(Own {
+            slot,
+            name,
+            color: color_of(slot),
+            shape,
+            follow_amp: false,
+        });
         self.list.sort_by_key(|m| m.slot);
+    }
+
+    /// Une forme redessinee ou reglee : la garde. Un dessin neuf (`drawn`)
+    /// cesse de suivre l'ampli.
+    pub fn set_shape(&mut self, slot: i32, shape: Shape, drawn: bool) -> bool {
+        match self.get_mut(slot) {
+            Some(m) if m.shape.is_some() => {
+                let changed = m.shape.as_ref() != Some(&shape) || (drawn && m.follow_amp);
+                m.shape = Some(shape);
+                if drawn {
+                    m.follow_amp = false;
+                }
+                changed
+            }
+            _ => false,
+        }
     }
 
     pub fn rename(&mut self, slot: i32, name: &str) -> bool {
@@ -529,23 +601,32 @@ impl TrackMods {
         self.list.len() != n
     }
 
-    /// LA REPRISE : un slot allume (`lit`) qui n'est ni a elle ni a un
-    /// global (`map`) devient « LFO n » (jamais le nom de sa forme) ; une
-    /// enveloppe ou une source de note que ses liens lisent (`used`) devient
-    /// a elle. Rend vrai si quelque chose change.
-    pub fn adopt(&mut self, lit: &[u8], map: &SlotMap, used: &[i32]) -> bool {
+    /// LA REPRISE : un slot allume (`lit`, 1..16) qui n'est ni a elle ni a
+    /// un global (`map`) devient « Shape n » (sa forme : `shape_of(n)`, les
+    /// reglages lus) ; une source de note que ses liens lisent (`used`)
+    /// devient a elle. Rend vrai si quelque chose change.
+    pub fn adopt(
+        &mut self,
+        lit: &[u8],
+        map: &SlotMap,
+        used: &[i32],
+        shape_of: &dyn Fn(u8) -> Shape,
+    ) -> bool {
         let mut changed = false;
         let mut lit = lit.to_vec();
         lit.sort();
         for s in lit {
-            if (1..=8).contains(&s) && !self.has(s as i32) && map.id_of(s).is_none() {
-                self.add_lfo(s);
+            if shapes::slot(shapes::code(s as usize)).is_some()
+                && !self.has(shapes::code(s as usize))
+                && map.id_of(s).is_none()
+            {
+                self.add_shape(s, shape_of(s));
                 changed = true;
             }
         }
         for &u in used {
-            if matches!(band_of(u), Some(Band::Env(_)) | Some(Band::Note(_))) && !self.has(u) {
-                self.push(u, default_name(u));
+            if matches!(band_of(u), Some(Band::Note(_))) && !self.has(u) {
+                self.push(u, default_name(u), None);
                 changed = true;
             }
         }
@@ -553,16 +634,19 @@ impl TrackMods {
     }
 }
 
-/// Le slot d'un LFO neuf (ou d'une copie d'un global) : ni a un LFO de la
-/// piste, ni a un global, ni allume ; un slot que des liens lisent encore
-/// passe en dernier (ils se reveilleraient). Aucun : la banque est pleine.
+/// Le slot d'une forme neuve (ou d'une copie d'un global) : ni a une forme
+/// de la piste, ni a un global, ni allume ; un slot que des liens lisent
+/// encore passe en dernier (ils se reveilleraient). Aucun : les 16 sont
+/// pris.
 pub fn free_slot(own: &TrackMods, map: &SlotMap, lit: &[u8], linked: &[i32]) -> Option<u8> {
-    let free: Vec<u8> = (1..=8u8)
-        .filter(|&s| !own.has(s as i32) && map.id_of(s).is_none() && !lit.contains(&s))
+    let free: Vec<u8> = (1..=shapes::SLOTS as u8)
+        .filter(|&s| {
+            !own.has(shapes::code(s as usize)) && map.id_of(s).is_none() && !lit.contains(&s)
+        })
         .collect();
     free.iter()
         .copied()
-        .find(|s| !linked.contains(&(*s as i32)))
+        .find(|s| !linked.contains(&shapes::code(*s as usize)))
         .or_else(|| free.first().copied())
 }
 
@@ -651,8 +735,8 @@ fn links_of(t: &mut Track, slot: i32) -> Vec<&mut Src> {
 }
 
 /// La source mene quelque chose et tous ses liens sont coupes (son
-/// interrupteur, pour une source qui n'en a pas en propre : enveloppe,
-/// note, sequenceur).
+/// interrupteur, pour une source qui n'en a pas en propre : note,
+/// sequenceur).
 pub fn muted(t: &Track, slot: i32) -> bool {
     // (des liens, l'un d'eux joue)
     fn scan(v: &[Src], slot: i32, acc: &mut (bool, bool)) {
@@ -685,365 +769,469 @@ pub fn set_muted(t: &mut Track, slot: i32, off: bool) -> usize {
 }
 
 // ---------------------------------------------------------------------------
-// La migration d'un projet d'avant
+// La migration d'une piste vers ses formes
 // ---------------------------------------------------------------------------
 
-/// La table des globaux repris de CP MOD : (slot 101..108, modulateur).
-pub fn parse_globals(s: &str) -> Vec<(i32, u32)> {
-    s.split(',')
-        .filter_map(|p| {
-            let (a, b) = p.split_once(':')?;
-            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
-        })
-        .collect()
+/// Un slot de la banque d'avant a reprendre.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OldLfo {
+    /// Le slot de la banque (1..8).
+    pub slot: u8,
+    pub lfo: Lfo,
+    /// Son nom (un LFO de la piste d'avant, `CPS_TMODS`).
+    pub name: Option<String>,
+    /// La copie d'un global (`CPS_MODMAP` d'avant).
+    pub global: Option<u32>,
 }
 
-pub fn globals_text(pairs: &[(i32, u32)]) -> String {
-    pairs
-        .iter()
-        .map(|(g, id)| format!("{g}:{id}"))
-        .collect::<Vec<_>>()
-        .join(",")
+/// Une enveloppe d'avant a reprendre.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OldEnv {
+    /// ENV n (1..4).
+    pub n: u8,
+    pub env: Env,
+    pub name: Option<String>,
+    /// ENV 1 copiait l'ampli de CP Source.
+    pub follow_amp: bool,
 }
 
-/// Un nom que la reprise d'avant tirait de la forme du slot (« Sine »,
-/// « Saw Up 2 ») : il devient « LFO n ».
-fn shape_name(name: &str) -> bool {
-    let base = match name.rsplit_once(' ') {
-        Some((b, n)) if n.parse::<u32>().is_ok() => b,
-        _ => name,
-    };
-    bank::SHAPES.contains(&base)
-}
-
-/// Ce qu'une piste migree demande encore a REAPER.
+/// Ce qu'une piste migree devient.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Migrated {
-    /// Sa table ou ses modulateurs ont change (a ecrire).
-    pub changed: bool,
-    /// Les slots a eteindre : la reprise d'avant y avait fait un modulateur
-    /// de rien (un slot allume par defaut, nomme d'apres sa forme, qui ne
-    /// mene rien) ; allumes, ils seraient repris.
-    pub off: Vec<u8>,
+pub struct ToShapes {
+    /// Ses modulateurs : ses formes, puis ses sources de note d'avant.
+    pub own: TrackMods,
+    /// Ses copies des globaux.
+    pub map: SlotMap,
+    /// Les numeros d'avant vers ceux des formes.
+    pub codes: CodeMap,
+    /// Les formes a ecrire dans le JSFX Shapes : (slot 1..16, forme,
+    /// allumee).
+    pub write: Vec<(u8, Shape, bool)>,
+    /// Ce qui ne s'est pas repris exactement (une ligne par source).
+    pub approx: Vec<String>,
 }
 
-/// LA MIGRATION D'UNE PISTE : chaque modulateur du projet (`list`) qui a
-/// une copie ici et n'est pas global (`globals`) devient un LFO de la piste,
-/// dans le MEME slot (ses liens lisent le slot : ils ne bougent pas), avec
-/// son nom (un nom de forme devient « LFO n ») et la couleur de son slot.
-/// Sa paire quitte la table. Un modulateur que la reprise d'avant avait
-/// nomme d'apres sa forme et qui ne mene rien ici (`used` : les sources que
-/// la piste lit) etait un slot allume par defaut : il disparait et son slot
-/// s'eteint. Une paire perimee (un modulateur disparu) s'oublie ; le slot,
-/// s'il est allume, sera repris. Idempotente.
-pub fn migrate_track(
-    list: &Mods,
-    globals: &[u32],
-    own: &mut TrackMods,
-    map: &mut SlotMap,
-    used: &[i32],
-) -> Migrated {
-    let mut pairs = map.pairs.clone();
-    pairs.sort_by_key(|p| p.1);
-    let mut out = Migrated::default();
-    for (id, slot) in pairs {
-        if globals.contains(&id) && list.get(id).is_some() {
+/// LA MIGRATION D'UNE PISTE (pure, idempotente par construction : une piste
+/// sans LFO ni enveloppe d'avant ne change pas). Chaque slot de la banque
+/// (`lfos` : allume, a elle, la copie d'un global, ou lu par un lien) et
+/// chaque enveloppe (`envs` : lue par un lien ou a elle) devient une forme
+/// dans un slot libre du JSFX Shapes (ni a `own`, ni a `map`, ni dans
+/// `busy`), avec son nom. Une copie d'un global prend la forme du global
+/// (`globals`). Les sources de note d'avant (`notes`) restent. `bar`,
+/// `tempo` : ceux du projet.
+#[allow(clippy::too_many_arguments)]
+pub fn to_shapes(
+    lfos: &[(OldLfo, bool)],
+    envs: &[OldEnv],
+    notes: &[(i32, String)],
+    globals: &Mods,
+    own: &TrackMods,
+    map: &SlotMap,
+    busy: &[u8],
+    bar: f64,
+    tempo: f64,
+) -> ToShapes {
+    let mut out = ToShapes {
+        own: own.clone(),
+        map: map.clone(),
+        ..ToShapes::default()
+    };
+    let mut taken: Vec<u8> = busy.to_vec();
+    taken.extend(own.shape_slots());
+    taken.extend(map.pairs.iter().map(|p| p.1));
+    let next = |taken: &mut Vec<u8>| -> Option<u8> {
+        let s = (1..=shapes::SLOTS as u8).find(|s| !taken.contains(s))?;
+        taken.push(s);
+        Some(s)
+    };
+    let note = |who: &str, c: &Conv, out: &mut ToShapes| {
+        for a in &c.approx {
+            out.approx.push(format!("{who}: {a}"));
+        }
+    };
+    for (o, lit) in lfos {
+        let old = o.slot as i32;
+        // Une copie d'un global : la copie de la forme globale.
+        if let Some(id) = o.global.filter(|id| globals.get(*id).is_some()) {
+            let s = match out.map.slot_of(id) {
+                Some(s) => s,
+                None => match next(&mut taken) {
+                    Some(s) => {
+                        out.map.pairs.push((id, s));
+                        s
+                    }
+                    None => {
+                        out.approx.push(format!("global {id}: no free shape slot"));
+                        continue;
+                    }
+                },
+            };
+            let g = globals.get(id).map(|m| m.shape.clone()).unwrap_or_default();
+            out.write.push((s, as_global(g, id), *lit));
+            out.codes.add(old, shapes::code(s as usize));
             continue;
         }
-        map.forget(id);
-        out.changed = true;
-        let Some(m) = list.get(id) else {
+        let Some(s) = next(&mut taken) else {
+            out.approx.push(format!("LFO {old}: no free shape slot"));
             continue;
         };
-        if own.has(slot as i32) {
+        let c = lfo_shape(&o.lfo, bar);
+        let name = o.name.clone().unwrap_or_else(|| out.own.next_name("LFO"));
+        note(&name, &c, &mut out);
+        out.own.add_named(s, &name, c.shape.clone());
+        out.write.push((s, c.shape, *lit));
+        out.codes.add(old, shapes::code(s as usize));
+    }
+    for e in envs {
+        let old = 200 + e.n as i32;
+        let Some(s) = next(&mut taken) else {
+            out.approx.push(format!("ENV {}: no free shape slot", e.n));
             continue;
-        }
-        if shape_name(&m.name) && !used.contains(&(slot as i32)) {
-            out.off.push(slot);
-            continue;
-        }
-        let name = if shape_name(&m.name) || own.list.iter().any(|o| o.name == m.name) {
-            own.next_name("LFO")
-        } else {
-            m.name.clone()
         };
-        own.push(slot as i32, name);
+        let c = env_shape(&e.env, bar, tempo);
+        let name = e.name.clone().unwrap_or_else(|| format!("ENV {}", e.n));
+        note(&name, &c, &mut out);
+        out.own.add_named(s, &name, c.shape.clone());
+        if let Some(m) = out.own.get_mut(shapes::code(s as usize)) {
+            m.follow_amp = e.follow_amp;
+        }
+        out.write.push((s, c.shape, true));
+        out.codes.add(old, shapes::code(s as usize));
+    }
+    for (slot, name) in notes {
+        if out.own.add_note(*slot) {
+            out.own.rename(*slot, name);
+        }
     }
     out
-}
-
-/// LA MIGRATION DU PROJET (apres celle de chaque piste) : la liste ne garde
-/// que les globaux. Rend vrai si elle change.
-pub fn migrate_project(list: &mut Mods, globals: &[u32]) -> bool {
-    let n = list.list.len();
-    list.list.retain(|m| globals.contains(&m.id));
-    list.list.len() != n
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::PState;
+    use cp_shape::Div;
 
     #[test]
-    fn la_liste_du_projet_se_relit() {
+    fn the_project_list_reads_back_and_converts_the_old_lines() {
         let mut m = Mods::default();
         let a = m.add("Wobble");
         let b = m.add(&m.unique_name("Wobble"));
         assert_eq!((a, b), (1, 2));
         assert_eq!(m.get(b).unwrap().name, "Wobble 2");
-        m.get_mut(a).unwrap().vals[2] = 0.375;
+        assert_eq!(m.get(a).unwrap().shape.seed, 1);
+        m.get_mut(a).unwrap().shape.hz = 3.5;
+        m.get_mut(a).unwrap().shape.sync = None;
         m.get_mut(a).unwrap().name = "Kick | duck;".into();
-        let t = m.to_text();
-        let r = Mods::from_text(&t);
+        let r = Mods::from_text(&m.to_text());
         assert_eq!(r.list.len(), 2);
         assert_eq!(r.get(a).unwrap().name, "Kick   duck");
-        assert_eq!(r.get(a).unwrap().vals[2], 0.375);
+        assert_eq!(r.get(a).unwrap().shape, m.get(a).unwrap().shape);
         assert_eq!(r.get(b).unwrap().color, 1);
-        // Un numero n'est jamais repris : retire, le suivant monte.
-        let mut r = r;
-        assert!(r.remove(b));
-        assert_eq!(r.add("X"), 2);
+        // Une ligne d'avant les formes (les normalises d'un slot) : gardee,
+        // puis convertie en boucle, graine = son numero.
+        let mut old = Mods::from_text(&format!(
+            "7|2|Old|{}\n",
+            crate::mods_old::fresh_vals()
+                .iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join(";")
+        ));
+        assert!(old.list[0].old.is_some());
+        // Tant qu'elle n'est pas convertie, elle se reecrit telle quelle.
+        assert_eq!(Mods::from_text(&old.to_text()), old);
+        let notes = old.convert_old(4.0);
+        assert_eq!(notes.len(), 1);
+        let g = &old.list[0];
+        assert!(g.old.is_none() && g.shape.mode == Mode::Loop && g.shape.seed == 7);
+        assert_eq!(g.shape.sync, Some(Div::BAR));
+        assert!(old.convert_old(4.0).is_empty());
         assert!(Mods::from_text("0|0|x|1\nabc\n").list.is_empty());
     }
 
     #[test]
-    fn une_piste_place_ses_copies_dans_les_slots_libres() {
-        let mut s = SlotMap::from_text("7:2, 9:2, x:1, 3:9, 4:1");
-        // Un slot pris deux fois, un numero faux, un slot hors banque :
-        // ignores.
-        assert_eq!(s.pairs, vec![(7, 2), (4, 1)]);
-        // Le slot 3 est deja utilise par la piste (un LFO a elle).
-        assert_eq!(s.place(12, &[3]), Some(4));
-        assert_eq!(s.place(12, &[3]), Some(4));
-        assert_eq!(s.slot_of(7), Some(2));
-        assert_eq!(s.id_of(1), Some(4));
-        let t = s.to_text();
-        assert_eq!(SlotMap::from_text(&t), s);
-        assert_eq!(s.forget(7), Some(2));
-        // Pleine : rien.
-        let mut full = SlotMap::default();
-        for id in 1..=8 {
-            assert!(full.place(id, &[]).is_some());
-        }
-        assert_eq!(full.place(99, &[]), None);
-        assert_eq!(slot_params(2)[0], bank::on(2));
-        let f = Modulator::fresh(3, "LFO", 0);
-        assert_eq!((f.vals[0], f.vals[3], f.vals[14]), (1.0, 0.5, 1.0));
-        assert!((f.vals[2] - 0.6058).abs() < 1e-3);
-        assert_eq!(seed_param(8), 154);
-    }
-
-    #[test]
-    fn une_piste_neuve_compte_depuis_un() {
+    fn a_new_track_counts_its_shapes_from_one() {
         let mut t = TrackMods::default();
-        assert!(t.list.is_empty());
-        assert_eq!(t.add_lfo(3), "LFO 1");
-        assert_eq!(t.add_lfo(1), "LFO 2");
-        // Un trou se rebouche : la numerotation repart du plus petit libre.
-        assert!(t.remove(3));
-        assert_eq!(t.add_lfo(5), "LFO 1");
-        assert_eq!(t.lfo_slots(), vec![1, 5]);
-        // La couleur est celle du slot (celle des anneaux et des fils).
-        assert_eq!(t.get(5).unwrap().color, 4);
-        // Les enveloppes : ENV 1..4, puis plus rien.
-        assert_eq!(t.add_env(), Some(201));
-        assert_eq!(t.add_env(), Some(202));
-        assert!(t.remove(201));
-        assert_eq!(t.add_env(), Some(201));
-        assert_eq!(t.add_env(), Some(203));
-        assert_eq!(t.add_env(), Some(204));
-        assert_eq!(t.add_env(), None);
-        assert_eq!(t.env_count(), 4);
-        assert_eq!(t.get(203).unwrap().name, "ENV 3");
+        assert_eq!(t.add_shape(3, Shape::default()).as_deref(), Some("Shape 1"));
+        assert_eq!(
+            t.add_shape(1, Preset::Adsr.shape()).as_deref(),
+            Some("Shape 2")
+        );
+        assert!(t.add_shape(1, Shape::default()).is_none());
+        assert!(t.remove(303));
+        assert_eq!(t.add_shape(5, Shape::default()).as_deref(), Some("Shape 1"));
+        assert_eq!(t.shape_slots(), vec![1, 5]);
+        assert_eq!(t.get(305).unwrap().color, 4);
+        assert_eq!(t.shape(301).unwrap().mode, Mode::Sustain);
         // Les sources de note : chacune une fois.
         assert_eq!(t.missing_notes(), vec![231, 232, 233, 234]);
-        assert!(t.add_note(232));
-        assert!(!t.add_note(232));
-        assert!(!t.add_note(240));
-        assert_eq!(t.get(232).unwrap().name, "VEL");
-        assert_eq!(t.missing_notes(), vec![231, 233, 234]);
-        // Un global rendu a la piste garde son nom, sauf s'il est pris.
-        let mut g = t.clone();
-        assert!(g.add_named(6, "Wobble") && g.get(6).unwrap().name == "Wobble");
-        assert!(g.add_named(7, "Wobble") && g.get(7).unwrap().name == "LFO 3");
-        assert!(!g.add_named(6, "Other"));
-        // Renommer.
-        assert!(t.rename(1, "Wob|ble"));
-        assert!(!t.rename(1, "  "));
+        assert!(t.add_note(232) && !t.add_note(232) && !t.add_note(240));
+        assert!(t.wants_notes());
+        // Un nom deja pris devient « Shape k ».
+        assert!(t.add_named(9, "Shape 1", Shape::default()));
+        assert_eq!(t.get(309).unwrap().name, "Shape 3");
+        // Un dessin neuf cesse de suivre l'ampli ; un reglage, non.
+        t.get_mut(301).unwrap().follow_amp = true;
+        let mut s = t.shape(301).unwrap().clone();
+        s.amount = 0.5;
+        assert!(t.set_shape(301, s.clone(), false));
+        assert!(t.get(301).unwrap().follow_amp);
+        s.set_points(&Preset::Pluck.points());
+        assert!(t.set_shape(301, s, true));
+        assert!(!t.get(301).unwrap().follow_amp);
         // Relue telle quelle (triee par source).
+        t.get_mut(305).unwrap().follow_amp = true;
+        assert!(t.rename(305, "Wob|ble"));
         let r = TrackMods::from_text(&t.to_text());
         assert_eq!(r, t);
-        assert_eq!(r.get(1).unwrap().name, "Wob ble");
-        // Une source qu'une piste ne tient pas, un double : ignores.
-        let r = TrackMods::from_text("221|0|SEQ\n1|0|A\n1|0|B\n0|0|Pad\n202|1|\n");
-        assert_eq!(r.list.len(), 2);
-        assert_eq!(r.get(202).unwrap().name, "ENV 2");
+        assert_eq!(r.get(305).unwrap().name, "Wob ble");
+        // Ignores : une source qu'une piste ne tient pas, un double, une
+        // forme illisible.
+        let r = TrackMods::from_text(
+            "221|0||SEQ|\n1|0||LFO|\n232|1||VEL|\n232|1||X|\n302|0||Y|garbage\n",
+        );
+        assert_eq!(r.list.len(), 1);
     }
 
     #[test]
-    fn le_jsfx_notes_suit_ce_que_la_piste_tient() {
-        let mut t = TrackMods::default();
-        t.add_lfo(1);
-        assert!(!t.wants_notes(false));
-        t.add_env();
-        assert!(t.wants_notes(false));
-        // Une piste d'avant : son Sound Gen porte encore les enveloppes.
-        assert!(!t.wants_notes(true));
-        t.add_note(233);
-        assert!(t.wants_notes(true));
-    }
-
-    #[test]
-    fn la_reprise_nomme_lfo_n_jamais_une_forme() {
+    fn the_takeover_names_shape_n_and_a_new_shape_finds_a_free_slot() {
         let mut t = TrackMods::default();
         let mut map = SlotMap::default();
         map.pairs.push((9, 2));
-        // Les slots 2 (un global), 3 et 6 sont allumes ; ENV 2 et VEL sont
-        // lus par des liens, comme le slot 7 (eteint : pas repris).
-        assert!(t.adopt(&[6, 3, 2], &map, &[7, 202, 232, 221]));
-        assert_eq!(t.get(3).unwrap().name, "LFO 1");
-        assert_eq!(t.get(6).unwrap().name, "LFO 2");
-        assert!(!t.has(2) && !t.has(7) && !t.has(221));
-        assert!(t.has(202) && t.has(232));
-        // Idempotente.
-        assert!(!t.adopt(&[6, 3, 2], &map, &[7, 202, 232, 221]));
-    }
-
-    #[test]
-    fn un_lfo_neuf_prend_un_slot_libre() {
-        let mut own = TrackMods::default();
-        own.add_lfo(1);
-        let mut map = SlotMap::default();
-        map.pairs.push((4, 2));
+        // Les slots 2 (un global), 3 et 6 sont allumes ; VEL est lue.
+        assert!(t.adopt(&[6, 3, 2], &map, &[232, 221, 307], &|_| Shape::default()));
+        assert_eq!(t.get(303).unwrap().name, "Shape 1");
+        assert_eq!(t.get(306).unwrap().name, "Shape 2");
+        assert!(!t.has(302) && !t.has(307) && t.has(232));
+        assert!(!t.adopt(&[6, 3, 2], &map, &[232], &|_| Shape::default()));
         // 1 a la piste, 2 a un global, 3 allume ; 4 a encore des liens.
-        assert_eq!(free_slot(&own, &map, &[3], &[4]), Some(5));
-        // Sans autre choix, un slot lie sert quand meme.
-        for s in 5..=8 {
-            own.add_lfo(s);
+        let mut own = TrackMods::default();
+        own.add_shape(1, Shape::default());
+        assert_eq!(free_slot(&own, &map, &[3], &[304]), Some(5));
+        for s in 5..=16 {
+            own.add_shape(s, Shape::default());
         }
-        assert_eq!(free_slot(&own, &map, &[3], &[4]), Some(4));
-        own.add_lfo(4);
-        assert_eq!(free_slot(&own, &map, &[3], &[4]), None);
+        assert_eq!(free_slot(&own, &map, &[3], &[304]), Some(4));
+        own.add_shape(4, Shape::default());
+        assert_eq!(free_slot(&own, &map, &[3], &[304]), None);
+        assert_eq!(SlotMap::from_text("1:16,2:17,3:16").pairs, vec![(1, 16)]);
     }
 
     fn linked_track() -> Track {
-        use crate::model::PState;
         let mut t = Track::default();
         let mut a = PState::default();
-        a.add_source(3).unwrap();
-        a.add_source(201).unwrap();
+        a.add_source(303).unwrap();
+        a.add_source(231).unwrap();
         a.srcs[1].depth = -0.4;
-        a.srcs[1].dmods.push(Src::new(3, 0.2));
+        a.srcs[1].dmods.push(Src::new(303, 0.2));
         t.params.insert("{A}#1".into(), a);
         let mut b = PState::default();
-        b.add_source(201).unwrap();
+        b.add_source(231).unwrap();
         t.params.insert("{A}#2".into(), b);
-        t.pad.src_y = 201;
+        t.pad.src_y = 231;
         t
     }
 
     #[test]
-    fn une_source_se_coupe_et_se_relache() {
+    fn a_source_mutes_and_releases() {
         let mut t = linked_track();
-        assert_eq!(used_sources(&t), vec![3, 201]);
-        assert!(!muted(&t, 201));
-        assert!(!muted(&t, 5), "rien a couper");
-        assert_eq!(set_muted(&mut t, 201, true), 2);
-        assert!(muted(&t, 201));
-        assert!(!muted(&t, 3));
-        assert_eq!(set_muted(&mut t, 201, false), 2);
-        // Retirer ENV 1 : ses deux liens et l'axe Y du pad ; le premier lien
-        // de {A}#1 (le slot 3) garde sa portee.
-        assert_eq!(release(&mut t, 201), 3);
+        assert_eq!(used_sources(&t), vec![231, 303]);
+        assert!(!muted(&t, 231) && !muted(&t, 305));
+        assert_eq!(set_muted(&mut t, 231, true), 2);
+        assert!(muted(&t, 231) && !muted(&t, 303));
+        assert_eq!(set_muted(&mut t, 231, false), 2);
+        assert_eq!(release(&mut t, 231), 3);
         assert_eq!(t.pad.src_y, 0);
-        assert_eq!(t.params["{A}#1"].srcs.len(), 1);
-        assert!(t.params["{A}#2"].srcs.is_empty());
-        // Le slot 3 : son lien et son lien sur lien (deja parti avec ENV 1).
         let mut u = linked_track();
-        assert_eq!(release(&mut u, 3), 2);
-        // ENV 1 devient la premiere source : sa profondeur devient la portee.
+        assert_eq!(release(&mut u, 303), 2);
         let a = &u.params["{A}#1"];
-        assert_eq!(a.srcs[0].slot, 201);
+        assert_eq!(a.srcs[0].slot, 231);
         assert!((a.range - 0.4).abs() < 1e-9 && a.inv);
-        assert_eq!(used_sources(&u), vec![201]);
     }
 
     #[test]
-    fn la_migration_rend_chaque_copie_a_sa_piste() {
+    fn an_old_track_becomes_its_shapes_with_the_same_links() {
+        let mut globals = Mods::default();
+        let g = globals.add("Wobble");
+        globals.get_mut(g).unwrap().shape.hz = 2.5;
+        let lfos = vec![
+            (
+                OldLfo {
+                    slot: 2,
+                    lfo: Lfo {
+                        shape: 2,
+                        ..Lfo::default()
+                    },
+                    name: Some("Sweep".into()),
+                    global: None,
+                },
+                true,
+            ),
+            (
+                OldLfo {
+                    slot: 5,
+                    lfo: Lfo::default(),
+                    name: None,
+                    global: Some(g),
+                },
+                true,
+            ),
+            // Eteint mais lu par un lien : repris eteint (le lien lit son
+            // neutre).
+            (
+                OldLfo {
+                    slot: 7,
+                    lfo: Lfo {
+                        on: false,
+                        mode: 1,
+                        ..Lfo::default()
+                    },
+                    name: None,
+                    global: None,
+                },
+                false,
+            ),
+        ];
+        let envs = vec![OldEnv {
+            n: 1,
+            env: Env::of_amp(&[]),
+            name: Some("ENV 1".into()),
+            follow_amp: true,
+        }];
+        let notes = vec![(232, "VEL".to_string())];
+        // Le slot 1 du JSFX est deja allume (rien a lui) : il est evite.
+        let r = to_shapes(
+            &lfos,
+            &envs,
+            &notes,
+            &globals,
+            &TrackMods::default(),
+            &SlotMap::default(),
+            &[1],
+            4.0,
+            120.0,
+        );
+        assert_eq!(
+            r.codes.pairs,
+            vec![(2, 302), (5, 303), (7, 304), (201, 305)]
+        );
+        assert_eq!(r.own.get(302).unwrap().name, "Sweep");
+        assert_eq!(r.own.get(304).unwrap().name, "LFO 1");
+        assert!(r.own.get(305).unwrap().follow_amp);
+        assert_eq!(r.own.shape(305).unwrap().mode, Mode::Sustain);
+        assert!(r.own.has(232) && !r.own.has(303));
+        assert_eq!(r.map.pairs, vec![(g, 3)]);
+        // La copie du global : sa forme, sa graine.
+        let copy = &r.write.iter().find(|w| w.0 == 3).unwrap().1;
+        assert_eq!((copy.hz, copy.seed), (2.5, g));
+        assert!(!r.write.iter().find(|w| w.0 == 4).unwrap().2, "eteint");
+        assert!(r.approx.iter().any(|a| a.starts_with("LFO 1: One-shot")));
+        // Les liens suivent la table, profondeurs et liens sur liens.
+        let mut t = Track::default();
+        let mut a = PState::default();
+        a.add_source(2).unwrap();
+        a.add_source(201).unwrap();
+        a.srcs[1].dmods.push(Src::new(5, 0.3));
+        t.params.insert("{A}#1".into(), a.clone());
+        r.codes.apply(&mut t);
+        let b = &t.params["{A}#1"];
+        assert_eq!(
+            (b.srcs[0].slot, b.srcs[1].slot, b.srcs[1].dmods[0].slot),
+            (302, 305, 303)
+        );
+        assert_eq!(
+            (b.range, b.srcs[1].depth, b.srcs[1].dmods[0].depth),
+            (a.range, a.srcs[1].depth, 0.3)
+        );
+        // IDEMPOTENTE : une piste deja migree (plus rien d'avant) ne change
+        // pas.
+        let again = to_shapes(&[], &[], &[], &globals, &r.own, &r.map, &[], 4.0, 120.0);
+        assert_eq!((again.own, again.map), (r.own.clone(), r.map.clone()));
+        assert!(again.write.is_empty() && again.codes.pairs.is_empty());
+    }
+
+    #[test]
+    fn a_global_plays_the_same_value_on_every_track() {
+        use cp_shape::{Clock, Edge, Preset, Runner};
+        // Un global au hasard (une valeur tiree par cycle, rejointe en S),
+        // cale sur la noire : ses copies sur deux pistes ont la meme forme et
+        // la meme graine (celle du global).
         let mut list = Mods::default();
-        let wob = list.add("Wobble");
-        let sine = list.add("Sine 2");
-        let glob = list.add("Saw Up");
-        let lost = list.add("Nobody");
-        let globals = [glob];
-        // Piste A : Wobble au slot 4, la reprise d'avant (« Sine 2 », qui
-        // mene un parametre) au 1, le global au 2, une paire perimee au 6.
-        let mut own_a = TrackMods::default();
-        let mut map_a = SlotMap::from_text(&format!("{wob}:4,{sine}:1,{glob}:2,99:6"));
-        // Piste B : Wobble au slot 7, et deja un LFO a elle (slot 1) ; la
-        // reprise d'avant au 3, qui ne mene rien : un slot allume par defaut.
-        let mut own_b = TrackMods::default();
-        own_b.add_lfo(1);
-        let mut map_b = SlotMap::from_text(&format!("{wob}:7,{sine}:3"));
-        let ma = migrate_track(&list, &globals, &mut own_a, &mut map_a, &[1, 4]);
-        let mb = migrate_track(&list, &globals, &mut own_b, &mut map_b, &[7]);
-        assert!(ma.changed && ma.off.is_empty());
-        assert_eq!(
-            mb,
-            Migrated {
-                changed: true,
-                off: vec![3]
+        let id = list.add("Drift");
+        let mut s = Preset::RandomSmooth.shape();
+        s.sync = cp_shape::Div::from_name("1/4");
+        list.get_mut(id).unwrap().shape = as_global(s, id);
+        let back = Mods::from_text(&list.to_text());
+        let g = back.get(id).unwrap().shape.clone();
+        assert_eq!(g.seed, id);
+        // Deux pistes : des blocs de 64 et de 100, une note sur l'une (une
+        // boucle ne l'entend pas), le transport en marche depuis la noire 2.
+        let mut a = Runner::new(g.clone());
+        let mut b = Runner::new(g.clone());
+        let sr = 48000.0;
+        let bps = 120.0 / (60.0 * sr);
+        let clock = |frame: u32| Clock {
+            srate: sr,
+            tempo: 120.0,
+            bar: 4.0,
+            playing: true,
+            beat: 2.0 + frame as f64 * bps,
+        };
+        let (mut fa, mut fb) = (0u32, 0u32);
+        let mut seen = Vec::new();
+        while fa < 96_000 {
+            a.block(&clock(fa), 64, &[(10, Edge::Strike)]);
+            fa += 64;
+            while fb < fa {
+                b.block(&clock(fb), 100, &[]);
+                fb += 100;
             }
-        );
-        assert!(!own_b.has(3));
-        // A : les memes slots (les liens les lisent), la forme devient LFO n.
-        assert_eq!(own_a.get(1).unwrap().name, "LFO 1");
-        assert_eq!(own_a.get(4).unwrap().name, "Wobble");
-        assert_eq!(own_a.get(4).unwrap().color, 3);
-        assert!(!own_a.has(2) && !own_a.has(6));
-        assert_eq!(map_a.pairs, vec![(glob, 2)]);
-        // B : Wobble a son slot, son LFO 1 intact.
-        assert_eq!(own_b.get(7).unwrap().name, "Wobble");
-        assert_eq!(own_b.get(1).unwrap().name, "LFO 1");
-        assert!(map_b.pairs.is_empty());
-        // Le projet ne garde que les globaux.
-        assert!(migrate_project(&mut list, &globals));
-        assert_eq!(list.list.len(), 1);
-        assert_eq!(list.list[0].id, glob);
-        assert!(list.get(lost).is_none());
-        // Idempotente : une deuxieme passe ne change rien.
-        let (a, ma, b, mb) = (own_a.clone(), map_a.clone(), own_b.clone(), map_b.clone());
-        assert_eq!(
-            migrate_track(&list, &globals, &mut own_a, &mut map_a, &[1, 4]),
-            Migrated::default()
-        );
-        assert_eq!(
-            migrate_track(&list, &globals, &mut own_b, &mut map_b, &[7]),
-            Migrated::default()
-        );
-        assert!(!migrate_project(&mut list, &globals));
-        assert_eq!((own_a, map_a, own_b, map_b), (a, ma, b, mb));
-        // Sans banque CP MOD reprise : plus aucun global.
-        let mut l2 = Mods::default();
-        l2.add("X");
-        assert!(migrate_project(&mut l2, &[]));
-        assert!(l2.list.is_empty());
+            if fa == fb {
+                // Le meme instant : la meme valeur (aux arrondis pres).
+                assert!((a.output() - b.output()).abs() < 1e-12, "{fa}");
+                seen.push(a.output());
+            }
+        }
+        seen.sort_by(f64::total_cmp);
+        seen.dedup_by(|x, y| (*x - *y).abs() < 1e-6);
+        assert!(seen.len() > 20, "elle bouge : {}", seen.len());
     }
 
     #[test]
-    fn la_table_des_globaux_se_relit_et_les_noms_se_numerotent() {
-        let p = parse_globals("101:3, 104:9,x:2,105");
-        assert_eq!(p, vec![(101, 3), (104, 9)]);
-        assert_eq!(parse_globals(&globals_text(&p)), p);
-        let mut m = Mods::default();
-        assert_eq!(m.next_name("Global"), "Global 1");
-        m.add("Global 1");
-        assert_eq!(m.next_name("Global"), "Global 2");
-        assert_eq!(Cat::of(3), Some(Cat::Lfo));
-        assert_eq!(Cat::of(222), Some(Cat::Seq));
-        assert_eq!(Cat::of(101), None);
-        assert_eq!(Cat::from_index(Cat::Note.index()), Some(Cat::Note));
-        assert_eq!(default_name(222), "SEQ B");
-        assert!(shape_name("Saw Up 3") && shape_name("S&H") && !shape_name("Wobble"));
+    fn env1_follows_the_source_amp_until_redrawn() {
+        use cp_source::{PARAMS, p};
+        // L'ampli par defaut de CP Source, puis une attaque plus lente : la
+        // forme suivie change avec lui, au meme son que l'ENV 1 d'avant (la
+        // copie `convert::amp_mirror`).
+        let mut src: Vec<f64> = PARAMS.iter().map(|d| d.1).collect();
+        let a = env_shape(&Env::of_amp(&src), 4.0, 120.0).shape;
+        src[p::ATTACK] = 0.6;
+        let b = env_shape(&Env::of_amp(&src), 4.0, 120.0).shape;
+        assert_ne!(a.points(), b.points());
+        let mirror = crate::convert::amp_mirror(&src);
+        let e = Env::of_amp(&src);
+        assert_eq!(e.atk, mirror[1].1);
+        assert_eq!(b.mode, Mode::Sustain);
+        // La piste la suit ; un dessin neuf (un preset) l'arrete ; un
+        // reglage (amount) non.
+        let mut t = TrackMods::default();
+        t.add_named(4, "ENV 1", a.clone());
+        t.get_mut(304).unwrap().follow_amp = true;
+        let mut s = b.clone();
+        s.amount = 0.7;
+        assert!(t.set_shape(304, s.clone(), false));
+        assert!(t.get(304).unwrap().follow_amp);
+        Preset::Pluck.apply(&mut s);
+        assert!(t.set_shape(304, s, true));
+        assert!(!t.get(304).unwrap().follow_amp);
+        // Relue, la marque tient.
+        t.get_mut(304).unwrap().follow_amp = true;
+        assert!(
+            TrackMods::from_text(&t.to_text())
+                .get(304)
+                .unwrap()
+                .follow_amp
+        );
     }
 }

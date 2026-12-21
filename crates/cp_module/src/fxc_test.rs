@@ -10,7 +10,7 @@
 
 use cp_fxc::convert::{SG_DEFAULTS, sg_to_source, sgi};
 use cp_fxc::model::pkey;
-use cp_fxc::slots::{FxKind, bank, bridge, kbd, mix, notes, sg};
+use cp_fxc::slots::{FxKind, bridge, kbd, mix, notes, sg, shapes};
 use cp_fxcview::{Act, Ctl, panels};
 use cp_sys::fxc::Tk;
 use cp_ui::Mods;
@@ -195,7 +195,7 @@ impl App {
         else {
             return (0, 0, 99.0);
         };
-        self.fxc_act(Act::Drop(1, Ctl::Knob(k)));
+        self.fxc_act(Act::Drop(301, Ctl::Knob(k)));
         self.fxc_sync_tick(false);
         self.fxc_sync_tick(false);
         let moving = self.fxc_moving() as u8;
@@ -212,7 +212,7 @@ impl App {
             // La source bouge a chaque image (le son ne tourne peut-etre pas
             // pendant l'auto-test) : le point du bouton et le LFO se
             // repeignent, comme quand ca joue.
-            self.fxc.src.insert(1, 0.1 + 0.2 * k as f64);
+            self.fxc.src.insert(301, 0.1 + 0.2 * k as f64);
             self.fxc_relive();
             self.fxc.view.mark();
             self.fxc_render(false);
@@ -320,8 +320,9 @@ impl App {
     /// Un Sound Gen connu (Triggered + MIDI, OSC 1 scie a 220 Hz, OSC 2
     /// relatif +7 demi-tons, LP 2000 Hz, attaque 0,1 s), son ENV 2 lache sur
     /// ReaEQ ; la WorkStation arrive sur la piste : CP Source le remplace,
-    /// avec les valeurs de `cp_fxc::convert`, il part (range), et le lien de
-    /// ReaEQ lit l'ENV 2 du JSFX Notes.
+    /// avec les valeurs de `cp_fxc::convert`, il part (range), son ENV 2
+    /// devient une forme SUSTAIN (la migration vers les formes suit la
+    /// conversion), et le lien de ReaEQ lit la sortie de la forme.
     fn fxc_selftest_convert(&mut self) -> String {
         let r = self.r;
         let Some(t) = self.fxc.tk.filter(|&t| r.xc_guid(t).is_some()) else {
@@ -419,22 +420,44 @@ impl App {
             && (get(sp::ATTACK) - cp_fxc::convert::time_v(0.1)).abs() < 1e-6
             && cp_source::enum_index(sp::TRIGGER, get(sp::TRIGGER)) == Some(0);
         let eq = self.fxc.chain.index_of(&eq_guid).unwrap_or(99);
-        let nfx = self.fxc.chain.find(FxKind::Notes);
-        let link_ok = nfx.is_some()
-            && self.fxc_test_link(t, eq, 0) == nfx.map(|n| (n as i64, notes::ENV_OUT[1] as i64));
-        let notes_ok = nfx.is_some_and(|n| {
-            want.notes
-                .iter()
-                .filter(|(i, _)| notes::env_of(*i).is_some_and(|(e, _)| e > 0))
-                .all(|(i, v)| (r.xc_get_raw(t, n, *i).0 - v).abs() < 1e-4)
-        });
-        // Le modele suit : ENV 2 sur ReaEQ, rien sur le Sound Gen parti.
+        // ENV 2 est une forme : la table de la piste dit laquelle.
+        let code = cp_fxc::migrate::CodeMap::from_text(
+            &r.xc_track_ext(t, cp_fxc::mods::CODES_KEY)
+                .unwrap_or_default(),
+        )
+        .map(202);
+        let hfx = self.fxc.chain.find(FxKind::Shapes);
+        let link_ok = match (hfx, shapes::slot(code)) {
+            (Some(h), Some(n)) => {
+                self.fxc_test_link(t, eq, 0) == Some((h as i64, shapes::out(n) as i64))
+            }
+            _ => false,
+        };
+        // Sa forme : celle de la loi d'ENV 2 telle que la conversion l'a
+        // faite.
+        let env2: Vec<f64> = (0..notes::E_OUT)
+            .map(|k| {
+                let p = notes::env_p(1, k);
+                want.notes
+                    .iter()
+                    .find(|(i, _)| *i == p)
+                    .map_or(cp_fxcview::panels::env_default(1, k), |e| e.1)
+            })
+            .collect();
+        let (num, den, tempo) = r.time_sig_at(0.0);
+        let bar = cp_shape::Clock::bar_of(num as f64, den as f64);
+        let law = cp_fxc::migrate::env_shape(&cp_fxc::migrate::Env::from_raw(&env2), bar, tempo);
+        let notes_ok =
+            self.fxc.own.shape(code).is_some_and(|s| {
+                s.points() == law.shape.points() && s.mode == cp_shape::Mode::Sustain
+            });
+        // Le modele suit : la forme sur ReaEQ, rien sur le Sound Gen parti.
         let model_ok = self
             .fxc
             .t
             .params
             .get(&pkey(&eq_guid, 0))
-            .is_some_and(|ps| ps.srcs.iter().any(|s| s.slot == 202));
+            .is_some_and(|ps| ps.srcs.iter().any(|s| s.slot == code));
         let all = set_ok
             && pre_ok
             && pending
@@ -731,15 +754,19 @@ impl App {
         let pad_moved = (xp - 0.9).abs() < 1e-6;
         out.push(format!("x_pos={xp:.3}"));
         ok &= pad_moved;
-        // 3. Une source tiree : la banque arrive, le lien la lit.
-        self.fxc_act(Act::Drop(2, Ctl::Knob(k1.clone())));
+        // 3. Une forme tiree : le JSFX des formes arrive, sa forme 2
+        //    s'allume, le lien lit sa sortie.
+        self.fxc_act(Act::Drop(302, Ctl::Knob(k1.clone())));
         self.fxc_sync_tick(false);
-        let bk = self.fxc.chain.find(FxKind::Bank);
+        let bk = self.fxc.chain.find(FxKind::Shapes);
         let eq = self.fxc.chain.index_of(&eq_guid).unwrap_or(99);
         let l1 = self.fxc_test_link(t, eq, 1);
-        let src_ok = bk.is_some() && l1 == Some((bk.unwrap_or(99) as i64, bank::out(2) as i64));
-        let on2 = bk.is_some_and(|b| r.xc_get_raw(t, b, bank::on(2)).0 > 0.5);
-        out.push(format!("lfo_link={} slot2_on={}", src_ok as u8, on2 as u8));
+        let src_ok = bk.is_some() && l1 == Some((bk.unwrap_or(99) as i64, shapes::out(2) as i64));
+        let on2 = bk.is_some_and(|b| r.xc_get_raw(t, b, shapes::p(2, shapes::Field::On)).0 > 0.5);
+        out.push(format!(
+            "shape_link={} slot2_on={}",
+            src_ok as u8, on2 as u8
+        ));
         ok &= src_ok && on2;
         // 4. Une deuxieme source : le Mod Mix arrive en tete, les liens
         //    suivent (le pad du parametre 0 lit toujours le bridge).
@@ -755,7 +782,7 @@ impl App {
         let in1 = mx.and_then(|m| {
             l1.and_then(|(_, b)| self.fxc_test_link(t, m, mix::input(b as usize + 1, 1)))
         });
-        let in_ok = in1.is_some_and(|(e, _)| self.fxc_test_kind(t, e) == "Bank");
+        let in_ok = in1.is_some_and(|(e, _)| self.fxc_test_kind(t, e) == "Shapes");
         let still = l0.is_some_and(|(e, _)| Some(e as usize) == bfx);
         out.push(format!(
             "mix={} bus_link={} bus_input={} pad_link_after={}",
@@ -765,19 +792,19 @@ impl App {
             still as u8
         ));
         ok &= bus_ok && in_ok && still;
-        // 4a. Un lien sur un lien : l'LFO 4 module la profondeur de l'LFO 2
-        //     sur le parametre 1 (une voie de profondeur du Mod Mix).
+        // 4a. Un lien sur un lien : la forme 4 module la profondeur de la
+        //     forme 2 sur le parametre 1 (une voie de profondeur du Mod Mix).
         if let Some(s) = self.fxc.t.param_mut(&k1).srcs.get_mut(0) {
-            s.dmods.push(cp_fxc::model::Src::new(4, 0.3));
+            s.dmods.push(cp_fxc::model::Src::new(304, 0.3));
         }
         self.fxc_changed();
         self.fxc_sync_tick(false);
         let mx = self.fxc.chain.find(FxKind::Mix);
-        let bk = self.fxc.chain.find(FxKind::Bank);
+        let bk = self.fxc.chain.find(FxKind::Shapes);
         let voice = mx.and_then(|m| self.fxc_test_link(t, m, mix::dm_in(1)));
         let tgt = mx.map_or(-1.0, |m| r.xc_get_raw(t, m, mix::dm_tgt(1)).0);
         let amt = mx.map_or(-1.0, |m| r.xc_get_raw(t, m, mix::dm_amt(1)).0);
-        let dmod_ok = voice == bk.map(|b| (b as i64, bank::out(4) as i64))
+        let dmod_ok = voice == bk.map(|b| (b as i64, shapes::out(4) as i64))
             && (1.0..=64.0).contains(&tgt)
             && (amt - 0.3).abs() < 1e-3;
         out.push(format!(
@@ -787,14 +814,14 @@ impl App {
         ok &= dmod_ok;
         // 4b. Une source sur une macro (destination interne) ; une macro
         //     ne se mene pas elle-meme.
-        self.fxc_act(Act::Drop(3, Ctl::Macro(1)));
+        self.fxc_act(Act::Drop(303, Ctl::Macro(1)));
         self.fxc_act(Act::Drop(211, Ctl::Macro(1)));
         self.fxc_sync_tick(false);
         self.fxc_sync_tick(false);
         let bfx = self.fxc.chain.find(FxKind::Bridge);
-        let bk = self.fxc.chain.find(FxKind::Bank);
+        let bk = self.fxc.chain.find(FxKind::Shapes);
         let lm = bfx.and_then(|b| self.fxc_test_link(t, b, bridge::MACRO_IN));
-        let macro_ok = lm == bk.map(|k| (k as i64, bank::out(3) as i64));
+        let macro_ok = lm == bk.map(|k| (k as i64, shapes::out(3) as i64));
         let self_refused = self
             .fxc
             .t
