@@ -17,8 +17,10 @@
 //! gamme), son bruit, sa balance, sa FM (A <- B <- C, C sur elle-meme). Puis
 //! par voix : un clic d'attaque, une saturation, un filtre (LP, LP24, BP, HP,
 //! Notch), une enveloppe DAHDSR calable au tempo. Le jeu : notes (poly 1 a
-//! 16, mono avec legato, glide, priorite) ou bourdon (une voix qui tient,
-//! une porte rythmique calee sur le temps), HOLD.
+//! 16, mono avec legato, glide, priorite) ou bourdon (Fixed : une note qui
+//! tient sans qu'on joue ; Keys : les notes jouees s'accrochent en accord et
+//! tiennent apres le relachement, rien avant la premiere ; une porte
+//! rythmique calee sur le temps), HOLD.
 //!
 //! Chaque reglage est un nombre de 0 a 1 ([`PARAMS`]) : le plugin les expose
 //! tels quels a REAPER, la WorkStation et ses modulateurs les menent. Les
@@ -272,11 +274,13 @@ pub mod p {
     // JOUER
     /// Notes, Drone (2 cases).
     pub const TRIGGER: usize = 56;
-    /// `1 + round(15 v)` voix : 1 = mono.
+    /// `1 + round(15 v)` voix : 1 = mono. Au bourdon Keys : le nombre de
+    /// notes accrochees (au-dela, la plus ancienne se relache).
     pub const POLY: usize = 57;
     /// En mono : une touche liee change la hauteur sans refrapper.
     pub const LEGATO: usize = 58;
-    /// `2 v^2` s.
+    /// `2 v^2` s. Au bourdon Keys : seulement quand une note accrochee est
+    /// remplacee par une seule (un accord ne glisse pas).
     pub const GLIDE: usize = 59;
     /// Legato (seulement quand une touche est deja tenue), Always.
     pub const GLIDE_MODE: usize = 60;
@@ -286,13 +290,19 @@ pub mod p {
     pub const PHASE: usize = 62;
     /// `round(24 v)` demi-tons.
     pub const BEND_RANGE: usize = 63;
-    /// Gain de velocite `1 - v (1 - vel)`.
+    /// Gain de velocite `1 - v (1 - vel)` (aussi les notes accrochees du
+    /// bourdon Keys).
     pub const VEL_AMP: usize = 64;
-    /// `round(127 v)` : la note du bourdon, et celle de HOLD.
+    /// `round(127 v)` : la note du bourdon Fixed, et celle de HOLD aux notes.
     pub const DRONE_NOTE: usize = 65;
-    /// Fixed (Drone Note), Keys (les touches tenues la deplacent).
+    /// Fixed : le bourdon tient Drone Note, toujours. Keys : rien ne sonne
+    /// avant la premiere note ; les notes jouees s'accrochent (une voix par
+    /// note, jusqu'a Poly) et tiennent apres le relachement ; touches tenues,
+    /// une note s'ajoute, toutes lachees, la suivante ouvre un accord neuf
+    /// qui remplace l'ancien (une note commune continue). CC 120 et 123
+    /// vident l'accord ; il ne s'enregistre pas.
     pub const DRONE_PITCH: usize = 66;
-    /// La porte rythmique du bourdon.
+    /// La porte rythmique du bourdon (toutes ses voix ensemble).
     pub const GATE: usize = 67;
     /// `0.1 * 200^v` Hz.
     pub const GATE_RATE: usize = 68;
@@ -300,7 +310,8 @@ pub mod p {
     pub const GATE_SYNC: usize = 69;
     /// `0.01 + 0.98 v`.
     pub const GATE_DUTY: usize = 70;
-    /// Le bouton HOLD (un GESTE, jamais enregistre).
+    /// Le bouton HOLD (un GESTE, jamais enregistre) : aux notes, il tient
+    /// Drone Note ; au bourdon, un front montant refrappe ses voix.
     pub const HOLD: usize = 71;
 
     // LE SON

@@ -12,11 +12,24 @@
 //! - Une voix volee, une frappe mono non liee : ce qui sonnait part sur une
 //!   TRAINE (une copie de la voix entiere, filtre et phases compris) qui
 //!   s'eteint en 5 ms ; la voix repart de zero.
-//! - CC 120 : tout s'eteint en 5 ms.
+//! - CC 120 : tout s'eteint en 5 ms (le bourdon Fixed excepte).
 //! - Un changement de structure (mode d'une couche, unisson, type de filtre,
 //!   anti-repliement, un son qui arrive) : la sortie plonge en 2 ms, le
 //!   changement se fait au fond, elle remonte en 2 ms.
 //! - Chaque reglage continu passe par deux poles de 1,5 ms.
+//!
+//! LE BOURDON (Trigger = Drone). Fixed : la voix 0 tient Drone Note, toujours,
+//! sans note jouee ; CC 120 et 123 ne l'arretent pas. Keys : les notes jouees
+//! S'ACCROCHENT, une voix par note, jusqu'a Poly ; rien ne sonne avant la
+//! premiere (Drone Note ne sert pas). Lachees, elles tiennent (aucun
+//! relachement au note-off). Une touche enfoncee pendant que d'autres le sont
+//! s'ajoute a l'accord ; une touche enfoncee quand toutes etaient lachees
+//! ouvre un accord neuf : l'accord d'avant tient encore `CHORD_S` (une de ses
+//! notes rejouee dans ce delai continue sans refrappe), puis se relache. Une
+//! note remplacee par une seule glisse si Glide est mis ; un accord ne glisse
+//! pas. La porte mene toutes les voix accrochees ensemble. CC 123 et 120,
+//! quitter le bourdon ou passer en Fixed relachent l'accord ; il ne
+//! s'enregistre pas (un etat relu : le silence jusqu'a la prochaine note).
 //!
 //! Aucune allocation ici apres `Engine::new` : tableaux fixes, voix en boite.
 
@@ -45,6 +58,11 @@ const CLICK_S: f64 = 0.005;
 const FADE_IN_S: f64 = 0.001;
 const END_FADE_S: f64 = 0.002;
 const RESTART_S: f64 = 0.002;
+/// Le temps qu'un accord neuf a pour se poser au bourdon Keys : les notes
+/// d'un accord joue a la main arrivent a quelques dizaines de ms l'une de
+/// l'autre ; une note de l'accord d'avant rejouee dans ce delai continue
+/// sans refrappe. Passe ce delai, l'accord d'avant se relache.
+const CHORD_S: f64 = 0.04;
 /// Une voix qui relache s'eteint sous ce niveau (-100 dB, comme la v0.2).
 const ENV_END: f64 = 1e-5;
 /// Le budget d'harmoniques de la table d'ondes, par cycle par echantillon :
@@ -258,7 +276,16 @@ impl Default for Voice {
     }
 }
 
-/// Une touche tenue (la pile du mono et des touches du bourdon).
+/// Une note accrochee au bourdon Keys : sa touche, sa velocite, son rang (la
+/// plus ancienne part la premiere quand Poly est atteint).
+#[derive(Clone, Copy, Debug)]
+struct Latch {
+    key: u8,
+    vel: f64,
+    order: u64,
+}
+
+/// Une touche tenue (la pile du mono).
 #[derive(Clone, Copy, Debug, Default)]
 struct Held {
     key: u8,
@@ -515,6 +542,20 @@ pub struct Engine {
     notes: u64,
     drone: bool,
     mono: bool,
+    /// Drone Pitch = Keys : au bourdon, les notes jouees s'accrochent.
+    keys: bool,
+    /// L'accord accroche, par voix : la note que tient la voix `i`.
+    latch: [Option<Latch>; MAX_VOICES],
+    /// Les voix de l'accord d'avant (bit `i` : la voix `i`), qui tiennent
+    /// encore le temps qu'un accord neuf se pose.
+    outgoing: u32,
+    /// Les echantillons avant que l'accord d'avant se relache.
+    chord_wait: usize,
+    /// Les touches enfoncees au bourdon Keys (aucune : la prochaine ouvre un
+    /// accord neuf).
+    down: [u64; 2],
+    /// Le rang de la derniere note accrochee.
+    order: u64,
     hold_on: bool,
     hold_key: u8,
     pedal: bool,
@@ -560,6 +601,12 @@ impl Engine {
             notes: 0,
             drone: false,
             mono: false,
+            keys: false,
+            latch: [None; MAX_VOICES],
+            outgoing: 0,
+            chord_wait: 0,
+            down: [0; 2],
+            order: 0,
             hold_on: false,
             hold_key: 60,
             pedal: false,
@@ -604,7 +651,8 @@ impl Engine {
     }
 
     /// Tous les reglages d'un coup, SANS lissage ni front (l'activation, un
-    /// etat relu) : un geste deja tenu est consomme.
+    /// etat relu) : un geste deja tenu est consomme, l'accord accroche du
+    /// bourdon Keys s'oublie.
     pub fn init_params(&mut self, vals: &[f64; N_PARAMS]) {
         for (i, v) in vals.iter().enumerate() {
             self.params[i] = v.clamp(0.0, 1.0);
@@ -622,16 +670,33 @@ impl Engine {
         self.env_coefs();
         self.rfresh = true;
         self.hold_on = self.params[p::HOLD] >= 0.5;
+        self.forget_latch();
         let drone = bin(self.params[p::TRIGGER], 2) == 1;
         let mono = poly_of(self.params[p::POLY]) == 1;
-        if drone != self.drone || mono != self.mono {
+        let keys = bin(self.params[p::DRONE_PITCH], 2) == 1;
+        if drone != self.drone || mono != self.mono || (drone && keys != self.keys) {
             self.release_notes();
             self.drone = drone;
             self.mono = mono;
+            self.keys = keys;
             if drone {
                 self.drone_start();
             }
+        } else {
+            self.keys = keys;
         }
+    }
+
+    /// L'accord accroche du bourdon Keys s'oublie (un etat relu : il ne
+    /// s'enregistre pas) : ses voix se relachent, le silence jusqu'a la
+    /// prochaine note.
+    pub fn forget_latch(&mut self) {
+        for i in 0..MAX_VOICES {
+            if self.latch[i].is_some() || self.outgoing & (1 << i) != 0 {
+                self.release(i);
+            }
+        }
+        self.clear_latch();
     }
 
     /// Les reglages du plugin, compares un par un : seuls ceux qui ont bouge
@@ -666,7 +731,7 @@ impl Engine {
             self.sm[i].set(d);
         }
         match i {
-            p::TRIGGER | p::POLY => self.decide(),
+            p::TRIGGER | p::POLY | p::DRONE_PITCH => self.decide(),
             p::HOLD => {
                 let on = v >= 0.5;
                 if on != self.hold_on {
@@ -674,8 +739,8 @@ impl Engine {
                     self.hold_edge(on);
                 }
             }
-            p::DRONE_NOTE | p::DRONE_PITCH => {
-                if self.drone {
+            p::DRONE_NOTE => {
+                if self.drone && !self.keys {
                     self.retarget_drone();
                 }
             }
@@ -687,7 +752,7 @@ impl Engine {
                         self.gate_open = false;
                         // Sans porte, le bourdon tient : on le refrappe
                         // depuis son niveau.
-                        self.restrike(0, 1.0);
+                        self.drone_strike();
                     }
                 }
             }
@@ -745,10 +810,12 @@ impl Engine {
             .count()
     }
 
-    /// Faut-il encore rendre (des voix, des traines, un bourdon, une crete qui
-    /// retombe) ?
+    /// Faut-il encore rendre (des voix, des traines, un bourdon Fixed ou un
+    /// accord accroche, une crete qui retombe) ? Le bourdon Keys sans note
+    /// dort.
     pub fn is_sounding(&self) -> bool {
-        self.drone || self.voices.iter().any(|v| v.active) || self.out.peak > 1e-4
+        let drone = self.drone && (!self.keys || self.latch.iter().any(Option::is_some));
+        drone || self.voices.iter().any(|v| v.active) || self.out.peak > 1e-4
     }
 
     /// Les sorties a la fin du dernier bloc (les reglages 125..127).
@@ -780,6 +847,27 @@ impl Engine {
             .map(|v| v.pitch)
     }
 
+    /// Les notes accrochees au bourdon Keys, de la plus basse a la plus
+    /// haute (tests).
+    #[cfg(test)]
+    pub(crate) fn latched(&self) -> Vec<u8> {
+        let mut k: Vec<u8> = self.latch.iter().flatten().map(|l| l.key).collect();
+        k.sort_unstable();
+        k
+    }
+
+    /// La voix accrochee de cette touche : sa place, son age (il change a
+    /// chaque frappe), son enveloppe et sa hauteur (tests).
+    #[cfg(test)]
+    pub(crate) fn latched_voice(&self, key: u8) -> Option<(usize, u64, f64, f64)> {
+        (0..MAX_VOICES)
+            .find(|&i| self.latch[i].is_some_and(|l| l.key == key))
+            .map(|i| {
+                let v = &self.voices[i];
+                (i, v.age, v.env, v.pitch)
+            })
+    }
+
     // -----------------------------------------------------------------------
     // Les notes.
 
@@ -802,7 +890,8 @@ impl Engine {
 
     /// Un message MIDI (omni) : notes, roue de hauteur, pedale (CC 64),
     /// CC 120 (tout se tait en 5 ms), CC 121 (roue et pedale au repos),
-    /// CC 123 (toutes les notes relachees).
+    /// CC 123 (toutes les notes relachees) ; 120 et 123 vident l'accord
+    /// accroche du bourdon Keys.
     pub fn midi(&mut self, data: [u8; 3]) {
         let [st, d1, d2] = data;
         match st & 0xF0 {
@@ -850,32 +939,30 @@ impl Engine {
         }
     }
 
-    /// Relache toutes les notes (CC 123). Le bourdon n'est pas une note : il
-    /// revient a sa note fixe et continue.
+    /// Relache toutes les notes (CC 123), et l'accord accroche du bourdon
+    /// Keys : le silence. Le bourdon Fixed n'est pas une note : il continue.
     pub fn release_all(&mut self) {
         self.stack.clear();
         self.deferred = [0; 2];
-        if self.drone {
-            self.retarget_drone();
+        if self.fixed() {
             return;
         }
+        self.clear_latch();
         for i in 0..MAX_VOICES {
             self.release(i);
         }
     }
 
-    /// Tout se tait en 5 ms (CC 120), puis les voix se rendent. Le bourdon,
-    /// qui n'est pas une note, revient a sa note fixe et continue.
+    /// Tout se tait en 5 ms (CC 120), l'accord accroche compris, puis les
+    /// voix se rendent. Le bourdon Fixed, qui n'est pas une note, continue.
     pub fn all_off(&mut self) {
         self.stack.clear();
         self.deferred = [0; 2];
-        if self.drone {
-            self.retarget_drone();
-        }
+        self.clear_latch();
         let step = 1.0 / (TAIL_S * self.sr);
-        let drone = self.drone;
+        let fixed = self.fixed();
         for (i, v) in self.voices.iter_mut().enumerate() {
-            if v.active && v.fade_step == 0.0 && !(drone && i == 0) {
+            if v.active && v.fade_step == 0.0 && !(fixed && i == 0) {
                 v.fade_step = step;
                 v.held = false;
             }
@@ -883,7 +970,7 @@ impl Engine {
     }
 
     /// Le silence tout de suite (la remise a zero de l'hote) ; le bourdon
-    /// repart de zero.
+    /// repart de zero (Keys : sur l'accord accroche).
     pub fn kill(&mut self) {
         for v in self.voices.iter_mut() {
             v.active = false;
@@ -891,6 +978,8 @@ impl Engine {
         }
         self.stack.clear();
         self.deferred = [0; 2];
+        self.outgoing = 0;
+        self.chord_wait = 0;
         self.out = Outputs::default();
         if self.drone {
             self.drone_start();
@@ -899,13 +988,8 @@ impl Engine {
 
     fn note_on_from(&mut self, key: u8, vel: f64, from_hold: bool) {
         if self.drone {
-            if !from_hold && bin(self.params[p::DRONE_PITCH], 2) == 1 {
-                self.stack.push(Held {
-                    key,
-                    vel,
-                    hold: false,
-                });
-                self.retarget_drone();
+            if !from_hold && self.keys {
+                self.latch_on(key, vel);
             }
             return;
         }
@@ -919,8 +1003,9 @@ impl Engine {
 
     fn note_off_from(&mut self, key: u8, from_hold: bool) {
         if self.drone {
-            if !from_hold && self.stack.remove(key, false) {
-                self.retarget_drone();
+            // Keys : la note reste accrochee ; seule la touche se leve.
+            if !from_hold && self.keys {
+                self.down[(key / 64) as usize] &= !(1u64 << (key % 64));
             }
             return;
         }
@@ -1055,7 +1140,8 @@ impl Engine {
         }
     }
 
-    /// Relache toutes les voix de notes (une frontiere de mode).
+    /// Relache toutes les voix de notes et l'accord accroche (une frontiere
+    /// de mode).
     fn release_notes(&mut self) {
         for i in 0..MAX_VOICES {
             self.release(i);
@@ -1063,6 +1149,7 @@ impl Engine {
         self.stack.clear();
         self.deferred = [0; 2];
         self.last_note = None;
+        self.clear_latch();
     }
 
     /// Ce que la voix `i` sonnait part sur une traine qui s'eteint en 5 ms.
@@ -1138,11 +1225,10 @@ impl Engine {
     /// La voix `i` refrappee depuis son niveau (la meme touche, un front de
     /// la porte, HOLD au bourdon) : les phases continuent, les sons repartent
     /// du debut en fondu par-dessus leur ancienne lecture, le clic se rearme.
+    /// Une voix qui s'est tue ne se refrappe pas (le bourdon la relance :
+    /// [`Engine::drone_strike`]).
     fn restrike(&mut self, i: usize, vel: f64) {
         if !self.voices[i].active {
-            if i == 0 && self.drone {
-                self.drone_start();
-            }
             return;
         }
         self.env_coefs();
@@ -1184,15 +1270,31 @@ impl Engine {
     // -----------------------------------------------------------------------
     // Le bourdon.
 
+    /// Notes ou bourdon, mono ou poly, Fixed ou Keys : le jeu qui change.
     fn decide(&mut self) {
         let drone = bin(self.params[p::TRIGGER], 2) == 1;
         let mono = poly_of(self.params[p::POLY]) == 1;
-        if drone == self.drone && mono == self.mono {
+        let keys = bin(self.params[p::DRONE_PITCH], 2) == 1;
+        if drone && self.drone {
+            // Le bourdon reste le bourdon. Fixed <-> Keys : l'accord se
+            // relache ; Fixed rallume la voix 0, Keys relache la note fixe et
+            // attend une note. Poly borne l'accord.
+            self.mono = mono;
+            if keys != self.keys {
+                self.forget_latch();
+                self.keys = keys;
+                if keys {
+                    self.release(0);
+                } else {
+                    self.drone_start();
+                }
+            } else if keys {
+                self.latch_trim(poly_of(self.params[p::POLY]));
+            }
             return;
         }
-        if drone && self.drone {
-            // Le bourdon reste le bourdon : seule la polyphonie changeait.
-            self.mono = mono;
+        self.keys = keys;
+        if drone == self.drone && mono == self.mono {
             return;
         }
         self.release_notes();
@@ -1204,38 +1306,241 @@ impl Engine {
         }
     }
 
-    fn drone_key(&self) -> u8 {
-        if bin(self.params[p::DRONE_PITCH], 2) == 1
-            && let Some(h) = self.stack.prio(self.priority())
-        {
-            return h.key;
-        }
-        note_of(self.params[p::DRONE_NOTE])
+    /// Le bourdon Fixed : une note qui tient, sans note jouee.
+    fn fixed(&self) -> bool {
+        self.drone && !self.keys
     }
 
-    /// La voix 0 devient le bourdon (ce qu'elle sonnait part en traine).
+    /// La note que tient la voix `i` au bourdon, et sa velocite (`None` :
+    /// aucune) : Fixed, la voix 0 sur Drone Note ; Keys, sa note accrochee.
+    fn drone_note(&self, i: usize) -> Option<(u8, f64)> {
+        if self.keys {
+            self.latch[i].map(|l| (l.key, l.vel))
+        } else {
+            (i == 0).then(|| (note_of(self.params[p::DRONE_NOTE]), 1.0))
+        }
+    }
+
+    /// Le bourdon part : Fixed, la voix 0 sur Drone Note (ce qu'elle
+    /// sonnait garde son relachement sur une voix libre, sinon part en
+    /// traine) ; Keys, les notes accrochees (aucune : le silence). La porte
+    /// repart avec lui.
     fn drone_start(&mut self) {
-        if self.voices[0].active {
-            self.make_tail(0);
+        if !self.keys && self.voices[0].active {
+            match (1..MAX_VOICES).find(|&j| !self.voices[j].active && self.latch[j].is_none()) {
+                Some(j) => {
+                    self.voices[j] = self.voices[0];
+                    self.voices[0].active = false;
+                }
+                None => self.make_tail(0),
+            }
         }
-        let k = self.drone_key();
-        self.start(0, k, 1.0, false, None);
-        if self.params[p::GATE] >= 0.5 && !self.gate_reset() {
-            self.release(0);
+        self.drone_strike();
+        if self.gate_active() && !self.gate_reset() {
+            self.drone_release();
         }
     }
 
+    /// Le bourdon refrappe (la porte s'ouvre ou s'eteint, HOLD) : chaque voix
+    /// du bourdon depuis son niveau, ou de zero si elle s'etait tue.
+    fn drone_strike(&mut self) {
+        for i in 0..MAX_VOICES {
+            let Some((key, vel)) = self.drone_note(i) else {
+                continue;
+            };
+            let v = &self.voices[i];
+            if v.active && v.fade_step == 0.0 {
+                self.restrike(i, vel);
+            } else {
+                if v.active {
+                    self.make_tail(i);
+                }
+                self.start(i, key, vel, false, None);
+            }
+        }
+    }
+
+    /// Les voix du bourdon se relachent (la porte se ferme).
+    fn drone_release(&mut self) {
+        for i in 0..MAX_VOICES {
+            if self.drone_note(i).is_some() {
+                self.release(i);
+            }
+        }
+    }
+
+    /// Fixed : la voix 0 rejoint Drone Note, sans refrappe (Glide la fait
+    /// glisser).
     fn retarget_drone(&mut self) {
-        let k = self.drone_key();
+        let k = note_of(self.params[p::DRONE_NOTE]);
         let v = &mut self.voices[0];
         v.key = k;
         v.target = k as f64;
     }
 
+    /// Keys : une note jouee s'accroche. Si des touches sont enfoncees, elle
+    /// s'ajoute a l'accord ; sinon elle ouvre un accord neuf, et l'accord
+    /// d'avant tient encore `CHORD_S` avant de se relacher (une de ses notes
+    /// jouee dans ce delai continue sans refrappe). Au-dela de Poly, la plus
+    /// ancienne se relache. Une note remplacee par une seule glisse (Glide).
+    fn latch_on(&mut self, key: u8, vel: f64) {
+        let fresh = self.down == [0; 2];
+        self.down[(key / 64) as usize] |= 1u64 << (key % 64);
+        let poly = poly_of(self.params[p::POLY]);
+        let was_empty = self.latch.iter().all(Option::is_none);
+        if fresh {
+            self.chord_close();
+            for i in 0..MAX_VOICES {
+                if self.latch[i].take().is_some() {
+                    self.outgoing |= 1 << i;
+                }
+            }
+            self.chord_wait = ((CHORD_S * self.sr).round() as usize).max(1);
+        }
+        if self.latch.iter().flatten().any(|l| l.key == key) {
+            return;
+        }
+        self.order += 1;
+        let entry = Latch {
+            key,
+            vel,
+            order: self.order,
+        };
+        // Une note de l'accord d'avant : sa voix continue, sans refrappe.
+        let back = (0..MAX_VOICES).find(|&i| {
+            let v = &self.voices[i];
+            self.outgoing & (1 << i) != 0 && v.active && v.fade_step == 0.0 && v.key == key
+        });
+        if let Some(i) = back {
+            self.outgoing &= !(1 << i);
+            self.latch[i] = Some(entry);
+            self.voices[i].vel = vel;
+            self.latch_trim(poly);
+            self.gate_wait(i);
+            return;
+        }
+        // Une note remplacee par une seule : la voix glisse vers la nouvelle,
+        // sans refrappe. Un accord ne glisse pas.
+        if dh_s(self.params[p::GLIDE]) > 0.0 {
+            let from = if fresh && self.outgoing.count_ones() == 1 {
+                Some(self.outgoing.trailing_zeros() as usize)
+            } else if !fresh && poly == 1 {
+                (0..MAX_VOICES).find(|&i| self.latch[i].is_some())
+            } else {
+                None
+            };
+            if let Some(i) = from
+                && self.voices[i].active
+                && self.voices[i].fade_step == 0.0
+            {
+                self.outgoing &= !(1 << i);
+                self.latch[i] = Some(entry);
+                let v = &mut self.voices[i];
+                v.key = key;
+                v.target = key as f64;
+                v.vel = vel;
+                self.gate_wait(i);
+                return;
+            }
+        }
+        if poly == 1 {
+            // Mono : rien a attendre, la note d'avant se relache tout de suite.
+            self.chord_close();
+        }
+        self.latch_trim(poly - 1);
+        let i = self.latch_slot();
+        self.outgoing &= !(1 << i);
+        if self.voices[i].active {
+            self.make_tail(i);
+        }
+        self.start(i, key, vel, false, None);
+        self.latch[i] = Some(entry);
+        // Un bourdon qui part du silence : la porte repart avec lui.
+        if was_empty && self.gate_active() {
+            self.gate_reset();
+        }
+        self.gate_wait(i);
+    }
+
+    /// Porte fermee : la voix accrochee `i` se relache et attend qu'elle
+    /// s'ouvre (toutes les voix du bourdon battent ensemble).
+    fn gate_wait(&mut self, i: usize) {
+        if self.gate_active() && !self.gate_open {
+            self.release(i);
+        }
+    }
+
+    /// L'accord garde au plus `max` notes : les plus anciennes se relachent.
+    fn latch_trim(&mut self, max: usize) {
+        while self.latch.iter().flatten().count() > max {
+            let Some(i) = (0..MAX_VOICES)
+                .filter(|&i| self.latch[i].is_some())
+                .min_by_key(|&i| self.latch[i].map_or(0, |l| l.order))
+            else {
+                break;
+            };
+            self.latch[i] = None;
+            self.release(i);
+        }
+    }
+
+    /// La voix d'une note qui s'accroche : une libre, sinon la plus ancienne
+    /// qui relache hors de l'accord, sinon la plus ancienne de l'accord
+    /// d'avant ; ce qu'elle sonnait part en traine.
+    fn latch_slot(&self) -> usize {
+        let vs = &self.voices[..MAX_VOICES];
+        let mine = |i: usize| self.latch[i].is_some();
+        let leaving = |i: usize| self.outgoing & (1 << i) != 0;
+        (0..MAX_VOICES)
+            .find(|&i| !vs[i].active && !mine(i))
+            .or_else(|| {
+                (0..MAX_VOICES)
+                    .filter(|&i| !mine(i) && !leaving(i))
+                    .min_by_key(|&i| vs[i].age)
+            })
+            .or_else(|| {
+                (0..MAX_VOICES)
+                    .filter(|&i| !mine(i))
+                    .min_by_key(|&i| vs[i].age)
+            })
+            .unwrap_or(0)
+    }
+
+    /// L'accord d'avant se relache (son delai est passe, ou un autre accord
+    /// s'ouvre).
+    fn chord_close(&mut self) {
+        for i in 0..MAX_VOICES {
+            if self.outgoing & (1 << i) != 0 {
+                self.release(i);
+            }
+        }
+        self.outgoing = 0;
+        self.chord_wait = 0;
+    }
+
+    /// Le delai de l'accord d'avant avance de `n` echantillons.
+    fn chord_advance(&mut self, n: usize) {
+        if self.outgoing != 0 {
+            self.chord_wait = self.chord_wait.saturating_sub(n);
+            if self.chord_wait == 0 {
+                self.chord_close();
+            }
+        }
+    }
+
+    /// L'accord accroche se vide, sans toucher aux voix (relachees ou
+    /// eteintes a part).
+    fn clear_latch(&mut self) {
+        self.latch = [None; MAX_VOICES];
+        self.outgoing = 0;
+        self.chord_wait = 0;
+        self.down = [0; 2];
+    }
+
     fn hold_edge(&mut self, on: bool) {
         if self.drone {
             if on {
-                self.restrike(0, 1.0);
+                self.drone_strike();
             }
             return;
         }
@@ -1259,9 +1564,9 @@ impl Engine {
     /// s'ouvre, relache sinon.
     fn gate_start(&mut self) {
         if self.gate_reset() {
-            self.restrike(0, 1.0);
+            self.drone_strike();
         } else {
-            self.release(0);
+            self.drone_release();
         }
     }
 
@@ -1322,10 +1627,10 @@ impl Engine {
         if self.gate_ph >= 1.0 - 1e-12 {
             self.gate_ph = (self.gate_ph - 1.0).max(0.0);
             self.gate_open = true;
-            self.restrike(0, 1.0);
+            self.drone_strike();
         } else if self.gate_open && self.gate_ph >= duty - 1e-12 {
             self.gate_open = false;
-            self.release(0);
+            self.drone_release();
         }
     }
 
@@ -1349,10 +1654,10 @@ impl Engine {
         let open = ph < gate_duty(self.params[p::GATE_DUTY]);
         if open && !self.gate_open {
             self.gate_open = true;
-            self.restrike(0, 1.0);
+            self.drone_strike();
         } else if !open && self.gate_open {
             self.gate_open = false;
-            self.release(0);
+            self.drone_release();
         }
     }
 
@@ -1482,8 +1787,13 @@ impl Engine {
                 }
                 len = len.min(e);
             }
+            if self.outgoing != 0 {
+                // L'accord d'avant se relache a son echantillon.
+                len = len.min(self.chord_wait.max(1));
+            }
             self.tick(&mut l[at..at + len], &mut r[at..at + len]);
             self.gate_advance(len);
+            self.chord_advance(len);
             if self.tr.playing && self.tr.beats.is_some() {
                 self.beats += self.tr.tempo() / 60.0 * len as f64 / self.sr;
             }

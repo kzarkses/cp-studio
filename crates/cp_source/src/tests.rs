@@ -520,45 +520,449 @@ fn the_phase_resets_or_runs_random() {
 // ---------------------------------------------------------------------------
 // Le bourdon, la porte, HOLD, la pedale.
 
+/// Le bourdon Fixed (inchange) : Drone Note sans note jouee, les touches n'y
+/// font rien, CC 123 et 120 ne l'arretent pas.
 #[test]
-fn the_drone_sounds_without_notes_and_follows_the_keys() {
+fn the_fixed_drone_sounds_without_notes_and_ignores_the_keys() {
     let mut e = engine(|v| {
         v[p::TRIGGER] = ev(p::TRIGGER, 1);
+        v[p::DRONE_PITCH] = ev(p::DRONE_PITCH, 0);
         v[p::SHAPE] = 0.0;
     });
     let (l, _) = render(&mut e, 24000);
     assert_eq!(e.active_voices(), 1);
     assert!(rms(&l[12000..]) > 0.05);
     assert!((hz(&l[12000..]) - 261.6).abs() < 3.0, "{}", hz(&l[12000..]));
-    // Keys : une touche tenue deplace le bourdon, lachee il revient.
     e.note_on(72, 1.0);
     let (l, _) = render(&mut e, 24000);
-    assert!((hz(&l[4800..]) - 523.3).abs() < 4.0, "{}", hz(&l[4800..]));
+    assert!((hz(&l[4800..]) - 261.6).abs() < 3.0, "{}", hz(&l[4800..]));
     e.note_off(72);
-    let (l, _) = render(&mut e, 24000);
-    assert!((hz(&l[4800..]) - 261.6).abs() < 3.0);
+    assert!(e.latched().is_empty());
     assert_eq!(e.active_voices(), 1);
-    assert!(e.is_sounding());
-    // CC 123 et 120 ne tuent pas le bourdon.
+    // CC 123 et 120 ne tuent pas le bourdon Fixed.
     e.midi([0xB0, 123, 0]);
     e.midi([0xB0, 120, 0]);
     let (l, _) = render(&mut e, 4800);
     assert!(rms(&l) > 0.05);
-    // Fixed : les touches n'y font rien.
-    e.set_param(p::DRONE_PITCH, ev(p::DRONE_PITCH, 0));
-    e.note_on(72, 1.0);
+    assert_eq!(e.active_voices(), 1);
+    assert!(e.is_sounding());
+    // Drone Note le deplace.
+    e.set_param(p::DRONE_NOTE, 69.0 / 127.0);
     let (l, _) = render(&mut e, 24000);
-    assert!((hz(&l[4800..]) - 261.6).abs() < 3.0);
+    assert!((hz(&l[4800..]) - 440.0).abs() < 4.0, "{}", hz(&l[4800..]));
     // Quitter le bourdon le relache.
     e.set_param(p::TRIGGER, ev(p::TRIGGER, 0));
     let _ = render(&mut e, 48000);
     assert_eq!(e.active_voices(), 0);
 }
 
+/// Le bourdon Keys, en sinus : les reglages du jeu.
+fn keys(v: &mut [f64; N_PARAMS]) {
+    v[p::TRIGGER] = ev(p::TRIGGER, 1);
+    v[p::DRONE_PITCH] = ev(p::DRONE_PITCH, 1);
+    v[p::SHAPE] = 0.0;
+}
+
+/// Des touches enfoncees ensemble, puis lachees.
+fn chord(e: &mut Engine, ks: &[u8]) {
+    for &k in ks {
+        e.note_on(k, 1.0);
+    }
+    for &k in ks {
+        e.note_off(k);
+    }
+}
+
+/// Le silence tant qu'aucune note n'est jouee : a l'entree dans le mode, a
+/// l'activation, depuis Fixed, et apres un etat relu.
+#[test]
+fn the_keys_drone_is_silent_until_a_note_is_played() {
+    let mut e = engine(keys);
+    let (l, r) = render(&mut e, 24000);
+    assert_eq!(rms(&l) + rms(&r), 0.0);
+    assert_eq!(e.active_voices(), 0);
+    assert!(!e.is_sounding(), "sans note, le bourdon Keys dort");
+    // HOLD sans note accrochee : rien.
+    e.set_param(p::HOLD, 1.0);
+    e.set_param(p::HOLD, 0.0);
+    let (l, _) = render(&mut e, 4800);
+    assert_eq!(rms(&l), 0.0);
+    // Entrer dans le mode depuis les notes : la note jouee se relache, puis
+    // le silence (Drone Note ne sonne pas).
+    let mut e = engine(|v| {
+        v[p::DRONE_PITCH] = ev(p::DRONE_PITCH, 1);
+        v[p::SHAPE] = 0.0;
+    });
+    e.note_on(67, 1.0);
+    let _ = render(&mut e, 4800);
+    e.set_param(p::TRIGGER, ev(p::TRIGGER, 1));
+    let _ = render(&mut e, 48000);
+    assert_eq!(e.active_voices(), 0);
+    let (l, _) = render(&mut e, 512);
+    assert_eq!(rms(&l), 0.0);
+    // Depuis Fixed : la note fixe se relache.
+    let mut e = engine(|v| {
+        keys(v);
+        v[p::DRONE_PITCH] = ev(p::DRONE_PITCH, 0);
+    });
+    let _ = render(&mut e, 4800);
+    assert_eq!(e.active_voices(), 1);
+    e.set_param(p::DRONE_PITCH, ev(p::DRONE_PITCH, 1));
+    let _ = render(&mut e, 48000);
+    assert_eq!(e.active_voices(), 0);
+    let _ = render(&mut e, 96000);
+    assert!(!e.is_sounding());
+    // Un etat relu (ou l'activation) oublie l'accord accroche.
+    let mut e = engine(keys);
+    chord(&mut e, &[60, 64]);
+    let _ = render(&mut e, 4800);
+    assert_eq!(e.active_voices(), 2);
+    let mut vals = defaults();
+    keys(&mut vals);
+    e.init_params(&vals);
+    assert!(e.latched().is_empty());
+    let _ = render(&mut e, 48000);
+    assert_eq!(e.active_voices(), 0);
+}
+
+/// Une note s'accroche : elle sonne apres son note-off, au palier, sans
+/// relachement ; sa velocite passe par Vel Amp comme aux notes.
+#[test]
+fn a_keys_note_latches_and_keeps_sounding_after_its_note_off() {
+    let mut e = engine(keys);
+    e.note_on(72, 1.0);
+    let (l, _) = render(&mut e, 4800);
+    assert!(rms(&l) > 0.05);
+    e.note_off(72);
+    let (l, _) = render(&mut e, 48000);
+    assert_eq!(e.active_voices(), 1);
+    assert_eq!(e.latched(), vec![72]);
+    assert!((hz(&l[24000..]) - 523.3).abs() < 4.0, "{}", hz(&l[24000..]));
+    assert!((e.outputs().env - 0.7).abs() < 0.01, "{}", e.outputs().env);
+    assert!(rms(&l[40000..]) > 0.05);
+    assert!(e.is_sounding());
+    let level = |vel: f32| {
+        let mut e = engine(keys);
+        e.note_on(60, vel);
+        e.note_off(60);
+        let (l, _) = render(&mut e, 24000);
+        rms(&l[12000..])
+    };
+    let r = level(0.5) / level(1.0);
+    assert!((r - 0.5).abs() < 0.02, "{r}");
+}
+
+/// Un accord : une voix par note, qui tient ; une touche enfoncee pendant
+/// que d'autres le sont (ou que la pedale les tient) s'ajoute ; Poly borne
+/// l'accord, la plus ancienne part.
+#[test]
+fn a_keys_chord_latches_one_voice_per_note_and_grows_while_held() {
+    let mut e = engine(keys);
+    chord(&mut e, &[60, 64, 67]);
+    let _ = render(&mut e, 24000);
+    assert_eq!(e.active_voices(), 3);
+    assert_eq!(e.latched(), vec![60, 64, 67]);
+    assert!((e.outputs().env - 0.7).abs() < 0.01);
+    // 64 tenue, 60 lachee : 67 s'ajoute.
+    let mut e = engine(keys);
+    e.note_on(60, 1.0);
+    e.note_on(64, 1.0);
+    let _ = render(&mut e, 4800);
+    e.note_off(60);
+    e.note_on(67, 1.0);
+    let _ = render(&mut e, 4800);
+    e.note_off(64);
+    e.note_off(67);
+    let _ = render(&mut e, 24000);
+    assert_eq!(e.latched(), vec![60, 64, 67]);
+    assert_eq!(e.active_voices(), 3);
+    // La pedale tient les touches : la suivante s'ajoute ; levee, l'accord
+    // reste, et la touche d'apres en ouvre un neuf.
+    let mut e = engine(keys);
+    e.midi([0xB0, 64, 127]);
+    e.note_on(60, 1.0);
+    e.note_off(60);
+    e.note_on(64, 1.0);
+    e.note_off(64);
+    e.midi([0xB0, 64, 0]);
+    assert_eq!(e.latched(), vec![60, 64]);
+    e.note_on(69, 1.0);
+    assert_eq!(e.latched(), vec![69]);
+    // Poly 2 : trois notes, les deux dernieres restent.
+    let mut e = engine(|v| {
+        keys(v);
+        v[p::POLY] = 1.0 / 15.0;
+    });
+    chord(&mut e, &[60, 64, 67]);
+    assert_eq!(e.latched(), vec![64, 67]);
+    let _ = render(&mut e, 48000);
+    assert_eq!(e.active_voices(), 2);
+    // Poly qui baisse sous l'accord : les plus anciennes se relachent.
+    let mut e = engine(keys);
+    chord(&mut e, &[60, 64, 67]);
+    e.set_param(p::POLY, 0.0);
+    assert_eq!(e.latched(), vec![67]);
+    let _ = render(&mut e, 48000);
+    assert_eq!(e.active_voices(), 1);
+}
+
+/// Un accord neuf apres le relachement remplace l'ancien : l'ancien se
+/// relache par son enveloppe, rien ne claque (le seuil de
+/// `a_mono_retrigger_restarts_from_zero_and_its_tail_dies_in_12_ms`).
+#[test]
+fn a_new_keys_chord_replaces_the_old_without_a_click() {
+    let mut e = engine(|v| {
+        keys(v);
+        v[p::CUTOFF] = 1.0;
+        v[p::ATTACK] = 0.2;
+        v[p::RELEASE] = 0.3;
+    });
+    let (old, new) = ([36u8, 40, 43], [41u8, 45, 48]);
+    chord(&mut e, &old);
+    let (mut out, _) = render(&mut e, 24000);
+    chord(&mut e, &new);
+    // L'ancien tient le temps que le neuf se pose, puis se relache.
+    let (l, _) = render(&mut e, 1440);
+    out.extend(&l);
+    assert_eq!(e.active_voices(), 6);
+    let (l, _) = render(&mut e, 48000);
+    out.extend(&l);
+    assert_eq!(e.latched(), new.to_vec());
+    assert_eq!(e.active_voices(), 3);
+    assert_eq!(e.tails(), 0, "rien n'est coupe en traine");
+    for k in new {
+        assert_eq!(e.latched_voice(k).unwrap().3, k as f64, "pas de glide");
+    }
+    assert!(max_step(&out) < 0.03, "{}", max_step(&out));
+    // Un accord neuf pendant que l'ancien se pose encore : l'ancien se
+    // relache tout de suite.
+    chord(&mut e, &old);
+    chord(&mut e, &[38]);
+    let (l, _) = render(&mut e, 48000);
+    assert_eq!(e.latched(), vec![38]);
+    assert_eq!(e.active_voices(), 1);
+    assert!(max_step(&l) < 0.03, "{}", max_step(&l));
+}
+
+/// Une note des deux accords continue sans refrappe : jouee la premiere,
+/// ou dans l'accord joue a la main (20 ms apres la premiere).
+#[test]
+fn a_note_common_to_both_keys_chords_does_not_retrigger() {
+    let mut e = engine(|v| {
+        keys(v);
+        v[p::ATTACK] = 0.2;
+    });
+    chord(&mut e, &[60, 64, 67]);
+    let _ = render(&mut e, 24000);
+    let (slot, age, env, _) = e.latched_voice(64).unwrap();
+    assert!((env - 0.7).abs() < 0.01);
+    e.note_on(69, 1.0);
+    let _ = render(&mut e, 480);
+    e.note_on(72, 1.0);
+    let _ = render(&mut e, 480);
+    e.note_on(64, 1.0);
+    let (s, a, env, _) = e.latched_voice(64).unwrap();
+    assert_eq!((s, a), (slot, age), "la meme voix, sans refrappe");
+    assert!((env - 0.7).abs() < 0.01, "{env}");
+    for k in [69, 72, 64] {
+        e.note_off(k);
+    }
+    let _ = render(&mut e, 24000);
+    assert_eq!(e.latched(), vec![64, 69, 72]);
+    assert_eq!(e.active_voices(), 3);
+    let (s, a, env, _) = e.latched_voice(64).unwrap();
+    assert_eq!((s, a), (slot, age));
+    assert!((env - 0.7).abs() < 0.01, "{env}");
+    // Jouee la premiere de l'accord neuf.
+    e.note_on(64, 1.0);
+    e.note_on(65, 1.0);
+    let (s, a, _, _) = e.latched_voice(64).unwrap();
+    assert_eq!((s, a), (slot, age));
+    e.note_off(64);
+    e.note_off(65);
+    let _ = render(&mut e, 24000);
+    assert_eq!(e.latched(), vec![64, 65]);
+    assert_eq!(e.active_voices(), 2);
+    assert_eq!(e.tails(), 0);
+}
+
+/// Glide : une note remplacee par une seule glisse, sans refrappe (un accord
+/// neuf, ou une touche de plus en Poly 1) ; un accord ne glisse pas ; sans
+/// Glide, la note neuve repart de zero.
+#[test]
+fn one_keys_note_replaced_by_one_glides_and_a_chord_does_not() {
+    let glide = |v: &mut [f64; N_PARAMS]| {
+        keys(v);
+        v[p::GLIDE] = (0.1f64 / 2.0).sqrt();
+    };
+    let mut e = engine(glide);
+    chord(&mut e, &[48]);
+    let _ = render(&mut e, 9600);
+    let (slot, age, _, _) = e.latched_voice(48).unwrap();
+    chord(&mut e, &[60]);
+    let _ = render(&mut e, 2400);
+    let (s, a, env, pitch) = e.latched_voice(60).unwrap();
+    assert_eq!((s, a), (slot, age), "la meme voix glisse");
+    assert!(pitch > 49.0 && pitch < 59.0, "{pitch}");
+    assert!((env - 0.7).abs() < 0.01, "{env}");
+    assert_eq!((e.active_voices(), e.tails()), (1, 0));
+    // Un pole de 100 ms : arrivee en un peu plus d'une seconde.
+    let _ = render(&mut e, 48000);
+    assert!((e.latched_voice(60).unwrap().3 - 60.0).abs() < 1e-3);
+    // Un accord vers un accord : chaque note neuve part de sa hauteur.
+    let mut e = engine(glide);
+    chord(&mut e, &[48, 52]);
+    let _ = render(&mut e, 9600);
+    chord(&mut e, &[60, 64]);
+    let _ = render(&mut e, 256);
+    assert_eq!(e.latched_voice(60).unwrap().3, 60.0);
+    assert_eq!(e.latched_voice(64).unwrap().3, 64.0);
+    // Poly 1 : une touche de plus, tenue l'autre, glisse aussi.
+    let mut e = engine(|v| {
+        glide(v);
+        v[p::POLY] = 0.0;
+    });
+    e.note_on(48, 1.0);
+    let _ = render(&mut e, 9600);
+    let (slot, age, _, _) = e.latched_voice(48).unwrap();
+    e.note_on(60, 1.0);
+    let _ = render(&mut e, 2400);
+    let (s, a, _, pitch) = e.latched_voice(60).unwrap();
+    assert_eq!((s, a), (slot, age));
+    assert!(pitch > 49.0 && pitch < 59.0, "{pitch}");
+    assert_eq!(e.latched(), vec![60]);
+    // Sans Glide : une voix neuve a sa hauteur ; l'ancienne se relache.
+    let mut e = engine(keys);
+    chord(&mut e, &[48]);
+    let _ = render(&mut e, 9600);
+    let (_, age, _, _) = e.latched_voice(48).unwrap();
+    chord(&mut e, &[60]);
+    let _ = render(&mut e, 256);
+    let (_, a, _, pitch) = e.latched_voice(60).unwrap();
+    assert_ne!(a, age);
+    assert_eq!(pitch, 60.0);
+    let _ = render(&mut e, 48000);
+    assert_eq!(e.active_voices(), 1);
+}
+
+/// La porte bat toutes les voix accrochees ensemble ; elle repart avec le
+/// premier accord. HOLD refrappe l'accord.
+#[test]
+fn the_gate_pulses_every_latched_voice_together() {
+    let mut e = engine(|v| {
+        keys(v);
+        v[p::GATE] = 1.0;
+        v[p::ATTACK] = 0.0;
+        v[p::RELEASE] = 0.05;
+    });
+    let (l, _) = render(&mut e, 4800);
+    assert_eq!(rms(&l), 0.0, "pas de note, pas de son");
+    chord(&mut e, &[60, 64, 67]);
+    let _ = render(&mut e, 64);
+    assert!(e.outputs().env >= 0.2, "{}", e.outputs().env);
+    let (mut rises, mut prev) = (0, 1.0);
+    let (mut open, mut shut) = (0, 0);
+    for _ in 0..(48000 / 64) {
+        let _ = render(&mut e, 64);
+        let env = e.outputs().env;
+        if prev < 0.2 && env >= 0.2 {
+            rises += 1;
+        }
+        prev = env;
+        // Toutes ensemble : trois voix ou aucune.
+        match e.active_voices() {
+            3 => open += 1,
+            0 => shut += 1,
+            n => panic!("{n} voix"),
+        }
+    }
+    assert!((3..=5).contains(&rises), "{rises}");
+    assert!(open > 100 && shut > 100, "{open} {shut}");
+    assert_eq!(e.latched(), vec![60, 64, 67]);
+    assert!(e.is_sounding());
+    // HOLD refrappe l'accord (sans porte, au palier bas).
+    let mut e = engine(|v| {
+        keys(v);
+        v[p::SUSTAIN] = 0.2;
+    });
+    chord(&mut e, &[60, 64]);
+    let _ = render(&mut e, 24000);
+    assert!(e.outputs().env < 0.25);
+    let ages: Vec<u64> = [60, 64]
+        .iter()
+        .map(|&k| e.latched_voice(k).unwrap().1)
+        .collect();
+    e.set_param(p::HOLD, 1.0);
+    let _ = render(&mut e, 64);
+    assert!(e.outputs().env > 0.25, "{}", e.outputs().env);
+    for (k, a) in [60, 64].into_iter().zip(ages) {
+        assert_ne!(e.latched_voice(k).unwrap().1, a);
+    }
+    assert_eq!(e.active_voices(), 2);
+}
+
+/// CC 123 et 120 vident l'accord accroche : le silence, jusqu'a la note
+/// suivante.
+#[test]
+fn cc123_and_cc120_silence_the_keys_drone() {
+    let mut e = engine(keys);
+    chord(&mut e, &[60, 64]);
+    let _ = render(&mut e, 4800);
+    e.midi([0xB0, 123, 0]);
+    assert!(e.latched().is_empty());
+    let _ = render(&mut e, 48000);
+    assert_eq!(e.active_voices(), 0);
+    let (l, _) = render(&mut e, 512);
+    assert_eq!(rms(&l), 0.0);
+    let _ = render(&mut e, 96000);
+    assert!(!e.is_sounding());
+    chord(&mut e, &[67]);
+    let _ = render(&mut e, 4800);
+    assert_eq!(e.active_voices(), 1);
+    e.midi([0xB0, 120, 0]);
+    let (l, _) = render(&mut e, 480);
+    assert!(e.latched().is_empty());
+    assert_eq!(e.active_voices(), 0);
+    assert_eq!(rms(&l[240..]), 0.0);
+}
+
+/// Passer en Fixed ou quitter le bourdon relache l'accord, sans claquer.
+#[test]
+fn leaving_keys_or_the_drone_releases_the_latched_chord() {
+    let mut e = engine(|v| {
+        keys(v);
+        v[p::ATTACK] = 0.2;
+    });
+    chord(&mut e, &[72]);
+    let (mut out, _) = render(&mut e, 9600);
+    e.set_param(p::DRONE_PITCH, ev(p::DRONE_PITCH, 0));
+    assert!(e.latched().is_empty());
+    let (l, _) = render(&mut e, 48000);
+    out.extend(&l);
+    assert_eq!(e.active_voices(), 1, "seul le bourdon Fixed reste");
+    assert_eq!(e.tails(), 0);
+    assert!((hz(&l[24000..]) - 261.6).abs() < 3.0, "{}", hz(&l[24000..]));
+    assert!(max_step(&out) < 0.03, "{}", max_step(&out));
+    // Quitter le bourdon : tout se relache.
+    e.set_param(p::DRONE_PITCH, ev(p::DRONE_PITCH, 1));
+    chord(&mut e, &[60, 67]);
+    let _ = render(&mut e, 4800);
+    e.set_param(p::TRIGGER, ev(p::TRIGGER, 0));
+    assert!(e.latched().is_empty());
+    let _ = render(&mut e, 48000);
+    assert_eq!(e.active_voices(), 0);
+}
+
+/// Le bourdon Fixed sous sa porte.
+fn fixed_drone(v: &mut [f64; N_PARAMS]) {
+    v[p::TRIGGER] = ev(p::TRIGGER, 1);
+    v[p::DRONE_PITCH] = ev(p::DRONE_PITCH, 0);
+}
+
 #[test]
 fn the_gate_locks_to_the_beat_with_a_transport() {
     let mut e = engine(|v| {
-        v[p::TRIGGER] = ev(p::TRIGGER, 1);
+        fixed_drone(v);
         v[p::SHAPE] = 0.0;
         v[p::GATE] = 1.0;
         v[p::GATE_SYNC] = ev(p::GATE_SYNC, 7);
@@ -604,7 +1008,7 @@ fn the_gate_locks_to_the_beat_with_a_transport() {
     // echantillons pres). En doubles croches a 120 BPM, une periode fait
     // 6000 echantillons : des blocs de 250 tombent pile sur chaque front.
     let mut e = engine(|v| {
-        v[p::TRIGGER] = ev(p::TRIGGER, 1);
+        fixed_drone(v);
         v[p::GATE] = 1.0;
         v[p::GATE_SYNC] = ev(p::GATE_SYNC, 3);
         v[p::ATTACK] = 0.0;
@@ -634,7 +1038,7 @@ fn the_gate_locks_to_the_beat_with_a_transport() {
     assert_eq!(rises, 5);
     // Libre a 4 Hz, sans transport : quatre attaques par seconde.
     let mut e = engine(|v| {
-        v[p::TRIGGER] = ev(p::TRIGGER, 1);
+        fixed_drone(v);
         v[p::GATE] = 1.0;
         v[p::ATTACK] = 0.0;
         v[p::RELEASE] = 0.05;
@@ -673,9 +1077,9 @@ fn hold_plays_the_drone_note_at_its_sample() {
     e.set_param(p::HOLD, 0.0);
     let _ = render(&mut e, 48000);
     assert_eq!(e.active_voices(), 0);
-    // Au bourdon, HOLD refrappe l'enveloppe.
+    // Au bourdon Fixed, HOLD refrappe l'enveloppe.
     let mut e = engine(|v| {
-        v[p::TRIGGER] = ev(p::TRIGGER, 1);
+        fixed_drone(v);
         v[p::SUSTAIN] = 0.2;
     });
     let _ = render(&mut e, 24000);
@@ -763,6 +1167,8 @@ fn switching_modes_and_filters_does_not_click() {
             v[p::CUTOFF] = 0.7;
             v[p::SUSTAIN] = 1.0;
             v[p::RELEASE] = 0.3;
+            // Le bourdon Fixed : celui qui part a la bascule.
+            v[p::DRONE_PITCH] = ev(p::DRONE_PITCH, 0);
         });
         e.note_on(60, 1.0);
         let (steady, _) = render(&mut e, 9600);
