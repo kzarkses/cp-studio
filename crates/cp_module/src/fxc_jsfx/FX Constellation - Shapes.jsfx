@@ -34,6 +34,13 @@ desc: FX Constellation - Shapes
 // depuis @init ; la sortie se calcule a la fin du bloc. Le MIDI ressort tel
 // qu'il est entre (sysex compris) ; le son ne passe pas par ici.
 //
+// LE RACCORD (cp_shape::runner::GLIDE_S) : une forme qui change en courant
+// (des points relus qui different, un etat relu ; un autre mode, une autre
+// division, une autre polarite, une autre graine) ne fait jamais sauter la
+// sortie. La phase et l'etat restent ; l'ecart entre ce qui sortait a la fin
+// du bloc d'avant et ce que la nouvelle forme rend au meme instant s'ajoute a
+// la sortie et retombe en ligne droite a zero en 20 ms.
+//
 // LES CURSEURS (APPEND-ONLY, un _COUNT par bande, cp_shape::jsfx) :
 // slot s (0..15), champ k (0..12) a l'indice 13 s + k : on, mode, vitesse
 // (Hz), synchro, duree (ms), polarite, amount, lissage (ms), hasard, graine,
@@ -270,7 +277,7 @@ SERLEN = NS * SSTR;
 SER = 1024;
 STAGE = SER + SERLEN;
 RT = STAGE + SERLEN;
-RSTR = 32;
+RSTR = 40;
 HK = RT + NS * RSTR;   // les touches enfoncees
 SK = HK + 128;         // celles que la pedale tient
 MB = SK + 128;         // un message MIDI
@@ -284,6 +291,11 @@ R_ERR = 25; R_BASE = 26; R_CNT = 27; R_SEG = 28;
 // Le retard tenu (cp_shape::Runner::delay_hold) : actif, le niveau tenu, le
 // saut de la position passe le point 1.
 R_HON = 29; R_HOLD = 30; R_SKIP = 31;
+// Le raccord (cp_shape::Core) : l'ecart au depart, les echantillons passes
+// depuis son depart au debut du bloc, la sortie avant lissage a la fin du
+// bloc d'avant et si elle est connue, une forme neuve a raccorder.
+R_GL = 32; R_GLC = 33; R_O = 34; R_OOK = 35; R_JOIN = 36;
+GL_S = 0.02;
 // Le hasard : un premier sous 2^26 (s * s + ... reste un entier exact).
 P_MOD = 67108859;
 INV_P = 1 / P_MOD;
@@ -459,21 +471,41 @@ function divbeats(sy) local(k q f b) (
   f > 1.5 ? b * 2 / 3 : f > 0.5 ? b * 1.5 : b;
 );
 
+// Le raccord a cet echantillon du bloc : l'ecart qui retombe en ligne droite
+// a zero en sh_gn echantillons, ajoute a la sortie avant lissage `o`
+// (cp_shape::Core::glide).
+function sglide(r, o) local(c) (
+  c = r[R_GLC] + sh_boff;
+  c < sh_gn ? max(0, min(1, o + r[R_GL] * (1 - c / sh_gn))) : o;
+);
+
 // Le debut d'un bloc pour un slot (cp_shape::Runner::begin).
-function begin_slot(i) local(r sl md sy div sm edge inc) (
+function begin_slot(i) local(r sl md sy div sm edge inc neu sd jn o) (
   r = RT + i * RSTR;
   sl = 1 + i * NF;
   slider(sl) >= 0.5 ? (
-    !r[R_ON] ? r[R_FRESH] = 1;
+    // Rallume : rien ne sortait, rien a raccorder.
+    !r[R_ON] ? ( r[R_FRESH] = 1; r[R_OOK] = 0; r[R_GL] = 0; r[R_JOIN] = 0; );
     r[R_ON] = 1;
+    // Le raccord qui court : son compte avance du bloc d'avant ; fini, il
+    // s'eteint.
+    r[R_GL] != 0 ? r[R_GLC] += sh_prev;
+    r[R_GL] != 0 && r[R_GLC] >= sh_gn ? r[R_GL] = 0;
     md = max(0, min(3, floor(slider(sl + 1) + 0.5)));
+    sy = floor(slider(sl + 3) + 0.5);
+    div = sy >= 1 && sy <= 30 ? divbeats(sy) : 0;
+    neu = slider(sl + 5) >= 0.5 ? 0.5 : 0;
+    sd = floor(max(0, min(1000000, slider(sl + 9))) + 0.5);
+    // Ce qui fait sauter la sortie : une forme neuve, un autre mode, une
+    // autre division, une autre polarite, une autre graine.
+    jn = r[R_OOK] && (r[R_JOIN] || (r[R_MODE] >= 0 && md != r[R_MODE])
+      || div != r[R_DIV] || neu != r[R_NEU] || sd != r[R_SEED]);
+    r[R_JOIN] = 0;
     md != r[R_MODE] ? (
       r[R_ST] = 0; r[R_G] = 1; r[R_D] = 0; r[R_HON] = 0;
       md > 1.5 ? setpos(r, 0);
       r[R_MODE] = md;
     );
-    sy = floor(slider(sl + 3) + 0.5);
-    div = sy >= 1 && sy <= 30 ? divbeats(sy) : 0;
     inc = div > 0 ? sh_bps / div
       : md < 1.5 ? max(0.01, min(1000, slider(sl + 2))) / srate
       : 1000 / (max(1, min(60000, slider(sl + 4))) * srate);
@@ -484,9 +516,9 @@ function begin_slot(i) local(r sl md sy div sm edge inc) (
     r[R_INC] = inc;
     r[R_SM] = sm;
     r[R_AMT] = max(0, min(1, slider(sl + 6)));
-    r[R_NEU] = slider(sl + 5) >= 0.5 ? 0.5 : 0;
+    r[R_NEU] = neu;
     r[R_RND] = max(0, min(1, slider(sl + 8)));
-    r[R_SEED] = floor(max(0, min(1000000, slider(sl + 9))) + 0.5);
+    r[R_SEED] = sd;
     r[R_DIV] = div;
     r[R_LOCK] = md < 0.5 && div > 0 && sh_play;
     edge = sh_play && !r[R_WASP];
@@ -494,6 +526,14 @@ function begin_slot(i) local(r sl md sy div sm edge inc) (
     edge ? (
       !r[R_LOCK] && md < 1.5 ? setpos(r, 0);
       r[R_NCNT] = 0;
+    );
+    // Le raccord : la nouvelle forme ici, a la position de ce debut de bloc ;
+    // l'ecart a ce qui sortait.
+    jn ? (
+      r[R_LOCK] ? setpos(r, (beat_position + sh_boff * sh_bps) / r[R_DIV]);
+      o = r[R_NEU] + (rawnow(i) - r[R_NEU]) * r[R_AMT];
+      r[R_GL] = r[R_O] - o;
+      r[R_GLC] = 0;
     );
   ) : (
     r[R_ON] = 0;
@@ -534,6 +574,7 @@ function stick(i) local(r o) (
   r = RT + i * RSTR;
   r[R_LOCK] ? setpos(r, (beat_position + sh_boff * sh_bps) / r[R_DIV]);
   o = r[R_NEU] + (rawnow(i) - r[R_NEU]) * r[R_AMT];
+  r[R_GL] != 0 ? o = sglide(r, o);
   r[R_FRESH] ? (
     r[R_S] = o;
     r[R_FRESH] = 0;
@@ -547,6 +588,10 @@ function sfinish(i) local(r o m) (
   r = RT + i * RSTR;
   r[R_LOCK] ? setpos(r, (beat_position + sh_boff * sh_bps) / r[R_DIV]);
   o = r[R_NEU] + (rawnow(i) - r[R_NEU]) * r[R_AMT];
+  r[R_GL] != 0 ? o = sglide(r, o);
+  // Ce qui sortait (avant lissage, raccord compris) : le depart d'un raccord.
+  r[R_O] = o;
+  r[R_OOK] = 1;
   m = TICK - sh_tleft;
   r[R_OUT] = (r[R_FRESH] || r[R_SM] <= 0) ? o
     : r[R_S] + (o - r[R_S]) * (1 - exp(-m * 1000 / (r[R_SM] * srate)));
@@ -620,6 +665,19 @@ function dhold(i, l) local(b r y1 y2 kd pr f t res a bb c0 c1 v) (
     );
   );
   res;
+);
+
+// Des points neufs dans un slot qui court (cp_shape::Core::reshape) : le
+// point SUSTAIN tenu suit, le retard tenu reprendra la ou la montee
+// redessinee passe par le niveau tenu (sinon la fin du retard sauterait plus
+// tard, hors de tout raccord).
+function reshape(i) local(r x) (
+  r = RT + i * RSTR;
+  after_points(i);
+  r[R_HON] ? (
+    x = dhold(i, r[R_HOLD]);
+    x >= 0 ? r[R_SKIP] = x - SER[i * SSTR + 8] : r[R_HON] = 0;
+  );
 );
 
 // Une note commence (cp_shape::Runner::strike).
@@ -744,8 +802,9 @@ function adv(n) local(k i) (
 // le reste du texte (les reglages, une version future) est ignore. Ramenes a
 // ce qu'ils peuvent etre comme cp_shape::Shape::validate : une forme valide
 // entre telle quelle.
-function load_box(i, v) local(h b cnt ok j x kd pr ph) (
+function load_box(i, v) local(h b cnt ok j x px y kd pr ph sus chg) (
   b = SER + i * SSTR;
+  chg = 0;
   sprintf(#mb_name, "CP_Studio/shapes/shape_%d.txt", v);
   h = file_open(#mb_name);
   cnt = 0; ok = 0;
@@ -771,12 +830,20 @@ function load_box(i, v) local(h b cnt ok j x kd pr ph) (
     );
     file_close(h);
     cnt >= 2 ? (
+      // Ce qui change (cp_shape::Core::reshape_from) : le nombre de points,
+      // chacun, le point SUSTAIN, la phase ; seule une forme qui change se
+      // raccorde.
+      chg = cnt != b[1];
       j = 0;
+      px = 0;
       loop(cnt,
+        // x croissants (le precedent avant d'etre pose a 0 ou 1, comme
+        // cp_shape::Shape::validate), le premier a 0, le dernier a 1.
         x = max(0, min(1, TMP[j * 4]));
-        j > 0 ? x = max(x, b[4 + (j - 1) * 4]);
-        b[4 + j * 4] = x;
-        b[4 + j * 4 + 1] = max(0, min(1, TMP[j * 4 + 1]));
+        j > 0 ? x = max(x, px);
+        px = x;
+        j == 0 ? x = 0 : j == cnt - 1 ? x = 1;
+        y = max(0, min(1, TMP[j * 4 + 1]));
         kd = floor(TMP[j * 4 + 2] + 0.5);
         pr = TMP[j * 4 + 3];
         kd > 1.5 ? (
@@ -786,16 +853,21 @@ function load_box(i, v) local(h b cnt ok j x kd pr ph) (
         ) : (
           kd = 0; pr = max(-32, min(32, pr));
         );
+        (x != b[4 + j * 4] || y != b[4 + j * 4 + 1] || kd != b[4 + j * 4 + 2]
+          || pr != b[4 + j * 4 + 3]) ? chg = 1;
+        b[4 + j * 4] = x;
+        b[4 + j * 4 + 1] = y;
         b[4 + j * 4 + 2] = kd;
         b[4 + j * 4 + 3] = pr;
         j += 1;
       );
-      b[4] = 0;
-      b[4 + (cnt - 1) * 4] = 1;
       b[1] = cnt;
-      b[2] = max(0, min(cnt - 1, floor(mb_sus + 0.5)));
+      sus = max(0, min(cnt - 1, floor(mb_sus + 0.5)));
+      sus != b[2] ? chg = 1;
+      b[2] = sus;
       ph = mb_ph - floor(mb_ph);
       ph < 0 || ph >= 1 ? ph = 0;
+      ph != b[3] ? chg = 1;
       b[3] = ph;
       ok = 1;
     );
@@ -804,7 +876,10 @@ function load_box(i, v) local(h b cnt ok j x kd pr ph) (
   // chaque bloc (le module en ecrit une neuve a chaque changement).
   b[0] = v;
   RT[i * RSTR + R_ERR] = ok ? 0 : 1;
-  ok ? after_points(i);
+  ok ? (
+    reshape(i);
+    chg ? RT[i * RSTR + R_JOIN] = 1;
+  );
 );
 
 // --- la premiere fois --------------------------------------------------------
@@ -826,17 +901,19 @@ zs_first != 1 ? (
   sh_tleft = TICK;
   sh_nh = 0;
   sh_pedal = 0;
+  sh_prev = 0;
   zs_seen = 0;
   zs_first = 1;
 );
 
 @block
-// Un etat relu (projet, annulation, preset) : les points de la zone d'attente.
+// Un etat relu (projet, annulation, preset) : les points de la zone
+// d'attente ; une forme qui court s'y raccorde (Ctrl+Z en jouant).
 zs_seq != zs_seen ? (
   zs_seen = zs_seq;
   memcpy(SER, STAGE, SERLEN);
   i = 0;
-  loop(NS, after_points(i); i += 1; );
+  loop(NS, reshape(i); RT[i * RSTR + R_JOIN] = 1; i += 1; );
 );
 // Les boites : une valeur neuve du curseur « Points » se relit.
 i = 0;
@@ -850,6 +927,7 @@ sh_play = play_state & 1;
 sh_bps = tempo / (60 * srate);
 sh_bar = ts_num > 0 && ts_denom > 0 ? ts_num * 4 / ts_denom : 4;
 sh_boff = 0;
+sh_gn = max(1, floor(GL_S * srate + 0.5));
 i = 0;
 loop(NS, begin_slot(i); i += 1; );
 // Le MIDI de la piste, a son echantillon : les formes avancent jusqu'a lui,
@@ -874,6 +952,8 @@ loop(NS,
   i += 1;
 );
 sh_err = sh_e;
+// La longueur de ce bloc : le compte des raccords avance d'elle au suivant.
+sh_prev = samplesblock;
 
 @serialize
 // Les points de chaque slot et la boite lue. Relu : dans la zone d'attente,

@@ -613,10 +613,17 @@ fn smoothing_is_one_pole_on_the_grid() {
     let mut s0 = r.shape().clone();
     s0.set_points(&[Point::step(0.0, 0.0), Point::line(1.0, 0.0)]);
     r.set_shape(s0);
+    // La forme redessinee ne saute pas : son entree glisse de 1 a 0 en
+    // ligne droite (le raccord, 960 echantillons a 48 kHz), et le lissage
+    // est un pole sur cette entree, a chaque pas de la grille.
     let a = 1.0 - (-32000.0f64 / (10.0 * SR)).exp();
+    let gn = (GLIDE_S * SR).round();
+    assert_eq!(gn, 960.0);
+    let mut want = 1.0;
     for k in 1..=40 {
         run_stopped(&mut r, 32, 32);
-        let want = (1.0 - a).powi(k);
+        let o = (1.0 - 32.0 * k as f64 / gn).max(0.0);
+        want += (o - want) * a;
         assert!(near(r.output(), want, 1e-12), "pas {k}");
     }
 }

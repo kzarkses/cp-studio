@@ -186,10 +186,12 @@ pub mod text;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_glide;
 
 pub use edit::{SnapY, snap_x, snap_y};
 pub use model::{
     DIV_NAMES, Div, MAX_POINTS, Mode, Point, Seg, Shape, clamp01, curve_f, hash, sine_f, value_at,
 };
 pub use presets::Preset;
-pub use runner::{Clock, Core, Edge, Gate, Runner, State, TICK};
+pub use runner::{Clock, Core, Edge, GLIDE_S, Gate, Runner, State, TICK};
