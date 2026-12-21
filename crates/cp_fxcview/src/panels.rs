@@ -140,6 +140,28 @@ pub(crate) fn notes_or_default<'a>(d: &Data<'a>) -> Cow<'a, Js> {
     Cow::Owned(j)
 }
 
+/// Les temps d'une enveloppe des notes (`n` = 1..4 : DLY, A, H, D en
+/// secondes, S de 0 a 1, R) : ENV 1 avec la Source, ceux de son AMP.
+pub(crate) fn env_times(d: &Data, n: u8) -> [f64; 6] {
+    use cp_source::{AMP_ENV, dh_s, time_s};
+    if n <= 1 {
+        if let Some(j) = d.source {
+            let v = |i: usize| j.n(i);
+            return [
+                dh_s(v(AMP_ENV[0])),
+                time_s(v(AMP_ENV[1])),
+                dh_s(v(AMP_ENV[2])),
+                time_s(v(AMP_ENV[3])),
+                v(AMP_ENV[4]),
+                time_s(v(AMP_ENV[5])),
+            ];
+        }
+    }
+    let nj = notes_or_default(d);
+    let p = env_params(n);
+    std::array::from_fn(|k| nj.r(p[k]))
+}
+
 /// Une duree lisible (la maquette : en ms sous la seconde).
 pub(crate) fn secs(t: f64) -> String {
     if t < 0.9995 {

@@ -234,6 +234,21 @@ fn parse(s: Option<String>) -> Option<f64> {
 /// Le nom d'un effet interne dont les reglages se menent, tel que l'onglet
 /// Links le dit (« Shape · Source ») ; aucun : ce n'est pas une destination
 /// cachee (un effet de l'utilisateur a sa rangee).
+/// Le format d'un effet tel que REAPER le prefixe (« VST3: Pro-Q 3 » :
+/// « VST3 ») ; vide sans prefixe.
+pub(crate) fn fx_format(full: &str) -> String {
+    match full.split_once(": ") {
+        Some((pre, _)) if pre.len() <= 6 && !pre.contains(' ') => {
+            let p = pre.trim_end_matches('i');
+            match p {
+                "JS" | "VST" | "VST3" | "CLAP" | "AU" | "DX" | "LV2" => p.to_string(),
+                _ => pre.to_string(),
+            }
+        }
+        _ => String::new(),
+    }
+}
+
 fn inner_name(k: FxKind) -> Option<&'static str> {
     match k {
         FxKind::Source => Some("Source"),
@@ -380,6 +395,9 @@ impl App {
                 detached: detached.contains(&f.guid),
                 params,
                 hidden,
+                // Un effet maison : « CP - Filter (FX Constellation) ».
+                house: f.name.contains("(FX Constellation)"),
+                format: fx_format(&f.name),
             });
         }
         self.fxc.rows = rows;
@@ -411,6 +429,8 @@ impl App {
                 detached: false,
                 params,
                 hidden: 0,
+                house: false,
+                format: String::new(),
             });
         }
         self.fxc.inner_rows = inner;
@@ -990,13 +1010,25 @@ impl App {
         if self.fxc_relive_inner() {
             self.fxc.view.mark();
         }
+        // PATCH : le vu-metre de OUT (un pas d'un demi-dB suffit a
+        // repeindre).
+        if self.fxc.view.patch_on() {
+            let pk = self.r.track_peak(&self.fxc.guid);
+            let db = |v: f32| (20.0 * v.max(1e-6).log10() * 2.0).round();
+            if db(pk) != db(self.fxc.peak) {
+                self.fxc.view.mark();
+            }
+            self.fxc.peak = pk;
+        }
     }
 
     /// Quelque chose de la fenetre peut-il bouger seul (une source posee, le
     /// pad qui marche) ? Les images tournent alors sans arret.
     pub(crate) fn fxc_moving(&self) -> bool {
         let c = &self.fxc.chain;
-        self.fxc_animating()
+        // PATCH : le vu-metre de OUT bouge tant que la piste sonne.
+        (self.fxc.view.patch_on() && self.fxc.peak > 1e-4)
+            || self.fxc_animating()
             || self
                 .fxc
                 .bank

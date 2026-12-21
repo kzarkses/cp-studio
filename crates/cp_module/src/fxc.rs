@@ -172,6 +172,8 @@ pub(crate) struct CPart {
     pub(crate) mods: cp_fxc::mods::Mods,
     pub(crate) own: cp_fxc::mods::TrackMods,
     pub(crate) mods_rows: Vec<cp_fxcview::ModRow>,
+    /// La crete de la sortie de la piste (PATCH : le vu-metre de OUT).
+    pub(crate) peak: f32,
 }
 
 /// Les mots caches par defaut : ceux de l'ancienne version.
@@ -292,6 +294,7 @@ impl CPart {
             mods: Default::default(),
             own: Default::default(),
             mods_rows: Vec::new(),
+            peak: 0.0,
         }
     }
 }
@@ -752,6 +755,9 @@ impl App {
                 .count();
         let d = Data {
             track: name.as_deref(),
+            track_guid: &p.guid,
+            // La crete de la sortie : lue seulement pour PATCH.
+            peak: view.patch_on().then_some(p.peak),
             locked: p.locked,
             t: &p.t,
             fx: &p.rows,
@@ -1225,6 +1231,7 @@ impl App {
             notes: g(FxKind::Notes),
             bank: g(FxKind::Bank),
             bridge: g(FxKind::Bridge),
+            keys: g(FxKind::Keys),
         }
     }
 

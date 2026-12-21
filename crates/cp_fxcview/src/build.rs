@@ -14,6 +14,7 @@ use cp_gfx::text::Align;
 use cp_gfx::{Color, rgb};
 use cp_ui::{Icon, Theme, Tokens};
 
+use crate::patch::ZONES;
 use crate::{Ctl, Data, PadF, R, View, col};
 
 /// Un arc de modulation sur un bouton : de `lo` a `hi` (0..1, croises pour
@@ -295,6 +296,109 @@ pub enum Look {
         pts: Vec<(f32, f32)>,
         color: Color,
         phase: Option<(f32, f32)>,
+    },
+    /// PATCH : le champ (un creux et sa grille de points) : le coin de la
+    /// grille a l'ecran et son pas.
+    Grid {
+        ox: f32,
+        oy: f32,
+        step: f32,
+    },
+    /// PATCH : la carte d'un noeud (la hauteur de sa bande de titre) ;
+    /// choisie, un bord d'accent.
+    Node {
+        sel: bool,
+        head: f32,
+    },
+    /// PATCH : le voile d'un noeud estompe (un autre objet est choisi).
+    Veil,
+    /// PATCH : un port (son rond ; sa lueur quand ROLL le montre).
+    Port {
+        ring: Color,
+        fill: Color,
+        r: f32,
+        glow: Option<Color>,
+        alpha: f32,
+    },
+    /// PATCH : un cable (ses points a l'ecran).
+    Cable {
+        pts: Vec<(f32, f32)>,
+        color: Color,
+        width: f32,
+        dash: bool,
+        halo: bool,
+        alpha: f32,
+    },
+    /// PATCH : la poignee de profondeur d'un cable, et sa valeur.
+    Handle {
+        color: Color,
+        ring: bool,
+        alpha: f32,
+    },
+    Tag {
+        text: String,
+        color: Color,
+        alpha: f32,
+    },
+    /// PATCH : l'apercu du sequenceur (ses pas, leurs hauteurs, le pas
+    /// joue).
+    SeqMini {
+        trig: Vec<bool>,
+        pitch: Vec<f32>,
+        play: Option<u8>,
+    },
+    /// PATCH : une petite courbe (une sortie des notes ; y vers le haut).
+    Spark {
+        pts: Vec<(f32, f32)>,
+        color: Color,
+    },
+    /// PATCH : le vu-metre de la sortie (la crete, lineaire).
+    Meter {
+        peak: f32,
+    },
+    /// PATCH : la reponse d'un effet maison (x et y de 0 a 1, y vers le
+    /// bas) : la bande que la modulation parcourt, le repere de coupure.
+    Response {
+        line: Vec<(f32, f32)>,
+        band: Option<(f32, f32)>,
+        mark: Option<f32>,
+    },
+    /// PATCH : le petit pad (son point, sa zone).
+    MiniPad {
+        x: f64,
+        y: f64,
+        zone: Option<[f64; 4]>,
+    },
+    /// La palette : une rangee (`head` : 0 un objet, 1 une famille, 2 un
+    /// sous-titre).
+    Pal {
+        label: String,
+        icon: Option<Icon>,
+        color: Color,
+        indent: f32,
+        count: String,
+        head: u8,
+        open: bool,
+        enabled: bool,
+        plus: bool,
+    },
+    /// La recherche de la palette.
+    Find {
+        focus: bool,
+        text: String,
+        caret: (usize, usize),
+    },
+    /// La legende du champ (Audio, MIDI, Modulation, Pad X / Y, Roll,
+    /// Depth).
+    Legend {
+        modc: Color,
+        padx: Color,
+        pady: Color,
+    },
+    /// Un lien en puce (l'inspecteur de PATCH) : son point, son nom.
+    LinkChip {
+        label: String,
+        color: Color,
     },
 }
 
@@ -720,7 +824,7 @@ fn panel_min(name: &str) -> (f32, f32) {
 
 /// Le corps de la vue (sous la barre de commande, au-dessus de la ligne
 /// d'information).
-fn ws_body(v: &View, w: f32, h: f32) -> R {
+pub(crate) fn ws_body(v: &View, w: f32, h: f32) -> R {
     let s = |x: f32| (x * v.scale).round();
     let (bar_h, foot) = ws_bars(v, w, h);
     let gap = s(6.0);
@@ -763,7 +867,7 @@ pub(crate) fn ws_solve(v: &View, w: f32, h: f32) -> cp_ui::layout::Solved {
     )
 }
 
-pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item>, [f32; 6]) {
+pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item>, [f32; ZONES]) {
     let mut b = B {
         items: Vec::with_capacity(512),
         th,
@@ -772,11 +876,11 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
         dy: 0.0,
     };
     let tk = b.tk;
-    let mut content = [0.0f32; 6];
+    let mut content = [0.0f32; ZONES];
     b.panel(R::new(0.0, 0.0, w, h), Shade::Zone);
     let (bar_h, foot) = ws_bars(v, w, h);
     let (row, two) = (tk.h.bar, bar_h > b.s(40.0));
-    command_bar(&mut b, d, w, row, two);
+    command_bar(&mut b, v, d, w, row, two);
     let Some(_) = d.track else {
         let r = R::new(0.0, bar_h, w, h - bar_h - foot);
         b.text(
@@ -790,6 +894,15 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
         value_bubble(&mut b, v, d, w, h);
         return (b.items, content);
     };
+    // PATCH : la meme piste, les memes objets, en graphe.
+    if v.patch.on {
+        let content = crate::patch_build::build(&mut b, v, d);
+        dress_internal(&mut b.items, v, d, th);
+        scroll_bars(&mut b, v, &content);
+        toast(&mut b, d, h - foot);
+        value_bubble(&mut b, v, d, w, h);
+        return (b.items, content);
+    }
     let solved = ws_solve(v, w, h);
     // Les coutures (glisser = la place des deux voisins).
     for (i, s) in solved.seams.iter().enumerate() {
@@ -971,7 +1084,7 @@ fn value_bubble(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
 }
 
 // Une barre de defilement par zone qui deborde (posee par-dessus).
-fn scroll_bars(b: &mut B, v: &View, content: &[f32; 6]) {
+fn scroll_bars(b: &mut B, v: &View, content: &[f32; ZONES]) {
     let clips: Vec<(u8, R)> = b
         .items
         .iter()
@@ -1006,7 +1119,7 @@ fn scroll_bars(b: &mut B, v: &View, content: &[f32; 6]) {
 // La barre de commande
 // ---------------------------------------------------------------------------
 
-fn command_bar(b: &mut B, d: &Data, w: f32, row: f32, two: bool) {
+fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, row: f32, two: bool) {
     let tk = b.tk;
     let c = tk.c;
     b.panel(
@@ -1033,6 +1146,25 @@ fn command_bar(b: &mut B, d: &Data, w: f32, row: f32, two: bool) {
         );
         x += tk.sp.x2 + tw0 + tk.sp.x4 + gap;
     }
+    // PANELS | PATCH (la maquette : juste apres le titre ; 10 / 700, 10 px de
+    // chaque cote, les deux parts collees).
+    let labels = ["PANELS", "PATCH"];
+    let ws = b.seg_widths(&labels, F::Seg, 10.0);
+    x = b.seg_at(
+        x,
+        y,
+        ch,
+        &[(None, labels[0]), (None, labels[1])],
+        &ws,
+        v.patch.on as usize,
+        |i| Ctl::ViewMode(i as u8),
+        &[
+            "PANELS: the same track, the same objects, in panels",
+            "PATCH: the whole track as nodes and cables",
+        ],
+        F::Seg,
+    ) + tk.sp.x4
+        + gap;
     // La piste suivie, et le verrou.
     let name = d.track.map_or("—".to_string(), |t| {
         if t.is_empty() {
@@ -1296,7 +1428,7 @@ fn toast(b: &mut B, d: &Data, bottom: f32) {
 // La colonne de gauche : le pad, son mouvement, ROLL, les macros
 // ---------------------------------------------------------------------------
 
-fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
+pub(crate) fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
     let th = b.th;
     let tk = b.tk;
     let c = tk.c;
@@ -1842,7 +1974,7 @@ fn fx_panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     params_tab(b, v, d, body)
 }
 
-fn keyboard(b: &mut B, _v: &View, d: &Data, r: R) {
+pub(crate) fn keyboard(b: &mut B, _v: &View, d: &Data, r: R) {
     // La maquette : une bande de touches (4 / 6 px dedans, 1 px entre les
     // blanches), sur autant d'octaves que la largeur en tient (autour du do
     // central) ; les noires sur 58 % de la hauteur.
@@ -2042,7 +2174,7 @@ fn shown_rows<'a>(v: &View, d: &Data, f: &'a crate::FxRow) -> Vec<&'a crate::Par
         .collect()
 }
 
-fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, list: R) -> f32 {
+pub(crate) fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, list: R) -> f32 {
     // La carte d'effet de la maquette : #373737, bord fin, 5 px ; son
     // en-tete de 26 px et son trait ; des rangees de 30 px et leur trait.
     let tk = b.tk;
@@ -3244,10 +3376,19 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
     if row.is_none() && !seq {
         return y - r.y;
     }
-    let title = row.map_or_else(|| mods::default_name(sel), |m| m.name.clone());
     y = editor(b, y);
-    let er = R::new(ix, y, iw, 0.0);
-    y = match band_of(sel) {
+    y = mod_editor(b, v, d, sel, R::new(ix, y, iw, 0.0));
+    y - r.y
+}
+
+/// L'editeur d'un modulateur (son slot de LFO, son enveloppe, une source de
+/// note, une voie du sequenceur) : sous les tuiles, ou dans l'inspecteur de
+/// PATCH (le meme). Rend le bas.
+pub(crate) fn mod_editor(b: &mut B, v: &View, d: &Data, sel: i32, er: R) -> f32 {
+    let idle = idle_slot();
+    let row = d.mods.iter().find(|m| m.slot == Some(sel));
+    let title = row.map_or_else(|| mods::default_name(sel), |m| m.name.clone());
+    match band_of(sel) {
         Some(Band::Lfo(n)) => {
             let s = d
                 .bank
@@ -3263,8 +3404,7 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
         }
         Some(Band::Env(n)) => crate::panels::env_editor(b, d, n, &title, er),
         _ => src_editor(b, d, sel, &title, er),
-    };
-    y - r.y
+    }
 }
 
 /// L'editeur d'une source de note ou d'une voie du sequenceur : sa tete, ce

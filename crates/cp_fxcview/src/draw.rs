@@ -142,6 +142,8 @@ impl View {
         th: &Theme,
     ) {
         let tk = Tokens::of(th);
+        // Les elements du champ de PATCH suivent son zoom.
+        let ftk = self.field_tokens(th);
         let clips: Vec<(u8, R)> = self
             .items()
             .iter()
@@ -175,7 +177,12 @@ impl View {
             {
                 continue;
             }
-            self.draw_item(cv, text, icons, &tk, it);
+            let tki = if it.clip == Some(crate::patch::FIELD) {
+                &ftk
+            } else {
+                &tk
+            };
+            self.draw_item(cv, text, icons, tki, it);
         }
         if cur.is_some() {
             cv.pop_clip();
@@ -228,6 +235,7 @@ impl View {
         th: &Theme,
     ) -> Vec<(String, f64, usize)> {
         let tk = Tokens::of(th);
+        let ftk = self.field_tokens(th);
         let mut acc: std::collections::BTreeMap<String, (f64, usize)> = Default::default();
         for it in self.items() {
             let full = format!("{:?}", it.look);
@@ -238,7 +246,12 @@ impl View {
                 name = format!("Panel:{}", sh.split(['(', ' ']).next().unwrap_or(""));
             }
             let t0 = std::time::Instant::now();
-            self.draw_item(cv, text, icons, &tk, it);
+            let tki = if it.clip == Some(crate::patch::FIELD) {
+                &ftk
+            } else {
+                &tk
+            };
+            self.draw_item(cv, text, icons, tki, it);
             let e = acc.entry(name).or_default();
             e.0 += t0.elapsed().as_secs_f64() * 1000.0;
             e.1 += 1;
@@ -247,6 +260,16 @@ impl View {
             acc.into_iter().map(|(k, (t, n))| (k, t, n)).collect();
         v.sort_by(|a, b| b.1.total_cmp(&a.1));
         v
+    }
+
+    /// Les jetons du champ de PATCH (l'echelle fois le zoom).
+    fn field_tokens(&self, th: &Theme) -> Tokens {
+        if !self.patch.on {
+            return Tokens::of(th);
+        }
+        let mut zt = th.clone();
+        zt.scale = self.patch.cam.k.max(0.05);
+        Tokens::of(&zt)
     }
 
     fn hovered(&self, it: &Item) -> bool {
@@ -1183,6 +1206,10 @@ impl View {
                         Align::Left,
                     );
                 }
+            }
+            // Les elements de PATCH.
+            _ => {
+                self.draw_patch_item(cv, text, icons, tk, it, hov);
             }
         }
     }
