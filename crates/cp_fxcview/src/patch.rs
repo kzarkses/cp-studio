@@ -651,7 +651,9 @@ pub fn worthy(d: &Data, key: &str, ps: &PState) -> bool {
 /// notes, les macros, le pad.
 fn emitter(slot: i32) -> Option<String> {
     match band_of(slot)? {
-        Band::Lfo(_) | Band::Global(_) | Band::Env(_) => Some(format!("mod:{slot}")),
+        Band::Lfo(_) | Band::Global(_) | Band::Env(_) | Band::Shape(_) => {
+            Some(format!("mod:{slot}"))
+        }
         Band::Macro(_) => Some("mac".into()),
         Band::Seq(_) => Some("seq".into()),
         Band::Note(_) => Some("notes".into()),

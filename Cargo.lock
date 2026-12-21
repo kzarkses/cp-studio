@@ -55,6 +55,7 @@ name = "cp_fxc"
 version = "0.1.0"
 dependencies = [
  "cp_fxlist",
+ "cp_shape",
  "cp_source",
 ]
 
@@ -64,6 +65,7 @@ version = "0.1.0"
 dependencies = [
  "cp_fxc",
  "cp_gfx",
+ "cp_shape",
  "cp_source",
  "cp_sys",
  "cp_theme",
@@ -139,6 +141,7 @@ dependencies = [
  "cp_samplerview",
  "cp_session",
  "cp_sessionview",
+ "cp_shape",
  "cp_source",
  "cp_sys",
  "cp_tab",

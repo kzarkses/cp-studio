@@ -15,6 +15,7 @@ crate-type = ["cdylib"]
 cp_fxlist = { path = "../cp_fxlist" }
 cp_fxview = { path = "../cp_fxview" }
 cp_fxc = { path = "../cp_fxc" }
+cp_shape = { path = "../cp_shape" }
 cp_fxcview = { path = "../cp_fxcview" }
 cp_session = { path = "../cp_session" }
 cp_source = { path = "../cp_source" }

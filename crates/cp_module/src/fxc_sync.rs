@@ -255,6 +255,7 @@ fn inner_name(k: FxKind) -> Option<&'static str> {
         FxKind::SoundGen => Some("Sound Gen"),
         FxKind::Seq => Some("Sequencer"),
         FxKind::Bank => Some("Modulators"),
+        FxKind::Shapes => Some("Shapes"),
         FxKind::Bridge => Some("Macros"),
         // Les reglages des enveloppes ENV 1-4.
         FxKind::Notes => Some("Envelopes"),
@@ -1678,7 +1679,12 @@ impl App {
             .as_ref()
             .map(|b| std::array::from_fn(|i| b.slots[i].uni))
             .unwrap_or([false; 8]);
-        let n = adopt(&mut self.fxc.t, &chain, &links, &raw, &uni, &guni);
+        let unis = cp_fxc::adopt::Unis {
+            bank: uni,
+            gbank: guni,
+            shapes: [false; cp_fxc::slots::shapes::SLOTS],
+        };
+        let n = adopt(&mut self.fxc.t, &chain, &links, &raw, &unis);
         // Le pad : ce que le bridge tient.
         if let Some(bfx) = chain.find(FxKind::Bridge) {
             let np = r.xc_param_count(t, bfx);
