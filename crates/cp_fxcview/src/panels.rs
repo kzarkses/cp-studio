@@ -8,6 +8,9 @@ use std::borrow::Cow;
 
 use cp_fxc::slots::notes::{self, E_RELEASE, E_SUSTAIN, E_SYNC, ENV_OUT, ENV_RANGE, env_p};
 use cp_gfx::text::Align;
+use cp_gfx::{Canvas, Color};
+use cp_ui::Tokens;
+use cp_ui::paint::{Corners, rline, rrect, rrect_c};
 
 use crate::build::{B, Chip, F, Look, Shade, note_name, src_color};
 use crate::{Ctl, Data, Js, R, View};
@@ -418,6 +421,632 @@ pub fn lane_pos(j: &Js, l: usize) -> u8 {
     ((v >> (4 * k)) & 15) as u8
 }
 
+// ---------------------------------------------------------------------------
+// Ce que le JSFX joue d'un pas, et la regle d'une voie
+// ---------------------------------------------------------------------------
+
+/// Les voies a part : PITCH et OCT (des rangees, une par valeur).
+pub const PITCH: usize = 1;
+pub const OCT: usize = 2;
+
+/// Les gammes du sequenceur (son curseur `Scale` : 0 Chromatic .. 15
+/// Octaves), comme `seq_mask` du JSFX : le bit k dit « k demi-tons au-dessus
+/// de la tonique est un degre ».
+pub const SEQ_MASKS: [u32; 16] = [
+    4095, 2741, 1453, 1709, 1451, 2773, 1717, 1387, 2477, 2733, 661, 1193, 1257, 1365, 129, 1,
+];
+
+/// L'arrondi du JSFX, `floor(x + 0.5)` (celui de Rust differe a -0,5).
+pub fn jround(x: f64) -> f64 {
+    (x + 0.5).floor()
+}
+
+/// La valeur brute qu'un pas peint (0..1, `Act::Step`) devient : la loi du
+/// module, la meme pour la vue et pour lui.
+pub fn lane_raw(l: usize, v: f64) -> f64 {
+    let lane = &LANES[l % LANES.len()];
+    let raw = lane.min + v.clamp(0.0, 1.0) * (lane.max - lane.min);
+    if lane.bools {
+        if v > 0.5 { 1.0 } else { 0.0 }
+    } else if lane.int {
+        raw.round()
+    } else {
+        raw
+    }
+}
+
+/// Le 0..1 qu'un pas ecrit pour valoir `raw` (l'inverse de [`lane_raw`]).
+pub fn lane_norm(l: usize, raw: f64) -> f64 {
+    let lane = &LANES[l % LANES.len()];
+    ((raw - lane.min) / (lane.max - lane.min)).clamp(0.0, 1.0)
+}
+
+const SHARPS: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+const FLATS: [&str; 12] = [
+    "C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B",
+];
+
+/// Les degres d'une gamme du sequenceur : les demi-tons au-dessus de la
+/// tonique (`seq_degs` du JSFX).
+pub fn scale_degrees(sc: usize) -> Vec<i32> {
+    let mask = SEQ_MASKS[sc.min(15)];
+    let d: Vec<i32> = (0..12).filter(|k| mask >> k & 1 != 0).collect();
+    if d.is_empty() { vec![0] } else { d }
+}
+
+/// Une gamme s'ecrit-elle en bemols ? Celle des deux orthographes ou chaque
+/// degre garde sa lettre (do mineur : E♭, pas D#) ; a egalite, l'armure de
+/// la tonalite (la relative majeure d'une gamme mineure).
+fn spell_flats(degs: &[i32], root: i32) -> bool {
+    let dups = |t: &[&str; 12]| {
+        let mut seen = [false; 7];
+        let mut n = 0;
+        for d in degs {
+            let l = t[(root + d).rem_euclid(12) as usize].as_bytes()[0];
+            let i = (l.saturating_sub(b'A') as usize).min(6);
+            if seen[i] {
+                n += 1;
+            }
+            seen[i] = true;
+        }
+        n
+    };
+    let (s, f) = (dups(&SHARPS), dups(&FLATS));
+    if s != f {
+        return f < s;
+    }
+    let key = if degs.contains(&4) {
+        root
+    } else if degs.contains(&3) {
+        (root + 3) % 12
+    } else {
+        root
+    };
+    matches!(key, 1 | 3 | 5 | 8 | 10)
+}
+
+/// Un entier signe comme on le lit (« +7 », « 0 », « -2 »).
+pub fn signed(v: i32) -> String {
+    if v > 0 {
+        format!("+{v}")
+    } else {
+        v.to_string()
+    }
+}
+
+/// Ce que le sequenceur joue d'un pas de PITCH : sa gamme, sa tonique, sa
+/// transposition. Le JSFX : `nt = tonic + deg_semi(PITCH) + 12 * OCT +
+/// transp + in_tr`, arrondi, borne a 0..127. La vue montre la note a OCT 0,
+/// sans les notes entrantes (une voie OCT et un clavier a part).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tonal {
+    /// Les demi-tons de chaque degre au-dessus de la tonique.
+    pub degs: Vec<i32>,
+    /// La note MIDI de la tonique (`Octave`, `Root`).
+    pub tonic: i32,
+    pub transp: i32,
+    /// La gamme s'ecrit en bemols.
+    pub flats: bool,
+    /// Keys = Arp : PITCH est un rang dans l'accord tenu (TONE), sans gamme
+    /// ni tonique.
+    pub arp: bool,
+}
+
+impl Tonal {
+    pub fn of(j: &Js) -> Tonal {
+        let sc = jround(j.r(7)).clamp(0.0, 15.0) as usize;
+        let root = jround(j.r(6)).clamp(0.0, 11.0) as i32;
+        let degs = scale_degrees(sc);
+        Tonal {
+            tonic: 12 * (jround(j.r(8)) as i32 + 1) + root,
+            transp: jround(j.r(9)) as i32,
+            flats: spell_flats(&degs, root),
+            degs,
+            arp: jround(j.r(10)) as i32 == 2,
+        }
+    }
+
+    /// Le nombre de degres d'une octave.
+    pub fn n(&self) -> i32 {
+        self.degs.len().max(1) as i32
+    }
+
+    /// Les demi-tons du degre `d` au-dessus de la tonique (`deg_semi`).
+    pub fn semis(&self, d: f64) -> i32 {
+        let d = jround(d) as i32;
+        let n = self.n();
+        d.div_euclid(n) * 12 + self.degs[d.rem_euclid(n) as usize]
+    }
+
+    /// La note jouee (OCT a 0), bornee comme le JSFX.
+    pub fn note(&self, d: f64) -> i32 {
+        (self.tonic + self.semis(d) + self.transp).clamp(0, 127)
+    }
+
+    /// Le degre est-il une tonique (le debut d'une octave de la gamme) ?
+    pub fn tonic_row(&self, d: i32) -> bool {
+        d.rem_euclid(self.n()) == 0
+    }
+
+    /// La note sans son octave, dans l'orthographe de la gamme.
+    pub fn pc(&self, n: i32) -> &'static str {
+        let t = if self.flats { &FLATS } else { &SHARPS };
+        t[n.rem_euclid(12) as usize]
+    }
+
+    /// Le nom d'une note MIDI (« E♭4 » ; 60 = C4).
+    pub fn name(&self, n: i32) -> String {
+        format!("{}{}", self.pc(n), n.div_euclid(12) - 1)
+    }
+
+    /// La bulle d'un pas : « G4 · +7 st » (les demi-tons depuis la tonique) ;
+    /// en arpege, son rang dans l'accord.
+    pub fn text(&self, d: f64) -> String {
+        if self.arp {
+            return format!("Tone {}", signed(jround(d) as i32));
+        }
+        let n = self.note(d);
+        format!("{} · {} st", self.name(n), signed(n - self.tonic))
+    }
+
+    /// L'etiquette d'une rangee : la note, son octave sur une tonique.
+    pub fn label(&self, d: i32) -> String {
+        if self.arp {
+            return signed(d);
+        }
+        let n = self.note(d as f64);
+        if self.tonic_row(d) {
+            self.name(n)
+        } else {
+            self.pc(n).to_string()
+        }
+    }
+}
+
+/// La regle d'une voie : ou chaque valeur se dessine, ce qu'un point vise.
+/// En unites du JSFX. Les `y` sont ceux de la voie (son haut a 0) dans son
+/// aspect, ceux de la fenetre pendant un geste ([`Ruler::moved`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ruler {
+    pub lane: u8,
+    /// La course montree : en bas, en haut.
+    pub lo: f64,
+    pub hi: f64,
+    /// Les y de `lo` et de `hi`.
+    pub y_lo: f32,
+    pub y_hi: f32,
+    /// Le pas de l'aimant (0 : aucun).
+    pub grid: f64,
+    /// La plus petite difference (1 : une voie entiere ; 0 : continue).
+    pub unit: f64,
+    /// Une rangee par valeur, a pas egal (PITCH : un degre de la gamme).
+    pub rows: bool,
+}
+
+impl Ruler {
+    /// La regle d'une voie ouverte : PITCH sur `lo..hi` en degres (une
+    /// rangee par degre), OCT par octaves, les autres sur toute leur course
+    /// (l'aimant par 5 % du haut de la course).
+    pub fn open(l: usize, lo: f64, hi: f64, y_lo: f32, y_hi: f32) -> Ruler {
+        let lane = &LANES[l % LANES.len()];
+        let rows = l == PITCH || l == OCT;
+        let (lo, hi) = if l == PITCH {
+            (lo, hi)
+        } else {
+            (lane.min, lane.max)
+        };
+        Ruler {
+            lane: l as u8,
+            lo,
+            hi,
+            y_lo,
+            y_hi,
+            grid: if rows || lane.bools {
+                0.0
+            } else {
+                0.05 * lane.max
+            },
+            unit: if lane.int { 1.0 } else { 0.0 },
+            rows,
+        }
+    }
+
+    /// La regle d'une voie repliee : toute sa course, a la resolution de la
+    /// voie (le geste d'avant : le haut de la case en haut de la course).
+    pub fn compact(l: usize, y_lo: f32, y_hi: f32) -> Ruler {
+        let lane = &LANES[l % LANES.len()];
+        Ruler {
+            lane: l as u8,
+            lo: lane.min,
+            hi: lane.max,
+            y_lo,
+            y_hi,
+            grid: 0.0,
+            unit: if lane.int { 1.0 } else { 0.0 },
+            rows: false,
+        }
+    }
+
+    /// La meme, decalee de `dy` (de la voie a la fenetre).
+    pub fn moved(&self, dy: f32) -> Ruler {
+        Ruler {
+            y_lo: self.y_lo + dy,
+            y_hi: self.y_hi + dy,
+            ..*self
+        }
+    }
+
+    /// Le y d'une valeur (bornee a la course).
+    pub fn y_of(&self, raw: f64) -> f32 {
+        let t = ((raw - self.lo) / (self.hi - self.lo).max(1e-9)).clamp(0.0, 1.0);
+        self.y_lo + (self.y_hi - self.y_lo) * t as f32
+    }
+
+    /// La valeur continue sous `y` (bornee a la course).
+    pub fn raw_of_y(&self, y: f32) -> f64 {
+        let span = self.y_lo - self.y_hi;
+        let t = if span.abs() < 1e-3 {
+            0.0
+        } else {
+            ((self.y_lo - y) / span).clamp(0.0, 1.0)
+        };
+        self.lo + (self.hi - self.lo) * t as f64
+    }
+
+    /// Une valeur calee : sur l'aimant s'il est pris, puis sur la
+    /// resolution de la voie, dans la course.
+    pub fn quant(&self, raw: f64, snap: bool) -> f64 {
+        let lane = &LANES[self.lane as usize % LANES.len()];
+        let mut v = raw;
+        if snap && self.grid > 0.0 {
+            v = (v / self.grid).round() * self.grid;
+        }
+        if self.unit > 0.0 {
+            v = (v / self.unit).round() * self.unit;
+        }
+        v.clamp(self.lo.max(lane.min), self.hi.min(lane.max))
+    }
+
+    /// La valeur que vise `y` : une rangee (PITCH, OCT), un cran de l'aimant
+    /// (`snap`), sinon la resolution de la voie.
+    pub fn raw_at(&self, y: f32, snap: bool) -> f64 {
+        self.quant(self.raw_of_y(y), snap)
+    }
+
+    /// Le 0..1 que le geste ecrit (`Act::Step`).
+    pub fn norm(&self, raw: f64) -> f64 {
+        lane_norm(self.lane as usize, raw)
+    }
+
+    /// Les pixels d'une unite de la course.
+    pub fn px_per_unit(&self) -> f32 {
+        ((self.y_lo - self.y_hi) / (self.hi - self.lo).max(1e-9) as f32).abs()
+    }
+
+    /// Le cran de la molette : un degre, une unite ; une voie continue, 1 %
+    /// de sa course (Shift : 0,1 %).
+    pub fn wheel_step(&self, fine: bool) -> f64 {
+        if self.unit > 0.0 {
+            self.unit
+        } else {
+            let span = self.hi - self.lo;
+            if fine { span * 0.001 } else { span * 0.01 }
+        }
+    }
+
+    /// Une valeur deplacee de `n` crans de molette, dans la course de la
+    /// voie (une voie ouverte s'elargit pour la montrer).
+    pub fn wheeled(&self, raw: f64, n: f64, fine: bool) -> f64 {
+        let lane = &LANES[self.lane as usize % LANES.len()];
+        let step = self.wheel_step(fine);
+        let mut v = raw + n * step;
+        if self.unit > 0.0 {
+            v = jround(v / self.unit) * self.unit;
+        }
+        v.clamp(lane.min, lane.max)
+    }
+}
+
+/// La course montree d'une voie PITCH ouverte, en degres : de LO a HI, et
+/// tout pas qui en sort ; au moins une octave de la gamme (et 4 rangees).
+pub fn pitch_range(j: &Js, n: i32) -> (f64, f64) {
+    let b = lane_base(PITCH);
+    let (lo_k, hi_k) = (j.r(b + 20), j.r(b + 21));
+    let mut lo = lo_k.min(hi_k);
+    let mut hi = lo_k.max(hi_k);
+    for k in 0..16 {
+        lo = lo.min(j.r(b + k));
+        hi = hi.max(j.r(b + k));
+    }
+    let (min, max) = (LANES[PITCH].min, LANES[PITCH].max);
+    lo = jround(lo).clamp(min, max);
+    hi = jround(hi).clamp(min, max);
+    let span = n.max(4) as f64;
+    if hi - lo < span {
+        hi = (lo + span).min(max);
+        lo = (hi - span).max(min);
+    }
+    (lo, hi)
+}
+
+/// Un pourcentage lisible (une decimale quand il en a une).
+fn pct(v: f64) -> String {
+    let p = v * 100.0;
+    if (p - p.round()).abs() < 0.05 {
+        format!("{:.0} %", p)
+    } else {
+        format!("{p:.1} %")
+    }
+}
+
+/// La valeur d'une voie dite comme le JSFX la joue : « G4 · +7 st », « 96 »,
+/// « 50 % », « +1 oct », « ON ».
+pub fn value_text(l: usize, raw: f64, tonal: &Tonal) -> String {
+    match l {
+        0 | 6 => (if raw > 0.5 { "ON" } else { "OFF" }).to_string(),
+        PITCH => tonal.text(raw),
+        OCT => format!("{} oct", signed(jround(raw) as i32)),
+        3 => format!("{}", jround(raw) as i32),
+        4 | 5 => format!("{} %", jround(raw) as i32),
+        _ => pct(raw),
+    }
+}
+
+/// La valeur du pas `k` de la voie `l`.
+pub fn step_text(j: &Js, l: usize, k: usize) -> String {
+    value_text(l, j.r(lane_base(l) + k), &Tonal::of(j))
+}
+
+/// Les guides d'une voie ouverte : (valeur, fort, etiquette). PITCH : un
+/// degre par rangee, la tonique forte ; OCT : chaque octave, 0 fort ; VEL et
+/// GATE : 25 / 50 / 75 / 100 % ; CHANCE et MOD : 0 a 100 %. Une bascule n'en
+/// a pas.
+pub fn guides(l: usize, ruler: &Ruler, tonal: &Tonal) -> Vec<(f64, bool, String)> {
+    let lane = &LANES[l % LANES.len()];
+    if lane.bools {
+        return Vec::new();
+    }
+    match l {
+        PITCH => (jround(ruler.lo) as i32..=jround(ruler.hi) as i32)
+            .map(|d| (d as f64, tonal.tonic_row(d), tonal.label(d)))
+            .collect(),
+        OCT => (-2..=2).map(|o| (o as f64, o == 0, signed(o))).collect(),
+        _ => [0.0, 0.25, 0.5, 0.75, 1.0]
+            .iter()
+            .map(|p| (p * lane.max, *p))
+            .filter(|(v, _)| *v >= lane.min)
+            .map(|(v, p)| (v, p == 0.5 || p == 1.0, pct(p)))
+            .collect(),
+    }
+}
+
+/// Ce que dit une voie ouverte sous son nom : la gamme, la course.
+fn range_text(l: usize, tonal: &Tonal, j: &Js) -> String {
+    const SHORT: [&str; 16] = [
+        "Chromatic",
+        "Major",
+        "Minor",
+        "Dorian",
+        "Phrygian",
+        "Lydian",
+        "Mixolyd.",
+        "Locrian",
+        "Harm. min",
+        "Mel. min",
+        "Maj. pent",
+        "Min. pent",
+        "Blues",
+        "Whole tone",
+        "Fifths",
+        "Octaves",
+    ];
+    match l {
+        PITCH if tonal.arp => "Held chord".to_string(),
+        PITCH => {
+            let sc = jround(j.r(7)).clamp(0.0, 15.0) as usize;
+            if sc == 0 {
+                SHORT[0].to_string()
+            } else {
+                format!("{} {}", tonal.pc(tonal.tonic), SHORT[sc])
+            }
+        }
+        OCT => "±2 oct".to_string(),
+        3 => "1–127".to_string(),
+        4 => "1–100 %".to_string(),
+        _ => "0–100 %".to_string(),
+    }
+}
+
+/// Une voie ouverte en grand (son aspect) : ses pas, ses guides, la bulle
+/// de chaque pas. Les y sont relatifs au haut de la voie.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaneLook {
+    pub ruler: Ruler,
+    /// Les valeurs brutes des seize pas.
+    pub vals: Vec<f64>,
+    pub len: u8,
+    pub play: Option<u8>,
+    /// Les pas que TRIG eteint (estompes).
+    pub muted: Vec<bool>,
+    pub bools: bool,
+    /// Les guides : (y, fort).
+    pub guides: Vec<(f32, bool)>,
+    /// Le pas vise (survole ou peint).
+    pub hot: Option<u8>,
+    pub color: Color,
+    /// La bulle de chaque pas.
+    pub texts: Vec<String>,
+}
+
+impl LaneLook {
+    /// Le y (relatif) ou la bulle d'un pas s'accroche : au-dessus de sa
+    /// valeur ; une bascule, en haut.
+    pub fn anchor_y(&self, k: usize, s: f32) -> f32 {
+        if self.bools {
+            (24.0 * s).round()
+        } else {
+            self.ruler.y_of(self.vals.get(k).copied().unwrap_or(0.0))
+        }
+    }
+}
+
+/// Les etiquettes d'une voie ouverte dans sa gouttiere `g` (9 px, a droite,
+/// centrees sur leur guide ; les fortes en clair). Trop serrees, les
+/// fortes d'abord, puis celles qui ont leurs 10 px.
+pub(crate) fn gutter(b: &mut B, g: R, ruler: &Ruler, gl: &[(f64, bool, String)]) {
+    let tk = b.tk;
+    let lh = tk.s(10.0);
+    let mut placed: Vec<f32> = Vec::new();
+    for pass in [true, false] {
+        for (v, strong, t) in gl.iter().filter(|x| x.1 == pass) {
+            let y = g.y + ruler.y_of(*v);
+            if placed.iter().any(|p| (p - y).abs() < lh) {
+                continue;
+            }
+            placed.push(y);
+            let (font, color) = if *strong {
+                (F::Micro, tk.c.bright)
+            } else {
+                (F::Tiny, tk.c.dim)
+            };
+            b.text(
+                R::new(g.x, (y - lh / 2.0).round(), g.w, lh),
+                t,
+                font,
+                color,
+                Align::Right,
+            );
+        }
+    }
+}
+
+/// La case du pas `k` (sur `n`) dans une voie ouverte : le seizieme de la
+/// largeur, 3 px de chaque cote.
+pub fn open_cell(r: R, k: usize, n: usize, s: f32) -> R {
+    let n = n.max(1) as f32;
+    let x0 = r.x + r.w * k as f32 / n;
+    let w = r.w / n;
+    let m = (3.0 * s).round().min(w * 0.25);
+    R::new(x0 + m, r.y, (w - 2.0 * m).max(1.0), r.h)
+}
+
+/// Dessine une voie ouverte (la maquette `SeqLanes`) : un creux, les
+/// colonnes des pas (plus claires a chaque temps), les guides, puis chaque
+/// pas en court bloc a sa valeur sur sa tige, l'accent ; estompe quand TRIG
+/// l'eteint ou hors de la longueur ; le pas vise eclaire et cerne.
+pub(crate) fn draw_lane(cv: &mut Canvas<'_>, tk: &Tokens, r: R, lk: &LaneLook) {
+    let c = tk.c;
+    let s = tk.scale;
+    rrect(cv, r.x, r.y, r.w, r.h, tk.r.chip, c.field);
+    rline(cv, r.x, r.y, r.w, r.h, tk.r.chip, 1.0, c.seam);
+    let n = lk.vals.len().max(1);
+    if let Some(p) = lk.play {
+        let a = R::new(
+            (r.x + r.w * p as f32 / n as f32).round(),
+            r.y + 1.0,
+            (r.w / n as f32).round(),
+            r.h - 2.0,
+        );
+        cv.fill_rect(a.x, a.y, a.w, a.h, c.bright.fade(0.07));
+    }
+    for i in 1..n {
+        let x = (r.x + r.w * i as f32 / n as f32).round();
+        let col = if i % 4 == 0 { c.raised } else { c.bg };
+        cv.fill_rect(x, r.y + 1.0, 1.0, r.h - 2.0, col);
+    }
+    let faint = c.bg.mix(c.bar, 0.6);
+    for (y, strong) in &lk.guides {
+        let y = (r.y + y).round();
+        cv.fill_rect(
+            r.x + 1.0,
+            y,
+            r.w - 2.0,
+            1.0,
+            if *strong { c.select } else { faint },
+        );
+    }
+    let beat_of = |col: Color| {
+        if col == c.accent {
+            c.accent_beat
+        } else {
+            col.mix(c.bright, 0.2)
+        }
+    };
+    let hot_of = |col: Color| {
+        if col == c.accent {
+            c.value
+        } else {
+            col.mix(c.bright, 0.4)
+        }
+    };
+    let rr = tk.r.cell;
+    for (k, v) in lk.vals.iter().enumerate() {
+        let cell = open_cell(r, k, n, s);
+        let (x, w) = (
+            cell.x.round(),
+            (cell.right().round() - cell.x.round()).max(1.0),
+        );
+        let beat = k % 4 == 0;
+        let hot = lk.hot == Some(k as u8);
+        let base = if beat { beat_of(lk.color) } else { lk.color };
+        let mut a = if (k as u8) < lk.len { 1.0 } else { 0.3 };
+        if lk.muted.get(k).copied().unwrap_or(false) {
+            a = f32::min(a, 0.35);
+        }
+        if lk.bools {
+            // Une bascule : une barre pleine, du haut au bas.
+            if *v > 0.5 {
+                let col = if hot { hot_of(lk.color) } else { base };
+                rrect_c(
+                    cv,
+                    x,
+                    r.y + 1.0,
+                    w,
+                    r.h - 2.0,
+                    rr,
+                    Corners::TOP,
+                    col.fade(a),
+                );
+            }
+            continue;
+        }
+        let y = (r.y + lk.ruler.y_of(*v)).round();
+        let bh = if lk.ruler.rows { tk.s(6.0) } else { tk.s(4.0) };
+        // La tige : de la valeur au bas, l'accent leger.
+        let stem = if lk.ruler.rows { 0.12 } else { 0.30 };
+        let bot = r.bottom() - 1.0;
+        if bot - y > 1.0 {
+            rrect_c(
+                cv,
+                x,
+                y,
+                w,
+                bot - y,
+                rr,
+                Corners::TOP,
+                lk.color.fade(stem * a),
+            );
+        }
+        let by = (y - bh / 2.0).round();
+        if hot {
+            let g = tk.s(2.0);
+            rrect(
+                cv,
+                x - g,
+                by - g,
+                w + 2.0 * g,
+                bh + 2.0 * g,
+                rr + g,
+                c.value.fade(0.35),
+            );
+        }
+        let col = if hot { hot_of(lk.color) } else { base };
+        rrect(cv, x, by, w, bh, rr, col.fade(a));
+    }
+}
+
 pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let th = b.th;
     let tk = b.tk;
@@ -729,20 +1358,32 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         );
         y = fl.bottom() + row_gap;
     }
-    // Les neuf voies (la maquette) : le nom (50 px), 6, les pas, 6, quatre
-    // petits boutons de 28 px (leur nom une fois en tete de colonne, la
-    // valeur en bulle), 6, le de de 22 px ; 28 px par voie, 3 entre.
+    // Les neuf voies (la maquette `SeqLanes`) : le nom (62 px, son chevron),
+    // 6, la gouttiere des etiquettes (34 px), 6, les pas, 6, quatre petits
+    // boutons de 28 px (leur nom une fois en tete de colonne, la valeur en
+    // bulle), 6, le de de 22 px ; 28 px par voie, 3 entre. Un clic sur un nom
+    // ouvre sa voie en grand (170 px) : chaque valeur y a sa place, ses
+    // etiquettes dans la gouttiere.
     let running = st & 1 != 0;
-    let lw = tk.s(50.0);
+    let lw = tk.s(62.0);
+    let gw = tk.s(34.0);
     let kk = tk.h.row;
     let dw = tk.h.md;
     let cg = tk.sp.x6;
     let rw = cg + 4.0 * kk + cg + dw;
     let rh = tk.h.row;
-    let sw = (r.w - lw - cg - rw).max(b.s(160.0));
-    let sx = r.x + lw + cg;
+    let lead = lw + cg + gw + cg;
+    let sw = (r.w - lead - rw).max(b.s(160.0));
+    let sx = r.x + lead;
+    let gx = r.x + lw + cg;
     let kx0 = sx + sw + cg;
     let dx = kx0 + 4.0 * kk + cg;
+    let arp = j.r(10).round() as i64 == 2;
+    let tonal = Tonal::of(j);
+    let focus = v
+        .focused_lane()
+        .map(|l| l as usize)
+        .filter(|l| *l < LANES.len());
     // L'en-tete : les numeros des pas (9 px, 1 5 9 13) sur les pas, les noms
     // des boutons (9 / 600) centres sur leurs colonnes.
     let hh = tk.s(12.0);
@@ -753,7 +1394,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             R::new(sx + (cw + sg) * k as f32, y, 2.0 * cw, hh),
             &format!("{}", k + 1),
             F::Tiny,
-            c.faint,
+            c.dim,
             Align::Left,
         );
     }
@@ -767,28 +1408,77 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         );
     }
     y += hh + tk.sp.x3;
+    // La voie ouverte prend la place que le panneau laisse, jusqu'a 170 px.
+    // Au moins de quoi viser (le panneau defile alors) : 10 px par degre de
+    // PITCH, 120 px sinon.
+    let open_h = {
+        let bottom = r.y - py + r.h - py;
+        let rest = (LANES.len() - 1) as f32 * (rh + tk.sp.x3) + 2.0 * tk.sp.x2;
+        let max = tk.s(170.0);
+        let min = match focus {
+            Some(PITCH) => {
+                let (lo, hi) = pitch_range(j, tonal.n());
+                (hi - lo) as f32 * tk.s(10.0) + tk.s(22.0)
+            }
+            _ => 0.0,
+        }
+        .clamp(tk.s(120.0), max);
+        (bottom - y - rest).floor().clamp(min, max)
+    };
     let line = tk.s(13.0);
+    let small = tk.s(12.0);
+    let chev = tk.icon.xs as f32;
+    let indent = chev + tk.sp.x3;
+    let trig_off: Vec<bool> = (0..16).map(|k| j.r(lane_base(0) + k) <= 0.5).collect();
     for (l, lane) in LANES.iter().enumerate() {
         let base = lane_base(l);
         let ly = y;
-        let name = if l == 1 && j.r(10).round() as i64 == 2 {
-            "TONE"
+        let open = focus == Some(l);
+        let name = if l == PITCH && arp { "TONE" } else { lane.name };
+        let lane_h = if open { open_h } else { rh - 2.0 * tk.sp.x2 };
+        // Le nom (11 / 700) derriere son chevron : un clic ouvre la voie en
+        // grand, un autre la replie. Repliee, le nom et la vitesse (10 px)
+        // se centrent sur la rangee ; ouverte, ils se posent en haut.
+        let ny = if open {
+            ly + tk.s(4.0)
         } else {
-            lane.name
+            ly + ((rh - line - tk.sp.x3 - small) / 2.0).round()
         };
-        // Le nom (11 / 700) et la vitesse (10 px) : deux lignes de 13 px.
-        let ny = ly + ((rh - 2.0 * line) / 2.0).round();
+        let nw = tk.text_w(F::LabelBold, name).ceil();
+        b.push(
+            R::new(r.x, ny, (indent + nw + tk.sp.x2).min(lw), line),
+            Ctl::SeqFocus(l as u8),
+            Look::Panel(Shade::Nothing),
+            if open {
+                "Fold the lane"
+            } else {
+                "Open the lane tall: aim each value, snap it"
+            },
+        );
+        b.push(
+            R::new(r.x, ny + ((line - chev) / 2.0).round(), chev, chev),
+            Ctl::None,
+            Look::Glyph {
+                icon: if open {
+                    cp_ui::Icon::ChevronDown
+                } else {
+                    cp_ui::Icon::ChevronRight
+                },
+                color: c.dim,
+            },
+            "",
+        );
         b.text(
-            R::new(r.x, ny, lw, line),
+            R::new(r.x + indent, ny, lw - indent, line),
             name,
             F::LabelBold,
-            c.bright,
+            if open { c.accent } else { c.bright },
             Align::Left,
         );
         if l >= 7 {
             let slot = if l == 7 { 221 } else { 222 };
             let ds = tk.s(7.0);
-            let nx = r.x + tk.text_w(F::LabelBold, name).ceil() + tk.sp.x5;
+            let nx = r.x + indent + nw + tk.sp.x5;
             b.push(
                 R::new(nx.min(r.x + lw - ds), ny + (line - ds) / 2.0, ds, ds),
                 Ctl::TileDot(slot),
@@ -801,8 +1491,9 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         }
         // La vitesse de la voie (1x, 1/2x...) : un petit texte qu'un clic
         // ouvre en menu.
+        let sy = ny + line + tk.sp.x3;
         b.push(
-            R::new(r.x, ny + line, lw, line),
+            R::new(r.x + indent, sy, lw - indent, small),
             Ctl::JsMenu(SEQ, base + 17),
             Look::Text {
                 s: SPEEDS[(j.r(base + 17).round() as usize).min(8)].to_string(),
@@ -812,7 +1503,112 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             },
             "Lane speed (polyrhythm)",
         );
+        // Ouverte : l'aimant (les voies continues) et ce que la course
+        // couvre (la gamme de PITCH).
+        if open && !lane.bools {
+            let mut yy = sy + small + tk.sp.x3;
+            if l != PITCH && l != OCT {
+                yy += tk.s(4.0);
+                b.push(
+                    R::new(r.x + indent, yy, tk.s(44.0), tk.h.sm),
+                    Ctl::SeqSnap,
+                    Look::IconChip {
+                        icon: cp_ui::Icon::Magnet,
+                        on: v.seq_snap,
+                        enabled: true,
+                        color: None,
+                    },
+                    "Snap: steps of 5 % · Shift: fine",
+                );
+                yy += tk.h.sm + tk.sp.x3;
+            }
+            let mut t = range_text(l, &tonal, j);
+            if tk.text_w(F::Small, &t) > lw - indent {
+                if let Some((_, rest)) = t.split_once(' ') {
+                    t = rest.to_string();
+                }
+            }
+            b.text(
+                R::new(r.x + indent, yy, lw - indent, small),
+                &t,
+                F::Small,
+                c.dim,
+                Align::Left,
+            );
+        }
         let len = j.r(base + 16).round().clamp(1.0, 16.0) as u8;
+        let lr = R::new(sx, ly + tk.sp.x2, sw, lane_h);
+        let color = if l >= 7 {
+            src_color(th, if l == 7 { 221 } else { 222 })
+        } else {
+            c.accent
+        };
+        let ctl = Ctl::SeqLane(l as u8);
+        if open {
+            let (lo, hi) = if l == PITCH {
+                pitch_range(j, tonal.n())
+            } else {
+                (lane.min, lane.max)
+            };
+            // Les valeurs entre 12 px du haut et 10 px du bas (la maquette).
+            let ruler = Ruler::open(l, lo, hi, lane_h - tk.s(10.0), tk.s(12.0));
+            let vals: Vec<f64> = (0..16).map(|k| j.r(base + k)).collect();
+            let gl = guides(l, &ruler, &tonal);
+            gutter(b, R::new(gx, lr.y, gw, lane_h), &ruler, &gl);
+            let hot =
+                (v.hover == ctl || v.gesture_on(&ctl)).then(|| crate::step_at(lr, 16, v.mouse.0));
+            let tip = match l {
+                _ if lane.bools => "Paint the steps",
+                PITCH if !arp => {
+                    "Paint: one row per degree of the scale · Shift: fine · wheel: one degree · double-click: default"
+                }
+                _ => "Paint the steps · Shift: fine · wheel: one unit · double-click: default",
+            };
+            b.push(
+                lr,
+                ctl,
+                Look::SeqLane(Box::new(LaneLook {
+                    ruler,
+                    texts: vals.iter().map(|x| value_text(l, *x, &tonal)).collect(),
+                    vals,
+                    len,
+                    play: running.then(|| lane_pos(j, l)),
+                    muted: if l == 0 {
+                        vec![false; 16]
+                    } else {
+                        trig_off.clone()
+                    },
+                    bools: lane.bools,
+                    guides: gl.iter().map(|(x, s, _)| (ruler.y_of(*x), *s)).collect(),
+                    hot,
+                    color,
+                })),
+                tip,
+            );
+        } else {
+            let vals: Vec<f64> = (0..16)
+                .map(|k| ((j.r(base + k) - lane.min) / (lane.max - lane.min)).clamp(0.0, 1.0))
+                .collect();
+            b.push(
+                lr,
+                ctl,
+                Look::Steps {
+                    n: 16,
+                    vals,
+                    len,
+                    play: running.then(|| lane_pos(j, l)),
+                    origin: (lane.origin - lane.min) / (lane.max - lane.min),
+                    color,
+                    bools: lane.bools,
+                },
+                if lane.bools {
+                    "Paint the steps"
+                } else {
+                    "Paint the steps · double-click: default"
+                },
+            );
+        }
+        // La longueur : un trait tire au-dessus des pas.
         b.push(
             R::new(sx, ly, sw, tk.sp.x2),
             Ctl::SeqLen(l as u8),
@@ -823,27 +1619,6 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 bi: None,
             },
             &format!("Length: {len} steps"),
-        );
-        let vals: Vec<f64> = (0..16)
-            .map(|k| ((j.r(base + k) - lane.min) / (lane.max - lane.min)).clamp(0.0, 1.0))
-            .collect();
-        b.push(
-            R::new(sx, ly + tk.sp.x2, sw, rh - 2.0 * tk.sp.x2),
-            Ctl::SeqLane(l as u8),
-            Look::Steps {
-                n: 16,
-                vals,
-                len,
-                play: running.then(|| lane_pos(j, l)),
-                origin: (lane.origin - lane.min) / (lane.max - lane.min),
-                color: if l >= 7 {
-                    src_color(th, if l == 7 { 221 } else { 222 })
-                } else {
-                    c.accent
-                },
-                bools: lane.bools,
-            },
-            "Paint the steps",
         );
         let num = |v: f64| {
             format!("{v:.4}")
@@ -906,7 +1681,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             false,
             "Roll this lane now, by its DICE amount (MUT re-rolls at every loop)",
         );
-        y += rh + tk.sp.x3;
+        y += lane_h + 2.0 * tk.sp.x2 + tk.sp.x3;
     }
     b.clip = None;
     b.dy = 0.0;

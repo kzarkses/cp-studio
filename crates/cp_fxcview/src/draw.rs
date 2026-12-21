@@ -1105,6 +1105,7 @@ impl View {
                     cv.fill_rect(r.x, y0, r.w, 1.0, c.disabled.fade(0.6));
                 }
             }
+            Look::SeqLane(lk) => crate::panels::draw_lane(cv, tk, r, lk),
             Look::Display(dp) => {
                 if cv.push_clip(r.x, r.y, r.w, r.h) {
                     draw_display(cv, tk, r, dp);

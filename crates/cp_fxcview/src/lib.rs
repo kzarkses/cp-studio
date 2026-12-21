@@ -514,6 +514,11 @@ pub enum Ctl {
     SeqRemove,
     SeqPattern(u8),
     SeqLane(u8),
+    /// Le nom d'une voie : l'ouvrir en grand, ou la replier. La vue s'en
+    /// charge.
+    SeqFocus(u8),
+    /// L'aimant d'une voie ouverte (par 5 %). La vue s'en charge.
+    SeqSnap,
     SeqLen(u8),
     SeqRail(u8),
     SeqRoll(u8),
@@ -708,6 +713,13 @@ enum Drag {
         last: Option<(u8, f64)>,
         /// Une voie a interrupteurs pose l'inverse du premier pas touche.
         fill: Option<f64>,
+        /// Une voie ouverte : sa regle (dans la fenetre), son aimant.
+        ruler: Option<panels::Ruler>,
+        snap: bool,
+        /// Shift : le geste fin, relatif (y et valeur de depart).
+        fine: Option<(f32, f64)>,
+        /// La valeur posee au dernier pas (brute).
+        pen: f64,
     },
     /// Un clic qui attend son relachement (boutons).
     Press {
@@ -845,10 +857,31 @@ pub struct View {
     /// Montrer le sillage, et les sauts (reglages de la fenetre).
     pub pad_trail: bool,
     pub pad_jumps: bool,
+    /// La voie du sequenceur ouverte en grand, par piste : (GUID du
+    /// sequenceur, voie), la plus recente a la fin ([`SEQ_FOCUS_MAX`] au
+    /// plus).
+    pub seq_focus: Vec<(String, u8)>,
+    /// L'aimant des voies ouvertes (par 5 % ; Shift : fin).
+    pub seq_snap: bool,
+    /// Le sequenceur de la piste montree (la cle de `seq_focus`).
+    seq_key: String,
+    /// Le pas survole d'une voie du sequenceur (la bulle le suit).
+    hover_step: Option<u8>,
+    /// La molette sur un pas : ce qui reste d'un cran, ou, et le dernier
+    /// cran (la valeur lue, celle ecrite : deux crans dans la meme image
+    /// s'ajoutent, la voie n'est relue qu'a la suivante).
+    wheel_acc: f32,
+    wheel_at: Option<(u8, u8)>,
+    wheel_last: Option<(f64, f64)>,
+    /// Une voie vient de s'ouvrir : le panneau defile jusqu'a elle.
+    reveal: bool,
     /// La prochaine image est repeinte en entier (taille, theme).
     full: bool,
     pub(crate) full_now: bool,
 }
+
+/// Les pistes dont la vue retient la voie ouverte.
+pub const SEQ_FOCUS_MAX: usize = 64;
 
 impl Default for View {
     fn default() -> View {
@@ -910,7 +943,39 @@ impl View {
             last_pad: None,
             pad_trail: true,
             pad_jumps: true,
+            seq_focus: Vec::new(),
+            seq_snap: true,
+            seq_key: String::new(),
+            hover_step: None,
+            wheel_acc: 0.0,
+            wheel_at: None,
+            wheel_last: None,
+            reveal: false,
         }
+    }
+
+    /// La voie du sequenceur ouverte en grand sur la piste montree.
+    pub fn focused_lane(&self) -> Option<u8> {
+        self.seq_focus
+            .iter()
+            .find(|(k, _)| *k == self.seq_key)
+            .map(|(_, l)| *l)
+    }
+
+    /// Ouvre la voie `l` en grand (une seule a la fois), ou la replie si
+    /// elle l'etait. Chaque piste garde la sienne.
+    pub fn toggle_focus(&mut self, l: u8) {
+        let was = self.focused_lane();
+        let key = self.seq_key.clone();
+        self.seq_focus.retain(|(k, _)| *k != key);
+        if was != Some(l) {
+            self.reveal = true;
+            self.seq_focus.push((key, l));
+            if self.seq_focus.len() > SEQ_FOCUS_MAX {
+                self.seq_focus.remove(0);
+            }
+        }
+        self.mark();
     }
 
     /// La prochaine image se repeint en entier (la taille, le theme ont
@@ -1105,7 +1170,9 @@ impl View {
     /// Le geste en cours touche-t-il ce controle ?
     pub fn gesture_on(&self, c: &Ctl) -> bool {
         match &self.drag {
-            Some(Drag::Knob { ctl, .. }) | Some(Drag::Fader { ctl, .. }) => ctl == c,
+            Some(Drag::Knob { ctl, .. })
+            | Some(Drag::Fader { ctl, .. })
+            | Some(Drag::Paint { ctl, .. }) => ctl == c,
             Some(Drag::Pad { .. }) => *c == Ctl::Pad,
             _ => false,
         }
@@ -1118,6 +1185,7 @@ impl View {
         }
         self.scale = th.scale;
         self.size = (w, h);
+        self.seq_key = d.guids.seq.clone().unwrap_or_default();
         // La classe de taille change : chacune garde sa disposition.
         let class = cp_ui::layout::ws_class(w / th.scale.max(0.1));
         if class != self.layout_class {
@@ -1133,6 +1201,14 @@ impl View {
         for z in 0..5 {
             self.clamp_scroll(z);
         }
+        // Une voie qu'on vient d'ouvrir se montre entiere : le sequenceur
+        // defile jusqu'a elle.
+        if std::mem::take(&mut self.reveal) && self.reveal_lane() {
+            let (items, content) = build::build(self, d, th, w, h);
+            self.items = items;
+            self.content_h = content;
+            self.clamp_scroll(4);
+        }
         self.prev_hover = std::mem::replace(&mut self.drawn_hover, self.hover.clone());
         // Une recherche qui n'a plus de champ (la fenetre trop etroite) rend
         // le clavier.
@@ -1147,6 +1223,34 @@ impl View {
 
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// Fait defiler le sequenceur pour montrer sa voie ouverte entiere ;
+    /// vrai s'il a bouge.
+    fn reveal_lane(&mut self) -> bool {
+        let lane = self
+            .focused_lane()
+            .and_then(|l| self.rect_of(&Ctl::SeqLane(l)));
+        let zone = self
+            .items
+            .iter()
+            .find(|i| i.look == Look::Clip(4))
+            .map(|i| i.r);
+        let (Some(lr), Some(z)) = (lane, zone) else {
+            return false;
+        };
+        let m = 4.0 * self.scale;
+        let mut dy = 0.0;
+        if lr.bottom() + m > z.bottom() {
+            dy = lr.bottom() + m - z.bottom();
+        }
+        if lr.y - dy - m < z.y {
+            dy = lr.y - m - z.y;
+        }
+        let before = self.scroll[4];
+        self.scroll[4] += dy;
+        self.clamp_scroll(4);
+        (self.scroll[4] - before).abs() >= 1.0
     }
 
     fn clamp_scroll(&mut self, z: usize) {
@@ -1399,8 +1503,12 @@ impl View {
                     return self.drag_move(x, y, mods);
                 }
                 let c = self.hit(x, y);
-                if c != self.hover {
+                // Le pas survole d'une voie : la bulle et le pas eclaire le
+                // suivent.
+                let step = self.lane_step_at(&c, x);
+                if c != self.hover || step != self.hover_step {
                     self.hover = c;
+                    self.hover_step = step;
                     self.mark();
                 }
                 None
@@ -1650,11 +1758,38 @@ impl View {
                 });
                 None
             }
+            // Une voie ouverte : sa regle (une rangee par degre, l'aimant),
+            // Shift fin ; le double-clic remet le pas a son defaut.
+            (Ctl::SeqLane(l), Some(Look::SeqLane(lk))) => {
+                let r = self.rect_of(&c)?;
+                let n = lk.vals.len().max(1) as u8;
+                let k = step_at(r, n, x);
+                if dbl && !lk.bools {
+                    return Some(step_reset(*l, k));
+                }
+                let cur = lk.vals.get(k as usize).copied().unwrap_or(0.0);
+                let fill = lk.bools.then_some(if cur > 0.5 { 0.0 } else { 1.0 });
+                self.drag = Some(Drag::Paint {
+                    ctl: c.clone(),
+                    r,
+                    n,
+                    last: None,
+                    fill,
+                    ruler: (!lk.bools).then(|| lk.ruler.moved(r.y)),
+                    snap: self.seq_snap,
+                    fine: mods.shift.then_some((y, cur)),
+                    pen: cur,
+                });
+                self.paint(x, y, mods.shift)
+            }
             (Ctl::Steps | Ctl::SeqLane(_), Some(Look::Steps { n, vals, bools, .. })) => {
                 let r = self.rect_of(&c)?;
+                let k = step_at(r, n, x);
+                if let (Ctl::SeqLane(l), true, false) = (&c, dbl, bools) {
+                    return Some(step_reset(*l, k));
+                }
                 let fill = bools.then(|| {
-                    let k = step_at(r, n, x) as usize;
-                    if vals.get(k).copied().unwrap_or(0.0) > 0.5 {
+                    if vals.get(k as usize).copied().unwrap_or(0.0) > 0.5 {
                         0.0
                     } else {
                         1.0
@@ -1666,8 +1801,12 @@ impl View {
                     n,
                     last: None,
                     fill,
+                    ruler: None,
+                    snap: false,
+                    fine: None,
+                    pen: 0.0,
                 });
-                self.paint(x, y)
+                self.paint(x, y, mods.shift)
             }
             (Ctl::Key(n), _) => {
                 self.drag = Some(Drag::Key(*n));
@@ -1693,30 +1832,64 @@ impl View {
         self.items.iter().rev().find(|i| &i.ctl == c).map(|i| i.r)
     }
 
-    fn paint(&mut self, x: f32, y: f32) -> Option<Act> {
+    fn paint(&mut self, x: f32, y: f32, shift: bool) -> Option<Act> {
         let Some(Drag::Paint {
             ctl,
             r,
             n,
             last,
             fill,
+            ruler,
+            snap,
+            fine,
+            pen,
         }) = self.drag.clone()
         else {
             return None;
         };
         let k = step_at(r, n, x);
-        let v = fill.unwrap_or((1.0 - ((y - r.y) / r.h.max(1.0)).clamp(0.0, 1.0)) as f64);
-        if last == Some((k, v)) {
-            return None;
-        }
+        // La valeur : une bascule pose celle du premier pas ; une voie
+        // ouverte, sa regle (Shift : quatre fois plus fin, relatif, sans
+        // saut quand on l'appuie en plein geste) ; sinon la hauteur dans la
+        // case.
+        let (v, raw, fine) = match (fill, ruler) {
+            (Some(f), _) => (f, f, None),
+            (None, Some(ru)) => {
+                let fine = if shift {
+                    Some(fine.unwrap_or((y, pen)))
+                } else {
+                    None
+                };
+                let raw = match fine {
+                    Some((y0, r0)) => {
+                        let mut per = ru.px_per_unit() * 4.0;
+                        if ru.unit > 0.0 {
+                            per = per.min(48.0 * self.scale);
+                        }
+                        ru.quant(r0 + ((y0 - y) / per.max(0.5)) as f64, false)
+                    }
+                    None => ru.raw_at(y, snap),
+                };
+                (ru.norm(raw), raw, fine)
+            }
+            (None, None) => {
+                let v = (1.0 - ((y - r.y) / r.h.max(1.0)).clamp(0.0, 1.0)) as f64;
+                (v, v, None)
+            }
+        };
+        let same = last == Some((k, v));
         // Une souris rapide saute des pas : ceux d'entre deux prennent la
-        // valeur de la droite qui relie les deux points.
-        if let Some((k0, v0)) = last {
+        // valeur de la droite qui relie les deux points (calee comme le
+        // reste du geste).
+        if let (Some((k0, v0)), false) = (last, same) {
             let (a, b) = (k0.min(k), k0.max(k));
             for j in a + 1..b {
                 let t = (j as f64 - k0 as f64) / (k as f64 - k0 as f64);
-                self.pending
-                    .push(Act::Step(ctl.clone(), j, v0 + (v - v0) * t));
+                let vj = match ruler.filter(|_| fill.is_none()) {
+                    Some(ru) => ru.norm(ru.quant(pen + (raw - pen) * t, snap && fine.is_none())),
+                    None => v0 + (v - v0) * t,
+                };
+                self.pending.push(Act::Step(ctl.clone(), j, vj));
             }
         }
         self.drag = Some(Drag::Paint {
@@ -1725,8 +1898,38 @@ impl View {
             n,
             last: Some((k, v)),
             fill,
+            ruler,
+            snap,
+            fine,
+            pen: raw,
         });
-        Some(Act::Step(ctl, k, v))
+        (!same).then_some(Act::Step(ctl, k, v))
+    }
+
+    /// Le pas d'une voie du sequenceur sous l'abscisse `x` (le controle
+    /// `c` sous la souris).
+    fn lane_step_at(&self, c: &Ctl, x: f32) -> Option<u8> {
+        if !matches!(c, Ctl::SeqLane(_)) {
+            return None;
+        }
+        let it = self.items.iter().rev().find(|i| &i.ctl == c)?;
+        let n = match &it.look {
+            Look::SeqLane(lk) => lk.vals.len().max(1) as u8,
+            Look::Steps { n, .. } => *n,
+            _ => return None,
+        };
+        Some(step_at(it.r, n, x))
+    }
+
+    /// Les clics que la vue tient seule dans le sequenceur : ouvrir une
+    /// voie, l'aimant ; vrai si c'en etait un.
+    fn seq_click(&mut self, c: &Ctl) -> bool {
+        match *c {
+            Ctl::SeqFocus(l) => self.toggle_focus(l),
+            Ctl::SeqSnap => self.seq_snap = !self.seq_snap,
+            _ => return false,
+        }
+        true
     }
 
     fn drag_move(&mut self, x: f32, y: f32, mods: Mods) -> Option<Act> {
@@ -1916,7 +2119,7 @@ impl View {
                 self.mark();
                 Some(Act::Changed)
             }
-            Drag::Paint { .. } => self.paint(x, y),
+            Drag::Paint { .. } => self.paint(x, y, mods.shift),
             Drag::Handle { x0, y0 } => {
                 if (x - x0).abs() + (y - y0).abs() > HANDLE_DRAG_PX * self.scale {
                     self.drag = None;
@@ -2052,7 +2255,7 @@ impl View {
                 if self.hit(x, y) != ctl {
                     return None;
                 }
-                if self.source_click(&ctl) {
+                if self.source_click(&ctl) || self.seq_click(&ctl) {
                     self.mark();
                     return Some(Act::Changed);
                 }
@@ -2088,6 +2291,35 @@ impl View {
 
     fn wheel(&mut self, x: f32, y: f32, dy: f32, mods: Mods) -> Option<Act> {
         let c = self.hit(x, y);
+        // Un pas d'une voie ouverte : un degre, une unite par cran (Shift :
+        // fin sur une voie continue). Les crans d'un pave tactile
+        // s'additionnent.
+        if let (Ctl::SeqLane(l), Some(Look::SeqLane(lk))) = (c.clone(), self.look_of(&c).cloned()) {
+            if !lk.bools {
+                let r = self.rect_of(&c)?;
+                let n = lk.vals.len().max(1) as u8;
+                let k = step_at(r, n, x);
+                if self.wheel_at != Some((l, k)) {
+                    self.wheel_at = Some((l, k));
+                    self.wheel_acc = 0.0;
+                    self.wheel_last = None;
+                }
+                self.wheel_acc += dy;
+                let turns = self.wheel_acc.trunc();
+                self.wheel_acc -= turns;
+                if turns == 0.0 {
+                    return None;
+                }
+                let seen = lk.vals.get(k as usize).copied().unwrap_or(0.0);
+                let cur = match self.wheel_last {
+                    Some((s, wrote)) if s == seen => wrote,
+                    _ => seen,
+                };
+                let raw = lk.ruler.wheeled(cur, turns as f64, mods.shift);
+                self.wheel_last = Some((seen, raw));
+                return Some(Act::Step(c.clone(), k, lk.ruler.norm(raw)));
+            }
+        }
         if let Some(Look::Knob {
             v,
             depth,
@@ -2118,8 +2350,17 @@ impl View {
     }
 }
 
+/// Le double-clic sur un pas : son defaut, comme un bouton (le module lit
+/// celui du curseur du JSFX).
+fn step_reset(l: u8, k: u8) -> Act {
+    Act::Reset(Ctl::Js(
+        panels::SEQ,
+        panels::lane_base(l as usize) + k as usize,
+    ))
+}
+
 /// Le pas sous l'abscisse.
-fn step_at(r: R, n: u8, x: f32) -> u8 {
+pub(crate) fn step_at(r: R, n: u8, x: f32) -> u8 {
     let cw = r.w / n.max(1) as f32;
     (((x - r.x) / cw.max(0.1)).floor() as i32).clamp(0, n.max(1) as i32 - 1) as u8
 }

@@ -2687,3 +2687,641 @@ fn le_cout_d_une_image_de_source_modulee() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Le sequenceur en grand : une voie ouverte, ce que le JSFX joue
+// ---------------------------------------------------------------------------
+
+/// Le JSFX du sequenceur, tel que le module l'installe.
+const SEQ_JSFX: &str =
+    include_str!("../../cp_module/src/fxc_jsfx/FX Constellation - Sequencer.jsfx");
+
+/// Le sequenceur de la maquette `SeqLanes` : do mineur, octave 4, ses pas.
+fn mock_seq() -> Js {
+    let mut j = Js {
+        raw: vec![0.0; 231],
+        norm: vec![0.5; 231],
+        enabled: true,
+    };
+    j.raw[0] = 1.0;
+    j.raw[3] = 2.0;
+    j.raw[7] = 2.0;
+    j.raw[8] = 4.0;
+    j.raw[11] = 1.0;
+    j.raw[220] = 1.0;
+    j.raw[223] = 1.0;
+    let trig = [1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1];
+    // Les demi-tons de la maquette en degres de do mineur.
+    let pitch = [0, 4, 2, 6, 4, 0, 9, 7, 3, 4, 2, 11, 7, 6, 4, 2];
+    let oct = [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, -1];
+    let vel = [
+        0.9, 0.6, 0.7, 1.0, 0.6, 0.8, 0.9, 0.55, 0.95, 0.6, 0.7, 1.0, 0.6, 0.8, 0.9, 0.6,
+    ];
+    let gate = [
+        0.7, 0.5, 0.6, 0.8, 0.5, 0.6, 0.9, 0.4, 0.7, 0.5, 0.6, 0.8, 0.5, 0.6, 0.9, 0.4,
+    ];
+    let chance = [
+        1.0, 1.0, 0.5, 1.0, 1.0, 0.5, 1.0, 0.75, 1.0, 1.0, 0.5, 1.0, 1.0, 0.5, 1.0, 0.75,
+    ];
+    let slide = [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+    let ma = [
+        0.2, 0.4, 0.6, 0.8, 1.0, 0.8, 0.6, 0.4, 0.2, 0.4, 0.6, 0.8, 1.0, 0.8, 0.6, 0.4,
+    ];
+    let mb = [
+        0.5, 0.1, 0.9, 0.3, 0.7, 0.2, 0.6, 1.0, 0.4, 0.8, 0.1, 0.5, 0.9, 0.3, 0.6, 0.2,
+    ];
+    for l in 0..9 {
+        let b = panels::lane_base(l);
+        for k in 0..16 {
+            j.raw[b + k] = match l {
+                0 => trig[k] as f64,
+                1 => pitch[k] as f64,
+                2 => oct[k] as f64,
+                3 => (vel[k] * 127.0_f64).round(),
+                4 => (gate[k] * 100.0_f64).round(),
+                5 => (chance[k] * 100.0_f64).round(),
+                6 => slide[k] as f64,
+                7 => ma[k],
+                _ => mb[k],
+            };
+        }
+        j.raw[b + 16] = 16.0;
+        j.raw[b + 17] = 4.0;
+        j.raw[b + 19] = 50.0;
+        let (lo, hi) = match l {
+            0 => (0.0, 0.75),
+            1 => (0.0, 14.0),
+            2 => (-1.0, 1.0),
+            3 => (70.0, 127.0),
+            4 => (25.0, 90.0),
+            5 => (50.0, 100.0),
+            6 => (0.0, 0.2),
+            _ => (0.0, 1.0),
+        };
+        j.raw[b + 20] = lo;
+        j.raw[b + 21] = hi;
+    }
+    j
+}
+
+/// Le JSFX lu dans son texte : la table `seq_mask` (« sc < 1.5 ? 2741 : »,
+/// puis le dernier cas).
+fn jsfx_masks() -> Vec<u32> {
+    let body = SEQ_JSFX
+        .split("function seq_mask(sc) (")
+        .nth(1)
+        .expect("seq_mask dans le JSFX");
+    let body = &body[..body.find(");").unwrap()];
+    let mut out = Vec::new();
+    for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let m = match line.split_once('?') {
+            Some((_, rest)) => rest.trim().trim_end_matches(':').trim(),
+            None => line.trim_end_matches(';').trim(),
+        };
+        out.push(m.parse::<u32>().expect(line));
+    }
+    out
+}
+
+/// `deg_semi` du JSFX, recopie ligne a ligne (la table `DEG` remplie par
+/// `seq_degs`).
+fn jsfx_note(mask: u32, oct: f64, root: f64, transp: f64, d: f64) -> i32 {
+    let mut deg = Vec::new();
+    for k in 0..12 {
+        if (mask >> k) & 1 == 1 {
+            deg.push(k as f64);
+        }
+    }
+    let ndeg = deg.len() as f64;
+    let tonic = 12.0 * ((oct + 0.5).floor() + 1.0) + (root + 0.5).floor();
+    let d = (d + 0.5).floor();
+    let oc = (d / ndeg).floor();
+    let i = d - oc * ndeg;
+    let semi = oc * 12.0 + deg[i as usize];
+    let nt = (tonic + semi + (transp + 0.5).floor() + 0.5).floor();
+    nt.clamp(0.0, 127.0) as i32
+}
+
+#[test]
+fn the_scales_and_the_law_are_those_of_the_jsfx() {
+    // La table des gammes, lue dans le JSFX.
+    assert_eq!(jsfx_masks(), panels::SEQ_MASKS.to_vec());
+    // La loi qu'on reproduit : si le JSFX la change, la vue doit suivre.
+    for line in [
+        "tonic = 12 * (floor(seq_oct + 0.5) + 1) + floor(seq_root + 0.5);",
+        "transp = floor(seq_transp + 0.5);",
+        "  d = floor(d + 0.5);\r\n  oc = floor(d / NDEG);\r\n  i = d - oc * NDEG;\r\n  oc * 12 + DEG[i];",
+        "nt = tonic + deg_semi(sp(1, POS[1])) + 12 * floor(sp(2, POS[2]) + 0.5) + transp + in_tr;",
+        "nt = floor(nt + 0.5);",
+        "slider43:l1_s0=0<-7,14,1>Pitch 1",
+    ] {
+        let found = SEQ_JSFX.contains(line) || SEQ_JSFX.contains(&line.replace("\r\n", "\n"));
+        assert!(found, "le JSFX a change : {line}");
+    }
+}
+
+/// Chaque degre de chaque gamme, a chaque tonique : la rangee qu'on vise
+/// rend le degre, le degre devient le 0..1 qu'ecrit la vue, le module le
+/// ramene au meme degre, et le JSFX joue la note que la rangee nomme.
+#[test]
+fn a_pitch_row_plays_the_note_it_names() {
+    let mut j = mock_seq();
+    for sc in 0..16usize {
+        for (root, oct, transp) in [
+            (0.0, 4.0, 0.0),
+            (3.0, 3.0, 0.0),
+            (9.0, 5.0, -2.0),
+            (11.0, 0.0, 5.0),
+        ] {
+            j.raw[7] = sc as f64;
+            j.raw[6] = root;
+            j.raw[8] = oct;
+            j.raw[9] = transp;
+            let t = panels::Tonal::of(&j);
+            let ru = panels::Ruler::open(panels::PITCH, -7.0, 14.0, 160.0, 12.0);
+            let mut last_y = f32::MAX;
+            for d in -7..=14 {
+                let y = ru.y_of(d as f64);
+                // Des rangees a pas egal, du bas vers le haut.
+                assert!(y < last_y);
+                last_y = y;
+                for dy in [-0.4, 0.0, 0.4] {
+                    let got = ru.raw_at(y + dy * ru.px_per_unit(), true);
+                    assert_eq!(got, d as f64, "gamme {sc} degre {d} ({dy})");
+                }
+                let v = ru.norm(d as f64);
+                let raw = panels::lane_raw(panels::PITCH, v);
+                assert_eq!(raw, d as f64, "aller-retour gamme {sc} degre {d}");
+                let want = jsfx_note(panels::SEQ_MASKS[sc], oct, root, transp, raw);
+                assert_eq!(t.note(raw), want, "gamme {sc} tonique {root} degre {d}");
+            }
+        }
+    }
+    // Do mineur, octave 4 (la maquette) : les noms et la bulle.
+    let j = mock_seq();
+    let t = panels::Tonal::of(&j);
+    assert!(t.flats);
+    let names: Vec<String> = (0..=7).map(|d| t.label(d)).collect();
+    assert_eq!(names, ["C4", "D", "E♭", "F", "G", "A♭", "B♭", "C5"]);
+    assert_eq!(t.text(4.0), "G4 · +7 st");
+    assert_eq!(t.text(9.0), "E♭5 · +15 st");
+    assert_eq!(t.text(-1.0), "B♭3 · -2 st");
+    // Sol majeur s'ecrit en dieses, fa majeur en bemols.
+    let mut j = mock_seq();
+    j.raw[7] = 1.0;
+    j.raw[6] = 7.0;
+    let t = panels::Tonal::of(&j);
+    assert_eq!(t.label(6), "F#");
+    j.raw[6] = 5.0;
+    assert_eq!(panels::Tonal::of(&j).label(3), "B♭");
+    // En arpege, PITCH est un rang dans l'accord.
+    j.raw[10] = 2.0;
+    assert_eq!(panels::Tonal::of(&j).text(3.0), "Tone +3");
+}
+
+/// Toute valeur d'une voie revient a elle-meme par le geste (le 0..1 de la
+/// vue, la loi du module).
+#[test]
+fn every_lane_value_round_trips() {
+    for (l, lane) in panels::LANES.iter().enumerate() {
+        if lane.int {
+            let mut raw = lane.min;
+            while raw <= lane.max {
+                let back = panels::lane_raw(l, panels::lane_norm(l, raw));
+                assert_eq!(back, raw, "{} {raw}", lane.name);
+                raw += 1.0;
+            }
+        } else {
+            for k in 0..=1000 {
+                let raw = k as f64 / 1000.0;
+                let back = panels::lane_raw(l, panels::lane_norm(l, raw));
+                assert!((back - raw).abs() < 1e-12, "{} {raw}", lane.name);
+            }
+        }
+    }
+}
+
+/// L'aimant : VEL par 5 % de 127 (64, 95, 127...), GATE par 5, MOD par
+/// 0,05 ; sans lui, la resolution de la voie ; jamais hors de la course.
+#[test]
+fn the_snap_lands_on_its_grid() {
+    let ru = panels::Ruler::open(3, 0.0, 0.0, 160.0, 12.0);
+    assert_eq!((ru.lo, ru.hi), (1.0, 127.0));
+    let at = |raw: f64| ru.y_of(raw);
+    assert_eq!(ru.raw_at(at(66.0), true), 64.0);
+    assert_eq!(ru.raw_at(at(66.0), false), 66.0);
+    assert_eq!(ru.raw_at(at(97.0), true), 95.0);
+    assert_eq!(ru.raw_at(at(126.0), true), 127.0);
+    assert_eq!(ru.raw_at(at(2.0), true), 1.0);
+    assert_eq!(ru.raw_at(0.0, true), 127.0);
+    assert_eq!(ru.raw_at(500.0, true), 1.0);
+    let gate = panels::Ruler::open(4, 0.0, 0.0, 160.0, 12.0);
+    assert_eq!(gate.raw_at(gate.y_of(52.6), true), 55.0);
+    assert_eq!(gate.raw_at(gate.y_of(52.6), false), 53.0);
+    let m = panels::Ruler::open(7, 0.0, 0.0, 160.0, 12.0);
+    assert!((m.raw_at(m.y_of(0.62), true) - 0.6).abs() < 1e-9);
+    assert!((m.raw_at(m.y_of(0.62), false) - 0.62).abs() < 0.01);
+    // OCT : une rangee par octave, toujours entiere.
+    let o = panels::Ruler::open(panels::OCT, 0.0, 0.0, 160.0, 12.0);
+    assert!(o.rows);
+    assert_eq!(o.raw_at(o.y_of(1.3), false), 1.0);
+}
+
+/// La course montree de PITCH : de LO a HI, elargie a tout pas qui en sort,
+/// au moins une octave de la gamme.
+#[test]
+fn the_pitch_range_holds_every_step() {
+    let mut j = mock_seq();
+    let b = panels::lane_base(panels::PITCH);
+    assert_eq!(panels::pitch_range(&j, 7), (0.0, 14.0));
+    j.raw[b + 3] = -3.0;
+    assert_eq!(panels::pitch_range(&j, 7), (-3.0, 14.0));
+    for k in 0..16 {
+        j.raw[b + k] = 0.0;
+    }
+    j.raw[b + 20] = 2.0;
+    j.raw[b + 21] = 2.0;
+    assert_eq!(panels::pitch_range(&j, 7), (0.0, 7.0));
+    j.raw[b + 20] = 12.0;
+    j.raw[b + 21] = 13.0;
+    assert_eq!(panels::pitch_range(&j, 7), (0.0, 13.0));
+    assert_eq!(panels::pitch_range(&j, 12), (0.0, 13.0));
+}
+
+/// Une vue du sequenceur seul (la maquette : 1000 de large).
+fn seq_only() -> View {
+    let mut v = View::new();
+    v.layout = cp_ui::layout::Layout::from_text("tabs(seq)").expect("le sequenceur seul");
+    v.layouts = [v.layout.clone(), v.layout.clone(), v.layout.clone()];
+    v
+}
+
+fn lane_rect(v: &View, l: u8) -> R {
+    rect(v, &Ctl::SeqLane(l))
+}
+
+fn open_look(v: &View, l: u8) -> panels::LaneLook {
+    match &v
+        .items()
+        .iter()
+        .rev()
+        .find(|i| i.ctl == Ctl::SeqLane(l))
+        .unwrap()
+        .look
+    {
+        Look::SeqLane(lk) => (**lk).clone(),
+        x => panic!("{x:?}"),
+    }
+}
+
+fn click(v: &mut View, x: f32, y: f32) -> Option<Act> {
+    v.event(&down(x, y, Button::Left, none()));
+    v.event(&up(x, y, Button::Left, none()))
+}
+
+/// Un clic sur le nom ouvre la voie en grand (170 px), un autre la replie ;
+/// chaque piste garde la sienne ; un panneau court la garde lisible.
+#[test]
+fn a_lane_opens_on_its_name_and_each_track_keeps_its_own() {
+    let w = world();
+    let seq = mock_seq();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let mut d = Data {
+        seq: Some(&seq),
+        ..data(&w, &p)
+    };
+    d.guids.seq = Some("{SEQ1}".into());
+    let th = his_theme();
+    let mut v = seq_only();
+    v.layout(&d, &th, 1000.0, 640.0);
+    assert_eq!(v.focused_lane(), None);
+    let compact = lane_rect(&v, 1);
+    assert_eq!(compact.h, 24.0);
+    let name = rect(&v, &Ctl::SeqFocus(1));
+    assert_eq!(click(&mut v, name.cx(), name.cy()), Some(Act::Changed));
+    v.layout(&d, &th, 1000.0, 640.0);
+    assert_eq!(v.focused_lane(), Some(1));
+    let open = lane_rect(&v, 1);
+    assert_eq!(open.h, 170.0);
+    // Les colonnes des pas ne bougent pas ; les autres voies restent
+    // repliees.
+    assert_eq!((open.x, open.w), (compact.x, compact.w));
+    for l in [0u8, 2, 3, 8] {
+        assert_eq!(lane_rect(&v, l).h, 24.0, "{l}");
+    }
+    // Une seule voie ouverte a la fois.
+    let vel = rect(&v, &Ctl::SeqFocus(3));
+    click(&mut v, vel.cx(), vel.cy());
+    v.layout(&d, &th, 1000.0, 640.0);
+    assert_eq!(v.focused_lane(), Some(3));
+    assert_eq!(lane_rect(&v, 1).h, 24.0);
+    // Une autre piste : rien d'ouvert ; on revient, VEL l'est encore.
+    d.guids.seq = Some("{SEQ2}".into());
+    v.layout(&d, &th, 1000.0, 640.0);
+    assert_eq!(v.focused_lane(), None);
+    d.guids.seq = Some("{SEQ1}".into());
+    v.layout(&d, &th, 1000.0, 640.0);
+    assert_eq!(v.focused_lane(), Some(3));
+    // Un second clic la replie.
+    let vel = rect(&v, &Ctl::SeqFocus(3));
+    click(&mut v, vel.cx(), vel.cy());
+    v.layout(&d, &th, 1000.0, 640.0);
+    assert_eq!(v.focused_lane(), None);
+    // Un panneau court : la voie ouverte se serre, jamais sous ce qu'il
+    // faut pour viser (10 px par degre de PITCH, 120 px sinon) ; le panneau
+    // defile alors jusqu'a elle.
+    v.toggle_focus(3);
+    v.layout(&d, &th, 1000.0, 470.0);
+    let h = lane_rect(&v, 3).h;
+    assert!((120.0..170.0).contains(&h), "{h}");
+    v.layout(&d, &th, 1000.0, 300.0);
+    assert_eq!(lane_rect(&v, 3).h, 120.0);
+    v.toggle_focus(1);
+    v.layout(&d, &th, 1000.0, 300.0);
+    assert_eq!(lane_rect(&v, 1).h, 14.0 * 10.0 + 22.0);
+    let zone = v
+        .items()
+        .iter()
+        .find(|i| i.look == Look::Clip(4))
+        .unwrap()
+        .r;
+    let lr = lane_rect(&v, 1);
+    assert!(
+        lr.y >= zone.y && lr.bottom() <= zone.bottom(),
+        "{lr:?} {zone:?}"
+    );
+    assert!(v.scroll[4] > 0.0);
+}
+
+/// Peindre une voie PITCH ouverte : chaque pas croise prend le degre de sa
+/// rangee (ceux qu'une souris rapide saute aussi) ; Shift part de la valeur
+/// du pas, plus fin ; le double-clic rend le defaut ; la bulle dit la note.
+#[test]
+fn painting_an_open_pitch_lane_lands_on_degrees() {
+    let w = world();
+    let seq = mock_seq();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        seq: Some(&seq),
+        ..data(&w, &p)
+    };
+    let th = his_theme();
+    let mut v = seq_only();
+    v.toggle_focus(1);
+    v.layout(&d, &th, 1000.0, 640.0);
+    let r = lane_rect(&v, 1);
+    let lk = open_look(&v, 1);
+    let ru = lk.ruler.moved(r.y);
+    let cw = r.w / 16.0;
+    let lane = Ctl::SeqLane(1);
+    let deg = |a: &Option<Act>| match a {
+        Some(Act::Step(c, k, x)) if *c == lane => (*k, panels::lane_raw(1, *x)),
+        a => panic!("{a:?}"),
+    };
+    // Sur la rangee du degre 5, un peu au-dessus : le degre 5.
+    let a = v.event(&down(
+        r.x + cw * 0.5,
+        ru.y_of(5.0) - 2.0,
+        Button::Left,
+        none(),
+    ));
+    assert_eq!(deg(&a), (0, 5.0));
+    // Le pas 4, d'un coup, sur le degre 9 : 1..3 en ligne droite.
+    let a = v.event(&mv(r.x + cw * 4.5, ru.y_of(9.0) + 3.0, none()));
+    assert_eq!(deg(&a), (4, 9.0));
+    let skipped: Vec<(u8, f64)> = v
+        .take_pending()
+        .iter()
+        .map(|a| deg(&Some(a.clone())))
+        .collect();
+    assert_eq!(skipped, vec![(1, 6.0), (2, 7.0), (3, 8.0)]);
+    // La bulle suit le pas peint : la note que la rangee nomme.
+    v.layout(&d, &th, 1000.0, 640.0);
+    let bubble = v
+        .items()
+        .iter()
+        .find_map(|i| match &i.look {
+            Look::Bubble { text } => Some((i.r, text.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        bubble.1,
+        panels::value_text(
+            1,
+            seq.raw[panels::lane_base(1) + 4],
+            &panels::Tonal::of(&seq)
+        )
+    );
+    assert!(bubble.0.bottom() <= r.y + lk.anchor_y(4, 1.0) - 5.0);
+    assert_eq!(
+        v.event(&up(r.x + cw * 4.5, 0.0, Button::Left, none())),
+        Some(Act::End(lane.clone()))
+    );
+    // Shift : la valeur du pas d'abord, puis quatre fois plus fin.
+    let k = 6usize;
+    let cur = seq.raw[panels::lane_base(1) + k];
+    let x = r.x + cw * (k as f32 + 0.5);
+    let shift = Mods {
+        shift: true,
+        ..none()
+    };
+    let y0 = r.y + 100.0;
+    assert_eq!(
+        deg(&v.event(&down(x, y0, Button::Left, shift))),
+        (k as u8, cur)
+    );
+    let per = ru.px_per_unit() * 4.0;
+    let a = v.event(&mv(x, y0 - 2.2 * per, shift));
+    assert_eq!(deg(&a), (k as u8, cur + 2.0));
+    v.event(&up(x, y0, Button::Left, shift));
+    // Le double-clic : le defaut du curseur (le module le lit au JSFX).
+    let a = v.event(&Ev::Down {
+        x,
+        y: y0,
+        b: Button::Left,
+        dbl: true,
+        mods: none(),
+    });
+    assert_eq!(
+        a,
+        Some(Act::Reset(Ctl::Js(panels::SEQ, panels::lane_base(1) + k)))
+    );
+}
+
+/// La molette sur un pas : un degre (PITCH), une unite (VEL), 1 % d'une
+/// voie continue (Shift : 0,1 %) ; les demi-crans s'additionnent.
+#[test]
+fn the_wheel_moves_a_step_by_one() {
+    let w = world();
+    let seq = mock_seq();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        seq: Some(&seq),
+        ..data(&w, &p)
+    };
+    let th = his_theme();
+    let mut v = seq_only();
+    let wheel = |v: &mut View, l: u8, k: usize, dy: f32, shift: bool| {
+        let r = lane_rect(v, l);
+        v.event(&Ev::Wheel {
+            x: r.x + r.w * (k as f32 + 0.5) / 16.0,
+            y: r.cy(),
+            dx: 0.0,
+            dy,
+            mods: Mods { shift, ..none() },
+        })
+    };
+    let raw_of = |a: Option<Act>, l: usize| match a {
+        Some(Act::Step(Ctl::SeqLane(x), _, v)) if x as usize == l => panels::lane_raw(l, v),
+        a => panic!("{a:?}"),
+    };
+    // Repliee, la molette fait defiler le panneau.
+    v.layout(&d, &th, 1000.0, 640.0);
+    assert!(!matches!(
+        wheel(&mut v, 1, 3, 1.0, false),
+        Some(Act::Step(..))
+    ));
+    v.toggle_focus(1);
+    v.layout(&d, &th, 1000.0, 640.0);
+    let b1 = panels::lane_base(1);
+    let up = |v: &mut View, l: u8, k: usize, dy: f32, shift: bool| {
+        raw_of(wheel(v, l, k, dy, shift), l as usize)
+    };
+    assert_eq!(up(&mut v, 1, 3, 1.0, false), seq.raw[b1 + 3] + 1.0);
+    // Deux crans avant que la voie soit relue : ils s'ajoutent.
+    assert_eq!(up(&mut v, 1, 3, 1.0, false), seq.raw[b1 + 3] + 2.0);
+    assert_eq!(up(&mut v, 1, 3, -3.0, false), seq.raw[b1 + 3] - 1.0);
+    // Un demi-cran n'ecrit rien ; le second fait le cran.
+    assert_eq!(wheel(&mut v, 1, 5, 0.5, false), None);
+    assert_eq!(up(&mut v, 1, 5, 0.5, false), seq.raw[b1 + 5] + 1.0);
+    // Jamais hors de la course du JSFX.
+    assert_eq!(seq.raw[b1 + 11], 11.0);
+    assert_eq!(up(&mut v, 1, 11, 9.0, false), 14.0);
+    v.toggle_focus(3);
+    v.layout(&d, &th, 1000.0, 640.0);
+    let b3 = panels::lane_base(3);
+    assert_eq!(up(&mut v, 3, 2, 1.0, false), seq.raw[b3 + 2] + 1.0);
+    // La voie relue (le module a ecrit ailleurs) : la valeur lue fait foi.
+    let mut seq2 = seq.clone();
+    seq2.raw[b3 + 2] += 10.0;
+    let d2 = Data {
+        seq: Some(&seq2),
+        ..data(&w, &p)
+    };
+    v.layout(&d2, &th, 1000.0, 640.0);
+    assert_eq!(up(&mut v, 3, 2, 1.0, false), seq.raw[b3 + 2] + 11.0);
+    v.toggle_focus(7);
+    v.layout(&d, &th, 1000.0, 640.0);
+    let b7 = panels::lane_base(7);
+    let m = up(&mut v, 7, 2, 1.0, false);
+    assert!((m - (seq.raw[b7 + 2] + 0.01)).abs() < 1e-9, "{m}");
+    let m = up(&mut v, 7, 0, 1.0, true);
+    assert!((m - (seq.raw[b7] + 0.001)).abs() < 1e-9, "{m}");
+}
+
+/// Une voie repliee : le double-clic rend le defaut d'une voie a valeurs,
+/// une bascule reste une bascule ; la bulle dit la valeur du pas survole.
+#[test]
+fn a_compact_lane_resets_and_tells_its_value() {
+    let w = world();
+    let seq = mock_seq();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        seq: Some(&seq),
+        ..data(&w, &p)
+    };
+    let th = his_theme();
+    let mut v = seq_only();
+    v.layout(&d, &th, 1000.0, 640.0);
+    let r = lane_rect(&v, 3);
+    let x = r.x + r.w * 6.5 / 16.0;
+    let dbl = |x: f32, y: f32| Ev::Down {
+        x,
+        y,
+        b: Button::Left,
+        dbl: true,
+        mods: none(),
+    };
+    assert_eq!(
+        v.event(&dbl(x, r.cy())),
+        Some(Act::Reset(Ctl::Js(panels::SEQ, panels::lane_base(3) + 6)))
+    );
+    let t = lane_rect(&v, 0);
+    assert!(matches!(
+        v.event(&dbl(t.x + 2.0, t.cy())),
+        Some(Act::Step(_, 0, _))
+    ));
+    v.event(&up(t.x + 2.0, t.cy(), Button::Left, none()));
+    v.event(&mv(x, r.cy(), none()));
+    v.layout(&d, &th, 1000.0, 640.0);
+    let text = v
+        .items()
+        .iter()
+        .find_map(|i| match &i.look {
+            Look::Bubble { text } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(text, format!("{}", seq.raw[panels::lane_base(3) + 6]));
+}
+
+/// Les planches de la maquette `SeqLanes` : PITCH ouverte (le pas 2 vise :
+/// « G4 · +7 st »), VEL ouverte (le pas 7 : « 114 »), et dans la
+/// WorkStation a la taille de Cedric (1000 x 560).
+#[test]
+fn the_open_lane_boards() {
+    let w = world();
+    let seq = mock_seq();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        seq: Some(&seq),
+        ..data(&w, &p)
+    };
+    let mut b = Bench::new(1000, 640);
+    b.th = his_theme();
+    let mut v = seq_only();
+    b.shot(&mut v, &d, "seq_lanes_folded");
+    v.toggle_focus(1);
+    b.shot(&mut v, &d, "seq_lanes_pitch");
+    let r = lane_rect(&v, 1);
+    v.event(&mv(r.x + r.w * 1.5 / 16.0, r.cy(), none()));
+    b.shot(&mut v, &d, "seq_lanes_pitch");
+    let text = v
+        .items()
+        .iter()
+        .find_map(|i| match &i.look {
+            Look::Bubble { text } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(text, "G4 · +7 st");
+    v.event(&mv(0.0, 0.0, none()));
+    v.toggle_focus(3);
+    b.shot(&mut v, &d, "seq_lanes_vel");
+    let r = lane_rect(&v, 3);
+    v.event(&mv(r.x + r.w * 6.5 / 16.0, r.cy(), none()));
+    b.shot(&mut v, &d, "seq_lanes_vel");
+    let text = v
+        .items()
+        .iter()
+        .find_map(|i| match &i.look {
+            Look::Bubble { text } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(text, "114");
+    v.event(&mv(0.0, 0.0, none()));
+    for l in [2u8, 0, 7] {
+        v.toggle_focus(l);
+        b.shot(&mut v, &d, &format!("seq_lanes_open{l}"));
+    }
+    // Dans la WorkStation, a sa taille : la voie se serre, le panneau
+    // defile.
+    let mut b = Bench::new(1000, 560);
+    b.th = his_theme();
+    let mut v = View::new();
+    v.show_panel("seq");
+    v.toggle_focus(1);
+    b.shot(&mut v, &d, "seq_lanes_ws1000");
+}

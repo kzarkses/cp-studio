@@ -212,6 +212,8 @@ pub enum Look {
         color: Color,
         bools: bool,
     },
+    /// Une voie du sequenceur ouverte en grand (`panels::LaneLook`).
+    SeqLane(Box<crate::panels::LaneLook>),
     Chip {
         label: String,
         on: bool,
@@ -785,7 +787,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
             Align::Center,
         );
         toast(&mut b, d, h - foot);
-        value_bubble(&mut b, v, w, h);
+        value_bubble(&mut b, v, d, w, h);
         return (b.items, content);
     };
     let solved = ws_solve(v, w, h);
@@ -890,7 +892,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
     dress_internal(&mut b.items, v, d, th);
     scroll_bars(&mut b, v, &content);
     toast(&mut b, d, h - foot);
-    value_bubble(&mut b, v, w, h);
+    value_bubble(&mut b, v, d, w, h);
     (b.items, content)
 }
 
@@ -900,16 +902,35 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
 /// longueur : un survol ne repeint que l'ancienne et la nouvelle bulle).
 /// Au-dessus de sa case, 2 px plus haut ; sans la place (le haut de sa zone),
 /// dessous ; toujours dans sa zone et dans la fenetre.
-fn value_bubble(b: &mut B, v: &View, w: f32, h: f32) {
+fn value_bubble(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
     let tk = b.tk;
+    let aimed = |i: &Item| i.ctl != Ctl::None && (v.hover == i.ctl || v.gesture_on(&i.ctl));
     let hot = b.items.iter().rev().find_map(|i| match &i.look {
-        Look::Knob { label, value, .. }
-            if label.is_empty()
-                && !value.is_empty()
-                && i.ctl != Ctl::None
-                && (v.hover == i.ctl || v.gesture_on(&i.ctl)) =>
-        {
+        Look::Knob { label, value, .. } if label.is_empty() && !value.is_empty() && aimed(i) => {
             Some((i.r, i.clip, value.clone()))
+        }
+        // Le pas vise d'une voie ouverte : au-dessus de sa valeur.
+        Look::SeqLane(lk) if aimed(i) => {
+            let n = lk.vals.len();
+            let k = crate::step_at(i.r, n as u8, v.mouse.0) as usize;
+            let cell = crate::panels::open_cell(i.r, k, n, tk.scale);
+            let ay = i.r.y + lk.anchor_y(k, tk.scale) - tk.s(5.0);
+            let text = lk.texts.get(k).cloned().unwrap_or_default();
+            Some((R::new(cell.x, ay, cell.w, tk.s(10.0)), i.clip, text))
+        }
+        // Une voie repliee a valeurs : au-dessus de sa case.
+        Look::Steps {
+            n, bools: false, ..
+        } if aimed(i) => {
+            let Ctl::SeqLane(l) = i.ctl else {
+                return None;
+            };
+            let k = crate::step_at(i.r, *n, v.mouse.0);
+            let text = crate::panels::step_text(d.seq?, l as usize, k as usize);
+            let gap = tk.sp.x2;
+            let cw = (i.r.w - gap * (*n as f32 - 1.0)) / (*n).max(1) as f32;
+            let x = i.r.x + (cw + gap) * k as f32;
+            Some((R::new(x, i.r.y, cw, i.r.h), i.clip, text))
         }
         _ => None,
     });
