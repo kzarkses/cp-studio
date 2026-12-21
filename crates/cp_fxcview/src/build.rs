@@ -2216,7 +2216,18 @@ fn params_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             let dh = (pr.h - (y - pr.y) - tk.sp.x4)
                 .max(b.s(80.0))
                 .min(b.s(240.0));
-            b.panel(R::new(pr.x, y, pr.w, dh), Shade::Drop);
+            // La zone vide est un bouton : un clic ouvre le menu d'ajout,
+            // comme le petit + de la colonne (elle recoit aussi un depot).
+            b.push(
+                R::new(pr.x, y, pr.w, dh),
+                Ctl::AddFx(detached),
+                Look::Panel(Shade::Drop),
+                if detached {
+                    "Add an FX out of ROLL (or drop one here)"
+                } else {
+                    "Add an FX to ROLL (or drop one here)"
+                },
+            );
             b.glyph(
                 R::new(pr.x, y, pr.w, dh),
                 if detached { Icon::Download } else { Icon::Plus },
