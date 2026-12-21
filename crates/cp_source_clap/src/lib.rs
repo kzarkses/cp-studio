@@ -468,9 +468,12 @@ impl ClapPlugin for Source {
         for layer in 0..LAYERS {
             let n = self.want[layer].swap(0, Ordering::Relaxed);
             if n != 0 && n != self.loaded[layer].load(Ordering::Relaxed) {
-                let path = std::fs::read_to_string(mailbox::path(n)).unwrap_or_default();
-                let path = path.trim();
-                if !path.is_empty() && self.load_path(layer, path) {
+                // Un chemin le charge, `mailbox::NONE` vide la couche (Init),
+                // une boite vide ou absente ne change rien.
+                let text = std::fs::read_to_string(mailbox::path(n)).unwrap_or_default();
+                if let Some(path) = mailbox::request(&text)
+                    && self.load_path(layer, path)
+                {
                     self.loaded[layer].store(n, Ordering::Relaxed);
                 }
             }
@@ -833,6 +836,70 @@ mod tests {
         // La meme boite redonnee ne relit rien.
         let _ = c.process(16, &[param(mailbox::PARAM, mailbox::value_of(n))]);
         assert_eq!(c.callbacks(), 0);
+    }
+
+    /// Init retire le son d'une couche par une boite `NONE` ; l'etat d'avant
+    /// (ce que l'annulation de REAPER rend) le ramene. Une boite vide, ou un
+    /// reglage tourne vers une boite qui n'existe pas, ne retire rien.
+    #[test]
+    fn a_none_box_takes_the_sound_away_and_the_state_brings_it_back() {
+        let wav = wav_file("init_none.wav");
+        let (n, none, empty) = (3601, 3602, 3603);
+        std::fs::create_dir_all(mailbox::dir()).unwrap();
+        std::fs::write(mailbox::path(n), wav.to_string_lossy().as_bytes()).unwrap();
+        std::fs::write(mailbox::path(none), mailbox::NONE).unwrap();
+        std::fs::write(mailbox::path(empty), "").unwrap();
+        let b = Bench::<Source>::new(48000.0, 512).unwrap();
+        b.flush(&[param(p::MODE, 0.6)]);
+        let _ = b.process(64, &[param(mailbox::PARAM, mailbox::value_of(n))]);
+        b.main_thread();
+        assert_eq!(
+            b.text(mailbox::PARAM as u32, 0.0).as_deref(),
+            Some("init_none")
+        );
+        let before = b.save().unwrap();
+        // Une boite vide, puis une boite absente : le son reste.
+        for k in [empty, 3604] {
+            let _ = b.process(16, &[param(mailbox::PARAM, mailbox::value_of(k))]);
+            b.main_thread();
+            assert_eq!(
+                b.text(mailbox::PARAM as u32, 0.0).as_deref(),
+                Some("init_none")
+            );
+        }
+        // La boite NONE : la couche se vide, l'etat ne garde plus de chemin.
+        let _ = b.process(16, &[param(mailbox::PARAM, mailbox::value_of(none))]);
+        b.main_thread();
+        assert_eq!(b.text(mailbox::PARAM as u32, 0.0).as_deref(), Some("-"));
+        let note = [BenchEvent::NoteOn {
+            time: 0,
+            key: 60,
+            velocity: 1.0,
+        }];
+        let (l, _, _) = b.process(512, &note);
+        assert!(rms(&l) < 1e-6, "plus de son : {}", rms(&l));
+        let after = String::from_utf8(b.save().unwrap()).unwrap();
+        assert!(after.contains("path0=\n"), "{after}");
+        assert!(!after.contains("init_none"), "{after}");
+        // L'annulation : l'etat d'avant rend le son.
+        assert!(b.load(&before));
+        assert_eq!(
+            b.text(mailbox::PARAM as u32, 0.0).as_deref(),
+            Some("init_none")
+        );
+        // Une autre touche (la premiere tient encore une voix muette).
+        let (l, _, _) = b.process(
+            512,
+            &[BenchEvent::NoteOn {
+                time: 0,
+                key: 64,
+                velocity: 1.0,
+            }],
+        );
+        assert!(rms(&l) > 0.01, "le son revient : {}", rms(&l));
+        for k in [n, none, empty] {
+            let _ = std::fs::remove_file(mailbox::path(k));
+        }
     }
 
     #[test]
