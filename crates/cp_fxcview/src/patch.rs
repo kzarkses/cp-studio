@@ -526,13 +526,11 @@ pub fn house_title(name: &str) -> &str {
 }
 
 fn house_of(name: &str) -> House {
-    let t = house_title(name).to_lowercase();
-    if t.contains("filter") {
-        House::Filter
-    } else if t.contains("eq") {
-        House::Eq3
-    } else {
-        House::Other
+    // Par le catalogue (« Comb Filter » n'est pas le filtre).
+    match cp_fxc::house::Kind::of_name(name) {
+        Some(cp_fxc::house::Kind::Filter) => House::Filter,
+        Some(cp_fxc::house::Kind::Eq3) => House::Eq3,
+        _ => House::Other,
     }
 }
 

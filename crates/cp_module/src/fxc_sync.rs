@@ -341,6 +341,19 @@ impl App {
             let show_hidden = self.fxc.show_hidden;
             let model = &self.fxc.t;
             let mut hidden = 0usize;
+            let house = f.name.contains("(FX Constellation)");
+            // Les vu-metres d'un effet maison : lus a l'image, jamais des
+            // rangees.
+            let meters: Vec<(usize, f64)> = if house {
+                names
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (nm, _))| nm.to_lowercase().contains("(meter)"))
+                    .map(|(k, _)| (k, 0.0))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let params = names
                 .iter()
                 .enumerate()
@@ -381,8 +394,9 @@ impl App {
                 params,
                 hidden,
                 // Un effet maison : « CP - Filter (FX Constellation) ».
-                house: f.name.contains("(FX Constellation)"),
+                house,
                 format: fx_format(&f.name),
+                meters,
             });
         }
         self.fxc.rows = rows;
@@ -416,6 +430,7 @@ impl App {
                 hidden: 0,
                 house: false,
                 format: String::new(),
+                meters: Vec::new(),
             });
         }
         self.fxc.inner_rows = inner;
@@ -726,6 +741,20 @@ impl App {
                 _ => None,
             })
             .collect();
+        // Les devices maison montres (leur affichage) : tous leurs
+        // parametres a l'image (l'affichage les dessine tous), et leurs
+        // vu-metres.
+        let devices: std::collections::HashSet<&str> = self
+            .fxc
+            .view
+            .items()
+            .iter()
+            .filter_map(|i| match &i.ctl {
+                cp_fxcview::Ctl::DevBand(g) => Some(g.as_str()),
+                _ => None,
+            })
+            .collect();
+        let now = std::time::Instant::now();
         let text_tick = full || self.fxc.ticks % 10 == 0;
         let all = full || self.fxc.ticks % 30 == 0;
         let dests: std::collections::HashSet<(usize, usize)> = self
@@ -748,9 +777,44 @@ impl App {
             let en = r.xc_fx_enabled(t, fx);
             changed |= en != row.enabled;
             row.enabled = en;
+            let device = devices.contains(row.guid.as_str());
+            if device && !row.meters.is_empty() {
+                let kind = cp_fxc::house::Kind::of_name(&row.name);
+                let label = |i: usize| kind.and_then(|k| k.slider(i)).map(|s| s.label.as_str());
+                let mut vals: Vec<(usize, f64)> = row
+                    .meters
+                    .iter()
+                    .map(|(i, _)| (*i, r.xc_get_raw(t, fx, *i).0))
+                    .collect();
+                // Le compteur « Alive » arrete depuis 400 ms : le DSP ne
+                // tourne plus, ses vu-metres reviennent au repos.
+                let alive = vals
+                    .iter()
+                    .find(|(i, _)| label(*i).is_some_and(|l| l.contains("Alive")))
+                    .map(|(_, v)| *v);
+                if let Some(a) = alive {
+                    let e = self.fxc.alive.entry(row.guid.clone()).or_insert((a, now));
+                    if e.0 != a {
+                        *e = (a, now);
+                    }
+                    if now.duration_since(e.1) > std::time::Duration::from_millis(400) {
+                        for (i, v) in vals.iter_mut() {
+                            if let Some(s) = kind.and_then(|k| k.slider(*i)) {
+                                if !s.label.contains("Alive") {
+                                    *v = s.def;
+                                }
+                            }
+                        }
+                    }
+                }
+                if vals != row.meters {
+                    row.meters = vals;
+                    changed = true;
+                }
+            }
             for p in row.params.iter_mut() {
                 let tracked = self.fxc.t.params.get(&p.key).is_some_and(|s| s.sel);
-                let shown = visible.contains(p.key.as_str());
+                let shown = visible.contains(p.key.as_str()) || device;
                 if !(all || tracked || shown) {
                     continue;
                 }

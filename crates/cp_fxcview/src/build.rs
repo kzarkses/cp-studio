@@ -190,6 +190,9 @@ pub enum Look {
         value: String,
         /// Pulse dans cette couleur (la source survolee la mene).
         hl: Option<Color>,
+        /// Le diametre du dessin. Un bouton nomme dont la taille est celle
+        /// de sa case (ceux de [`B::knob`]) s'arrete a 32 px ; une taille
+        /// posee plus petite que sa case est tenue (un device : 40).
         size: f32,
         /// Un parametre que FX Constellation ne suit pas : estompe.
         dim: bool,
@@ -264,6 +267,29 @@ pub enum Look {
         lit: bool,
     },
     Sep,
+    /// L'affichage d'un device maison (`devdisp::DevLook`, refait seulement
+    /// quand il change ; deux images le partagent) ; `off` : l'effet est
+    /// contourne (tout s'estompe) ; `small` : la ligne d'un device replie.
+    Device {
+        look: std::sync::Arc<crate::devdisp::DevLook>,
+        off: bool,
+        small: bool,
+    },
+    /// La poignee d'un device (six points) : la tirer change sa place dans
+    /// la chaine.
+    Grip,
+    /// Le petit signe d'une famille d'effets : un chemin SVG de 12 x 12,
+    /// trace (`cp_fxc::house::Cat::glyph`).
+    Sign {
+        path: &'static str,
+        color: Color,
+    },
+    /// Le curseur horizontal d'un device (la maquette : une piste de 6 px,
+    /// l'accent jusqu'a la valeur, un pouce clair de 6 x 14).
+    Slider {
+        v: f64,
+        enabled: bool,
+    },
     /// La pastille X / Y / N d'une rangee sans texte (une source : son nom).
     SrcLabel {
         dots: Vec<(Color, bool)>,
@@ -2223,9 +2249,14 @@ fn params_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             );
             y += dh;
         }
+        // Dans l'ordre de la chaine : nos effets en devices, les autres en
+        // cartes ; au bout, « + Effect » (le menu rapide).
         for f in d.fx.iter().filter(|f| f.detached == detached) {
-            y = fx_group(b, v, d, f, R::new(pr.x, y, pr.w, 0.0), clip);
+            y = crate::device::card(b, v, d, f, R::new(pr.x, y, pr.w, 0.0), clip, true);
             y += cg;
+        }
+        if n > 0 {
+            y = crate::device::add_row(b, pr.x, y, pr.w, detached) + cg;
         }
         tallest = tallest.max(y - pr.y);
     }
@@ -2244,6 +2275,20 @@ fn params_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 let ly = hr.y - cg * 0.5 - lh * 0.5;
                 b.push(
                     R::new(hr.x, ly + b.dy, hr.w, lh),
+                    Ctl::None,
+                    Look::Panel(Shade::Tint(c.accent)),
+                    "",
+                );
+            }
+        }
+    }
+    // La place ou tomberait un device tire par sa poignee : un trait.
+    if let Some((g, gy)) = &v.dev.grip {
+        if let Some(pool) = crate::device::pool_of(&b.items, g) {
+            if let (_, Some(ly)) = crate::device::grip_target(&b.items, g, pool, *gy) {
+                let lh = b.s(2.0).max(2.0);
+                b.push(
+                    R::new(pool.0, ly - cg * 0.5 - lh * 0.5 + b.dy, pool.1 - pool.0, lh),
                     Ctl::None,
                     Look::Panel(Shade::Tint(c.accent)),
                     "",
@@ -2696,7 +2741,7 @@ pub fn note_name(n: u8) -> String {
 
 /// La profondeur que tire Alt + glisser : la premiere source, ou en mode Map
 /// celle de la source choisie dans le rack (0 si elle n'y est pas encore).
-fn knob_depth(v: &View, d: &Data, ps: &PState) -> f64 {
+pub(crate) fn knob_depth(v: &View, d: &Data, ps: &PState) -> f64 {
     let g = d.t.pad.gesture_range;
     if v.map {
         ps.index_of(v.sel_slot).map_or(0.0, |i| ps.span(i, g))
@@ -2904,7 +2949,7 @@ pub(crate) fn span_reach(d: &Data, ps: &PState, i: usize) -> (f64, f64, f64) {
     )
 }
 
-fn param_tip(d: &Data, p: &crate::ParamRow, ps: &PState, standby: bool) -> String {
+pub(crate) fn param_tip(d: &Data, p: &crate::ParamRow, ps: &PState, standby: bool) -> String {
     let mut t = p.name.clone();
     if ps.srcs.is_empty() {
         if ps.sel {

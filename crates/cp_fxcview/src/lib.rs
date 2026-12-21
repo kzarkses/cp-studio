@@ -21,6 +21,8 @@ pub mod amp;
 pub mod big;
 mod build;
 mod damage;
+mod devdisp;
+pub mod device;
 mod draw;
 pub mod modpop;
 pub mod panels;
@@ -153,6 +155,11 @@ pub struct FxRow {
     pub house: bool,
     /// Son format, tel que REAPER le prefixe (« VST3 », « JS », « CLAP »).
     pub format: String,
+    /// Les vu-metres d'un effet maison (« (meter) » dans leur nom, jamais
+    /// des rangees) : (rang du curseur, valeur en unites du JSFX), lus a
+    /// l'image quand il est montre ; un DSP qui ne tourne plus les remet au
+    /// repos.
+    pub meters: Vec<(usize, f64)>,
 }
 
 /// Un effet interne montre dans un onglet (le sequenceur, CP Source, le JSFX
@@ -506,8 +513,18 @@ pub enum Ctl {
     Values,
     FxHead(String),
     /// Les verbes d'un effet : 0 fenetre, 1 contourner, 2 X/Y, 3 portees,
-    /// 4 bases, 5 menu.
+    /// 4 bases, 5 menu, 6 retirer de la chaine.
     FxVerb(String, u8),
+    /// La poignee d'un device maison (son GUID) : la tirer change sa place
+    /// dans la chaine. La vue s'en charge (`Act::ReorderFx`).
+    FxGrip(String),
+    /// Une case de la queue d'un device : poser ce parametre (sa cle) a
+    /// cette valeur (normalisee). La vue en fait un `Act::Value` sur son
+    /// `Ctl::Knob` ; une source lachee dessus module le parametre.
+    FxSet(String, f64),
+    /// L'affichage d'un device maison (son GUID) : un clic le choisit. La vue
+    /// s'en charge.
+    DevBand(String),
     Sel(String),
     Knob(String),
     /// Les pastilles d'une rangee : 0 X, 1 Y, 2 N.
@@ -778,6 +795,9 @@ pub enum Act {
     ViewMenu(f32, f32),
     /// Un en-tete d'effet tire dans l'autre colonne : (GUID, hors de ROLL).
     MoveFx(String, bool),
+    /// Un device tire par sa poignee : sa nouvelle place dans la chaine,
+    /// avant cet effet (aucun : au bout de sa colonne).
+    ReorderFx(String, Option<String>),
     /// Rien a faire de plus que redessiner.
     Changed,
     /// Copier ce texte dans le presse-papiers (la recherche).
@@ -983,6 +1003,13 @@ enum Drag {
         what: rollui::Slide,
         r: R,
     },
+    /// La poignee d'un device : son effet, d'ou, sa colonne.
+    Grip {
+        guid: String,
+        y0: f32,
+        pool: (f32, f32),
+        moved: bool,
+    },
 }
 
 impl View {
@@ -1136,6 +1163,9 @@ pub struct View {
     pub amp: amp::AmpView,
     /// ROLL partout : le menu d'un bouton, le popover des reglages.
     pub(crate) roll: rollui::RollUi,
+    /// Les devices maison du panneau Effects (le choisi, la poignee tiree,
+    /// leurs affichages).
+    pub dev: device::Devs,
 }
 
 /// Les pistes dont la vue retient la voie ouverte.
@@ -1218,6 +1248,7 @@ impl View {
             carry_hint: String::new(),
             amp: amp::AmpView::default(),
             roll: rollui::RollUi::default(),
+            dev: device::Devs::default(),
         }
     }
 
@@ -2079,12 +2110,20 @@ impl View {
                     None
                 }
                 Ctl::None => None,
+                // Un device : la poignee et l'affichage ouvrent le menu de
+                // l'effet ; une case de sa queue, celui de son parametre.
+                Ctl::FxGrip(g) | Ctl::DevBand(g) => Some(Act::Menu(Ctl::FxHead(g), x, y)),
+                Ctl::FxSet(k, _) => Some(Act::Menu(Ctl::Knob(k), x, y)),
                 c => Some(Act::Menu(c, x, y)),
             };
         }
         if b != Button::Left {
             return None;
         }
+        // Un appui sur la tete, l'affichage, la poignee ou une case d'un
+        // device le choisit (jamais un bouton : la bande ne bouge pas sous
+        // un geste).
+        self.dev_pick(&c);
         // L'element sous la souris : son aspect et sa place (un meme
         // controle peut etre pose deux fois, le montant d'un lien dans le
         // popover d'un bouton et dans le panneau de sa source).
@@ -2229,11 +2268,24 @@ impl View {
                 });
                 None
             }
+            (Ctl::FxGrip(g), _) => {
+                let pool = device::pool_of(&self.items, g).unwrap_or((0.0, w));
+                self.drag = Some(Drag::Grip {
+                    guid: g.clone(),
+                    y0: y,
+                    pool,
+                    moved: false,
+                });
+                None
+            }
             (
                 _,
-                Some(Look::Fader {
-                    v, enabled: true, ..
-                }),
+                Some(
+                    Look::Fader {
+                        v, enabled: true, ..
+                    }
+                    | Look::Slider { v, enabled: true },
+                ),
             ) => {
                 let r = hit_r.or_else(|| self.rect_of(&c))?;
                 if dbl {
@@ -2703,6 +2755,25 @@ impl View {
                 Some(Act::Changed)
             }
             Drag::Press { .. } => None,
+            Drag::Grip {
+                guid,
+                y0,
+                pool,
+                moved,
+            } => {
+                if !moved && (y - y0).abs() < 4.0 * self.scale {
+                    return None;
+                }
+                self.drag = Some(Drag::Grip {
+                    guid: guid.clone(),
+                    y0,
+                    pool,
+                    moved: true,
+                });
+                self.dev.grip = Some((guid, y));
+                self.mark();
+                Some(Act::Changed)
+            }
             Drag::Shape(g) => self.big_drag(g, x, y, mods, Instant::now()),
             Drag::Amp(g) => self.amp_drag(g, x, y, mods, Instant::now()),
             // PATCH : ses gestes passent par `patch_drag_move`.
@@ -2828,6 +2899,16 @@ impl View {
                     Some(Act::Click(Ctl::SeqPattern(k), mods))
                 }
             }
+            Some(Drag::Grip {
+                guid, pool, moved, ..
+            }) => {
+                self.dev.grip = None;
+                self.mark();
+                if !moved {
+                    return Some(Act::Changed);
+                }
+                self.grip_drop(&guid, pool, y)
+            }
             Some(Drag::Shape(_)) => self.big_end(),
             Some(Drag::Amp(g)) => self.amp_end(g),
             Some(Drag::Scroll { .. }) => {
@@ -2860,10 +2941,69 @@ impl View {
                     self.mark();
                     return Some(Act::Changed);
                 }
+                if let Some(a) = self.dev_click(&ctl) {
+                    return a;
+                }
                 Some(Act::Click(ctl, mods))
             }
             _ => None,
         }
+    }
+
+    /// Un appui qui choisit un device : sa tete, son affichage, sa poignee,
+    /// une case de sa queue.
+    fn dev_pick(&mut self, c: &Ctl) {
+        let g = match c {
+            Ctl::FxHead(g) | Ctl::DevBand(g) | Ctl::FxGrip(g) => g.as_str(),
+            Ctl::FxSet(k, _) => cp_fxc::model::split_pkey(k).map_or("", |(g, _)| g),
+            _ => return,
+        };
+        if !g.is_empty() && self.dev.sel.as_deref() != Some(g) {
+            self.dev.sel = Some(g.to_string());
+            self.mark();
+        }
+    }
+
+    /// Les clics des devices que la vue tient : une case de la queue pose
+    /// sa valeur (une valeur, puis la fin du geste : un pas d'annulation) ;
+    /// l'affichage est deja choisi.
+    fn dev_click(&mut self, c: &Ctl) -> Option<Option<Act>> {
+        match c {
+            Ctl::FxSet(k, v) => {
+                self.pending.push(Act::End(Ctl::Knob(k.clone())));
+                Some(Some(Act::Value(Ctl::Knob(k.clone()), *v)))
+            }
+            Ctl::DevBand(_) => {
+                self.mark();
+                Some(Some(Act::Changed))
+            }
+            _ => None,
+        }
+    }
+
+    /// Une poignee lachee : la place que montre le trait (rien si l'effet ne
+    /// bouge pas).
+    fn grip_drop(&mut self, guid: &str, pool: (f32, f32), y: f32) -> Option<Act> {
+        let (before, _) = device::grip_target(&self.items, guid, pool, y);
+        // L'ordre des cartes de la colonne, par leurs en-tetes.
+        let mut heads: Vec<(f32, String)> = self
+            .items
+            .iter()
+            .filter_map(|i| match &i.ctl {
+                Ctl::FxHead(g) if i.r.x >= pool.0 - 0.5 && i.r.x < pool.1 => {
+                    Some((i.r.y, g.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        heads.sort_by(|a, b| a.0.total_cmp(&b.0));
+        heads.dedup_by(|a, b| a.1 == b.1);
+        let at = heads.iter().position(|(_, g)| g == guid)?;
+        let next = heads.get(at + 1).map(|(_, g)| g.clone());
+        if before.as_deref() == Some(guid) || before == next {
+            return Some(Act::Changed);
+        }
+        Some(Act::ReorderFx(guid.to_string(), before))
     }
 
     /// Les clics de la Source que la vue tient seule (choisir une couche,
@@ -2972,9 +3112,12 @@ impl View {
             return Some(Act::Value(c, (v + dy as f64 * k).clamp(0.0, 1.0)));
         }
         // Un curseur horizontal : un cran aussi.
-        if let Some(Look::Fader {
-            v, enabled: true, ..
-        }) = under.or_else(|| self.look_of(&c).cloned())
+        if let Some(
+            Look::Fader {
+                v, enabled: true, ..
+            }
+            | Look::Slider { v, enabled: true },
+        ) = under.or_else(|| self.look_of(&c).cloned())
         {
             let k: f64 = if mods.shift || mods.ctrl { 0.005 } else { 0.02 };
             return Some(Act::Value(c, (v + dy as f64 * k).clamp(0.0, 1.0)));

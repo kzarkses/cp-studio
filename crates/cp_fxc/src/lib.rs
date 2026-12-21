@@ -27,10 +27,13 @@
 //!   suivent) ;
 //! - [`seqclip`] : un pattern du sequenceur rendu en notes (un clip MIDI de
 //!   la Session), a la loi du JSFX.
+//! - [`house`] : les effets maison (le catalogue, leurs curseurs lus dans
+//!   leur texte, le device de chacun : ses boutons, sa queue, son affichage).
 
 pub mod adopt;
 pub mod chain;
 pub mod convert;
+pub mod house;
 pub mod jsfx;
 pub mod links;
 pub mod migrate;

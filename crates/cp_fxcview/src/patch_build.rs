@@ -1453,33 +1453,24 @@ fn live(f: &crate::FxRow, i: usize, def: f64) -> f64 {
 }
 
 /// La reponse d'un effet maison : le filtre (Simper, LP-BP-HP-Notch en
-/// continu) ou l'egaliseur a trois bandes. x de 20 Hz a 20 kHz, y vers le
-/// bas.
+/// continu) ou l'egaliseur a trois bandes, par les lois exactes de leurs
+/// JSFX (celles des devices, `devdisp`). x de 20 Hz a 20 kHz, y vers le bas.
 fn response(d: &Data, f: &crate::FxRow, h: House) -> Look {
+    use cp_fxc::house::Kind;
     let fx = |t: f64| 20.0 * 1000f64.powf(t);
+    let kind = match h {
+        House::Filter => Kind::Filter,
+        _ => Kind::Eq3,
+    };
+    let val = |p: usize| kind.value(p, live(f, p, kind.norm_default(p)));
     match h {
         House::Filter => {
             let cut = live(f, 0, 0.5);
-            let fc = fx(cut);
-            let q = 0.5 * 50f64.powf(live(f, 1, 0.2).clamp(0.0, 1.0));
-            let m = live(f, 2, 0.0).clamp(0.0, 1.0) * 3.0;
+            let (hz, reso, morph, drive, mix) = (val(0), val(1), val(2), val(3), val(4));
             let line = (0..=96)
                 .map(|i| {
                     let t = i as f64 / 96.0;
-                    let xr = fx(t) / fc;
-                    let den = ((1.0 - xr * xr).powi(2) + (xr / q).powi(2))
-                        .sqrt()
-                        .max(1e-9);
-                    let mags = [
-                        1.0 / den,
-                        (xr / q) / den,
-                        xr * xr / den,
-                        (1.0 - xr * xr).abs() / den,
-                    ];
-                    let k = (m.floor() as usize).min(2);
-                    let fr = m - k as f64;
-                    let mag = mags[k] * (1.0 - fr) + mags[(k + 1).min(3)] * fr;
-                    let db = 20.0 * mag.max(1e-6).log10();
+                    let db = crate::devdisp::filter_db(hz, reso, morph, drive, mix, fx(t));
                     (
                         t as f32,
                         ((14.0 - db * 44.0 / 48.0).clamp(2.0, 58.0) / 60.0) as f32,
@@ -1501,18 +1492,11 @@ fn response(d: &Data, f: &crate::FxRow, h: House) -> Look {
             }
         }
         _ => {
-            let g = |i: usize| -24.0 + 36.0 * live(f, i, 24.0 / 36.0);
-            let (lo, mid, hi) = (g(0), g(1), g(2));
-            let lf = 40.0 * 25f64.powf(live(f, 3, 0.5));
-            let hf = 1000.0 * 12f64.powf(live(f, 4, 0.5));
+            let (lo, mid, hi, lf, hf) = (val(0), val(1), val(2), val(3), val(4));
             let line = (0..=96)
                 .map(|i| {
                     let t = i as f64 / 96.0;
-                    let fr = fx(t);
-                    let wl = 1.0 / (1.0 + (fr / lf).powi(4));
-                    let wh = 1.0 / (1.0 + (hf / fr).powi(4));
-                    let wm = (1.0 - wl - wh).max(0.0);
-                    let db = lo * wl + hi * wh + mid * wm;
+                    let db = crate::devdisp::eq3_db(lo, mid, hi, lf, hf, fx(t));
                     (t as f32, (0.5 - db / 56.0).clamp(0.04, 0.96) as f32)
                 })
                 .collect();
@@ -1879,7 +1863,7 @@ fn insp_body(
                     let f = d.fx.iter().find(|f| f.guid == *guid)?;
                     let h = own(
                         b,
-                        &|b, ir| crate::build::fx_group(b, v, d, f, ir, r) - ir.y,
+                        &|b, ir| crate::device::card(b, v, d, f, ir, r, false) - ir.y,
                         content,
                     );
                     Some(h)

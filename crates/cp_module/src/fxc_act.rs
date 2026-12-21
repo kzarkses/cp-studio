@@ -587,6 +587,7 @@ impl App {
             Act::Step(c, k, v) => self.fxc_step(c, k, v),
             Act::Note(n, on) => self.fxc_key_gesture(n, on),
             Act::MoveFx(g, det) => self.fxc_set_detached(&g, det),
+            Act::ReorderFx(g, before) => self.fxc_reorder(&g, before.as_deref()),
             Act::DockGrab | Act::DockSwitch(_) | Act::DockClose(_) | Act::ViewMenu(..) => {}
             Act::Clip(s) => {
                 let h = self.fxc_hwnd();
@@ -2377,11 +2378,70 @@ impl App {
                     self.fxc_set_base(&k, v);
                 }
             }
+            6 => self.fxc_remove_fx(t, fx),
             _ => {
                 let (x, y) = self.fxc.view.mouse;
                 self.fxc_fx_menu(g, x, y);
             }
         }
+    }
+
+    /// Retire un effet de la chaine (le x d'un device) : un pas
+    /// d'annulation, les liens des autres recales.
+    fn fxc_remove_fx(&mut self, t: Tk, fx: usize) {
+        let r = self.r;
+        r.xc_undo_begin();
+        let snap = self.fxc_snapshot_links(t);
+        r.xc_fx_delete(t, fx);
+        self.fxc_repair_links(t, &snap);
+        r.xc_undo_end("Remove FX");
+        self.fxc_count("fx_remove");
+        self.fxc_scan_chain();
+        self.fxc.links_dirty = true;
+        self.fxc_changed();
+    }
+
+    /// Un device tire par sa poignee : sa nouvelle place, juste avant
+    /// `before` (aucun : apres le dernier effet de sa colonne). Un pas
+    /// d'annulation ; les liens suivent leur effet ; les effets colles en fin
+    /// de chaine y restent.
+    fn fxc_reorder(&mut self, g: &str, before: Option<&str>) {
+        let Some(t) = self.fxc_t() else { return };
+        let r = self.r;
+        let Some(cur) = r.xc_fx_index(t, g) else {
+            return;
+        };
+        let det = self
+            .fxc
+            .rows
+            .iter()
+            .find(|x| x.guid == g)
+            .is_some_and(|x| x.detached);
+        // La place d'arrivee se compte AVANT le retrait.
+        let dest = match before {
+            Some(b) => r.xc_fx_index(t, b),
+            None => self
+                .fxc
+                .rows
+                .iter()
+                .filter(|x| x.detached == det && x.guid != g)
+                .filter_map(|x| r.xc_fx_index(t, &x.guid))
+                .max()
+                .map(|i| i + 1),
+        };
+        let Some(dest) = dest else { return };
+        if dest == cur || dest == cur + 1 {
+            return;
+        }
+        r.xc_undo_begin();
+        let snap = self.fxc_snapshot_for_move(t);
+        r.xc_fx_move(t, cur, dest);
+        self.fxc_repair_after_move(t, &snap);
+        r.xc_undo_end("Move FX");
+        self.fxc_count("fx_reorder");
+        self.fxc_scan_chain();
+        self.fxc_keep_last();
+        self.fxc_changed();
     }
 
     // -----------------------------------------------------------------------
