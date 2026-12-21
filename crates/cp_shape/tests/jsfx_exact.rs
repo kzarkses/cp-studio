@@ -1,0 +1,1171 @@
+//! LE JSFX « FX Constellation - Shapes » CONTRE LE COUREUR RUST, joue par le
+//! vrai compilateur EEL2 (celui de WDL, que REAPER embarque : `eelrun`,
+//! `tools/eel_real`).
+//!
+//! Chaque scenario ecrit les boites aux lettres (le texte de chaque forme),
+//! pose les curseurs des slots, date des notes, change le transport, et
+//! compare A LA FIN DE CHAQUE BLOC les 16 sorties et les 16 tetes du JSFX a
+//! celles des coureurs [`Runner`] menes par le meme [`Gate`]. L'ecart permis
+//! est [`TOL`] ; l'ecart mesure s'ecrit (`cargo test -p cp_shape --test
+//! jsfx_exact -- --nocapture`).
+//!
+//! Ce que ca ne prouve pas : REAPER lui-meme (le moment ou un lien lit le
+//! curseur, `beat_position` sous un tempo qui change dans le bloc).
+//!
+//! eelrun se construit par `tools/eel_real/build.cmd` dans
+//! `%TEMP%\cp_eel_real` (ou la variable EELRUN) ; absent, ces tests le disent
+//! et passent. Ils travaillent dans un dossier temporaire, jamais dans le
+//! depot, et n'effacent que les fichiers qu'ils ont ecrits.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use cp_shape::jsfx::{self, Field};
+use cp_shape::{Clock, Div, Gate, Mode, Point, Preset, Runner, Seg, Shape, mailbox};
+
+/// L'ecart permis entre le JSFX et le coureur (les memes operations, dans le
+/// meme ordre ; seuls `exp`, `cos`, `acos`, `log` peuvent differer d'un
+/// arrondi).
+const TOL: f64 = 1e-9;
+
+fn eelrun() -> Option<PathBuf> {
+    let p = match std::env::var_os("EELRUN") {
+        Some(p) => PathBuf::from(p),
+        None => std::env::temp_dir().join("cp_eel_real").join("eelrun.exe"),
+    };
+    p.is_file().then_some(p)
+}
+
+fn jsfx_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("cp_module")
+        .join("src")
+        .join("fxc_jsfx")
+        .join(jsfx::FILE)
+}
+
+/// Un dossier de travail ; il efface ce qu'il a ecrit, fichier par fichier.
+struct Work {
+    root: PathBuf,
+    files: Vec<PathBuf>,
+    dirs: Vec<PathBuf>,
+}
+
+impl Work {
+    fn new(name: &str) -> Work {
+        let root = std::env::temp_dir().join(format!("cp_shape_eel_{name}_{}", std::process::id()));
+        let mut w = Work {
+            root: root.clone(),
+            files: Vec::new(),
+            dirs: Vec::new(),
+        };
+        w.mkdir(&root);
+        w
+    }
+
+    fn mkdir(&mut self, d: &Path) {
+        if !d.is_dir() {
+            std::fs::create_dir(d).unwrap();
+            self.dirs.push(d.to_path_buf());
+        }
+    }
+
+    /// `Data/` (avec son separateur final, comme eelrun l'attend).
+    fn data(&mut self) -> PathBuf {
+        let d = self.root.join("Data");
+        self.mkdir(&d);
+        let s = d.join("CP_Studio");
+        self.mkdir(&s);
+        let sh = s.join("shapes");
+        self.mkdir(&sh);
+        d
+    }
+
+    fn write(&mut self, p: &Path, text: &[u8]) {
+        std::fs::write(p, text).unwrap();
+        if !self.files.contains(&p.to_path_buf()) {
+            self.files.push(p.to_path_buf());
+        }
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        for f in &self.files {
+            let _ = std::fs::remove_file(f);
+        }
+        for d in self.dirs.iter().rev() {
+            let _ = std::fs::remove_dir(d);
+        }
+    }
+}
+
+/// Ce qui arrive dans un scenario, a un frame (absolu).
+#[derive(Clone)]
+enum Ev {
+    /// Un message MIDI de trois octets.
+    Midi([u8; 3]),
+    /// Le transport : en marche (et sa position en noires), ou a l'arret.
+    Play(bool, f64),
+    Tempo(f64),
+    /// Une forme neuve dans un slot (une boite neuve, les curseurs).
+    Set(usize, Box<Shape>),
+    /// Un slot eteint.
+    Off(usize),
+}
+
+struct Scenario {
+    name: &'static str,
+    srate: f64,
+    block: u32,
+    tempo: f64,
+    tsig: (u32, u32),
+    /// Les formes allumees au depart.
+    slots: Vec<(usize, Shape)>,
+    /// Les evenements, par frame croissant. Le transport et les formes
+    /// changent a une frontiere de bloc (comme dans REAPER) : leurs frames
+    /// sont des multiples du bloc.
+    evs: Vec<(u32, Ev)>,
+    frames: u32,
+}
+
+fn on(t: u32, k: u8, v: u8) -> (u32, Ev) {
+    (t, Ev::Midi([0x90, k, v]))
+}
+
+fn off(t: u32, k: u8) -> (u32, Ev) {
+    (t, Ev::Midi([0x80, k, 0]))
+}
+
+fn cc(t: u32, c: u8, v: u8) -> (u32, Ev) {
+    (t, Ev::Midi([0xB0, c, v]))
+}
+
+fn set(slot: usize, s: Shape) -> Ev {
+    Ev::Set(slot, Box::new(s))
+}
+
+fn slider(slot: usize, f: Field) -> usize {
+    jsfx::param(slot, f) + 1
+}
+
+/// Ce que le JSFX et le coureur ont rendu : par bloc, les sorties et les
+/// tetes des 16 slots, et le masque des boites illisibles.
+struct Played {
+    frames: Vec<u32>,
+    js: Vec<Vec<f64>>,
+    rs: Vec<Vec<f64>>,
+    sent: Vec<String>,
+}
+
+fn set_lines(lines: &mut Vec<String>, slot: usize, s: &Shape, n: u32) {
+    for f in jsfx::SETTINGS {
+        lines.push(format!("set {} {}", slider(slot, f), jsfx::value(s, f)));
+    }
+    lines.push(format!("set {} {}", slider(slot, Field::Points), n));
+    lines.push(format!("set {} 1", slider(slot, Field::On)));
+}
+
+/// Joue le scenario dans le JSFX (eelrun) et dans les coureurs.
+fn play(eel: &Path, sc: &Scenario, extra_before: &[String], extra_after: &[String]) -> Played {
+    let mut w = Work::new(sc.name);
+    let data = w.data();
+    let mut box_n = 0u32;
+    let mut new_box = |w: &mut Work, s: &Shape| {
+        box_n = mailbox::next(box_n);
+        let p = data
+            .join("CP_Studio")
+            .join("shapes")
+            .join(format!("shape_{box_n}.txt"));
+        w.write(&p, mailbox::text(s).as_bytes());
+        box_n
+    };
+    let mut lines = vec![
+        format!("srate {}", sc.srate),
+        format!("block {}", sc.block),
+        format!("data {}{}", data.display(), std::path::MAIN_SEPARATOR),
+        format!("tempo {}", sc.tempo),
+        format!("tsig {} {}", sc.tsig.0, sc.tsig.1),
+        "play 0".into(),
+    ];
+    lines.extend(extra_before.iter().cloned());
+    for (slot, s) in &sc.slots {
+        let n = new_box(&mut w, s);
+        set_lines(&mut lines, *slot, s, n);
+    }
+    let mut tr = String::from("trace");
+    for s in 0..jsfx::SLOTS {
+        tr.push_str(&format!(
+            " {} {}",
+            slider(s, Field::Out),
+            slider(s, Field::Phase)
+        ));
+    }
+    tr.push_str(&format!(" {}", jsfx::ERRORS + 1));
+    lines.push(tr);
+    // Le MIDI part en file des le debut (eelrun le livre a son frame).
+    for (t, e) in &sc.evs {
+        if let Ev::Midi(m) = e {
+            lines.push(format!("raw {t} {} {} {}", m[0], m[1], m[2]));
+        }
+    }
+    // Le reste coupe la course en morceaux de `run`.
+    let mut at = 0u32;
+    let mut cuts: Vec<u32> = sc
+        .evs
+        .iter()
+        .filter(|(_, e)| !matches!(e, Ev::Midi(_)))
+        .map(|(t, _)| *t)
+        .collect();
+    cuts.push(sc.frames);
+    cuts.sort_unstable();
+    cuts.dedup();
+    for cut in cuts {
+        if cut > at {
+            lines.push(format!("run {}", cut - at));
+            at = cut;
+        }
+        for (t, e) in &sc.evs {
+            if *t != cut {
+                continue;
+            }
+            match e {
+                Ev::Play(p, b) => {
+                    lines.push(format!("play {}", if *p { 1 } else { 0 }));
+                    if *p {
+                        lines.push(format!("beat {b}"));
+                    }
+                }
+                Ev::Tempo(bpm) => lines.push(format!("tempo {bpm}")),
+                Ev::Set(slot, s) => {
+                    let n = new_box(&mut w, s);
+                    set_lines(&mut lines, *slot, s, n);
+                }
+                Ev::Off(slot) => lines.push(format!("set {} 0", slider(*slot, Field::On))),
+                Ev::Midi(_) => {}
+            }
+        }
+    }
+    lines.push("sent".into());
+    lines.extend(extra_after.iter().cloned());
+    let scen = w.root.join("scenario.txt");
+    w.write(&scen, (lines.join("\n") + "\n").as_bytes());
+    let out = Command::new(eel)
+        .arg(jsfx_path())
+        .arg(&scen)
+        .current_dir(&w.root)
+        .output()
+        .expect("eelrun");
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        out.status.success() && !text.contains("ERREUR"),
+        "eelrun : {text}"
+    );
+    let mut frames = Vec::new();
+    let mut js = Vec::new();
+    let mut sent = Vec::new();
+    for l in text.lines() {
+        if let Some(rest) = l.strip_prefix("trace ") {
+            let mut it = rest.split_whitespace();
+            frames.push(it.next().unwrap().parse::<u32>().unwrap());
+            js.push(it.map(|v| v.parse::<f64>().unwrap()).collect::<Vec<f64>>());
+        } else if l.starts_with("sent ") {
+            sent.push(l.to_string());
+        }
+    }
+    assert!(
+        !frames.is_empty(),
+        "eelrun n'ecrit pas de trace : reconstruire tools/eel_real/build.cmd"
+    );
+    let rs = simulate(sc, &frames);
+    drop(w);
+    Played {
+        frames,
+        js,
+        rs,
+        sent,
+    }
+}
+
+/// Les coureurs Rust sur le meme scenario, les memes blocs. Comme le JSFX :
+/// 16 coureurs des le depart (le sinus par defaut), un slot eteint laisse
+/// passer le temps sur la grille, un slot rallume repart sans lissage.
+fn simulate(sc: &Scenario, ends: &[u32]) -> Vec<Vec<f64>> {
+    let mut run: Vec<Runner> = (0..jsfx::SLOTS)
+        .map(|_| Runner::new(Shape::default()))
+        .collect();
+    let mut lit = [false; jsfx::SLOTS];
+    let mut pol: Vec<f64> = vec![0.5; jsfx::SLOTS];
+    for (slot, s) in &sc.slots {
+        run[*slot] = Runner::new(s.clone());
+        lit[*slot] = true;
+        pol[*slot] = s.neutral();
+    }
+    // Le MIDI dans l'ordre du temps (eelrun le range ainsi).
+    let mut midi: Vec<(u32, [u8; 3])> = sc
+        .evs
+        .iter()
+        .filter_map(|(t, e)| match e {
+            Ev::Midi(m) => Some((*t, *m)),
+            _ => None,
+        })
+        .collect();
+    midi.sort_by_key(|(t, _)| *t);
+    let mut gate = Gate::default();
+    let (mut tempo, mut playing) = (sc.tempo, false);
+    let (mut beat_base, mut beat_frame) = (0.0f64, 0u32);
+    let bar = Clock::bar_of(sc.tsig.0 as f64, sc.tsig.1 as f64);
+    let mut out = Vec::new();
+    let mut frame = 0u32;
+    for &end in ends {
+        // Ce qui change a cette frontiere (comme eelrun : avant le bloc).
+        for (t, e) in &sc.evs {
+            if *t != frame {
+                continue;
+            }
+            match e {
+                Ev::Play(p, b) => {
+                    playing = *p;
+                    if *p {
+                        beat_base = *b;
+                        beat_frame = frame;
+                    }
+                }
+                Ev::Tempo(bpm) => {
+                    beat_base += (frame - beat_frame) as f64 * tempo / (60.0 * sc.srate);
+                    beat_frame = frame;
+                    tempo = *bpm;
+                }
+                Ev::Set(slot, s) => {
+                    run[*slot].set_shape((**s).clone());
+                    if !lit[*slot] {
+                        run[*slot].wake();
+                        lit[*slot] = true;
+                    }
+                    pol[*slot] = s.neutral();
+                }
+                Ev::Off(slot) => lit[*slot] = false,
+                Ev::Midi(_) => {}
+            }
+        }
+        let n = end - frame;
+        let clock = Clock {
+            srate: sc.srate,
+            tempo,
+            bar,
+            playing,
+            beat: beat_base + (frame - beat_frame) as f64 * tempo / (60.0 * sc.srate),
+        };
+        let mut edges = Vec::new();
+        for (t, m) in &midi {
+            if *t >= frame && *t < end {
+                if let Some(edge) = gate.midi(m[0], m[1], m[2]) {
+                    edges.push((*t - frame, edge));
+                }
+            }
+        }
+        let mut row = Vec::new();
+        for (s, r) in run.iter_mut().enumerate() {
+            if lit[s] {
+                r.block(&clock, n, &edges);
+                row.push(r.output());
+                row.push(r.phase());
+            } else {
+                r.idle(n);
+                row.push(pol[s]);
+                row.push(0.0);
+            }
+        }
+        out.push(row);
+        frame = end;
+    }
+    out
+}
+
+/// L'ecart le plus grand entre le JSFX et le coureur (sorties et tetes).
+fn worst(p: &Played) -> (f64, u32, usize) {
+    assert_eq!(p.js.len(), p.rs.len());
+    let mut w = (0.0, 0, 0);
+    for (b, (j, r)) in p.js.iter().zip(&p.rs).enumerate() {
+        for k in 0..2 * jsfx::SLOTS {
+            let d = (j[k] - r[k]).abs();
+            if d > w.0 || d.is_nan() {
+                w = (d, p.frames[b], k);
+            }
+        }
+    }
+    w
+}
+
+fn check(eel: &Path, sc: &Scenario) -> Played {
+    let p = play(eel, sc, &[], &[]);
+    let (d, frame, k) = worst(&p);
+    println!(
+        "{:<22} blocs {:>5}  ecart max {:.3e} (slot {}, {}, frame {})",
+        sc.name,
+        p.frames.len(),
+        d,
+        k / 2 + 1,
+        if k % 2 == 0 { "sortie" } else { "tete" },
+        frame
+    );
+    assert!(
+        d <= TOL,
+        "{} : ecart {d:e} au frame {frame}, slot {} {}",
+        sc.name,
+        k / 2 + 1,
+        if k % 2 == 0 { "sortie" } else { "tete" }
+    );
+    // Les boites se sont toutes lues.
+    assert!(
+        p.js.iter().all(|row| row[2 * jsfx::SLOTS] == 0.0),
+        "{} : une boite illisible",
+        sc.name
+    );
+    // Et chaque forme a bouge (un ecart nul sur des sorties figees ne
+    // prouverait rien).
+    for (slot, _) in &sc.slots {
+        let mut v: Vec<f64> = p.js.iter().map(|row| row[2 * slot]).collect();
+        v.sort_by(f64::total_cmp);
+        v.dedup();
+        // (Square, Trance gate : deux valeurs.)
+        assert!(
+            v.len() > 1,
+            "{} : le slot {} ne bouge pas",
+            sc.name,
+            slot + 1
+        );
+    }
+    p
+}
+
+fn with<F: FnOnce(&mut Shape)>(mut s: Shape, f: F) -> Shape {
+    f(&mut s);
+    s.validate();
+    s
+}
+
+macro_rules! need_eelrun {
+    () => {
+        match eelrun() {
+            Some(e) => e,
+            None => {
+                eprintln!("eelrun introuvable (tools/eel_real/build.cmd) : test saute");
+                return;
+            }
+        }
+    };
+}
+
+#[test]
+fn every_preset_plays_the_same() {
+    let eel = need_eelrun!();
+    // Les douze presets, chacun dans un slot, des graines differentes ; le
+    // transport part au deuxieme bloc ; des notes pour les enveloppes.
+    let slots: Vec<(usize, Shape)> = Preset::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, with(p.shape(), |s| s.seed = 100 + i as u32)))
+        .collect();
+    let sc = Scenario {
+        name: "presets",
+        srate: 48000.0,
+        block: 512,
+        tempo: 128.0,
+        tsig: (4, 4),
+        slots,
+        evs: vec![
+            (512, Ev::Play(true, 0.0)),
+            on(3000, 60, 100),
+            off(20000, 60),
+            on(30011, 62, 90),
+            on(30500, 64, 90),
+            off(52000, 62),
+            off(70000, 64),
+            on(100_000, 67, 120),
+            off(101_000, 67),
+            on(140_000, 69, 60),
+        ],
+        frames: 192_000,
+    };
+    check(&eel, &sc);
+}
+
+#[test]
+fn free_loops_and_triggers_play_the_same() {
+    let eel = need_eelrun!();
+    let free = |p: Preset, hz: f64| {
+        with(p.shape(), |s| {
+            s.sync = None;
+            s.hz = hz;
+        })
+    };
+    let slots = vec![
+        (0, free(Preset::Sine, 0.37)),
+        (1, with(free(Preset::Triangle, 3.3), |s| s.phase = 0.3)),
+        (2, with(free(Preset::Saw, 17.0), |s| s.smooth = 12.5)),
+        (
+            3,
+            with(free(Preset::Square, 2.0), |s| {
+                s.smooth = 3.0;
+                s.amount = 0.6;
+            }),
+        ),
+        (
+            4,
+            with(free(Preset::Ramp, 1.5), |s| {
+                s.mode = Mode::Trigger;
+                s.bipolar = false;
+                s.amount = 0.8;
+            }),
+        ),
+        (
+            5,
+            with(Preset::TranceGate.shape(), |s| {
+                s.mode = Mode::Trigger;
+                s.sync = Div::from_name("1/2 D");
+                s.smooth = 1.0;
+            }),
+        ),
+        (6, with(free(Preset::Sine, 49.0), |s| s.phase = 0.75)),
+        (
+            7,
+            with(free(Preset::ShSteps, 0.9), |s| {
+                s.mode = Mode::Trigger;
+                s.phase = 0.6;
+                s.seed = 7;
+            }),
+        ),
+        (15, free(Preset::Ramp, 0.01)),
+    ];
+    let sc = Scenario {
+        name: "loops_triggers",
+        srate: 44100.0,
+        block: 100,
+        tempo: 97.5,
+        tsig: (4, 4),
+        slots,
+        evs: vec![
+            on(777, 40, 100),
+            off(800, 40),
+            (10_000, Ev::Play(true, 3.25)),
+            on(23_456, 41, 100),
+            on(23_457, 42, 100),
+            (40_000, Ev::Play(false, 0.0)),
+            on(41_003, 43, 1),
+            (50_000, Ev::Play(true, 0.0)),
+            on(66_666, 44, 100),
+        ],
+        frames: 88_200,
+    };
+    check(&eel, &sc);
+}
+
+#[test]
+fn envelopes_play_the_same() {
+    let eel = need_eelrun!();
+    let adsr = Preset::Adsr.shape();
+    let slots = vec![
+        (0, with(adsr.clone(), |s| s.ms = 400.0)),
+        (
+            1,
+            with(adsr.clone(), |s| {
+                s.sync = Div::from_name("1 bar T");
+                s.smooth = 4.0;
+            }),
+        ),
+        (2, with(Preset::Pluck.shape(), |s| s.ms = 150.0)),
+        (
+            3,
+            with(Preset::Swell.shape(), |s| s.sync = Div::from_name("1/4 D")),
+        ),
+        (
+            4,
+            with(Preset::Ad.shape(), |s| {
+                s.ms = 60.0;
+                s.random = 0.4;
+                s.seed = 3;
+            }),
+        ),
+        (
+            5,
+            with(adsr.clone(), |s| {
+                s.random = 0.3;
+                s.seed = 11;
+                s.ms = 250.0;
+            }),
+        ),
+        // Un premier segment en arc de sinus : le depart d'une note neuve
+        // passe par acos.
+        (
+            6,
+            with(adsr.clone(), |s| {
+                s.set_seg(0, Seg::Sine(0.4));
+                s.ms = 300.0;
+            }),
+        ),
+        // Le point SUSTAIN au debut, et au bout.
+        (
+            7,
+            with(adsr.clone(), |s| {
+                s.sus = 0;
+                s.ms = 200.0;
+            }),
+        ),
+        (
+            8,
+            with(adsr.clone(), |s| {
+                s.sus = 3;
+                s.ms = 200.0;
+            }),
+        ),
+        // Une fin plate : le relacher decale au lieu de mettre a l'echelle.
+        (
+            9,
+            with(
+                Shape::from_points(&[
+                    Point::curve(0.0, 0.0, 2.0),
+                    Point::line(0.3, 0.8),
+                    Point::line(0.6, 0.5),
+                    Point::curve(0.8, 0.9, -3.0),
+                    Point::line(1.0, 0.5),
+                ]),
+                |s| {
+                    s.mode = Mode::Sustain;
+                    s.sus = 2;
+                    s.ms = 500.0;
+                    s.bipolar = false;
+                },
+            ),
+        ),
+        (
+            10,
+            with(Preset::Pluck.shape(), |s| {
+                s.mode = Mode::Sustain;
+                s.sus = 1;
+                s.ms = 90.0;
+            }),
+        ),
+    ];
+    let sc = Scenario {
+        name: "envelopes",
+        srate: 48000.0,
+        block: 128,
+        tempo: 140.0,
+        tsig: (3, 4),
+        slots,
+        evs: vec![
+            on(1000, 60, 100),
+            off(1500, 60),
+            on(4000, 60, 100),
+            on(9000, 61, 100),
+            off(15000, 60),
+            off(26000, 61),
+            on(30000, 62, 100),
+            cc(31000, 64, 127),
+            off(32000, 62),
+            on(33000, 62, 50),
+            off(34000, 62),
+            cc(45000, 64, 0),
+            on(50000, 63, 100),
+            on(50001, 64, 0),
+            on(52000, 65, 100),
+            cc(53000, 123, 0),
+            on(60000, 66, 100),
+            cc(61000, 120, 0),
+            on(70000, 67, 100),
+            on(70100, 67, 100),
+            off(71000, 67),
+            (76_800, Ev::Play(true, 0.0)),
+            on(80000, 68, 100),
+            off(90000, 68),
+            on(91000, 69, 100),
+            cc(92000, 121, 0),
+            off(93000, 69),
+        ],
+        frames: 144_000,
+    };
+    check(&eel, &sc);
+}
+
+#[test]
+fn random_and_play_restarts_play_the_same() {
+    let eel = need_eelrun!();
+    let slots = vec![
+        (
+            0,
+            with(Preset::RandomSmooth.shape(), |s| {
+                s.sync = Div::from_name("1/16");
+                s.seed = 42;
+            }),
+        ),
+        (
+            1,
+            with(Preset::RandomSmooth.shape(), |s| {
+                s.sync = None;
+                s.hz = 7.0;
+                s.seed = 42;
+            }),
+        ),
+        (
+            2,
+            with(Preset::ShSteps.shape(), |s| {
+                s.random = 1.0;
+                s.sync = Div::from_name("1/32 T");
+                s.seed = 999_999;
+            }),
+        ),
+        (
+            3,
+            with(Preset::ShSteps.shape(), |s| {
+                s.mode = Mode::Trigger;
+                s.random = 0.8;
+                s.sync = None;
+                s.hz = 3.0;
+            }),
+        ),
+        (
+            4,
+            with(Preset::Pluck.shape(), |s| {
+                s.random = 1.0;
+                s.ms = 50.0;
+                s.seed = 5;
+            }),
+        ),
+        (
+            5,
+            with(Preset::Triangle.shape(), |s| {
+                s.random = 0.5;
+                s.smooth = 2.0;
+                s.seed = 6;
+            }),
+        ),
+        // Deux copies d'une meme forme : la meme valeur.
+        (
+            6,
+            with(Preset::RandomSmooth.shape(), |s| {
+                s.sync = Div::from_name("1/16");
+                s.seed = 42;
+            }),
+        ),
+    ];
+    let sc = Scenario {
+        name: "random",
+        srate: 48000.0,
+        block: 256,
+        tempo: 120.0,
+        tsig: (4, 4),
+        slots,
+        evs: vec![
+            (2560, Ev::Play(true, -2.0)),
+            on(5000, 60, 100),
+            on(9000, 61, 100),
+            (20_480, Ev::Play(false, 0.0)),
+            on(22_000, 62, 100),
+            (30_720, Ev::Play(true, 8.0)),
+            on(31_000, 63, 100),
+            (40_960, Ev::Play(true, 8.0)),
+            on(41_000, 63, 100),
+        ],
+        frames: 64_000,
+    };
+    let p = check(&eel, &sc);
+    // Les deux copies : bit pour bit.
+    for row in &p.js {
+        assert_eq!(row[0], row[12]);
+    }
+}
+
+#[test]
+fn tempo_signature_and_odd_blocks_play_the_same() {
+    let eel = need_eelrun!();
+    let slots = vec![
+        (0, with(Preset::Sine.shape(), |s| s.sync = Some(Div::BAR))),
+        (
+            1,
+            with(Preset::TranceGate.shape(), |s| {
+                s.sync = Div::from_name("1/16")
+            }),
+        ),
+        (
+            2,
+            with(Preset::Saw.shape(), |s| {
+                s.mode = Mode::Trigger;
+                s.sync = Div::from_name("1/8 T");
+            }),
+        ),
+        (
+            3,
+            with(Preset::Adsr.shape(), |s| s.sync = Div::from_name("1/2")),
+        ),
+        (
+            4,
+            with(Preset::Sine.shape(), |s| {
+                s.sync = Div::from_name("8 bars D")
+            }),
+        ),
+        (
+            5,
+            with(Preset::Square.shape(), |s| s.sync = Div::from_name("1/64")),
+        ),
+    ];
+    for (block, tsig) in [(37u32, (6u32, 8u32)), (1024, (7, 8)), (1, (4, 4))] {
+        let frames = if block == 1 { 6_000 } else { 100_000 };
+        let t = |k: u32| k * block * (frames / block / 10).max(1);
+        let sc = Scenario {
+            name: "tempo_tsig",
+            srate: 96000.0,
+            block,
+            tempo: 90.0,
+            tsig,
+            slots: slots.clone(),
+            evs: vec![
+                (t(1), Ev::Play(true, 1.5)),
+                on(t(1) + 5, 60, 100),
+                (t(3), Ev::Tempo(174.0)),
+                on(t(4) + 3, 61, 100),
+                off(t(5) + 9, 60),
+                off(t(5) + 10, 61),
+                (t(6), Ev::Play(false, 0.0)),
+                (t(7), Ev::Tempo(60.0)),
+                (t(8), Ev::Play(true, 100.0)),
+            ],
+            frames,
+        };
+        check(&eel, &sc);
+    }
+}
+
+#[test]
+fn shapes_and_modes_changed_while_playing_play_the_same() {
+    let eel = need_eelrun!();
+    let adsr = with(Preset::Adsr.shape(), |s| s.ms = 300.0);
+    let moved = with(adsr.clone(), |s| {
+        s.move_point(2, 0.55, 0.3);
+    });
+    let sc = Scenario {
+        name: "changes",
+        srate: 48000.0,
+        block: 512,
+        tempo: 120.0,
+        tsig: (4, 4),
+        slots: vec![
+            (0, adsr.clone()),
+            (1, Preset::Sine.shape()),
+            (
+                2,
+                with(Preset::Ramp.shape(), |s| {
+                    s.sync = None;
+                    s.hz = 2.0;
+                }),
+            ),
+        ],
+        evs: vec![
+            on(1000, 60, 100),
+            // Le point SUSTAIN tenu bouge : la tete le suit.
+            (20_480, set(0, moved.clone())),
+            (
+                25_600,
+                set(1, with(Preset::Sine.shape(), |s| s.mode = Mode::OneShot)),
+            ),
+            on(26_000, 61, 100),
+            (
+                30_720,
+                set(
+                    2,
+                    with(Preset::Ramp.shape(), |s| {
+                        s.sync = None;
+                        s.hz = 5.0;
+                    }),
+                ),
+            ),
+            (35_840, Ev::Off(2)),
+            (40_960, set(2, Preset::Pluck.shape())),
+            on(41_000, 62, 100),
+            (
+                46_080,
+                set(1, with(Preset::Sine.shape(), |s| s.mode = Mode::Loop)),
+            ),
+            off(50_000, 60),
+            off(50_001, 61),
+            off(50_002, 62),
+        ],
+        frames: 72_000,
+    };
+    check(&eel, &sc);
+}
+
+#[test]
+fn the_midi_passes_untouched() {
+    let eel = need_eelrun!();
+    let sc = Scenario {
+        name: "midi",
+        srate: 48000.0,
+        block: 512,
+        tempo: 120.0,
+        tsig: (4, 4),
+        slots: vec![(0, Preset::Adsr.shape())],
+        evs: vec![
+            on(10, 60, 100),
+            cc(700, 1, 64),
+            (900, Ev::Midi([0xE3, 0, 64])),
+            off(1300, 60),
+            cc(1400, 64, 127),
+            (1500, Ev::Midi([0xA0, 60, 30])),
+        ],
+        frames: 2048,
+    };
+    let p = check(&eel, &sc);
+    let want: Vec<String> = sc
+        .evs
+        .iter()
+        .filter_map(|(t, e)| match e {
+            Ev::Midi(m) => Some(format!("sent {t} {} {} {}", m[0], m[1], m[2])),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(p.sent, want);
+}
+
+#[test]
+fn a_missing_mailbox_keeps_the_points_and_says_so() {
+    let eel = need_eelrun!();
+    // Le slot 0 pointe une boite absente : il garde le sinus par defaut, et
+    // son bit se leve ; le slot 1 lit la sienne.
+    let sc = Scenario {
+        name: "missing",
+        srate: 48000.0,
+        block: 512,
+        tempo: 120.0,
+        tsig: (4, 4),
+        slots: vec![(1, Preset::Ramp.shape())],
+        evs: vec![],
+        frames: 4096,
+    };
+    let extra = vec![
+        format!("set {} 1", slider(0, Field::On)),
+        format!("set {} 777", slider(0, Field::Points)),
+    ];
+    let p = play(&eel, &sc, &extra, &[]);
+    let mut r = Runner::new(Shape::default());
+    let mut frame = 0;
+    for (b, row) in p.js.iter().enumerate() {
+        assert_eq!(row[2 * jsfx::SLOTS], 1.0, "le bit du slot 0");
+        let n = p.frames[b] - frame;
+        r.block(&Clock::stopped(48000.0, 120.0), n, &[]);
+        frame = p.frames[b];
+        assert!((row[0] - r.output()).abs() <= TOL, "le sinus par defaut");
+        assert!(
+            (row[2] - p.rs[b][2]).abs() <= TOL,
+            "le slot 1 a lu sa boite"
+        );
+    }
+}
+
+#[test]
+fn the_points_survive_without_their_mailbox() {
+    let eel = need_eelrun!();
+    // Premiere vie : les boites lues, l'etat sauve. Seconde vie : aucune
+    // boite (le dossier temporaire est vide), l'etat relu : les memes formes.
+    let shapes = vec![
+        (0, with(Preset::Adsr.shape(), |s| s.ms = 200.0)),
+        (
+            3,
+            with(Preset::TranceGate.shape(), |s| {
+                s.phase = 0.125;
+                s.sync = Div::from_name("1/4");
+            }),
+        ),
+        (
+            9,
+            with(Preset::Sine.shape(), |s| {
+                s.flip_h();
+                s.sync = None;
+                s.hz = 2.5;
+            }),
+        ),
+        (
+            15,
+            with(Preset::Swell.shape(), |s| {
+                s.add_point(0.2, 0.9);
+            }),
+        ),
+    ];
+    let sc = Scenario {
+        name: "serialize",
+        srate: 48000.0,
+        block: 512,
+        tempo: 120.0,
+        tsig: (4, 4),
+        slots: shapes.clone(),
+        evs: vec![on(100, 60, 100), (2048, Ev::Play(true, 0.0))],
+        frames: 8192,
+    };
+    let state = std::env::temp_dir().join(format!("cp_shape_eel_state_{}.bin", std::process::id()));
+    let save = vec![format!("save {}", state.display())];
+    check(&eel, &sc);
+    play(&eel, &sc, &[], &save);
+    // La seconde vie : les memes curseurs (les memes numeros de boite), mais
+    // les boites n'existent plus. L'etat est relu avant le premier bloc.
+    let mut w = Work::new("serialize2");
+    let data = w.data();
+    let mut lines = vec![
+        "srate 48000".to_string(),
+        "block 512".into(),
+        format!("data {}{}", data.display(), std::path::MAIN_SEPARATOR),
+        "play 0".into(),
+        format!("load {}", state.display()),
+    ];
+    let mut n = 0;
+    for (slot, s) in &shapes {
+        n = mailbox::next(n);
+        set_lines(&mut lines, *slot, s, n);
+    }
+    let mut tr = String::from("trace");
+    for (slot, _) in &shapes {
+        tr.push_str(&format!(" {}", slider(*slot, Field::Out)));
+    }
+    tr.push_str(&format!(" {}", jsfx::ERRORS + 1));
+    lines.push(tr);
+    lines.push("raw 100 144 60 100".into());
+    lines.push("run 8192".into());
+    let scen = w.root.join("scenario.txt");
+    w.write(&scen, (lines.join("\n") + "\n").as_bytes());
+    let out = Command::new(&eel)
+        .arg(jsfx_path())
+        .arg(&scen)
+        .current_dir(&w.root)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let _ = std::fs::remove_file(&state);
+    let mut runners: Vec<Runner> = shapes.iter().map(|(_, s)| Runner::new(s.clone())).collect();
+    let mut gate = Gate::default();
+    let mut frame = 0;
+    let mut blocks = 0;
+    for l in text.lines().filter_map(|l| l.strip_prefix("trace ")) {
+        let v: Vec<f64> = l.split_whitespace().map(|x| x.parse().unwrap()).collect();
+        let end = v[0] as u32;
+        let mut edges = Vec::new();
+        if (frame..end).contains(&100) {
+            if let Some(e) = gate.midi(0x90, 60, 100) {
+                edges.push((100 - frame, e));
+            }
+        }
+        for (k, r) in runners.iter_mut().enumerate() {
+            r.block(&Clock::stopped(48000.0, 120.0), end - frame, &edges);
+            assert!(
+                (v[1 + k] - r.output()).abs() <= TOL,
+                "slot {} au frame {end} : {} / {}",
+                shapes[k].0,
+                v[1 + k],
+                r.output()
+            );
+        }
+        assert_eq!(v[1 + shapes.len()], 0.0, "aucune boite relue");
+        frame = end;
+        blocks += 1;
+    }
+    assert_eq!(blocks, 16, "{text}");
+}
+
+/// Une forme dense tiree d'une graine : `n` points, chaque sorte de segment,
+/// des tensions fortes, des x serres (et deux points au meme x).
+fn dense(seed: u64, n: usize) -> Shape {
+    let mut g = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let mut next = || {
+        g = g
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (g >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut xs: Vec<f64> = (0..n - 2).map(|_| next()).collect();
+    xs.push(xs[3]);
+    xs.sort_by(f64::total_cmp);
+    let mut pts = vec![Point::line(0.0, next())];
+    for x in xs {
+        let k = next();
+        let seg = if k < 0.3 {
+            Seg::Step
+        } else if k < 0.6 {
+            Seg::Sine(next() * 2.0 - 1.0)
+        } else {
+            Seg::Curve((next() - 0.5) * 40.0)
+        };
+        pts.push(Point::new(x, next(), seg));
+    }
+    pts.push(Point::line(1.0, next()));
+    Shape::from_points(&pts)
+}
+
+#[test]
+fn dense_shapes_play_the_same() {
+    let eel = need_eelrun!();
+    let slots = vec![
+        (
+            0,
+            with(dense(1, 64), |s| {
+                s.sync = None;
+                s.hz = 11.0;
+                s.random = 0.7;
+                s.phase = 0.9;
+            }),
+        ),
+        (
+            1,
+            with(dense(2, 50), |s| {
+                s.mode = Mode::Trigger;
+                s.sync = Div::from_name("1/8 D");
+                s.random = 0.2;
+            }),
+        ),
+        (
+            2,
+            with(dense(3, 64), |s| {
+                s.mode = Mode::Sustain;
+                s.sus = 40;
+                s.ms = 700.0;
+                s.random = 0.5;
+                s.smooth = 0.7;
+            }),
+        ),
+        (
+            3,
+            with(dense(4, 33), |s| {
+                s.mode = Mode::OneShot;
+                s.sync = Div::from_name("1/4 T");
+                s.random = 1.0;
+            }),
+        ),
+        (
+            4,
+            with(dense(5, 64), |s| {
+                s.sync = Div::from_name("1/32");
+                s.random = 0.4;
+            }),
+        ),
+    ];
+    let mut evs = vec![(1024, Ev::Play(true, 0.25))];
+    for k in 0..40u32 {
+        evs.push(on(1500 + k * 2333, 40 + (k % 20) as u8, 100));
+        evs.push(off(
+            1500 + k * 2333 + 900 + (k % 7) * 400,
+            40 + (k % 20) as u8,
+        ));
+    }
+    evs.sort_by_key(|(t, _)| *t);
+    let sc = Scenario {
+        name: "dense",
+        srate: 48000.0,
+        block: 192,
+        tempo: 133.0,
+        tsig: (4, 4),
+        slots,
+        evs,
+        frames: 120_000,
+    };
+    check(&eel, &sc);
+}
