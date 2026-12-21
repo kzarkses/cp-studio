@@ -15,9 +15,23 @@ pub const MAX_POINTS: usize = 64;
 pub const K_MAX: f64 = 32.0;
 /// Sous cette tension, la courbe est une droite.
 pub const K_LINEAR: f64 = 0.001;
-/// La vitesse libre d'une boucle (Hz).
+/// La vitesse libre d'une boucle (Hz) : de 0,01 Hz a 1 kHz (le sound design
+/// extreme, une forme poussee aux frequences audio).
+///
+/// LE CALCUL TIENT A TOUTE VITESSE : la position est `base + pas x compte`
+/// (jamais une somme : aucune derive de phase, meme apres des heures), le
+/// cycle est `floor(position + phase)` (un bloc qui contient vingt cycles les
+/// passe tous, le hasard de chacun hache de son numero exact), la sortie est
+/// la valeur exacte a la fin du bloc.
+///
+/// CE QUI EN SORT VERS LES AUTRES EFFETS : un lien de REAPER lit le curseur
+/// « Out » UNE FOIS PAR BLOC AUDIO. Au-dela de 50 a 80 Hz (un bloc de 512 a
+/// 48 kHz dure 10,7 ms), la valeur qui arrive a un effet tiers est donc une
+/// valeur par bloc, en marches : un echantillonnage, pas une modulation a la
+/// frequence audio. Une modulation audio passera par un chemin interne (une
+/// tension de commande, CV) dans une etape suivante ; pas ici.
 pub const HZ_MIN: f64 = 0.01;
-pub const HZ_MAX: f64 = 50.0;
+pub const HZ_MAX: f64 = 1000.0;
 /// La duree libre d'une forme qui s'arrete (ms).
 pub const MS_MIN: f64 = 1.0;
 pub const MS_MAX: f64 = 60000.0;

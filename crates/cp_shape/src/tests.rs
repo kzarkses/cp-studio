@@ -226,14 +226,17 @@ fn a_shape_is_brought_back_to_what_it_can_be() {
     assert_eq!((p[2].x, p[2].y), (0.9, 0.0));
     assert_eq!(p[3].x, 1.0);
     s.sus = 40;
-    s.hz = 1000.0;
+    s.hz = 5000.0;
     s.ms = -5.0;
     s.random = 2.0;
     s.phase = 2.25;
     s.seed = u32::MAX;
     s.validate();
     assert_eq!(s.sus, 3);
-    assert_eq!((s.hz, s.ms, s.random, s.phase), (50.0, 1.0, 1.0, 0.25));
+    assert_eq!((s.hz, s.ms, s.random, s.phase), (1000.0, 1.0, 1.0, 0.25));
+    s.hz = 0.001;
+    s.validate();
+    assert_eq!(s.hz, 0.01);
     assert_eq!(s.seed, 1_000_000);
     // Moins de deux points : une droite.
     let one = Shape::from_points(&[Point::line(0.3, 0.8)]);
@@ -1107,4 +1110,44 @@ fn a_delay_holds_the_current_level_then_the_attack_goes_on_from_it() {
     // Une refrappe au sommet (la note court) y reste : pas de saut.
     r.block(&c, 32, &[(0, Edge::Strike)]);
     assert!(r.output() > 0.99, "{}", r.output());
+}
+
+#[test]
+fn audio_rates_keep_their_phase_for_minutes() {
+    // 1 kHz libre, dix minutes a 48 kHz, par blocs de 1024 et de 77 : la
+    // tete est celle du calcul exact (aucune derive : la position est
+    // `base + pas x compte`, pas une somme), et la meme quelle que soit la
+    // decoupe en blocs ; un bloc de 1024 passe 21 cycles.
+    let mut s = Preset::Saw.shape();
+    s.sync = None;
+    s.hz = 1000.0;
+    s.validate();
+    assert_eq!(s.hz, 1000.0);
+    let mut a = Runner::new(s.clone());
+    let mut b = Runner::new(s);
+    let total: u64 = 48_000 * 600;
+    let (mut fa, mut fb) = (0u64, 0u64);
+    while fa < total {
+        a.block(&clock(false, 0.0), 1024, &[]);
+        fa += 1024;
+        while fb < fa {
+            b.block(&clock(false, 0.0), 77, &[]);
+            fb += 77;
+        }
+    }
+    let exact = |f: u64| ((f as f64) * 1000.0 / SR).fract();
+    assert!(
+        near(a.phase(), exact(fa), 1e-6),
+        "{} {}",
+        a.phase(),
+        exact(fa)
+    );
+    assert!(
+        near(b.phase(), exact(fb), 1e-6),
+        "{} {}",
+        b.phase(),
+        exact(fb)
+    );
+    // Le saw (1 -> 0) a cet instant : la valeur exacte.
+    assert!(near(a.output(), 1.0 - exact(fa), 1e-6));
 }

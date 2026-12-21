@@ -22,6 +22,13 @@ desc: FX Constellation - Shapes
 // compare au coureur Rust, bloc par bloc. Changer un calcul ici = le changer
 // la-bas.
 //
+// LA VITESSE va de 0,01 Hz a 1 kHz. La position est `base + pas x compte`
+// (aucune derive de phase), le cycle `floor(position + phase)` (un bloc qui en
+// contient vingt les passe tous). Un lien de REAPER lit « Out » une fois par
+// bloc audio : au-dela de 50 a 80 Hz, un effet tiers recoit une valeur par
+// bloc (en marches). La modulation a la frequence audio passera par un chemin
+// interne (CV), plus tard.
+//
 // LE TEMPS : la position avance a l'echantillon (une note agit a son
 // echantillon) ; le lissage avance sur une grille de 32 echantillons comptee
 // depuis @init ; la sortie se calcule a la fin du bloc. Le MIDI ressort tel
@@ -39,7 +46,7 @@ desc: FX Constellation - Shapes
 // -----------------------------------------------------------------------------
 slider1:s1_on=0<0,1,1{Off,On}>Shape 1 On
 slider2:s1_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 1 Mode
-slider3:s1_rate=1<0.01,50,0.001>Shape 1 Rate (Hz)
+slider3:s1_rate=1<0.01,1000,0.001>Shape 1 Rate (Hz)
 slider4:s1_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 1 Sync
 slider5:s1_time=500<1,60000,0.1>Shape 1 Time (ms)
 slider6:s1_pol=1<0,1,1{Uni,Bi}>Shape 1 Polarity
@@ -52,7 +59,7 @@ slider12:s1_out=0.5<0,1,0.0001>-Shape 1 Out
 slider13:s1_pho=0<0,1,0.0001>-Shape 1 Phase
 slider14:s2_on=0<0,1,1{Off,On}>Shape 2 On
 slider15:s2_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 2 Mode
-slider16:s2_rate=1<0.01,50,0.001>Shape 2 Rate (Hz)
+slider16:s2_rate=1<0.01,1000,0.001>Shape 2 Rate (Hz)
 slider17:s2_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 2 Sync
 slider18:s2_time=500<1,60000,0.1>Shape 2 Time (ms)
 slider19:s2_pol=1<0,1,1{Uni,Bi}>Shape 2 Polarity
@@ -65,7 +72,7 @@ slider25:s2_out=0.5<0,1,0.0001>-Shape 2 Out
 slider26:s2_pho=0<0,1,0.0001>-Shape 2 Phase
 slider27:s3_on=0<0,1,1{Off,On}>Shape 3 On
 slider28:s3_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 3 Mode
-slider29:s3_rate=1<0.01,50,0.001>Shape 3 Rate (Hz)
+slider29:s3_rate=1<0.01,1000,0.001>Shape 3 Rate (Hz)
 slider30:s3_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 3 Sync
 slider31:s3_time=500<1,60000,0.1>Shape 3 Time (ms)
 slider32:s3_pol=1<0,1,1{Uni,Bi}>Shape 3 Polarity
@@ -78,7 +85,7 @@ slider38:s3_out=0.5<0,1,0.0001>-Shape 3 Out
 slider39:s3_pho=0<0,1,0.0001>-Shape 3 Phase
 slider40:s4_on=0<0,1,1{Off,On}>Shape 4 On
 slider41:s4_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 4 Mode
-slider42:s4_rate=1<0.01,50,0.001>Shape 4 Rate (Hz)
+slider42:s4_rate=1<0.01,1000,0.001>Shape 4 Rate (Hz)
 slider43:s4_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 4 Sync
 slider44:s4_time=500<1,60000,0.1>Shape 4 Time (ms)
 slider45:s4_pol=1<0,1,1{Uni,Bi}>Shape 4 Polarity
@@ -91,7 +98,7 @@ slider51:s4_out=0.5<0,1,0.0001>-Shape 4 Out
 slider52:s4_pho=0<0,1,0.0001>-Shape 4 Phase
 slider53:s5_on=0<0,1,1{Off,On}>Shape 5 On
 slider54:s5_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 5 Mode
-slider55:s5_rate=1<0.01,50,0.001>Shape 5 Rate (Hz)
+slider55:s5_rate=1<0.01,1000,0.001>Shape 5 Rate (Hz)
 slider56:s5_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 5 Sync
 slider57:s5_time=500<1,60000,0.1>Shape 5 Time (ms)
 slider58:s5_pol=1<0,1,1{Uni,Bi}>Shape 5 Polarity
@@ -104,7 +111,7 @@ slider64:s5_out=0.5<0,1,0.0001>-Shape 5 Out
 slider65:s5_pho=0<0,1,0.0001>-Shape 5 Phase
 slider66:s6_on=0<0,1,1{Off,On}>Shape 6 On
 slider67:s6_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 6 Mode
-slider68:s6_rate=1<0.01,50,0.001>Shape 6 Rate (Hz)
+slider68:s6_rate=1<0.01,1000,0.001>Shape 6 Rate (Hz)
 slider69:s6_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 6 Sync
 slider70:s6_time=500<1,60000,0.1>Shape 6 Time (ms)
 slider71:s6_pol=1<0,1,1{Uni,Bi}>Shape 6 Polarity
@@ -117,7 +124,7 @@ slider77:s6_out=0.5<0,1,0.0001>-Shape 6 Out
 slider78:s6_pho=0<0,1,0.0001>-Shape 6 Phase
 slider79:s7_on=0<0,1,1{Off,On}>Shape 7 On
 slider80:s7_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 7 Mode
-slider81:s7_rate=1<0.01,50,0.001>Shape 7 Rate (Hz)
+slider81:s7_rate=1<0.01,1000,0.001>Shape 7 Rate (Hz)
 slider82:s7_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 7 Sync
 slider83:s7_time=500<1,60000,0.1>Shape 7 Time (ms)
 slider84:s7_pol=1<0,1,1{Uni,Bi}>Shape 7 Polarity
@@ -130,7 +137,7 @@ slider90:s7_out=0.5<0,1,0.0001>-Shape 7 Out
 slider91:s7_pho=0<0,1,0.0001>-Shape 7 Phase
 slider92:s8_on=0<0,1,1{Off,On}>Shape 8 On
 slider93:s8_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 8 Mode
-slider94:s8_rate=1<0.01,50,0.001>Shape 8 Rate (Hz)
+slider94:s8_rate=1<0.01,1000,0.001>Shape 8 Rate (Hz)
 slider95:s8_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 8 Sync
 slider96:s8_time=500<1,60000,0.1>Shape 8 Time (ms)
 slider97:s8_pol=1<0,1,1{Uni,Bi}>Shape 8 Polarity
@@ -143,7 +150,7 @@ slider103:s8_out=0.5<0,1,0.0001>-Shape 8 Out
 slider104:s8_pho=0<0,1,0.0001>-Shape 8 Phase
 slider105:s9_on=0<0,1,1{Off,On}>Shape 9 On
 slider106:s9_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 9 Mode
-slider107:s9_rate=1<0.01,50,0.001>Shape 9 Rate (Hz)
+slider107:s9_rate=1<0.01,1000,0.001>Shape 9 Rate (Hz)
 slider108:s9_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 9 Sync
 slider109:s9_time=500<1,60000,0.1>Shape 9 Time (ms)
 slider110:s9_pol=1<0,1,1{Uni,Bi}>Shape 9 Polarity
@@ -156,7 +163,7 @@ slider116:s9_out=0.5<0,1,0.0001>-Shape 9 Out
 slider117:s9_pho=0<0,1,0.0001>-Shape 9 Phase
 slider118:s10_on=0<0,1,1{Off,On}>Shape 10 On
 slider119:s10_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 10 Mode
-slider120:s10_rate=1<0.01,50,0.001>Shape 10 Rate (Hz)
+slider120:s10_rate=1<0.01,1000,0.001>Shape 10 Rate (Hz)
 slider121:s10_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 10 Sync
 slider122:s10_time=500<1,60000,0.1>Shape 10 Time (ms)
 slider123:s10_pol=1<0,1,1{Uni,Bi}>Shape 10 Polarity
@@ -169,7 +176,7 @@ slider129:s10_out=0.5<0,1,0.0001>-Shape 10 Out
 slider130:s10_pho=0<0,1,0.0001>-Shape 10 Phase
 slider131:s11_on=0<0,1,1{Off,On}>Shape 11 On
 slider132:s11_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 11 Mode
-slider133:s11_rate=1<0.01,50,0.001>Shape 11 Rate (Hz)
+slider133:s11_rate=1<0.01,1000,0.001>Shape 11 Rate (Hz)
 slider134:s11_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 11 Sync
 slider135:s11_time=500<1,60000,0.1>Shape 11 Time (ms)
 slider136:s11_pol=1<0,1,1{Uni,Bi}>Shape 11 Polarity
@@ -182,7 +189,7 @@ slider142:s11_out=0.5<0,1,0.0001>-Shape 11 Out
 slider143:s11_pho=0<0,1,0.0001>-Shape 11 Phase
 slider144:s12_on=0<0,1,1{Off,On}>Shape 12 On
 slider145:s12_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 12 Mode
-slider146:s12_rate=1<0.01,50,0.001>Shape 12 Rate (Hz)
+slider146:s12_rate=1<0.01,1000,0.001>Shape 12 Rate (Hz)
 slider147:s12_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 12 Sync
 slider148:s12_time=500<1,60000,0.1>Shape 12 Time (ms)
 slider149:s12_pol=1<0,1,1{Uni,Bi}>Shape 12 Polarity
@@ -195,7 +202,7 @@ slider155:s12_out=0.5<0,1,0.0001>-Shape 12 Out
 slider156:s12_pho=0<0,1,0.0001>-Shape 12 Phase
 slider157:s13_on=0<0,1,1{Off,On}>Shape 13 On
 slider158:s13_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 13 Mode
-slider159:s13_rate=1<0.01,50,0.001>Shape 13 Rate (Hz)
+slider159:s13_rate=1<0.01,1000,0.001>Shape 13 Rate (Hz)
 slider160:s13_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 13 Sync
 slider161:s13_time=500<1,60000,0.1>Shape 13 Time (ms)
 slider162:s13_pol=1<0,1,1{Uni,Bi}>Shape 13 Polarity
@@ -208,7 +215,7 @@ slider168:s13_out=0.5<0,1,0.0001>-Shape 13 Out
 slider169:s13_pho=0<0,1,0.0001>-Shape 13 Phase
 slider170:s14_on=0<0,1,1{Off,On}>Shape 14 On
 slider171:s14_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 14 Mode
-slider172:s14_rate=1<0.01,50,0.001>Shape 14 Rate (Hz)
+slider172:s14_rate=1<0.01,1000,0.001>Shape 14 Rate (Hz)
 slider173:s14_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 14 Sync
 slider174:s14_time=500<1,60000,0.1>Shape 14 Time (ms)
 slider175:s14_pol=1<0,1,1{Uni,Bi}>Shape 14 Polarity
@@ -221,7 +228,7 @@ slider181:s14_out=0.5<0,1,0.0001>-Shape 14 Out
 slider182:s14_pho=0<0,1,0.0001>-Shape 14 Phase
 slider183:s15_on=0<0,1,1{Off,On}>Shape 15 On
 slider184:s15_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 15 Mode
-slider185:s15_rate=1<0.01,50,0.001>Shape 15 Rate (Hz)
+slider185:s15_rate=1<0.01,1000,0.001>Shape 15 Rate (Hz)
 slider186:s15_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 15 Sync
 slider187:s15_time=500<1,60000,0.1>Shape 15 Time (ms)
 slider188:s15_pol=1<0,1,1{Uni,Bi}>Shape 15 Polarity
@@ -234,7 +241,7 @@ slider194:s15_out=0.5<0,1,0.0001>-Shape 15 Out
 slider195:s15_pho=0<0,1,0.0001>-Shape 15 Phase
 slider196:s16_on=0<0,1,1{Off,On}>Shape 16 On
 slider197:s16_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 16 Mode
-slider198:s16_rate=1<0.01,50,0.001>Shape 16 Rate (Hz)
+slider198:s16_rate=1<0.01,1000,0.001>Shape 16 Rate (Hz)
 slider199:s16_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 16 Sync
 slider200:s16_time=500<1,60000,0.1>Shape 16 Time (ms)
 slider201:s16_pol=1<0,1,1{Uni,Bi}>Shape 16 Polarity
@@ -468,7 +475,7 @@ function begin_slot(i) local(r sl md sy div sm edge inc) (
     sy = floor(slider(sl + 3) + 0.5);
     div = sy >= 1 && sy <= 30 ? divbeats(sy) : 0;
     inc = div > 0 ? sh_bps / div
-      : md < 1.5 ? max(0.01, min(50, slider(sl + 2))) / srate
+      : md < 1.5 ? max(0.01, min(1000, slider(sl + 2))) / srate
       : 1000 / (max(1, min(60000, slider(sl + 4))) * srate);
     sm = max(0, min(5000, slider(sl + 7)));
     r[R_A] = sm > 0 ? 1 - exp(-32000 / (sm * srate)) : 1;

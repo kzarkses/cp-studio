@@ -131,8 +131,12 @@ pub fn rate_text(s: &Shape) -> String {
         None if s.mode.loops() => {
             if s.hz < 1.0 {
                 format!("{:.3} Hz", s.hz)
-            } else {
+            } else if s.hz < 100.0 {
                 format!("{:.2} Hz", s.hz)
+            } else if s.hz < 999.5 {
+                format!("{:.0} Hz", s.hz)
+            } else {
+                format!("{:.1} kHz", s.hz / 1000.0)
             }
         }
         None => {

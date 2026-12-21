@@ -360,6 +360,11 @@ pub mod bank {
 /// « FX Constellation - Shapes » : les 16 formes d'une piste (`cp_shape`,
 /// sa carte de curseurs : `cp_shape::jsfx`). Une forme du slot `n` (1..16)
 /// est la source `300 + n` ; un lien lit son curseur « Out ».
+///
+/// Une forme tourne jusqu'a 1 kHz, mais un lien de REAPER lit « Out » une
+/// fois par bloc audio : au-dela de 50 a 80 Hz, un effet tiers recoit une
+/// valeur par bloc, en marches. La modulation a la frequence audio passera
+/// par un chemin interne (CV), dans une etape suivante.
 pub mod shapes {
     use cp_shape::jsfx::param;
     pub use cp_shape::jsfx::{ADD, COUNT, Field, NAME, PER_SLOT, field_of};
@@ -429,9 +434,10 @@ pub mod shapes {
         }
     }
 
-    /// La position (0..1) du bouton d'un reglage brut : la vitesse et la
-    /// duree en echelle logarithmique (un temps court se regle), le lissage
-    /// en racine, le reste lineaire (comme le curseur).
+    /// La position (0..1) du bouton d'un reglage brut : la vitesse (0,01 Hz
+    /// a 1 kHz, sept decades) et la duree en echelle logarithmique (une
+    /// vitesse lente, un temps court se reglent finement), le lissage en
+    /// racine, le reste lineaire (comme le curseur).
     pub fn knob(f: Field, raw: f64) -> f64 {
         let (lo, hi) = f.range();
         let v = match f {

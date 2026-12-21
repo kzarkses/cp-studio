@@ -84,7 +84,7 @@
 //! |---|---|---|---|
 //! | 0 | On | 0 / 1 | 0 |
 //! | 1 | Mode | 0 LOOP, 1 TRIGGER, 2 ONE-SHOT, 3 SUSTAIN | 0 |
-//! | 2 | Rate (Hz) | 0,01 .. 50 | 1 |
+//! | 2 | Rate (Hz) | 0,01 .. 1000 | 1 |
 //! | 3 | Sync | 0 libre, 1..30 ([`DIV_NAMES`]) | 19 (1 bar) |
 //! | 4 | Time (ms) | 1 .. 60000 | 500 |
 //! | 5 | Polarity | 0 uni, 1 bi | 1 |

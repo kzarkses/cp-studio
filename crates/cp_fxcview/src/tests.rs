@@ -1298,6 +1298,40 @@ fn the_editor_shows_the_chosen_shape_as_on_the_mockup() {
     v.layout(&d3, &th, 1500.0, 820.0);
     assert_eq!(label(&v, Ctl::ShapePreset).unwrap().0, "Custom");
     assert_eq!(label(&v, Ctl::ShapeKnob(0)).unwrap().1, "2.50 Hz");
+    // Les vitesses audio (jusqu'a 1 kHz) : en Hz entiers, puis en kHz ; le
+    // bouton suit une loi logarithmique sur 0,01..1000 Hz (1 Hz aux deux
+    // cinquiemes de sa course).
+    let at = |hz: f64| {
+        let mut s = cp_shape::Shape::default();
+        s.sync = None;
+        s.hz = hz;
+        s.validate();
+        crate::shapes::rate_text(&s)
+    };
+    assert_eq!(
+        [
+            at(0.25),
+            at(17.0),
+            at(250.0),
+            at(999.9),
+            at(1000.0),
+            at(5000.0)
+        ],
+        [
+            "0.250 Hz", "17.00 Hz", "250 Hz", "1.0 kHz", "1.0 kHz", "1.0 kHz"
+        ]
+        .map(String::from)
+    );
+    {
+        use cp_fxc::slots::shapes::{Field, from_knob, knob};
+        assert!((knob(Field::Rate, 1.0) - 0.4).abs() < 1e-12);
+        assert_eq!(
+            (knob(Field::Rate, 0.01), knob(Field::Rate, 1000.0)),
+            (0.0, 1.0)
+        );
+        assert!((from_knob(Field::Rate, 0.6) - 10.0).abs() < 1e-9);
+        assert!((from_knob(Field::Rate, 0.8) - 100.0).abs() < 1e-9);
+    }
     assert_eq!(label(&v, Ctl::ShapeSync).unwrap().0, "Free");
     let _ = Div::BAR;
     // Un global : le globe allume.

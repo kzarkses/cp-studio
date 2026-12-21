@@ -363,7 +363,7 @@ pub fn lfo_shape(l: &Lfo, bar: f64) -> Conv {
         let hz = l.hz / pass;
         s.hz = hz;
         if hz > cp_shape::model::HZ_MAX {
-            approx.push(format!("rate {hz:.1} Hz: 50 Hz at most"));
+            approx.push(format!("rate {hz:.1} Hz: 1000 Hz at most"));
         }
     } else {
         let beats = old_sync_beats(l.sync.min(10)) * pass;
@@ -713,6 +713,35 @@ mod tests {
     }
 
     #[test]
+    fn an_old_rate_stays_the_same_rate() {
+        // Toute la course d'avant (0,01..20 Hz) tient telle quelle ; des pas
+        // dont le nombre ne divise pas 16 tournent 16 / n fois plus vite
+        // (20 Hz a 5 pas : 64 Hz, sous le kilohertz).
+        for hz in [0.01, 0.5, 1.0, 7.3, 20.0] {
+            let c = lfo_shape(
+                &Lfo {
+                    hz,
+                    ..Lfo::default()
+                },
+                4.0,
+            );
+            assert_eq!(c.shape.hz, hz);
+            assert!(c.approx.is_empty());
+        }
+        let st = lfo_shape(
+            &Lfo {
+                shape: 7,
+                len: 5,
+                hz: 20.0,
+                ..Lfo::default()
+            },
+            4.0,
+        );
+        assert_eq!(st.shape.hz, 64.0);
+        assert!(st.approx.is_empty(), "{:?}", st.approx);
+    }
+
+    #[test]
     fn a_fresh_global_of_before_becomes_a_bar_synced_sine() {
         let l = Lfo::from_norm(&crate::mods_old::fresh_vals(), 7);
         assert!(l.on && l.shape == 0 && l.sync == 5 && !l.uni && l.len == 16);
@@ -862,7 +891,7 @@ mod tests {
         // Un reglage de la banque mene : sa vitesse devient celle de la forme.
         let (s, f, b) = bank_dest(bank::rate(2), (1.0f64 / 0.01).ln() / 2000f64.ln()).unwrap();
         assert_eq!((s, f), (2, cp_shape::jsfx::Field::Rate));
-        assert!((b - (1.0 - 0.01) / 49.99).abs() < 1e-9);
+        assert!((b - (1.0 - 0.01) / 999.99).abs() < 1e-9);
         assert!(bank_dest(bank::phase(2), 0.5).is_none());
     }
 }

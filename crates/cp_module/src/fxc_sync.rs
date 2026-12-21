@@ -2301,7 +2301,7 @@ mod tests {
         assert!((n.raw[dec] - secs).abs() < 1e-12);
         assert!((n.norm[dec] - notes::env_knob(dec, secs)).abs() < 1e-12);
         // Une forme : les unites de son curseur (la vitesse, lineaire sur
-        // 0,01..50 Hz) ; ni son mode ni ses sorties.
+        // 0,01..1000 Hz) ; ni son mode ni ses sorties.
         let mut h = Js {
             raw: vec![0.0; shapes::COUNT],
             norm: vec![0.0; shapes::COUNT],
@@ -2309,7 +2309,7 @@ mod tests {
         };
         let rate = shapes::p(3, shapes::Field::Rate);
         assert!(put_live(FxKind::Shapes, &mut h, rate, 0.5));
-        assert!((h.raw[rate] - (0.01 + 0.5 * 49.99)).abs() < 1e-12);
+        assert!((h.raw[rate] - (0.01 + 0.5 * 999.99)).abs() < 1e-12);
         assert!(!put_live(FxKind::Shapes, &mut h, rate, 0.5), "rien de neuf");
         assert!(!put_live(
             FxKind::Shapes,

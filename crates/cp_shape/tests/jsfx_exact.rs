@@ -562,6 +562,68 @@ fn free_loops_and_triggers_play_the_same() {
     check(&eel, &sc);
 }
 
+/// Les vitesses audio : 200 Hz et 1 kHz (un bloc de 1024 a 48 kHz contient
+/// 21 cycles a 1 kHz), libres, relancees par des notes, lissees, au hasard
+/// a chaque cycle (le numero du cycle depasse vite le million) ; et des
+/// blocs de toutes tailles. Le JSFX rend le coureur.
+#[test]
+fn audio_rates_play_the_same() {
+    let eel = need_eelrun!();
+    let free = |p: Preset, hz: f64| {
+        with(p.shape(), |s| {
+            s.sync = None;
+            s.hz = hz;
+        })
+    };
+    let slots = vec![
+        (0, free(Preset::Sine, 200.0)),
+        (1, free(Preset::Sine, 1000.0)),
+        (2, with(free(Preset::Saw, 1000.0), |s| s.phase = 0.4)),
+        (3, with(free(Preset::Triangle, 200.0), |s| s.smooth = 0.5)),
+        (
+            4,
+            with(free(Preset::ShSteps, 1000.0), |s| {
+                s.random = 0.8;
+                s.seed = 4242;
+            }),
+        ),
+        (
+            5,
+            with(free(Preset::RandomSmooth, 200.0), |s| {
+                s.seed = 99;
+                s.amount = 0.7;
+            }),
+        ),
+        (
+            6,
+            with(free(Preset::Square, 777.7), |s| {
+                s.mode = Mode::Trigger;
+            }),
+        ),
+        (7, with(free(Preset::TranceGate, 997.0), |s| s.smooth = 2.0)),
+    ];
+    for (block, name) in [(1024, "audio_rates"), (37, "audio_rates_odd")] {
+        let sc = Scenario {
+            name,
+            srate: 48000.0,
+            block,
+            tempo: 120.0,
+            tsig: (4, 4),
+            slots: slots.clone(),
+            evs: vec![
+                on(5_001, 50, 100),
+                off(5_300, 50),
+                (block * 40, Ev::Play(true, 0.0)),
+                on(70_123, 51, 100),
+                on(70_124, 52, 100),
+                (block * (90_000 / block), Ev::Play(false, 0.0)),
+            ],
+            frames: 96_000,
+        };
+        check(&eel, &sc);
+    }
+}
+
 #[test]
 fn envelopes_play_the_same() {
     let eel = need_eelrun!();
