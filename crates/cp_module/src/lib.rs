@@ -56,6 +56,7 @@ mod fxc_srcamp;
 mod fxc_srcmod;
 mod fxc_sync;
 mod fxc_test;
+mod fxquick;
 mod grip;
 mod gtab;
 mod harmony;

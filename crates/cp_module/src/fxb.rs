@@ -187,9 +187,6 @@ pub(crate) fn is_core(name: &str) -> bool {
     cp_fxlist::is_internal(name) || fx_kind(name) != FxKind::User
 }
 
-/// Le menu rapide d'ajout d'effet : la ligne du bas, le navigateur entier.
-pub(crate) const FX_QUICK_ALL: u32 = u32::MAX - 1;
-
 /// Le sous-menu de la post-insertion : ce que FX Constellation fait d'un
 /// effet ajoute.
 fn post_menu(p: &PostInsert) -> MenuEntry {
@@ -284,6 +281,14 @@ impl App {
         };
         let chains = chains_in(&res.join("FXChains"));
         self.fxb.cat = Catalog::build(&installed, &ini, &chains);
+        // Nos effets poses dans Effects depuis le dernier examen de REAPER :
+        // ils se posent par leur fichier (le menu rapide les montre tous).
+        let fresh = self.fxb.cat.add_missing_house();
+        if fresh > 0 {
+            self.host.info(&format!(
+                "navigateur d'effets : {fresh} effets maison pas encore vus par REAPER, poses par leur fichier"
+            ));
+        }
         self.fxb.loaded = true;
         let src = Src::from_key(&self.fxb.st.set.src).unwrap_or_default();
         self.fxb.view.src = src;
@@ -1208,90 +1213,6 @@ impl App {
         self.fxb.view.focus_search = true;
         self.fxb.view.search.select_all();
         self.fxb.view.mark();
-    }
-
-    /// LE MENU RAPIDE D'AJOUT D'EFFET : ses lignes. Les favoris, puis les
-    /// recents (rien de tape) ; tout le catalogue repond a la recherche ; en
-    /// bas, « All effects… » ouvre le navigateur entier. Les effets du
-    /// systeme n'y sont jamais. Le numero d'une ligne : son rang + 1.
-    pub(crate) fn fx_quick_items(&mut self) -> Vec<cp_ui::pop::FindItem> {
-        use cp_ui::pop::FindItem;
-        self.fxb_load();
-        let (cat, st) = (&self.fxb.cat, &self.fxb.st);
-        let ok = |i: usize| !cp_fxlist::is_internal(&cat.plugins[i].name);
-        let item = |i: usize, group: &str| {
-            let p = &cat.plugins[i];
-            let hint = if p.instrument && p.kind != Kind::Chain {
-                "Instrument".to_string()
-            } else {
-                p.cats.first().cloned().unwrap_or_else(|| p.type_tag())
-            };
-            FindItem {
-                id: i as u32 + 1,
-                text: p.label.clone(),
-                hint,
-                group: group.to_string(),
-                pinned: false,
-            }
-        };
-        let mut out: Vec<FindItem> = (0..cat.plugins.len())
-            .filter(|&i| ok(i) && st.is_fav(cat, i))
-            .take(10)
-            .map(|i| item(i, "FAVORITES"))
-            .collect();
-        out.extend(
-            st.recent
-                .iter()
-                .filter_map(|n| cat.find(n))
-                .filter(|&i| ok(i))
-                .take(8)
-                .map(|i| item(i, "RECENT")),
-        );
-        out.extend(
-            (0..cat.plugins.len())
-                .filter(|&i| ok(i))
-                .map(|i| item(i, "")),
-        );
-        out.push(FindItem {
-            id: FX_QUICK_ALL,
-            text: "All effects…".into(),
-            hint: String::new(),
-            group: String::new(),
-            pinned: true,
-        });
-        out
-    }
-
-    /// Le choix du menu rapide, pour la piste `guid` : l'effet pose (au bout
-    /// de sa chaine), ou le navigateur entier.
-    pub(crate) fn fx_quick_pick(&mut self, id: u32, guid: &str) {
-        if id == FX_QUICK_ALL {
-            if self.fxb.st.set.steal {
-                self.fxb_open_for(guid);
-            } else {
-                self.r.select_only_track(guid);
-                self.r.track_fx_chain(guid);
-            }
-            return;
-        }
-        if id == 0 || id as usize > self.fxb.cat.plugins.len() {
-            return;
-        }
-        self.fxb_add_to(
-            &[id as usize - 1],
-            None,
-            Some(guid.to_string()),
-            false,
-            true,
-        );
-    }
-
-    /// Ouvre le navigateur pour une piste (la tranche de la Session).
-    pub(crate) fn fxb_open_for(&mut self, guid: &str) {
-        self.r.fx_select_track(guid);
-        self.fxb.new_track = None;
-        self.fxb_ready_to_type();
-        self.queue(WinOp::FxbOpen);
     }
 
     // -----------------------------------------------------------------------

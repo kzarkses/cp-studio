@@ -17,6 +17,7 @@ use crate::panels::SRC;
 
 mod amp;
 mod big;
+mod fxpopup;
 mod modpop;
 mod patch;
 

@@ -311,15 +311,14 @@ impl App {
         }
     }
 
-    /// Une liste a chercher, en popover (meme rejeu que [`App::fxc_popup`]).
-    pub(crate) fn fxc_finder(&mut self, x: f32, y: f32, items: &[cp_ui::pop::FindItem]) -> u32 {
-        let entries = crate::ask::finder_entries(items);
+    /// Le menu rapide d'ajout d'effet, en popover (meme rejeu que
+    /// [`App::fxc_popup`]).
+    pub(crate) fn fxc_quick(&mut self, x: f32, y: f32, d: cp_ui::pop::QuickData) -> u32 {
+        let entries = crate::fxquick::quick_entries(&d);
         match self.fxc.ask.pick(&entries) {
             Ask::Ready(id) => id,
             Ask::Open => {
-                self.fxc
-                    .view
-                    .open_pop(Pop::finder(POP_ASK, items.to_vec(), x, y));
+                self.fxc.view.open_pop(Pop::quick(POP_ASK, d, x, y));
                 self.fxc_kick();
                 0
             }
@@ -364,6 +363,11 @@ impl App {
     fn fxc_pop_out(&mut self, ctx: u32, out: Out) {
         if ctx == POP_SETTINGS {
             self.fxc_settings_out(out);
+            return;
+        }
+        // Une etoile, l'ordre, la taille du menu rapide : il reste ouvert.
+        if let Out::Quick(q) = &out {
+            self.fx_quick_keep(q);
             return;
         }
         if out == Out::Closed {
@@ -798,9 +802,9 @@ impl App {
             Ctl::AddFx(det) => {
                 if !self.fxc.guid.is_empty() {
                     let g = self.fxc.guid.clone();
-                    let items = self.fx_quick_items();
+                    let d = self.fx_quick_data();
                     let (x, y) = self.fxc.view.mouse;
-                    let id = self.fxc_finder(x, y, &items);
+                    let id = self.fxc_quick(x, y, d);
                     if id != 0 {
                         if det {
                             self.fxc.next_detached = Some(self.fxc.chain.fx.len());
