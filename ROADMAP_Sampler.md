@@ -49,9 +49,9 @@ garde les fonctions, pas la façon.
 | pièce | rôle |
 |---|---|
 | `cp_module/src/fxc_jsfx/CP Sampler.jsfx` | l'instrument : 16 pads, 32 voix, 8 paires de sorties, interpolation cubique, enveloppe A/D/S/R, étouffement (choke), lecture à l'envers, boucle, jeu tenu (gate) |
-| `cp_sampler` | le kit, pur et testé : les pads, la place de chaque paramètre, le texte de la piste, la boîte aux lettres |
-| `cp_samplerview` | la vue : la grille 4 × 4, le pad choisi (forme d'onde et sa plage, boutons) ; chaque geste rend une `Act` |
-| `cp_module/src/sampler.rs` | l'application dans REAPER : la piste du kit, l'effet, les dépôts de fichiers, l'écoute |
+| `cp_sampler` | le kit, pur et testé : les pads, la place de chaque paramètre, le texte de la piste, la boîte aux lettres ; les presets (`preset.rs` : le texte, la comparaison, l'ordre d'un chargement, l'usine) |
+| `cp_samplerview` | la vue : la barre des presets (`bar.rs`), la grille 4 × 4, le pad choisi (forme d'onde et sa plage, boutons) ; chaque geste rend une `Act` |
+| `cp_module/src/sampler.rs` | l'application dans REAPER : la piste du kit, l'effet, les dépôts de fichiers, l'écoute ; les presets dans `sampler_presets.rs` (fichiers, menus, un pas d'annulation) |
 | `tools/eel_real` | le vrai compilateur EEL2 (WDL) qui joue l'instrument hors de REAPER : notes, sons, enveloppes (repris de l'ancien dépôt) |
 
 ## L'état
@@ -82,6 +82,36 @@ garde les fonctions, pas la façon.
 - ☐ Vérifié dans REAPER avec le son : l'effet qui lit sa boîte et charge,
   un pad qui sonne. La carte son de Cedric était éteinte la nuit du 28 au
   29 ; l'auto-test le mesure.
+
+## Les presets (2026-12-21)
+
+Demande de Cedric : « J'aimerais avoir des presets dans Sampler. »
+
+- **Deux niveaux.** Un preset de KIT : les 16 pads, leur son (le chemin),
+  tous leurs réglages, le preset de chaque pad, le gain. Un preset de PAD :
+  les réglages du pad choisi (volume, pan, hauteur, plage, A/D/S/R,
+  étouffement, sortie, Reverse / Hold / Loop), son son en option. Un preset
+  de pad ne porte jamais la place du pad (ses notes) ni Mute / Solo : posé
+  sur un autre pad, il en change le son, pas la place.
+- **La barre du haut, comme la WorkStation** : `KIT ‹ champ › 💾` puis
+  `PAD ‹ champ › 💾`, mêmes jetons (`cp_ui::tokens`). ‹ › posent le preset
+  d'avant / d'après ; le champ ouvre la liste (enregistrer, enregistrer
+  sous, avec le son, renommer, supprimer) ; clic droit sur un groupe :
+  renommer, supprimer ; le point ambre : le kit (ou le pad) s'est éloigné
+  du preset posé, à un demi-pas du curseur de l'effet près.
+- **Les fichiers** : `Data/CP_Studio/sampler/kits/<nom>.txt` et
+  `.../pads/<nom>.txt`, du texte versionné (`cp_sampler_kit 1`,
+  `cp_sampler_pad 1`), une clé par ligne, chaque réglage par son nom. Un son
+  absent du disque garde son chemin et se marque sur son pad (le point
+  rouge, « File not found »), un message compte les absents.
+- **Charger un kit = un seul pas d'annulation** (le kit posé s'il n'existait
+  pas, chaque réglage, la boîte aux lettres). La piste garde le nom du
+  preset du kit et de chaque pad : l'annulation le ramène.
+- **Neuf presets de pad d'usine**, écrits en code : Init, Pluck, Long,
+  Reverse, Chop, Swell, Loop, Octave down, Octave up. Un preset de
+  l'utilisateur du même nom les cache.
+- La WorkStation n'a pas de raccourci clavier de preset : le Sampler non
+  plus.
 
 **Après la V1**
 - ☐ Une banque de plus (pads 17 à 64).
