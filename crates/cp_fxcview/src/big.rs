@@ -49,6 +49,7 @@ use cp_ui::paint::{rline, rrect};
 use cp_ui::pop::{Entry, Out, Pop};
 use cp_ui::{Button, Icon, Mods, Pointer, Theme, Tokens};
 
+use crate::amp::AMP_SLOT;
 use crate::build::{B, Chip, F, Look, Shade, Tone, src_color};
 use crate::draw::put;
 use crate::panels::{ROOTS, SCALES, SEQ_MASKS, pc_name, scale_flats};
@@ -432,7 +433,7 @@ fn trace(s: &Shape, p: R, scale: f32, out: &mut Vec<(f32, f32)>) {
 }
 
 /// Un trait en tirets (`on` plein, `off` vide), en sous-chemins.
-fn dashes(line: &[(f32, f32)], on: f32, off: f32, path: &mut Path) {
+pub(crate) fn dashes(line: &[(f32, f32)], on: f32, off: f32, path: &mut Path) {
     let mut d = 0.0f32;
     let period = on + off;
     for w in line.windows(2) {
@@ -927,16 +928,21 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
     let tk = b.tk;
     let c = tk.c;
     let slot = v.big.slot;
-    let (Some(row), Some(s), Some(look)) = (
-        crate::shapes::row_of(d, slot),
-        v.big.shown(),
-        v.big.look.clone(),
-    ) else {
+    // L'ampli de CP Source : pas de modulateur derriere lui (son nom, ses
+    // boutons sont ceux de la bande AMP).
+    let amp = slot == AMP_SLOT;
+    let row = crate::shapes::row_of(d, slot);
+    let (Some(s), Some(look)) = (v.big.shown(), v.big.look.clone()) else {
         return;
     };
+    if row.is_none() && !amp {
+        return;
+    }
     let g = v.big.geo;
-    let col = src_color(b.th, slot);
-    let global = row.global();
+    let col = shape_color(b.th, slot);
+    let global = row.is_some_and(|r| r.global());
+    let name = row.map_or("AMP", |r| r.name.as_str());
+    let on = row.is_none_or(|r| r.on);
     let bh = tk.h.md;
     let gap = tk.s(8.0);
     // Le voile (il prend la souris : rien ne traverse), l'ombre, la carte.
@@ -966,17 +972,17 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
         Ctl::None,
         Look::Dot {
             color: col,
-            hollow: !row.on,
+            hollow: !on,
         },
         "",
     );
     x += ds + gap;
-    let tw = (tk.text_w(F::Title, &row.name) + 2.0).ceil();
+    let tw = (tk.text_w(F::Title, name) + 2.0).ceil();
     let close_x = hr.right() - tk.s(8.0) - tk.s(24.0);
     let globe_x = close_x - gap - tk.s(24.0);
     b.text(
         R::new(x, hr.y, tw.min((globe_x - x).max(0.0)), hr.h - 1.0),
-        &row.name,
+        name,
         F::Title,
         c.bright,
         Align::Left,
@@ -996,49 +1002,51 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
             "It stops at its end (ONE-SHOT, SUSTAIN)"
         },
     );
-    x += gs + gap + tk.s(6.0) + gap;
-    // Des tableaux, pas des listes : rien a allouer a chaque image.
     let seg_w = |l: &str| (tk.text_w(F::Seg, l) + 2.0 * tk.s(10.0) + 2.0).ceil();
-    let labels = Mode::ALL.map(Mode::label);
-    let ws = labels.map(seg_w);
-    let parts = labels.map(|l| (None, l));
-    let tips = if global {
-        ["A global shape always loops: every track plays it in time"; 4]
-    } else {
-        crate::shapes::MODE_TIPS
-    };
-    x = b.seg_at(
-        x,
-        cy - bh / 2.0,
-        bh,
-        &parts,
-        &ws,
-        s.mode.index() as usize,
-        |i| Ctl::ShapeMode(i as u8),
-        &tips,
-        F::Seg,
-    ) + gap;
-    let preset = crate::shapes::preset_of(s).map_or("Custom", |p| p.name());
-    let pw = b.menu_w(preset).min((globe_x - gap - x).max(tk.s(40.0)));
-    b.menu(
-        R::new(x, cy - bh / 2.0, pw, bh),
-        Ctl::ShapePreset,
-        preset,
-        false,
-        true,
-        "Preset: replaces the shape (the usual shapes, ready)",
-    );
-    let glob = crate::build::glob_state(crate::build::shape_glob(row));
-    b.button_ex(
-        R::new(globe_x, cy - bh / 2.0, tk.s(24.0), bh),
-        Ctl::ModGlobal,
-        "",
-        Some(Icon::Globe),
-        glob.0,
-        glob.1,
-        Tone::Outline,
-        glob.2,
-    );
+    if let Some(row) = row {
+        x += gs + gap + tk.s(6.0) + gap;
+        // Des tableaux, pas des listes : rien a allouer a chaque image.
+        let labels = Mode::ALL.map(Mode::label);
+        let ws = labels.map(seg_w);
+        let parts = labels.map(|l| (None, l));
+        let tips = if global {
+            ["A global shape always loops: every track plays it in time"; 4]
+        } else {
+            crate::shapes::MODE_TIPS
+        };
+        x = b.seg_at(
+            x,
+            cy - bh / 2.0,
+            bh,
+            &parts,
+            &ws,
+            s.mode.index() as usize,
+            |i| Ctl::ShapeMode(i as u8),
+            &tips,
+            F::Seg,
+        ) + gap;
+        let preset = crate::shapes::preset_of(s).map_or("Custom", |p| p.name());
+        let pw = b.menu_w(preset).min((globe_x - gap - x).max(tk.s(40.0)));
+        b.menu(
+            R::new(x, cy - bh / 2.0, pw, bh),
+            Ctl::ShapePreset,
+            preset,
+            false,
+            true,
+            "Preset: replaces the shape (the usual shapes, ready)",
+        );
+        let glob = crate::build::glob_state(crate::build::shape_glob(row));
+        b.button_ex(
+            R::new(globe_x, cy - bh / 2.0, tk.s(24.0), bh),
+            Ctl::ModGlobal,
+            "",
+            Some(Icon::Globe),
+            glob.0,
+            glob.1,
+            Tone::Outline,
+            glob.2,
+        );
+    }
     b.button_ex(
         R::new(close_x, cy - bh / 2.0, tk.s(24.0), bh),
         Ctl::ShapeClose,
@@ -1056,104 +1064,110 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
     let band = R::new(body.x, body.y, body.w, tk.s(64.0));
     b.panel(band, Shade::Well);
     let cy = band.y + band.h / 2.0;
-    let (kw, kh) = (tk.s(54.0), tk.s(58.0));
-    let knobs = crate::shapes::knob_specs(s);
-    let knob = |b: &mut B, x: f32, i: usize| {
-        let (k, val, label, txt, en) = knobs[i].clone();
-        b.knob(
-            R::new(x, cy - kh / 2.0, kw, kh),
-            Ctl::ShapeKnob(k),
-            val,
-            label,
-            &txt,
-            en,
-            false,
-            if k == 0 && !en {
-                "Synced: the division sets it (turn SYNC off to set it free)"
-            } else {
-                "Drop a source here to modulate it · double-click: default"
-            },
-        );
-    };
-    let mut x = band.x + tk.s(10.0);
-    knob(b, x, 0);
-    x += kw + gap;
-    let synced = s.sync.is_some();
-    let div = s.sync.unwrap_or(v.big.last_div);
-    let sw = b.chip_w_pad("SYNC", F::Seg, 8.0);
-    let mw = b.menu_w(div.name());
-    let colw = sw.max(mw);
-    let loops = s.mode.loops();
-    b.chip_k(
-        R::new(x, cy - tk.s(24.0), sw, bh),
-        Ctl::ShapeSyncOn,
-        "SYNC",
-        synced,
-        true,
-        Chip::Caps,
-        if loops {
-            "SYNC: the rate follows the tempo"
-        } else {
-            "SYNC: the time follows the tempo"
-        },
-    );
-    b.menu(
-        R::new(x, cy + tk.s(2.0), colw, bh),
-        Ctl::ShapeSync,
-        div.name(),
-        false,
-        synced,
-        if loops {
-            "One cycle lasts… (with SYNC)"
-        } else {
-            "The whole run lasts… (with SYNC)"
-        },
-    );
-    x += colw + gap;
     let sep = |b: &mut B, x: f32, cy: f32, hh: f32| {
         b.panel(R::new(x, (cy - hh / 2.0).round(), 1.0, hh), Shade::Rule);
     };
-    sep(b, x, cy, tk.s(40.0));
-    x += 1.0 + gap;
-    let pws = ["UNI", "BI"].map(seg_w);
-    x = b.seg_at(
-        x,
-        cy - bh / 2.0,
-        bh,
-        &[(None, "UNI"), (None, "BI")],
-        &pws,
-        s.bipolar as usize,
-        |i| Ctl::ShapePol(i == 0),
-        &[
-            "Unipolar: from 0 to 1",
-            "Bipolar: from -1 to +1, around zero",
-        ],
-        F::Seg,
-    ) + gap;
-    sep(b, x, cy, tk.s(40.0));
-    x += 1.0 + gap;
-    for i in 1..4 {
-        knob(b, x, i);
+    if amp {
+        // L'ampli : ses neuf boutons (les raccourcis de la bande AMP).
+        crate::source::amp_knob_row(b, d, band);
+    } else {
+        let (kw, kh) = (tk.s(54.0), tk.s(58.0));
+        let knobs = crate::shapes::knob_specs(s);
+        let knob = |b: &mut B, x: f32, i: usize| {
+            let (k, val, label, txt, en) = knobs[i].clone();
+            b.knob(
+                R::new(x, cy - kh / 2.0, kw, kh),
+                Ctl::ShapeKnob(k),
+                val,
+                label,
+                &txt,
+                en,
+                false,
+                if k == 0 && !en {
+                    "Synced: the division sets it (turn SYNC off to set it free)"
+                } else {
+                    "Drop a source here to modulate it · double-click: default"
+                },
+            );
+        };
+        let mut x = band.x + tk.s(10.0);
+        knob(b, x, 0);
         x += kw + gap;
+        let synced = s.sync.is_some();
+        let div = s.sync.unwrap_or(v.big.last_div);
+        let sw = b.chip_w_pad("SYNC", F::Seg, 8.0);
+        let mw = b.menu_w(div.name());
+        let colw = sw.max(mw);
+        let loops = s.mode.loops();
+        b.chip_k(
+            R::new(x, cy - tk.s(24.0), sw, bh),
+            Ctl::ShapeSyncOn,
+            "SYNC",
+            synced,
+            true,
+            Chip::Caps,
+            if loops {
+                "SYNC: the rate follows the tempo"
+            } else {
+                "SYNC: the time follows the tempo"
+            },
+        );
+        b.menu(
+            R::new(x, cy + tk.s(2.0), colw, bh),
+            Ctl::ShapeSync,
+            div.name(),
+            false,
+            synced,
+            if loops {
+                "One cycle lasts… (with SYNC)"
+            } else {
+                "The whole run lasts… (with SYNC)"
+            },
+        );
+        x += colw + gap;
+        sep(b, x, cy, tk.s(40.0));
+        x += 1.0 + gap;
+        let pws = ["UNI", "BI"].map(seg_w);
+        x = b.seg_at(
+            x,
+            cy - bh / 2.0,
+            bh,
+            &[(None, "UNI"), (None, "BI")],
+            &pws,
+            s.bipolar as usize,
+            |i| Ctl::ShapePol(i == 0),
+            &[
+                "Unipolar: from 0 to 1",
+                "Bipolar: from -1 to +1, around zero",
+            ],
+            F::Seg,
+        ) + gap;
+        sep(b, x, cy, tk.s(40.0));
+        x += 1.0 + gap;
+        for i in 1..4 {
+            knob(b, x, i);
+            x += kw + gap;
+        }
+        let seed = s.seed.to_string();
+        let dw =
+            (tk.s(7.0) * 2.0 + tk.icon.lg as f32 + tk.s(5.0) + tk.text_w(F::Label, &seed) + 2.0)
+                .ceil();
+        let dh = tk.h.lg;
+        b.button_ex(
+            R::new(x, cy - dh / 2.0, dw, dh),
+            Ctl::ShapeSeed,
+            &seed,
+            Some(Icon::Dices),
+            false,
+            !global,
+            Tone::Normal,
+            if global {
+                "A global keeps its seed: every track draws the same values"
+            } else {
+                "New seed: RANDOM varies differently at each cycle (the dashes)"
+            },
+        );
     }
-    let seed = s.seed.to_string();
-    let dw =
-        (tk.s(7.0) * 2.0 + tk.icon.lg as f32 + tk.s(5.0) + tk.text_w(F::Label, &seed) + 2.0).ceil();
-    let dh = tk.h.lg;
-    b.button_ex(
-        R::new(x, cy - dh / 2.0, dw, dh),
-        Ctl::ShapeSeed,
-        &seed,
-        Some(Icon::Dices),
-        false,
-        !global,
-        Tone::Normal,
-        if global {
-            "A global keeps its seed: every track draws the same values"
-        } else {
-            "New seed: RANDOM varies differently at each cycle (the dashes)"
-        },
-    );
     // LES OUTILS : POINT | BRUSH, GRID X, SNAP Y ; retourner, effacer, l'aide.
     let ty = band.bottom() + tk.s(6.0);
     let th = tk.h.lg;
@@ -1215,6 +1229,9 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
         HELP,
     );
     let aw = tk.s(28.0);
+    // L'ampli ne se retourne ni ne s'efface (ses sections : le retard,
+    // l'attaque, le palier) ; la bande AMP le remet a l'ADSR.
+    let n_acts = if amp { 0 } else { 3 };
     let acts: [(Ctl, Icon, &str); 3] = [
         (
             Ctl::ShapeFlip(true),
@@ -1225,7 +1242,7 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
         (Ctl::ShapeClear, Icon::Eraser, "Clear: a straight line"),
     ];
     let mut ax = hx - tk.s(6.0) - 3.0 * aw - 2.0 * tk.s(6.0);
-    for (ctl, icon, tip) in acts {
+    for (ctl, icon, tip) in acts.into_iter().take(n_acts) {
         b.button_ex(
             R::new(ax, ty, aw, th),
             ctl,
@@ -1276,6 +1293,15 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
     b.push(r, Ctl::None, lk, "");
 }
 
+/// La couleur d'une forme ouverte : celle de sa source ; l'ampli, l'accent.
+pub(crate) fn shape_color(th: &Theme, slot: i32) -> Color {
+    if slot == AMP_SLOT {
+        th.accent
+    } else {
+        src_color(th, slot)
+    }
+}
+
 /// Les gestes, en une infobulle (la maquette).
 pub const HELP: &str = "Click: a point (snapped to the grid) · drag: move it · double-click: remove it\nDiamond: bend · double-click a diamond: straight, then step · Alt+click: step ↔ slope\nSUSTAIN: drag its label · Shift: no snapping · BRUSH: paint steps";
 
@@ -1286,12 +1312,15 @@ impl View {
     }
 
     /// Ouvre le grand editeur sur la forme `slot` (elle devient la forme
-    /// choisie). Une source qui n'est pas une forme : rien.
+    /// choisie), ou sur l'ampli de CP Source ([`AMP_SLOT`]). Une source qui
+    /// n'est pas une forme : rien.
     pub fn open_big(&mut self, slot: i32) {
-        if !matches!(band_of(slot), Some(Band::Shape(_))) {
+        if slot != AMP_SLOT && !matches!(band_of(slot), Some(Band::Shape(_))) {
             return;
         }
-        self.sel_slot = slot;
+        if slot != AMP_SLOT {
+            self.sel_slot = slot;
+        }
         self.modpop = None;
         let keep = Big {
             slot,
@@ -1358,8 +1387,17 @@ impl View {
             return;
         }
         let slot = self.big.slot;
-        let shape = crate::shapes::shape_of(d, slot).cloned();
-        let Some(s) = shape.filter(|_| d.track.is_some() && self.sel_slot == slot) else {
+        // L'ampli : la forme qui joue (generee, ou dessinee et ses boutons en
+        // raccourcis).
+        let shape = if slot == AMP_SLOT {
+            let def = crate::source::defaults();
+            Some(crate::amp::effective(d, d.source.unwrap_or(&def)))
+        } else {
+            crate::shapes::shape_of(d, slot)
+                .cloned()
+                .filter(|_| self.sel_slot == slot)
+        };
+        let Some(s) = shape.filter(|_| d.track.is_some()) else {
             self.drag = None;
             self.big.draft = None;
             self.close_big();
@@ -1395,7 +1433,7 @@ impl View {
             area: self.big.geo.area,
             plot: self.big.geo.plot,
             scale: th.scale,
-            color: src_color(th, slot),
+            color: shape_color(th, slot),
             c: tk.c,
             tool: self.big.tool,
             grid: self.big.grid,
@@ -1522,6 +1560,10 @@ impl View {
     /// Une ecriture retenue d'un geste (le module l'appelle a chaque image) :
     /// la souris s'est arretee, le son rattrape le dessin.
     pub fn shape_flush(&mut self, now: Instant) -> Option<Act> {
+        // Le puits de l'ampli retient ses ecritures de la meme facon.
+        if let Some(a) = self.amp_flush(now) {
+            return Some(a);
+        }
         if !matches!(self.drag, Some(Drag::Shape(_))) || !self.big.unsent {
             return None;
         }
@@ -1788,6 +1830,10 @@ impl View {
             Ctl::ShapeExpand => {
                 let s = self.sel_slot;
                 self.open_big(s);
+                Some(Act::Changed)
+            }
+            Ctl::AmpExpand => {
+                self.open_big(AMP_SLOT);
                 Some(Act::Changed)
             }
             Ctl::ShapeClose => {

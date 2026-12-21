@@ -1207,6 +1207,64 @@ mod tests {
         );
     }
 
+    /// L'AMPLI DESSINE ARRIVE PAR LA BOITE (la bande AMP de la WorkStation
+    /// l'y ecrit) : la note suit le dessin (un creux au milieu de la chute,
+    /// que la forme generee n'a pas), et l'etat le garde.
+    #[test]
+    fn the_drawn_amp_arrives_by_the_mailbox_and_stays_in_the_state() {
+        use cp_shape::amp;
+        // La forme generee des reglages par defaut, un creux de plus au
+        // milieu de la chute (le geste de la bande).
+        let t = amp::Times {
+            dly: 0.0,
+            atk: cp_source::time_s(PARAMS[p::ATTACK].1),
+            hld: 0.0,
+            dec: cp_source::time_s(PARAMS[p::DECAY].1),
+            sus: PARAMS[p::SUSTAIN].1,
+            rel: cp_source::time_s(PARAMS[p::RELEASE].1),
+        };
+        let mut d = amp::free(&t);
+        let sec = amp::sections(&d);
+        let (a, b) = (d.points()[sec.decay.0].x, d.points()[sec.decay.1].x);
+        let mid = 0.5 * (a + b);
+        d.add_point(mid, 0.05).unwrap();
+        let at = (mid * d.ms / 1000.0 * 48000.0) as usize;
+        let table = Table {
+            amp: Some(d.clone()),
+            ..Table::default()
+        };
+        // Une boite a lui (les tests tournent ensemble).
+        let n = 3557;
+        std::fs::create_dir_all(mailbox::dir()).unwrap();
+        std::fs::write(modu::path(n), table.to_text()).unwrap();
+        let level = |x: &[f32]| rms(&x[at - 300..at + 300]);
+        let plain = {
+            let c = Bench::<Source>::new(48000.0, 512).unwrap();
+            c.process(64, &[note(0)]);
+            c.process((at + 2000) as u32, &[]).0
+        };
+        let b = Bench::<Source>::new(48000.0, 512).unwrap();
+        b.process(64, &[param(modu::MAILBOX, mailbox::value_of(n))]);
+        b.main_thread();
+        b.process(64, &[note(0)]);
+        let drawn = b.process((at + 2000) as u32, &[]).0;
+        assert!(
+            level(&drawn) < 0.3 * level(&plain),
+            "{} {}",
+            level(&drawn),
+            level(&plain)
+        );
+        // L'etat garde l'ampli ; le fichier parti, un plugin neuf le joue.
+        let saved = String::from_utf8(b.save().unwrap()).unwrap();
+        assert!(saved.contains("\nmod amp\n"), "{saved}");
+        std::fs::remove_file(modu::path(n)).unwrap();
+        let c = Bench::<Source>::new(48000.0, 512).unwrap();
+        assert!(c.load(saved.as_bytes()));
+        c.process(64, &[note(0)]);
+        let again = c.process((at + 2000) as u32, &[]).0;
+        assert!((level(&again) - level(&drawn)).abs() < 0.05 * level(&plain));
+    }
+
     /// LA PROFONDEUR A L'ECHANTILLON : un evenement de profondeur au milieu
     /// d'un bloc agit a son echantillon (avant lui, le son sans modulation).
     #[test]

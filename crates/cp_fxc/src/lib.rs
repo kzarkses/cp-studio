@@ -19,7 +19,10 @@
 //! - [`jsfx`] : les curseurs d'un JSFX lus dans son texte (leur defaut, leur
 //!   course, leur forme) ;
 //! - [`srcmod`] : la table de la modulation interne de CP Source, faite du
-//!   plan (les formes qui courent dans CP Source, a l'echantillon).
+//!   plan (les formes qui courent dans CP Source, a l'echantillon) ;
+//! - [`srcamp`] : l'ampli de CP Source en forme (la bande AMP : la forme qui
+//!   joue, ses boutons en raccourcis, ses presets, les formes qui le
+//!   suivent).
 
 pub mod adopt;
 pub mod chain;
@@ -34,6 +37,7 @@ pub mod pad;
 pub mod preset;
 pub mod roll;
 pub mod slots;
+pub mod srcamp;
 pub mod srcmod;
 pub mod store;
 

@@ -388,8 +388,16 @@ L'ordre :
      de la v0.3 à 4e-5 près) ou dessinée, DLY/A/H/D/S/R en raccourcis ;
    - coût, pire cas (16 voix, 8 routes à 1 kHz par voix) : 185 ms par
      seconde de son contre 61 sans modulation (release ; la v0.3 : 54).
-   Reste : l'interface (dessiner l'ampli, voir les routes internes) ; les
-   sources de note par voix (NOTE, VEL, RAND) ; à entendre dans REAPER.
+   Reste : voir les routes internes ; les sources de note par voix (NOTE,
+   VEL, RAND) ; à entendre dans REAPER.
+11. ✅ (21/12) L'ampli de la Source se dessine (la maquette
+   `SourceAmpShape`) : la bande AMP montre la forme qui joue (générée, ou
+   dessinée et ses boutons en raccourcis), ses points clés tournent Delay,
+   A, Hold, D, S, R ; un point posé ou une courbe la rend dessinée (la
+   boîte aux lettres de CP Source, les formes « follow AMP » la prennent) ;
+   le retour à l'ADSR, les presets (ADSR, Pluck, Pad, Swell, Gate), le
+   grand éditeur ouvert sur l'ampli ; Vel passe de PLAY à l'AMP (la note
+   douce s'y dessine). Reste : à manipuler et à entendre dans REAPER.
 
 Restent de l'ancien plan du hub : un panneau dans sa propre fenêtre (le
 standalone), remplacer ce que faisait gmem, enregistrer le clavier en item

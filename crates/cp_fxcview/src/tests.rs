@@ -15,6 +15,7 @@ use cp_ui::{Button, Ev, IconCache, Mods, Theme};
 use super::*;
 use crate::panels::SRC;
 
+mod amp;
 mod big;
 mod modpop;
 mod patch;
@@ -236,6 +237,7 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
         guids: Guids::default(),
         capture: 2,
         mods: &w.mods,
+        amp: AmpData::default(),
     }
 }
 

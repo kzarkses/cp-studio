@@ -83,6 +83,13 @@ pub(crate) struct CPart {
     pub(crate) srcmod_text: Option<(String, String)>,
     pub(crate) srcmod_box: u32,
     pub(crate) srcmod_full_said: bool,
+    /// L'ampli de CP Source en forme (`fxc_srcamp.rs`) : le texte de l'ampli
+    /// dessine de la piste (tel que lu), sa forme, son preset de depart, le
+    /// tempo du projet.
+    pub(crate) amp_text: String,
+    pub(crate) amp_drawn: Option<cp_shape::Shape>,
+    pub(crate) amp_preset: String,
+    pub(crate) amp_tempo: cp_fxc::srcamp::Tempo,
     /// La piste montree porte des modulateurs d'avant (la banque, les
     /// enveloppes ENV 1-4) : la migration vers les formes attend (que
     /// REAPER s'arrete de jouer).
@@ -276,6 +283,10 @@ impl CPart {
                 .map_or(1, |d| d.as_secs())
                 % 4000) as u32,
             srcmod_full_said: false,
+            amp_text: String::new(),
+            amp_drawn: None,
+            amp_preset: cp_fxc::srcamp::DEFAULT_PRESET.into(),
+            amp_tempo: cp_fxc::srcamp::Tempo::default(),
             shape_migrate: false,
             sg: None,
             seq: None,
@@ -520,6 +531,13 @@ impl App {
         self.fxc.heads.clear();
         self.own_load();
         self.mods_refresh_rows();
+        // L'ampli de la piste (son dessin, son preset) ; le grand editeur
+        // ouvert sur celui de l'autre piste se ferme.
+        if self.fxc.view.big.slot == cp_fxcview::amp::AMP_SLOT {
+            self.fxc.view.close_big();
+        }
+        self.fxc.view.amp_forget();
+        self.fxc_amp_read();
         let Some(t) = tk else {
             self.fxc.t = Track::default();
             self.fxc.view.mark();
@@ -828,6 +846,11 @@ impl App {
             guids: self.fxc_guids(),
             capture: self.fxc.capture.armed.len(),
             mods: &p.mods_rows,
+            amp: cp_fxcview::AmpData {
+                drawn: p.amp_drawn.as_ref(),
+                preset: &p.amp_preset,
+                tempo: p.amp_tempo,
+            },
         };
         view.layout(&d, &th, w, h);
         self.fxc.view = view;
@@ -1143,6 +1166,7 @@ impl App {
                 let p = match self.fxc.view.hit(cx, cy) {
                     Ctl::DockHandle => cp_ui::Pointer::ItemMove,
                     Ctl::ShapeArea => self.fxc.view.big_pointer(),
+                    Ctl::AmpWell => self.fxc.view.amp_pointer(),
                     Ctl::Seam(_) => cp_ui::Pointer::ResizeWE,
                     Ctl::TileDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_) => {
                         cp_ui::Pointer::HandScroll

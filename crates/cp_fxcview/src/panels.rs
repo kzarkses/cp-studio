@@ -89,36 +89,6 @@ pub(crate) fn secs(t: f64) -> String {
     }
 }
 
-/// La forme d'une enveloppe DAHDSR (secondes ; la tenue 0..1), des points
-/// 0..1 (y vers le haut) : les etages au prorata de la racine de leur duree.
-pub(crate) fn env_curve(t: [f64; 6]) -> Vec<(f32, f32)> {
-    let sh = |t: f64, max: f64| (t / max).clamp(0.0, 1.0).sqrt() as f32;
-    let (dl, a, h, dc, s, rl) = (
-        sh(t[0], 2.0) * 0.12,
-        sh(t[1], 5.0) * 0.22 + 0.01,
-        sh(t[2], 2.0) * 0.12,
-        sh(t[3], 5.0) * 0.22 + 0.01,
-        t[4].clamp(0.0, 1.0) as f32,
-        sh(t[5], 5.0) * 0.20 + 0.01,
-    );
-    let mut x = 0.0;
-    let mut pts = vec![(0.0, 0.0)];
-    x += dl;
-    pts.push((x, 0.0));
-    x += a;
-    pts.push((x, 1.0));
-    x += h;
-    pts.push((x, 1.0));
-    x += dc;
-    pts.push((x, s));
-    x += 0.12;
-    pts.push((x, s));
-    x += rl;
-    pts.push((x, 0.0));
-    let k = 1.0 / x.max(0.01);
-    pts.into_iter().map(|(a, b)| (a * k, b)).collect()
-}
-
 // ---------------------------------------------------------------------------
 // Le sequenceur
 // ---------------------------------------------------------------------------

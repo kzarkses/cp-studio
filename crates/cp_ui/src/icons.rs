@@ -86,6 +86,8 @@ pub enum Icon {
     Dices,
     /// Les recents.
     History,
+    /// Revenir (la fleche qui tourne a gauche, Lucide `rotate-ccw`).
+    RotateCcw,
     /// Les plus utilises.
     TrendingUp,
     /// Allumer, contourner un effet.
@@ -309,6 +311,9 @@ impl Icon {
             }
             Icon::Dices => {
                 r#"<rect width="12" height="12" x="2" y="10" rx="2" ry="2" /><path d="m17.92 14 3.5-3.5a2.24 2.24 0 0 0 0-3l-5-4.92a2.24 2.24 0 0 0-3 0L10 6" /><circle cx="6" cy="18" r="0.9" /><circle cx="10" cy="14" r="0.9" /><circle cx="15" cy="6" r="0.9" /><circle cx="18" cy="9" r="0.9" />"#
+            }
+            Icon::RotateCcw => {
+                r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" />"#
             }
             Icon::History => {
                 r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l4 2" />"#
@@ -643,6 +648,7 @@ mod tests {
             Icon::Zap,
             Icon::Dices,
             Icon::History,
+            Icon::RotateCcw,
             Icon::TrendingUp,
             Icon::Power,
             Icon::Ellipsis,
