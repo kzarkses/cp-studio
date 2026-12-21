@@ -16,11 +16,37 @@
 //!
 //! Aucune allocation : la forme est un tableau fixe, l'etat quelques
 //! nombres.
+//!
+//! LE RACCORD (21 decembre, « des clics quand je modifie les courbes et les
+//! points pendant que le son tourne ») : une forme qui change en courant (ses
+//! points, son point SUSTAIN, sa phase ; ou son mode, sa division, sa
+//! polarite, sa graine) ne fait jamais sauter la sortie. L'ecart entre ce
+//! qu'elle rendait a la fin du bloc d'avant et ce que la nouvelle rend au
+//! meme instant (meme position, meme etat : la phase et l'etat ne bougent
+//! pas) s'ajoute a la sortie et retombe en ligne droite a zero en
+//! [`GLIDE_S`]. La sortie glisse ainsi de l'ancienne forme a la nouvelle ;
+//! deux changements qui se suivent se raccordent l'un a l'autre (l'ecart part
+//! de ce qui sortait, raccord compris). Le JSFX fait exactement la meme chose
+//! (`tests/jsfx_exact.rs`). Sans changement, rien ne bouge : la sortie reste
+//! la forme au bit pres.
 
 use crate::model::{Draw, K_LINEAR, Mode, Point, Seg, Shape, clamp01, eval};
 
 /// Le pas de la grille, en echantillons.
 pub const TICK: u32 = 32;
+
+/// LE RACCORD d'une forme qui change en courant (secondes) : l'ecart retombe
+/// a zero en ligne droite en ce temps.
+///
+/// POURQUOI 20 MS : un lien de REAPER lit la sortie du JSFX une fois par bloc
+/// audio (512 echantillons a 48 kHz : 10,7 ms). Un raccord plus court qu'un
+/// bloc ne raccorderait rien pour un effet tiers : le saut arriverait entier
+/// au bloc suivant. 20 ms le coupent en deux marches au moins a 512, en huit
+/// a 128 ; un geste du grand editeur ecrit toutes les 40 ms, chaque raccord
+/// finit avant le suivant. Dans CP Source (a l'echantillon), c'est une rampe
+/// de 20 ms : un saut de toute la course y monte au plus de 1/960 par
+/// echantillon, la pente d'un sinus plein de 8 Hz, bien sous l'audible.
+pub const GLIDE_S: f64 = 0.02;
 
 /// Le transport au debut d'un bloc.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -213,12 +239,18 @@ impl Runner {
         &self.core
     }
 
-    /// Une forme neuve (ses points, ses reglages) : l'etat reste. Un point
-    /// SUSTAIN tenu suit son nouveau x. Un autre mode remet l'etat au repos
-    /// au bloc suivant.
+    /// Une forme neuve (ses points, ses reglages) : l'etat reste, la phase
+    /// aussi. Un point SUSTAIN tenu suit son nouveau x. Un autre mode remet
+    /// l'etat au repos au bloc suivant. La sortie s'y raccorde
+    /// ([`GLIDE_S`]).
     pub fn set_shape(&mut self, shape: Shape) {
-        self.shape = shape;
-        self.core.reshape(&self.shape);
+        let old = std::mem::replace(&mut self.shape, shape);
+        self.core.reshape_from(&old, &self.shape);
+    }
+
+    /// Un raccord court-il (la sortie glisse encore vers la forme) ?
+    pub fn gliding(&self) -> bool {
+        self.core.gliding()
     }
 
     /// La sortie (0..1) a la fin du dernier bloc : ce que le curseur cache
@@ -344,9 +376,21 @@ pub struct Core {
     tleft: u32,
     // La forme, calculee a chaque changement.
     xs: f64,
+    /// La graine vue au bloc precedent (une autre : un raccord).
+    seed: u32,
     // Les sorties.
     out: f64,
     pho: f64,
+    /// LE RACCORD : l'ecart au depart (0 : aucun), les echantillons passes
+    /// depuis son depart au debut du bloc, sa longueur ; la sortie avant
+    /// lissage (raccord compris) au dernier echantillon rendu, et si elle est
+    /// connue ; une forme neuve attend le debut du bloc pour se raccorder.
+    gl: f64,
+    glc: f64,
+    gn: f64,
+    o_end: f64,
+    o_ok: bool,
+    join: bool,
     /// Le segment lu au dernier echantillon (le rendu a l'echantillon).
     seg: SegCache,
 }
@@ -522,8 +566,15 @@ impl Core {
             boff: 0,
             tleft: TICK,
             xs,
+            seed: 0,
             out: neutral,
             pho: 0.0,
+            gl: 0.0,
+            glc: 0.0,
+            gn: 1.0,
+            o_end: neutral,
+            o_ok: false,
+            join: false,
             seg: SegCache::NONE,
         }
     }
@@ -535,13 +586,68 @@ impl Core {
         Core::with(0.0, 1.0)
     }
 
-    /// La forme a change (ses points, ses reglages) : l'etat reste. Un point
-    /// SUSTAIN tenu suit son nouveau x.
+    /// La forme a change (ses points, ses reglages) : l'etat reste, la
+    /// position aussi. Un point SUSTAIN tenu suit son nouveau x. Sans
+    /// raccord : celui qui l'appelle corrige lui-meme le saut (l'ampli de CP
+    /// Source, a sa loi) ; sinon [`Core::reshape_from`].
     pub fn reshape(&mut self, sh: &Shape) {
         self.seg.ok = false;
         self.xs = sh.sus_x();
         if self.st == State::Hold {
             self.set_pos(self.xs);
+        }
+        // Le retard tenu suit la montee redessinee : elle reprendra la ou
+        // elle passe maintenant par le niveau tenu (sinon la fin du retard
+        // sauterait plus tard, hors de tout raccord).
+        if self.hold_on {
+            match self.delay_hold(sh, self.hold) {
+                Some(x) => self.skip = x - x1(sh),
+                None => self.hold_on = false,
+            }
+        }
+    }
+
+    /// LA FORME CHANGE EN COURANT, de `old` a `new` : l'etat et la phase
+    /// restent ([`Core::reshape`]). Si ses points, son point SUSTAIN ou sa
+    /// phase ont change (ce que la boite aux lettres du JSFX porte), la
+    /// sortie s'y raccorde au debut du bloc suivant ([`GLIDE_S`]) ; un autre
+    /// mode, une autre division, une autre polarite, une autre graine s'y
+    /// raccordent d'eux-memes ([`Core::begin`]).
+    pub fn reshape_from(&mut self, old: &Shape, new: &Shape) {
+        if old.points() != new.points() || old.sus != new.sus || old.phase != new.phase {
+            self.join = true;
+        }
+        self.reshape(new);
+    }
+
+    /// La duree libre d'une forme qui s'arrete a change sans que rien ne la
+    /// recommence (l'ampli de CP Source, dont le bloc ne recommence pas) : le
+    /// pas suit, la position reste.
+    pub fn retime(&mut self, sh: &Shape) {
+        if sh.mode.loops() || sh.sync.is_some() || self.sr <= 0.0 {
+            return;
+        }
+        let inc = 1000.0 / (sh.ms * self.sr);
+        if inc != self.inc {
+            self.set_pos(self.pos);
+            self.inc = inc;
+        }
+    }
+
+    /// Un raccord court-il ?
+    pub fn gliding(&self) -> bool {
+        self.gl != 0.0
+    }
+
+    /// La sortie avant lissage, raccord compris : `o` plus l'ecart du
+    /// raccord a cet echantillon, bornee a 0..1.
+    #[inline]
+    fn glide(&self, o: f64) -> f64 {
+        let c = self.glc + self.boff as f64;
+        if c < self.gn {
+            clamp01(o + self.gl * (1.0 - c / self.gn))
+        } else {
+            o
         }
     }
 
@@ -588,6 +694,31 @@ impl Core {
     pub fn begin(&mut self, sh: &Shape, c: &Clock) {
         self.seg.ok = false;
         let mode = sh.mode;
+        // Le raccord qui court : son compte avance du bloc d'avant ; fini, il
+        // s'eteint.
+        if self.gl != 0.0 {
+            self.glc += self.boff as f64;
+        }
+        let gn = (GLIDE_S * c.srate + 0.5).floor().max(1.0);
+        if self.gl != 0.0 && self.glc >= gn {
+            self.gl = 0.0;
+        }
+        let div = match sh.sync {
+            Some(d) => d.beats(c.bar),
+            None => 0.0,
+        };
+        // Ce qui fait sauter la sortie : une forme neuve, un autre mode, une
+        // autre division (calee, la position est `beat / division`), une
+        // autre polarite, une autre graine. Le raccord se pose a la fin de ce
+        // debut de bloc, la nouvelle forme reglee.
+        let neutral = sh.neutral();
+        let join = self.o_ok
+            && (self.join
+                || self.mode.is_some_and(|m| m != mode)
+                || div != self.div
+                || neutral != self.neutral
+                || sh.seed != self.seed);
+        self.join = false;
         if self.mode != Some(mode) {
             self.st = State::Rest;
             self.g = 1.0;
@@ -599,10 +730,6 @@ impl Core {
             self.mode = Some(mode);
         }
         let bps = c.tempo / (60.0 * c.srate);
-        let div = match sh.sync {
-            Some(d) => d.beats(c.bar),
-            None => 0.0,
-        };
         let inc = if div > 0.0 {
             bps / div
         } else if mode.loops() {
@@ -615,7 +742,7 @@ impl Core {
         } else {
             1.0
         };
-        let (sm, amount, neutral) = (sh.smooth, sh.amount, sh.neutral());
+        let (sm, amount) = (sh.smooth, sh.amount);
         // Un autre pas : la position d'ici devient la base.
         if inc != self.inc {
             self.set_pos(self.pos);
@@ -638,6 +765,18 @@ impl Core {
         self.beat = c.beat;
         self.bps = bps;
         self.boff = 0;
+        self.seed = sh.seed;
+        self.gn = gn;
+        if join {
+            // La nouvelle forme ici, a la position de ce debut de bloc :
+            // l'ecart a ce qui sortait est le raccord.
+            if self.lock {
+                self.set_pos((self.beat + self.boff as f64 * self.bps) / self.div);
+            }
+            let o = self.neutral + (self.raw_fast(sh) - self.neutral) * self.amt;
+            self.gl = self.o_end - o;
+            self.glc = 0.0;
+        }
     }
 
     /// `n` echantillons du bloc ; un pas de la grille a chaque multiple de
@@ -672,6 +811,10 @@ impl Core {
     pub fn wake(&mut self) {
         self.fresh = true;
         self.was_playing = false;
+        // Rien ne sortait : rien a raccorder.
+        self.o_ok = false;
+        self.gl = 0.0;
+        self.join = false;
     }
 
     /// Un bloc entier : `edges` dates dans le bloc, dans l'ordre.
@@ -706,7 +849,12 @@ impl Core {
         if self.lock {
             self.set_pos((self.beat + self.boff as f64 * self.bps) / self.div);
         }
-        let o = self.neutral + (self.raw_fast(sh) - self.neutral) * self.amt;
+        let mut o = self.neutral + (self.raw_fast(sh) - self.neutral) * self.amt;
+        if self.gl != 0.0 {
+            o = self.glide(o);
+        }
+        self.o_end = o;
+        self.o_ok = true;
         self.out = if self.fresh || self.sm <= 0.0 {
             o
         } else {
@@ -728,7 +876,7 @@ impl Core {
     pub fn render(&mut self, sh: &Shape, out: &mut [f64]) {
         let mut i = 0;
         while i < out.len() {
-            if self.sm <= 0.0 && !self.lock && !self.hold_on {
+            if self.sm <= 0.0 && !self.lock && !self.hold_on && self.gl == 0.0 {
                 let m = self.render_fast(sh, &mut out[i..]);
                 if m > 0 {
                     i += m;
@@ -847,7 +995,10 @@ impl Core {
                 self.tick(sh);
                 self.tleft = TICK;
             }
+            // Sans lissage ni raccord, la sortie est la sortie avant lissage.
             self.out = out[done - 1];
+            self.o_end = self.out;
+            self.o_ok = true;
         }
         done
     }
@@ -1021,7 +1172,10 @@ impl Core {
         if self.lock {
             self.set_pos((self.beat + self.boff as f64 * self.bps) / self.div);
         }
-        let o = self.neutral + (self.raw_fast(sh) - self.neutral) * self.amt;
+        let mut o = self.neutral + (self.raw_fast(sh) - self.neutral) * self.amt;
+        if self.gl != 0.0 {
+            o = self.glide(o);
+        }
         if self.fresh {
             self.s = o;
             self.fresh = false;

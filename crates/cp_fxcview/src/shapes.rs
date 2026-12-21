@@ -124,10 +124,12 @@ pub fn preset_of(s: &Shape) -> Option<Preset> {
     })
 }
 
-/// Le texte de RATE (une boucle) ou de TIME (une forme qui s'arrete).
+/// Le texte de RATE (une boucle) ou de TIME (une forme qui s'arrete) : sa
+/// division calee (le nom court : `1/4d`, `1/8t`, `2 bars`), sinon sa
+/// vitesse ou sa duree. Le meme partout : les boutons, les noeuds de PATCH.
 pub fn rate_text(s: &Shape) -> String {
     match s.sync {
-        Some(d) => d.name().to_string(),
+        Some(d) => d.label().to_string(),
         None if s.mode.loops() => {
             if s.hz < 1.0 {
                 format!("{:.3} Hz", s.hz)
@@ -151,22 +153,28 @@ pub fn rate_text(s: &Shape) -> String {
 
 /// Les quatre boutons d'une forme (l'editeur compact et le grand) : (rang
 /// de `Ctl::ShapeKnob`, position 0..1, nom, valeur, permis). RATE (une
-/// boucle) ou TIME (une forme qui s'arrete), sans effet quand la forme est
-/// calee sur le tempo ; AMOUNT, SMOOTH, RANDOM.
-pub(crate) fn knob_specs(s: &Shape) -> [(u8, f64, &'static str, String, bool); 4] {
+/// boucle) ou TIME (une forme qui s'arrete) : libre, sa vitesse ou sa
+/// duree ; CALEE, sa division, le bouton parcourant les trente divisions de
+/// la plus lente a la plus rapide (`cp_shape::rate`, une mesure de `bar`
+/// noires) ; AMOUNT, SMOOTH, RANDOM.
+pub(crate) fn knob_specs(s: &Shape, bar: f64) -> [(u8, f64, &'static str, String, bool); 4] {
     let first = if s.mode.loops() {
         Field::Rate
     } else {
         Field::Time
     };
     let first_raw = if s.mode.loops() { s.hz } else { s.ms };
+    let pos = match s.sync {
+        Some(d) => cp_shape::rate::knob_of(d, bar),
+        None => knob(first, first_raw),
+    };
     [
         (
             0,
-            knob(first, first_raw),
+            pos,
             if s.mode.loops() { "RATE" } else { "TIME" },
             rate_text(s),
-            s.sync.is_none(),
+            true,
         ),
         (
             1,
@@ -194,6 +202,16 @@ pub(crate) fn knob_specs(s: &Shape) -> [(u8, f64, &'static str, String, bool); 4
             true,
         ),
     ]
+}
+
+/// L'infobulle d'un bouton d'une forme : le premier, cale, parcourt les
+/// divisions.
+pub(crate) fn knob_tip(s: &Shape, k: u8) -> &'static str {
+    if k == 0 && s.sync.is_some() {
+        "Synced: turn to step through the divisions, slow to fast · Shift: finer · double-click: 1 bar"
+    } else {
+        "Drop a source here to modulate it · double-click: default"
+    }
 }
 
 /// Les modes, dans l'ordre du segment.
@@ -290,7 +308,7 @@ pub(crate) fn shape_editor(
         "Presets: one model, each shape a setting",
     );
     let mut x = r.x + mw + tk.sp.x4;
-    let sync = s.sync.map_or("Free", |d| d.name());
+    let sync = s.sync.map_or("Free", |d| d.label());
     let syw =
         (tk.s(8.0) + tk.icon.md as f32 + tk.sp.x5 + tk.text_w(F::Label, sync) + tk.s(8.0) + 2.0)
             .ceil();
@@ -362,7 +380,7 @@ pub(crate) fn shape_editor(
     // Les quatre boutons : 54 x 58, 2 px entre eux.
     let kw = tk.s(54.0).min(((r.w - 3.0 * tk.sp.x2) / 4.0).floor());
     let kh = tk.s(58.0);
-    let knobs = knob_specs(s);
+    let knobs = knob_specs(s, d.amp.tempo.bar);
     for (i, (k, val, label, txt, en)) in knobs.into_iter().enumerate() {
         b.knob(
             R::new(r.x + (kw + tk.sp.x2) * i as f32, y, kw, kh),
@@ -372,7 +390,7 @@ pub(crate) fn shape_editor(
             &txt,
             en,
             false,
-            "Drop a source here to modulate it",
+            knob_tip(s, k),
         );
     }
     y += kh + gap;

@@ -27,7 +27,7 @@ use cp_fxc::mods::{self, OldEnv, OldLfo, SlotMap, TrackMods};
 use cp_fxc::mods_old;
 use cp_fxc::slots::{FxKind, bank, notes, shapes};
 use cp_shape::jsfx::{self as sj, Field};
-use cp_shape::{Mode, Shape, mailbox};
+use cp_shape::{Mode, Shape, mailbox, rate};
 use cp_sys::fxc::Tk;
 
 use crate::App;
@@ -103,6 +103,25 @@ impl App {
         moved
     }
 
+    /// Relit les curseurs du slot `n` seul (une forme vient d'y etre
+    /// ecrite, les autres n'ont pas bouge) : 26 appels a REAPER au lieu de
+    /// 418 a chaque ecriture d'un geste (25 par seconde). Une premiere
+    /// lecture, ou un JSFX d'une autre taille : tout.
+    fn fxc_read_shape_slot(&mut self, fx: usize, n: usize) {
+        let Some(t) = self.fxc.tk else { return };
+        let np = self.r.xc_param_count(t, fx);
+        match self.fxc.shapes.take() {
+            Some(prev) if prev.raw.len() == np => {
+                let ps: Vec<usize> = Field::ALL.iter().map(|&f| shapes::p(n, f)).collect();
+                let j = self.fxc_read_js(t, fx, false, false, Some(&prev), &ps);
+                self.fxc.shapes = Some(j);
+            }
+            _ => {
+                self.fxc_read_shapes(true);
+            }
+        }
+    }
+
     /// Le menage des boites, une fois par session : un fichier de plus d'une
     /// heure n'est plus lu par personne (chaque JSFX garde ses points dans
     /// son etat ; une boite ne sert que le temps d'etre lue).
@@ -145,18 +164,23 @@ impl App {
         }
     }
 
-    /// Un reglage d'un slot que des liens menent : sa base (le lien la
-    /// porte), sinon sa valeur.
-    fn shape_raw(&self, t: Tk, fx: usize, p: usize) -> f64 {
+    /// La base (normalisee) d'un reglage d'un slot que des liens menent :
+    /// le lien la porte ; rien s'il n'est pas mene.
+    fn shape_base(&self, t: Tk, fx: usize, p: usize) -> Option<f64> {
         let modded = self
             .r
             .xc_cfg(t, fx, &format!("param.{p}.mod.active"))
             .is_some_and(|s| s.trim() == "1");
-        let base = modded
+        modded
             .then(|| self.r.xc_cfg(t, fx, &format!("param.{p}.mod.baseline")))
             .flatten()
-            .and_then(|s| s.trim().parse::<f64>().ok());
-        match base {
+            .and_then(|s| s.trim().parse::<f64>().ok())
+    }
+
+    /// Un reglage d'un slot que des liens menent : sa base (le lien la
+    /// porte), sinon sa valeur.
+    fn shape_raw(&self, t: Tk, fx: usize, p: usize) -> f64 {
+        match self.shape_base(t, fx, p) {
             Some(b) => shapes::raw(p, b),
             None => self.r.xc_get_raw(t, fx, p).0,
         }
@@ -171,6 +195,12 @@ impl App {
     /// ECRIT une forme dans le slot `n` (1..16) : ses reglages (seulement ce
     /// qui differe), ses points par la boite aux lettres (`points`), son
     /// interrupteur (`on`).
+    ///
+    /// UN REGLAGE QUE DES SOURCES MENENT se compare a sa BASE et s'ecrit dans
+    /// son lien (`mod.baseline`), jamais dans le curseur : celui-ci porte la
+    /// valeur menee, qui bouge a chaque bloc. Avant, chaque ecriture d'un
+    /// geste (25 par seconde) la trouvait differente et y recrivait une valeur
+    /// menee perimee : l'amount ou la vitesse menes sautaient.
     pub(crate) fn shape_put(
         &mut self,
         t: Tk,
@@ -181,11 +211,36 @@ impl App {
         on: Option<bool>,
     ) {
         let r = self.r;
+        let guid = (self.fxc.tk == Some(t))
+            .then(|| self.fxc.chain.fx.get(fx).map(|f| f.guid.clone()))
+            .flatten();
         for f in sj::SETTINGS {
             let p = shapes::p(n, f);
             let v = sj::value(s, f);
-            if (r.xc_get_raw(t, fx, p).0 - v).abs() > 1e-9 {
-                r.xc_set_raw(t, fx, p, v);
+            match self.shape_base(t, fx, p) {
+                Some(b) => {
+                    let nb = shapes::norm(p, v);
+                    if (b - nb).abs() > 1e-8 {
+                        r.xc_set_cfg(
+                            t,
+                            fx,
+                            &format!("param.{p}.mod.baseline"),
+                            &format!("{nb:.9}"),
+                        );
+                        // Le modele de la piste montree suit son lien.
+                        if let Some(ps) = guid
+                            .as_ref()
+                            .and_then(|g| self.fxc.t.params.get_mut(&pkey(g, p)))
+                        {
+                            ps.base = nb;
+                        }
+                    }
+                }
+                None => {
+                    if (r.xc_get_raw(t, fx, p).0 - v).abs() > 1e-9 {
+                        r.xc_set_raw(t, fx, p, v);
+                    }
+                }
             }
         }
         if points {
@@ -215,7 +270,7 @@ impl App {
             r.xc_set_raw(t, fx, shapes::p(n, Field::On), o as u8 as f64);
         }
         if self.fxc.tk == Some(t) {
-            self.fxc_read_shapes(true);
+            self.fxc_read_shape_slot(fx, n);
         }
         // Sa copie dans CP Source (la modulation interne) suit.
         self.srcmod_patch(t, n, s);
@@ -319,12 +374,18 @@ impl App {
         }
     }
 
-    /// SYNC du grand editeur : la forme se cale sur le tempo (la derniere
-    /// division qu'elle avait), ou redevient libre.
+    /// SYNC du grand editeur : la forme se cale sur le tempo (la division la
+    /// plus proche de sa vitesse, ou de sa duree, au tempo du moment), ou
+    /// redevient libre (la vitesse, ou la duree, de sa division) : la forme
+    /// garde son allure (`cp_shape::rate`).
     pub(crate) fn shape_sync_toggle(&mut self) {
-        let d = self.fxc.view.big.last_div();
+        let tempo = self.fxc.amp_tempo;
         self.shape_edit(false, |s| {
-            s.sync = if s.sync.is_some() { None } else { Some(d) };
+            if s.sync.is_some() {
+                rate::sync_off(s, tempo.bpm, tempo.bar);
+            } else {
+                rate::sync_on(s, tempo.bpm, tempo.bar);
+            }
             // Comme le menu de la synchro : un reglage que l'ampli ne tient
             // plus.
             true
@@ -364,7 +425,8 @@ impl App {
         }
     }
 
-    /// Le menu de la synchro : libre, ou une des 30 divisions.
+    /// Le menu de la synchro : libre, ou une des 30 divisions. Libre : la
+    /// vitesse (ou la duree) de la division d'avant.
     pub(crate) fn shape_sync_menu(&mut self, x: f32, y: f32) {
         use cp_sys::ui::MenuEntry;
         let Some((_, _, _, s, _)) = self.sel_shape() else {
@@ -377,19 +439,23 @@ impl App {
             let subs: Vec<MenuEntry> = (0..3u32)
                 .map(|k| {
                     let i = 1 + 3 * b + k;
-                    MenuEntry::check(100 + i, cp_shape::DIV_NAMES[i as usize], cur == i)
+                    MenuEntry::check(100 + i, rate::DIV_LABELS[i as usize], cur == i)
                 })
                 .collect();
             e.push(MenuEntry::Sub(
-                cp_shape::DIV_NAMES[(1 + 3 * b) as usize].to_string(),
+                rate::DIV_LABELS[(1 + 3 * b) as usize].to_string(),
                 subs,
             ));
         }
         let k = self.fxc_popup(x, y, &e);
         if (100..=130).contains(&k) {
             let d = cp_shape::Div::new((k - 100) as u8);
+            let tempo = self.fxc.amp_tempo;
             self.shape_edit(false, |s| {
-                s.sync = d;
+                match d {
+                    Some(d) => s.sync = Some(d),
+                    None => rate::sync_off(s, tempo.bpm, tempo.bar),
+                }
                 // Une forme qui suit l'ampli tient sa synchro de lui.
                 true
             });
@@ -397,9 +463,21 @@ impl App {
     }
 
     /// Un bouton de l'editeur tourne (sa position 0..1) : RATE ou TIME,
-    /// AMOUNT, SMOOTH, RANDOM.
+    /// AMOUNT, SMOOTH, RANDOM. CALEE, RATE (ou TIME) parcourt les trente
+    /// divisions de la plus lente a la plus rapide : la position tombe sur
+    /// la plus proche, un geste saute de division en division
+    /// (`cp_shape::rate::div_at`, la mesure du projet).
     pub(crate) fn shape_knob(&mut self, k: u8, v: f64) {
+        let bar = self.fxc.amp_tempo.bar;
         self.shape_edit(false, |s| {
+            if k == 0 && s.sync.is_some() {
+                let d = rate::div_at(v, bar);
+                let moved = s.sync != Some(d);
+                s.sync = Some(d);
+                // Une forme qui suit l'ampli tient sa synchro de lui : une
+                // autre division le quitte.
+                return moved;
+            }
             let f = match k {
                 0 if s.mode.loops() => Field::Rate,
                 0 => Field::Time,
@@ -421,11 +499,17 @@ impl App {
     }
 
     /// Le defaut d'un bouton de l'editeur (le double-clic) : celui d'une
-    /// forme neuve.
+    /// forme neuve ; calee, RATE (ou TIME) revient a la division par defaut
+    /// (une mesure).
     pub(crate) fn shape_knob_reset(&mut self, k: u8) {
         let d = Shape::default();
         let env = cp_shape::Preset::Adsr.shape();
         self.shape_edit(false, |s| {
+            if k == 0 && s.sync.is_some() {
+                let moved = s.sync != Some(rate::DEFAULT);
+                s.sync = Some(rate::DEFAULT);
+                return moved;
+            }
             match k {
                 0 if s.mode.loops() => s.hz = d.hz,
                 0 => s.ms = env.ms,

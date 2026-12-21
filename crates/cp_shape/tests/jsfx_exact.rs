@@ -1320,3 +1320,286 @@ fn dense_shapes_play_the_same() {
     };
     check(&eel, &sc);
 }
+
+// ---------------------------------------------------------------------------
+// LE RACCORD : des formes redessinees 25 fois par seconde pendant qu'elles
+// courent (cp_shape::runner::GLIDE_S). Le JSFX y reste le coureur au bit pres,
+// sa sortie ne saute jamais, sa phase ne bouge pas.
+// ---------------------------------------------------------------------------
+
+/// Une edition toutes les 40 ms (le rythme du grand editeur).
+const EVERY: u32 = 1920;
+
+/// Un hasard deterministe (une congruence lineaire).
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// Une variante dessinee de `base` : des hauteurs et des courbes tirees ;
+/// une boucle reste fermee et peut deplacer ses points, une enveloppe
+/// (`env`) garde ses x et ses deux bouts.
+fn variant(base: &Shape, g: &mut Lcg, env: bool) -> Shape {
+    let mut s = base.clone();
+    let mut pts = base.points().to_vec();
+    let last = pts.len() - 1;
+    for (j, p) in pts.iter_mut().enumerate() {
+        let dy = (g.next() - 0.5) * 0.9;
+        if !(env && (j == 0 || j == last)) {
+            p.y = (p.y + dy).clamp(0.0, 1.0);
+        }
+        if !env && j > 0 && j < last {
+            p.x = (p.x + (g.next() - 0.5) * 0.1).clamp(0.01, 0.99);
+        }
+        if g.next() < 0.3 {
+            p.seg = Seg::Curve((g.next() - 0.5) * 6.0);
+        }
+    }
+    pts.sort_by(|a, b| a.x.total_cmp(&b.x));
+    if !env {
+        pts[last].y = pts[0].y;
+    }
+    s.set_points(&pts);
+    s.sus = base.sus;
+    s
+}
+
+/// Le plus grand pas d'une forme a `inc` passes par echantillon, sans
+/// edition.
+fn steady_step(s: &Shape, inc: f64) -> f64 {
+    let n = (1.0 / inc).ceil() as usize + 1;
+    let mut worst: f64 = 0.0;
+    let mut prev = s.value_at(0.0);
+    for i in 1..=n {
+        let v = s.value_at((i as f64 * inc).min(1.0));
+        worst = worst.max((v - prev).abs());
+        prev = v;
+    }
+    worst
+}
+
+fn pts_of(mut s: Shape, p: &[(f64, f64)]) -> Shape {
+    let v: Vec<Point> = p.iter().map(|&(x, y)| Point::line(x, y)).collect();
+    s.set_points(&v);
+    s
+}
+
+/// Les trois formes du stress : une boucle libre a 2 Hz, une TRIGGER calee a
+/// la noire, une SUSTAIN de 300 ms ; (forme, enveloppe ?, passes par
+/// echantillon).
+fn stress_shapes() -> Vec<(Shape, bool, f64)> {
+    let lp = with(Preset::Triangle.shape(), |s| {
+        s.sync = None;
+        s.hz = 2.0;
+        s.bipolar = false;
+    });
+    let lp = pts_of(
+        lp,
+        &[(0.0, 0.2), (0.2, 0.9), (0.45, 0.4), (0.7, 0.8), (1.0, 0.2)],
+    );
+    let tr = with(Preset::Saw.shape(), |s| {
+        s.mode = Mode::Trigger;
+        s.sync = Some(Div::QUARTER);
+    });
+    let tr = pts_of(
+        tr,
+        &[(0.0, 0.5), (0.25, 0.9), (0.5, 0.1), (0.8, 0.6), (1.0, 0.5)],
+    );
+    let su = with(Preset::Adsr.shape(), |s| {
+        s.ms = 300.0;
+        s.bipolar = false;
+    });
+    let mut su = pts_of(su, &[(0.0, 0.0), (0.2, 1.0), (0.45, 0.6), (1.0, 0.0)]);
+    su.sus = 2;
+    vec![
+        (lp, false, 2.0 / 48000.0),
+        (tr, false, 1.0 / 24000.0),
+        (su, true, 1000.0 / (300.0 * 48000.0)),
+    ]
+}
+
+/// LE STRESS SUR LE VRAI JSFX : 25 editions par seconde de trois formes
+/// (une boucle, une TRIGGER, une SUSTAIN tenue puis relachee), en blocs de
+/// 16 echantillons (la sortie lue presque a l'echantillon).
+///
+/// - Le JSFX y est le coureur Rust a chaque bloc (le raccord est le meme).
+/// - SA PHASE NE BOUGE PAS : la tete de chaque forme est exactement celle
+///   d'une course sans edition (des points seuls ne la touchent jamais).
+/// - SA SORTIE NE SAUTE PAS : d'un bloc au suivant, au plus `16 x (steady +
+///   1 / 960)`, `steady` le plus grand pas des formes dessinees a leur
+///   vitesse, `1 / 960` un saut de toute la course etale sur le raccord de 20
+///   ms (le seuil d'un claquement, voir `cp_shape/src/tests_glide.rs`) ; hors
+///   des blocs ou une note fait repartir la TRIGGER (un depart voulu).
+/// - Le test mord : les editions changent la sortie de plus de 0,25.
+#[test]
+fn edits_25_times_a_second_never_jump_and_keep_the_phase() {
+    let eel = need_eelrun!();
+    let block = 16;
+    let frames = 48000 * 3;
+    let shapes = stress_shapes();
+    let notes = vec![
+        on(0, 60, 100),
+        off(57_600, 60),
+        on(72_000, 62, 100),
+        off(129_600, 62),
+    ];
+    let mut g = Lcg(11);
+    let mut evs = notes.clone();
+    let mut steady = [0.0f64; 3];
+    for (k, (s, _, inc)) in shapes.iter().enumerate() {
+        steady[k] = steady_step(s, *inc);
+    }
+    let mut t = EVERY;
+    while t < frames {
+        for (k, (s, env, inc)) in shapes.iter().enumerate() {
+            let v = variant(s, &mut g, *env);
+            steady[k] = steady[k].max(steady_step(&v, *inc));
+            evs.push((t, set(k, v)));
+        }
+        t += EVERY;
+    }
+    evs.sort_by_key(|(t, _)| *t);
+    let slots: Vec<(usize, Shape)> = shapes
+        .iter()
+        .enumerate()
+        .map(|(k, (s, _, _))| (k, s.clone()))
+        .collect();
+    let edited = Scenario {
+        name: "edits_25",
+        srate: 48000.0,
+        block,
+        tempo: 120.0,
+        tsig: (4, 4),
+        slots: slots.clone(),
+        evs,
+        frames,
+    };
+    let calm = Scenario {
+        name: "edits_calm",
+        srate: 48000.0,
+        block,
+        tempo: 120.0,
+        tsig: (4, 4),
+        slots,
+        evs: notes,
+        frames,
+    };
+    let pe = check(&eel, &edited);
+    let pc = play(&eel, &calm, &[], &[]);
+    assert_eq!(pe.frames, pc.frames);
+    let gn = (cp_shape::GLIDE_S * 48000.0 + 0.5).floor();
+    for k in 0..3 {
+        let lim = block as f64 * (steady[k] + 1.0 / gn) + 1e-9;
+        let mut worst: f64 = 0.0;
+        let mut apart: f64 = 0.0;
+        for b in 0..pe.js.len() {
+            // La tete : exactement celle de la course sans edition.
+            assert_eq!(
+                pe.js[b][2 * k + 1],
+                pc.js[b][2 * k + 1],
+                "slot {} : tete au frame {}",
+                k + 1,
+                pe.frames[b]
+            );
+            apart = apart.max((pe.js[b][2 * k] - pc.js[b][2 * k]).abs());
+            if b == 0 {
+                continue;
+            }
+            // Une note fait repartir la TRIGGER : un depart voulu.
+            let start = pe.frames[b - 1];
+            if k == 1
+                && [0u32, 72_000]
+                    .iter()
+                    .any(|&f| f >= start && f < pe.frames[b])
+            {
+                continue;
+            }
+            worst = worst.max((pe.js[b][2 * k] - pe.js[b - 1][2 * k]).abs());
+        }
+        println!(
+            "raccord slot {} : pas max {worst:.5} par bloc de {block} (seuil {lim:.5}), ecart aux formes d'avant {apart:.3}",
+            k + 1
+        );
+        assert!(
+            apart > 0.25,
+            "slot {} : les editions ne changent rien",
+            k + 1
+        );
+        assert!(worst <= lim, "slot {} : {worst} > {lim}", k + 1);
+    }
+}
+
+/// Le raccord des reglages qui font sauter (un autre mode, une autre
+/// division calee transport en marche, une autre polarite, une autre graine)
+/// et des points, en blocs de 128, transport en marche : le JSFX y reste le
+/// coureur au bit pres.
+#[test]
+fn settings_and_points_changed_25_times_a_second_play_the_same() {
+    let eel = need_eelrun!();
+    let mut g = Lcg(5);
+    let base = [
+        with(Preset::Sine.shape(), |s| {
+            s.sync = Div::from_name("1/8");
+            s.random = 0.5;
+            s.seed = 3;
+        }),
+        with(Preset::Adsr.shape(), |s| {
+            s.ms = 250.0;
+            s.smooth = 3.0;
+        }),
+        with(Preset::ShSteps.shape(), |s| {
+            s.mode = Mode::Trigger;
+            s.sync = None;
+            s.hz = 6.0;
+        }),
+    ];
+    let mut evs = vec![(0, Ev::Play(true, 1.5))];
+    let divs = ["1/8", "1/4 D", "1/16 T", "1/2"];
+    let mut t = EVERY;
+    let mut k = 0;
+    while t < 96_000 {
+        let mut s0 = variant(&base[0], &mut g, false);
+        s0.sync = Div::from_name(divs[k % 4]);
+        s0.bipolar = k % 3 != 0;
+        s0.seed = 3 + (k % 5) as u32;
+        evs.push((t, set(0, s0)));
+        let mut s1 = variant(&base[1], &mut g, true);
+        if k % 6 == 5 {
+            s1.mode = Mode::OneShot;
+        }
+        evs.push((t, set(1, s1)));
+        let s2 = with(base[2].clone(), |s| {
+            s.mode = if k % 4 < 2 { Mode::Trigger } else { Mode::Loop };
+        });
+        evs.push((t, set(2, s2)));
+        t += EVERY;
+        k += 1;
+    }
+    for n in 0..20u32 {
+        evs.push(on(700 + n * 4700, 48 + (n % 12) as u8, 100));
+        evs.push(off(700 + n * 4700 + 3100, 48 + (n % 12) as u8));
+    }
+    evs.sort_by_key(|(t, _)| *t);
+    let sc = Scenario {
+        name: "settings_25",
+        srate: 48000.0,
+        block: 128,
+        tempo: 133.0,
+        tsig: (4, 4),
+        slots: base
+            .iter()
+            .enumerate()
+            .map(|(k, s)| (k, s.clone()))
+            .collect(),
+        evs,
+        frames: 96_000,
+    };
+    check(&eel, &sc);
+}

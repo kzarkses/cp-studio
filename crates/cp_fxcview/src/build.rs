@@ -2736,9 +2736,9 @@ fn knob_depth(v: &View, d: &Data, ps: &PState) -> f64 {
 /// Les boutons des effets internes que des sources menent : leurs anneaux,
 /// leur profondeur (Alt + glisser), et ce qu'ils jouent.
 fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
-    let loops = crate::shapes::shape_of(d, v.sel_slot).is_none_or(|s| s.mode.loops());
+    let first = crate::First::of(crate::shapes::shape_of(d, v.sel_slot));
     for it in items.iter_mut() {
-        let Some(key) = crate::internal_key(&it.ctl, &d.guids, v.sel_slot, loops) else {
+        let Some(key) = crate::internal_key(&it.ctl, &d.guids, v.sel_slot, first) else {
             continue;
         };
         let Some(ps) = d.t.params.get(&key) else {

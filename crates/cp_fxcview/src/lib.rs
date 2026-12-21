@@ -332,15 +332,58 @@ pub fn seq_modulable(p: usize) -> bool {
     }
 }
 
+/// Ce que tient le premier bouton d'une forme ([`Ctl::ShapeKnob`] 0).
+///
+/// CALEE, LE BOUTON PARCOURT LES DIVISIONS (`cp_shape::rate`) et ne tient
+/// aucun curseur que des sources menent : la division calee d'une boucle
+/// EST sa position (`beat / division`), une division menee la ferait sauter
+/// de phase a chaque pas ; le curseur « Rate » du JSFX est une frequence
+/// (un lien la mene en Hz, lineaire), « Sync » une liste dans l'ordre du
+/// curseur (droite, pointee, triolet par base), pas par duree ; et la copie
+/// d'une forme dans CP Source ne suit pas la modulation de ses reglages. Les
+/// liens poses sur la vitesse libre restent, et rejouent quand SYNC
+/// s'eteint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum First {
+    /// La vitesse libre d'une boucle (Hz).
+    Rate,
+    /// La duree libre d'une forme qui s'arrete (ms).
+    Time,
+    /// La division, calee.
+    Div,
+}
+
+impl From<bool> for First {
+    /// Une forme libre : `loops` (une boucle) donne sa vitesse, sinon sa
+    /// duree.
+    fn from(loops: bool) -> First {
+        if loops { First::Rate } else { First::Time }
+    }
+}
+
+impl First {
+    /// Le premier bouton de la forme `s` (aucune : la vitesse).
+    pub fn of(s: Option<&cp_shape::Shape>) -> First {
+        match s {
+            Some(s) if s.sync.is_some() => First::Div,
+            Some(s) => s.mode.loops().into(),
+            None => First::Rate,
+        }
+    }
+}
+
 /// Le curseur du JSFX Shapes qu'un bouton de l'editeur d'une forme tient
-/// ([`Ctl::ShapeKnob`] : 0 la vitesse ou la duree selon `loops`, 1 amount,
-/// 2 le lissage, 3 le hasard) pour la forme `slot` (301..316).
-pub fn shape_knob_param(k: u8, slot: i32, loops: bool) -> Option<usize> {
+/// ([`Ctl::ShapeKnob`] : 0 la vitesse ou la duree, aucun cale ([`First`]),
+/// 1 amount, 2 le lissage, 3 le hasard) pour la forme `slot` (301..316).
+pub fn shape_knob_param(k: u8, slot: i32, first: impl Into<First>) -> Option<usize> {
     use cp_fxc::slots::shapes::{Field, p, slot as of};
     let n = of(slot)?;
     let f = match k {
-        0 if loops => Field::Rate,
-        0 => Field::Time,
+        0 => match first.into() {
+            First::Rate => Field::Rate,
+            First::Time => Field::Time,
+            First::Div => return None,
+        },
         1 => Field::Amount,
         2 => Field::Smooth,
         _ => Field::Random,
@@ -351,11 +394,13 @@ pub fn shape_knob_param(k: u8, slot: i32, loops: bool) -> Option<usize> {
 /// Le parametre (cle du modele) qu'un bouton d'un effet interne tient : un
 /// reglage du sequenceur ou de CP Source, un reglage de la forme choisie,
 /// une macro. Le PITCH d'une couche de CP Source se module par son PITCH MOD
-/// ([`cp_source::link_target`] : continu, en demi-tons). `loops` : la forme
-/// choisie tourne (son premier bouton est sa vitesse, sinon sa duree).
-pub fn internal_key(c: &Ctl, g: &Guids, sel_slot: i32, loops: bool) -> Option<String> {
+/// ([`cp_source::link_target`] : continu, en demi-tons). `first` : ce que
+/// tient le premier bouton de la forme choisie ([`First::of`] ; un booleen
+/// : elle tourne, libre).
+pub fn internal_key(c: &Ctl, g: &Guids, sel_slot: i32, first: impl Into<First>) -> Option<String> {
     use cp_fxc::model::pkey;
     use cp_fxc::slots::bridge;
+    let first = first.into();
     match c {
         Ctl::Js(panels::SEQ, p) => {
             if !seq_modulable(*p) {
@@ -368,7 +413,7 @@ pub fn internal_key(c: &Ctl, g: &Guids, sel_slot: i32, loops: bool) -> Option<St
         }
         Ctl::ShapeKnob(k) => Some(pkey(
             g.shapes.as_ref()?,
-            shape_knob_param(*k, sel_slot, loops)?,
+            shape_knob_param(*k, sel_slot, first)?,
         )),
         Ctl::Macro(n) => Some(pkey(g.bridge.as_ref()?, bridge::MACRO_IN + *n as usize - 1)),
         _ => None,

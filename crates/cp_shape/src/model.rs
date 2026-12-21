@@ -311,12 +311,23 @@ impl Div {
         DIV_NAMES[self.0 as usize]
     }
 
+    /// Le nom long (`1/4 D`) ou court (`1/4d`, [`crate::rate::label`]).
     pub fn from_name(s: &str) -> Option<Div> {
         let s = s.trim();
         DIV_NAMES
             .iter()
             .position(|n| n.eq_ignore_ascii_case(s))
+            .or_else(|| {
+                crate::rate::DIV_LABELS
+                    .iter()
+                    .position(|n| n.eq_ignore_ascii_case(s))
+            })
             .and_then(|i| Div::new(i as u8))
+    }
+
+    /// Le nom court (`1/4d`, `1/8t`, `2 bars`), celui de l'ecran.
+    pub fn label(self) -> &'static str {
+        crate::rate::label(self)
     }
 
     /// Sa duree en noires ; une mesure fait `bar` noires (ts_num * 4 /

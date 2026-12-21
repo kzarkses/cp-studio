@@ -913,3 +913,328 @@ fn cost_breakdown() {
         run(&[p::LEVEL], 1000.0, true)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Le raccord : des formes redessinees 25 fois par seconde pendant que le son
+// tourne (le grand editeur, la bande AMP), jugees a l'echantillon.
+//
+// LE SEUIL D'UN CLAQUEMENT (le meme que `cp_shape/src/tests_glide.rs`) : une
+// forme avance au plus de son propre pas (`steady`, mesure sur chaque
+// variante dessinee a sa vitesse) ; une edition ajoute au plus un saut de
+// toute la course etale sur le raccord (`cp_shape::GLIDE_S`, 1 / 960 par
+// echantillon a 48 kHz). L'ampli, lui, retombe a sa loi (le pole de la
+// chute) mais jamais plus vite qu'en `modrt::AMP_FIX_S` : son ecart monte au
+// plus de `1 - e^(-1 / 240)` de lui-meme par echantillon.
+
+/// Une edition toutes les 40 ms (le rythme du grand editeur).
+const EVERY: usize = 1920;
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// Une variante dessinee : des hauteurs et des courbes tirees ; une boucle
+/// reste fermee, une enveloppe (`env`) garde ses x et ses deux bouts.
+fn variant(base: &Shape, g: &mut Lcg, env: bool) -> Shape {
+    let mut s = base.clone();
+    let mut pts = base.points().to_vec();
+    let last = pts.len() - 1;
+    for (j, p) in pts.iter_mut().enumerate() {
+        let dy = (g.next() - 0.5) * 0.9;
+        if !(env && (j == 0 || j == last)) {
+            p.y = (p.y + dy).clamp(0.0, 1.0);
+        }
+        if g.next() < 0.3 {
+            p.seg = cp_shape::Seg::Curve((g.next() - 0.5) * 6.0);
+        }
+    }
+    if !env {
+        pts[last].y = pts[0].y;
+    }
+    s.set_points(&pts);
+    s.sus = base.sus;
+    s
+}
+
+/// Le plus grand pas d'une forme a `inc` passes par echantillon.
+fn steady_step(s: &Shape, inc: f64) -> f64 {
+    let n = (1.0 / inc).ceil() as usize + 1;
+    let mut worst: f64 = 0.0;
+    let mut prev = s.value_at(0.0);
+    for i in 1..=n {
+        let v = s.value_at((i as f64 * inc).min(1.0));
+        worst = worst.max((v - prev).abs());
+        prev = v;
+    }
+    worst
+}
+
+fn line_pts(mut s: Shape, p: &[(f64, f64)]) -> Shape {
+    let v: Vec<Point> = p.iter().map(|&(x, y)| Point::line(x, y)).collect();
+    s.set_points(&v);
+    s
+}
+
+/// LE STRESS DES ROUTES INTERNES : une boucle globale sur le niveau, une
+/// TRIGGER par voix sur la hauteur, une SUSTAIN par voix sur le niveau de la
+/// couche (a l'echantillon), une SUSTAIN par voix sur la saturation (au
+/// rythme de controle) ; chacune redessinee 25 fois par seconde, une note
+/// tenue. A chaque echantillon, aucune forme ne bouge plus vite que son pas
+/// plus le raccord ; leur phase et leur etat restent ceux d'une course sans
+/// edition ; le son ne claque pas (le pas du signal sous celui d'un sinus a
+/// plein niveau, comme `table_swaps_and_live_edits_do_not_click`).
+#[test]
+fn shapes_edited_25_times_a_second_never_jump_in_the_source() {
+    let lp = line_pts(
+        lfo(Preset::Triangle, 2.0),
+        &[(0.0, 0.2), (0.2, 0.9), (0.45, 0.4), (0.7, 0.8), (1.0, 0.2)],
+    );
+    let mut tr = line_pts(
+        lfo(Preset::Saw, 1.0),
+        &[(0.0, 0.5), (0.25, 0.9), (0.5, 0.1), (0.8, 0.6), (1.0, 0.5)],
+    );
+    tr.mode = Mode::Trigger;
+    tr.sync = Some(cp_shape::Div::QUARTER);
+    let mut su = Preset::Adsr.shape();
+    su.ms = 300.0;
+    su.bipolar = false;
+    let mut su = line_pts(su, &[(0.0, 0.0), (0.2, 1.0), (0.45, 0.6), (1.0, 0.0)]);
+    su.sus = 2;
+    let mut slow = su.clone();
+    slow.ms = 900.0;
+    // (slot, forme, enveloppe ?, passes par echantillon, voix ?)
+    let shapes = [
+        (0usize, lp, false, 2.0 / SR, false),
+        (1, tr, false, 1.0 / (0.5 * SR), true),
+        (2, su, true, 1000.0 / (300.0 * SR), true),
+        (3, slow, true, 1000.0 / (900.0 * SR), true),
+    ];
+    let routes = [
+        (0usize, 0usize, To::Param(p::LEVEL), 0.5),
+        (1, 1, To::Param(layer_x(0, x::PITCH_MOD)), 0.5),
+        (2, 2, To::Param(layer_param(0, g::LEVEL)), 0.0),
+        (3, 3, To::Param(p::DRIVE), 0.0),
+    ];
+    let n = 48000 * 2;
+    let play = |edit: bool| {
+        let mut g = Lcg(23);
+        let mut cur: Vec<Shape> = shapes.iter().map(|s| s.1.clone()).collect();
+        let mut e = engine(|v| {
+            pure(v);
+            v[p::LEVEL] = 0.5;
+            v[p::DRIVE] = 0.3;
+        });
+        e.set_transport(Transport {
+            tempo: 120.0,
+            playing: false,
+            beats: None,
+            bar_start: None,
+            tsig: (4, 4),
+        });
+        let mk = |cur: &[Shape]| {
+            let slots: Vec<(usize, Shape)> = shapes
+                .iter()
+                .zip(cur)
+                .map(|(s, c)| (s.0, c.clone()))
+                .collect();
+            table(&slots, &routes)
+        };
+        e.set_mod_table(&mk(&cur));
+        depths(&mut e, &[(0, 0.4), (1, 0.05), (2, 0.6), (3, 0.5)]);
+        // Les routes neuves se rallument (3 ms).
+        let _ = render(&mut e, 512, 512);
+        e.note_on(45, 1.0);
+        let mut sig = vec![Vec::with_capacity(n); shapes.len()];
+        let mut audio = Vec::with_capacity(n);
+        let mut steady = [0.0f64; 4];
+        for (k, s) in shapes.iter().enumerate() {
+            steady[k] = steady_step(&s.1, s.3);
+        }
+        let (mut l, mut r) = ([0f32; 1], [0f32; 1]);
+        for i in 0..n {
+            if edit && i > 0 && i % EVERY == 0 {
+                for (k, s) in shapes.iter().enumerate() {
+                    cur[k] = variant(&s.1, &mut g, s.2);
+                    steady[k] = steady[k].max(steady_step(&cur[k], s.3));
+                }
+                e.set_mod_table(&mk(&cur));
+            }
+            e.process(&mut l, &mut r);
+            audio.push(l[0]);
+            for (k, s) in shapes.iter().enumerate() {
+                sig[k].push(if s.4 {
+                    e.mod_trace(s.0, Some(0))
+                } else {
+                    e.mod_buf(s.0)[0]
+                });
+            }
+        }
+        (sig, audio, steady)
+    };
+    let (calm_sig, _, _) = play(false);
+    let (sig, audio, steady) = play(true);
+    let gn = (cp_shape::GLIDE_S * SR + 0.5).floor();
+    let names = ["loop", "trigger", "sustain", "sustain lent"];
+    for k in 0..shapes.len() {
+        let lim = steady[k] + 1.0 / gn + 1e-9;
+        let mut worst: f64 = 0.0;
+        let mut apart: f64 = 0.0;
+        // Le premier echantillon : la note part (la TRIGGER repart).
+        for i in 2..n {
+            worst = worst.max((sig[k][i] - sig[k][i - 1]).abs());
+            apart = apart.max((sig[k][i] - calm_sig[k][i]).abs());
+        }
+        eprintln!(
+            "{:<13} pas max {worst:.5} (seuil {lim:.5}), ecart aux formes d'avant {apart:.3}",
+            names[k]
+        );
+        assert!(apart > 0.25, "{} : les editions ne changent rien", names[k]);
+        assert!(worst <= lim, "{} : {worst} > {lim}", names[k]);
+    }
+    // Le son : le pas le plus grand d'un sinus a plein niveau, jamais
+    // depasse.
+    let mut full = engine(|v| {
+        pure(v);
+        v[p::LEVEL] = 1.0;
+    });
+    full.note_on(45, 1.0);
+    let _ = render(&mut full, 4800, 128);
+    let (calm, _) = render(&mut full, 4800, 128);
+    let calm_step = calm
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0f32, f32::max) as f64;
+    let step = audio[1..]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0f32, f32::max) as f64;
+    eprintln!("son : pas max {step:.4} (un sinus plein : {calm_step:.4})");
+    assert!(step <= 1.001 * calm_step, "{step} {calm_step}");
+}
+
+/// Une forme par voix dont le MODE change sous la note (TRIGGER -> SUSTAIN
+/// -> TRIGGER) : le coeur repart au repos, raccorde ; aucun saut.
+#[test]
+fn a_mode_changed_under_a_note_is_joined() {
+    let mut tr = lfo(Preset::Triangle, 3.0);
+    tr.mode = Mode::Trigger;
+    let mut su = tr.clone();
+    su.mode = Mode::Sustain;
+    su.sync = None;
+    su.ms = 200.0;
+    let mut e = engine(pure);
+    let routes = [(0usize, 0usize, To::Param(p::CUTOFF), 0.5)];
+    e.set_mod_table(&table(&[(0, tr.clone())], &routes));
+    depths(&mut e, &[(0, 0.5)]);
+    let _ = render(&mut e, 512, 512);
+    e.note_on(57, 1.0);
+    let gn = (cp_shape::GLIDE_S * SR + 0.5).floor();
+    let (mut l, mut r) = ([0f32; 1], [0f32; 1]);
+    let mut prev = None::<f64>;
+    let mut worst: f64 = 0.0;
+    for i in 0..48000 {
+        if i % 9000 == 4500 {
+            let s = if (i / 9000) % 2 == 0 { &su } else { &tr };
+            e.set_mod_table(&table(&[(0, s.clone())], &routes));
+        }
+        e.process(&mut l, &mut r);
+        let v = e.mod_trace(0, Some(0));
+        if let Some(p) = prev.filter(|_| i > 1) {
+            worst = worst.max((v - p).abs());
+        }
+        prev = Some(v);
+    }
+    // Un triangle a 3 Hz monte de 6 / 48000 par echantillon ; la SUSTAIN de
+    // 200 ms (un triangle) de 2 / 9600 ; plus le raccord.
+    let lim = 6.0 / SR + 1.0 / gn + 1e-9;
+    eprintln!("mode change : pas max {worst:.5} (seuil {lim:.5})");
+    assert!(worst <= lim, "{worst} {lim}");
+}
+
+/// LE STRESS DE L'AMPLI DESSINE (la bande AMP) : une note tenue puis
+/// relachee, une chute de 2 ms (la v0.3 rattrapait un palier tourne en 0,5
+/// ms : un claquement), l'ampli redessine 25 fois par seconde (sa forme dans
+/// la table, son palier par le bouton SUSTAIN comme la bande le tourne). A
+/// chaque echantillon, le niveau ne bouge jamais plus que la pente de la
+/// forme plus `1 - e^(-1 / 240)` de l'ecart.
+#[test]
+fn a_drawn_amp_edited_25_times_a_second_never_clicks() {
+    let mut d = Shape::from_points(&[
+        Point::line(0.0, 0.0),
+        Point::line(0.05, 1.0),
+        Point::curve(0.1, 0.6, -4.0),
+        Point::line(0.6, 0.4),
+        Point::line(1.0, 0.0),
+    ]);
+    d.mode = Mode::Sustain;
+    d.sus = 2;
+    d.ms = 400.0;
+    d.bipolar = false;
+    let inv_t = |s: f64| ((s - 0.001) / 5.0).max(0.0).cbrt();
+    let knobs = |v: &mut [f64; N_PARAMS]| {
+        pure(v);
+        v[p::ATTACK] = inv_t(0.02);
+        v[p::DECAY] = inv_t(0.002);
+        v[p::SUSTAIN] = 0.6;
+        v[p::RELEASE] = inv_t(0.3);
+    };
+    let play = |edit: bool| {
+        let mut g = Lcg(31);
+        let mut e = engine(knobs);
+        e.set_mod_table(&Table {
+            amp: Some(d.clone()),
+            ..Table::default()
+        });
+        let (mut l, mut r) = ([0f32; 1], [0f32; 1]);
+        e.process(&mut l, &mut r);
+        e.note_on(57, 1.0);
+        let mut env = Vec::new();
+        for i in 0..48000 * 2 {
+            if i == 60000 {
+                e.note_off(57);
+            }
+            if edit && i > 4800 && i % EVERY == 0 {
+                // La forme : ses points du relacher redessines ; le palier
+                // tourne.
+                let mut s = d.clone();
+                let mut pts = s.points().to_vec();
+                pts[3].y = 0.1 + 0.8 * g.next();
+                pts[3].seg = cp_shape::Seg::Curve((g.next() - 0.5) * 6.0);
+                s.set_points(&pts);
+                e.set_mod_table(&Table {
+                    amp: Some(s),
+                    ..Table::default()
+                });
+                e.set_param(p::SUSTAIN, 0.15 + 0.8 * g.next());
+            }
+            e.process(&mut l, &mut r);
+            env.push(e.env_of(0).unwrap_or(0.0));
+        }
+        env
+    };
+    let calm = play(false);
+    let env = play(true);
+    // La pente propre de l'ampli apres l'attaque : le palier (0), la chute
+    // de 2 ms passee, le relacher (au plus 0,95 x 4 / 0,3 s, son debut le
+    // plus raide), un point du relacher redessine (0,9 sur 0,4 x 400 ms).
+    let own = (0.95 * 4.0 / (0.3 * SR)).max(0.9 / (0.4 * 0.4 * SR));
+    let k = 1.0 - (-1.0f64 / (crate::modrt::AMP_FIX_S * SR)).exp();
+    let lim = own + k + 1e-9;
+    let mut worst: f64 = 0.0;
+    let mut apart: f64 = 0.0;
+    for i in 4800..env.len() {
+        worst = worst.max((env[i] - env[i - 1]).abs());
+        apart = apart.max((env[i] - calm[i]).abs());
+    }
+    eprintln!("ampli dessine : pas max {worst:.5} (seuil {lim:.5}), ecart {apart:.3}");
+    assert!(apart > 0.25, "les editions ne changent rien : {apart}");
+    assert!(worst <= lim, "{worst} {lim}");
+}

@@ -823,3 +823,103 @@ fn the_big_editor_boards() {
     }
     assert!(row(&Ctl::ShapeSeed).right() <= v.big.geo.card.right());
 }
+
+/// CALEE, RATE PARCOURT LES DIVISIONS (« meme en sync : le bouton change et
+/// va de Hz a 1/2, 1/4, 1/4d... ») : le bouton vit (il n'est plus estompe),
+/// sa valeur est la division (« 1/4d »), sa position son rang de la plus
+/// lente a la plus rapide ; un geste vers le haut va vers les plus rapides,
+/// Shift plus finement ; le double-clic rend le defaut ; aucun curseur mene
+/// derriere lui ; l'editeur compact et le noeud de PATCH disent la meme
+/// division. Libre, il redevient la vitesse en Hz.
+#[test]
+fn the_synced_rate_knob_steps_through_the_divisions() {
+    use cp_shape::{Div, rate};
+    let mut w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let mut s = the_shape(&w, 301);
+    let div = Div::from_name("1/4 D").unwrap();
+    s.sync = Some(div);
+    put_shape(&mut w, 301, s.clone());
+    let d = data(&w, &p);
+    let knob = |v: &View| {
+        v.items()
+            .iter()
+            .rev()
+            .find_map(|i| match (&i.ctl, &i.look) {
+                (Ctl::ShapeKnob(0), Look::Knob { v, enabled, .. }) => {
+                    Some((*v, *enabled, i.tip.clone()))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let mut v = opened(&d, 301);
+    assert_eq!(label_of(&v, &Ctl::ShapeKnob(0)), "RATE|1/4d");
+    assert_eq!(label_of(&v, &Ctl::ShapeSync), "1/4d");
+    let (kv, en, tip) = knob(&v);
+    assert!(en, "le bouton cale vit");
+    assert!(tip.starts_with("Synced: turn"), "{tip}");
+    assert!((kv - rate::knob_of(div, 4.0)).abs() < 1e-12);
+    // Vers le haut : des divisions plus rapides ; Shift : dix fois plus fin.
+    let k = rect(&v, &Ctl::ShapeKnob(0));
+    assert!(press(&mut v, k.cx(), k.cy(), none()).is_none());
+    let up = |a: Option<Act>| match a {
+        Some(Act::Value(Ctl::ShapeKnob(0), x)) => x,
+        a => panic!("{a:?}"),
+    };
+    let x1 = up(v.event(&mv(k.cx(), k.cy() - 40.0, none())));
+    assert!(x1 > kv);
+    let faster = rate::div_at(x1, 4.0);
+    assert!(faster.beats(4.0) < div.beats(4.0), "{}", faster.label());
+    assert_eq!(
+        release(&mut v, k.cx(), k.cy() - 40.0),
+        Some(Act::End(Ctl::ShapeKnob(0)))
+    );
+    let mut v = opened(&d, 301);
+    assert!(press(&mut v, k.cx(), k.cy(), shift()).is_none());
+    let x2 = up(v.event(&mv(k.cx(), k.cy() - 40.0, shift())));
+    assert!(((x2 - kv) * 10.0 - (x1 - kv)).abs() < 1e-6, "{x1} {x2}");
+    release(&mut v, k.cx(), k.cy() - 40.0);
+    // Le double-clic : le defaut (le module le pose, une mesure).
+    let mut v = opened(&d, 301);
+    let acts = double_click(&mut v, k.cx(), k.cy(), none());
+    assert_eq!(acts[2], Some(Act::Reset(Ctl::ShapeKnob(0))));
+    // Aucun curseur mene derriere le bouton cale ; libre, la vitesse.
+    let guids = Guids {
+        shapes: Some("{H}".into()),
+        ..Guids::default()
+    };
+    use cp_fxc::slots::shapes::{Field, p as sp};
+    assert_eq!(
+        crate::internal_key(&Ctl::ShapeKnob(0), &guids, 301, crate::First::of(Some(&s))),
+        None
+    );
+    let mut free = s.clone();
+    free.sync = None;
+    assert_eq!(
+        crate::internal_key(
+            &Ctl::ShapeKnob(0),
+            &guids,
+            301,
+            crate::First::of(Some(&free))
+        ),
+        Some(pkey("{H}", sp(1, Field::Rate)))
+    );
+    assert_eq!(
+        crate::internal_key(&Ctl::ShapeKnob(1), &guids, 301, crate::First::of(Some(&s))),
+        Some(pkey("{H}", sp(1, Field::Amount)))
+    );
+    // L'editeur compact et le noeud de PATCH : la meme division.
+    let mut c = fx_view();
+    c.show_panel("mods");
+    c.sel_slot = 301;
+    c.layout(&d, &his_theme(), W, H);
+    assert_eq!(label_of(&c, &Ctl::ShapeKnob(0)), "RATE|1/4d");
+    assert!(knob(&c).1);
+    assert_eq!(crate::shapes::rate_text(&s), "1/4d");
+    // Libre : RATE en Hz, sa loi logarithmique.
+    put_shape(&mut w, 301, free);
+    let d = data(&w, &p);
+    let v = opened(&d, 301);
+    assert_eq!(label_of(&v, &Ctl::ShapeKnob(0)), "RATE|1.00 Hz");
+}

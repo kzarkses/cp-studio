@@ -80,12 +80,35 @@ impl App {
     }
 
     /// La forme d'un slot telle qu'elle joue : ses points (gardes), ses
-    /// reglages et son interrupteur (lus du JSFX de la piste montree).
+    /// reglages et son interrupteur (lus du JSFX de la piste montree). Un
+    /// reglage que des sources menent rend SA BASE (celle du modele), pas la
+    /// valeur menee que le curseur porte a cet instant : une forme reecrite
+    /// (un point tire, 25 fois par seconde) recrivait sinon cette valeur
+    /// perimee dans le curseur mene, et la table de CP Source changeait a
+    /// chaque lecture.
     fn shape_live(&self, n: usize, points_from: &Shape) -> (Shape, bool) {
         let Some(j) = self.fxc.shapes.as_ref() else {
             return (points_from.clone(), false);
         };
-        let s = cp_shape::jsfx::read(points_from, |f| j.r(shapes::p(n, f)));
+        let guid = self
+            .fxc
+            .chain
+            .find(FxKind::Shapes)
+            .and_then(|i| self.fxc.chain.fx.get(i))
+            .map(|f| f.guid.as_str());
+        let base = |p: usize| -> Option<f64> {
+            let ps = self
+                .fxc
+                .t
+                .params
+                .get(&cp_fxc::model::pkey(guid?, p))
+                .filter(|ps| ps.sel && !ps.srcs.is_empty())?;
+            Some(shapes::raw(p, ps.base))
+        };
+        let s = cp_shape::jsfx::read(points_from, |f| {
+            let p = shapes::p(n, f);
+            base(p).unwrap_or_else(|| j.r(p))
+        });
         (s, j.r(shapes::p(n, cp_shape::jsfx::Field::On)) > 0.5)
     }
 
