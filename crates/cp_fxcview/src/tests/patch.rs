@@ -1155,3 +1155,85 @@ fn a_patch_frame_costs_little() {
     // En test (non optimise), large : la vraie mesure est dans REAPER.
     assert!(build < 50.0 && full < 300.0, "{build} {full}");
 }
+
+#[test]
+fn the_inspector_shows_the_usual_controls() {
+    let w = mock_world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let src = mock_source();
+    let d = Data {
+        source: Some(&src),
+        guids: mock_guids(),
+        ..data(&w, &p_)
+    };
+    let th = his_theme();
+    let mut v = patch_view();
+    // Rien de choisi : les liens en puces ; une puce choisit son cable.
+    v.layout(&d, &th, 1440.0, 880.0);
+    let id = format!("m:{}:2", pkey("{C}", 0));
+    let chip = v
+        .items()
+        .iter()
+        .find(|i| i.ctl == Ctl::PatchCable(id.clone()) && matches!(i.look, Look::LinkChip { .. }))
+        .unwrap()
+        .r;
+    press(&mut v, chip.cx(), chip.cy());
+    release(&mut v, chip.cx(), chip.cy());
+    assert_eq!(v.patch.sel, Some(Sel::Cable(id.clone())));
+    // Le cable : sa profondeur (le meme LinkDepth que l'onglet des liens),
+    // « Remove » le retire par le chemin de toujours.
+    v.layout(&d, &th, 1440.0, 880.0);
+    assert!(
+        v.items()
+            .iter()
+            .any(|i| i.ctl == Ctl::LinkDepth(pkey("{C}", 0), 0))
+    );
+    let rm = rect(&v, &Ctl::PatchRemove);
+    press(&mut v, rm.cx(), rm.cy());
+    assert_eq!(
+        release(&mut v, rm.cx(), rm.cy()),
+        Some(Act::Click(Ctl::LinkRemove(pkey("{C}", 0), 0), none()))
+    );
+    // Un effet : sa carte de toujours (ses boutons, sa fenetre).
+    v.patch.sel = Some(Sel::Node("fx:{A}".into()));
+    v.layout(&d, &th, 1440.0, 880.0);
+    assert!(v.items().iter().any(|i| i.ctl == Ctl::Knob(pkey("{A}", 2))));
+    assert!(
+        v.items()
+            .iter()
+            .any(|i| i.ctl == Ctl::FxVerb("{A}".into(), 0))
+    );
+    // Un double-clic sur un bouton de l'inspecteur : son defaut.
+    let k = rect(&v, &Ctl::Knob(pkey("{A}", 2)));
+    let a = v.event(&Ev::Down {
+        x: k.cx(),
+        y: k.cy(),
+        b: Button::Left,
+        dbl: true,
+        mods: none(),
+    });
+    assert_eq!(a, Some(Act::Reset(Ctl::Knob(pkey("{A}", 2)))));
+    v.event(&up(k.cx(), k.cy(), Button::Left, none()));
+    // La Source, le sequenceur, un modulateur, le pad, les macros : leurs
+    // panneaux de toujours.
+    for (n, c) in [
+        ("src", Ctl::SourceOn),
+        ("seq", Ctl::SeqRollAll),
+        ("mod:1", Ctl::SlotKnob(0)),
+        ("pad", Ctl::Pad),
+        ("mac", Ctl::MacroDot(1)),
+    ] {
+        v.patch.sel = Some(Sel::Node(n.into()));
+        if n == "mod:1" {
+            v.sel_slot = 1;
+        }
+        v.layout(&d, &th, 1440.0, 880.0);
+        let insp = v.patch.inspector;
+        assert!(
+            v.items()
+                .iter()
+                .any(|i| i.ctl == c && insp.has(i.r.cx(), i.r.cy())),
+            "{n} : {c:?}"
+        );
+    }
+}

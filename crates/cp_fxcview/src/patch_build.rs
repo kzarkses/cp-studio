@@ -1599,15 +1599,16 @@ fn inspector(b: &mut B, v: &View, d: &Data, r: R, content: &mut [f32; ZONES]) {
     for (ctl, label, icon, tip) in buttons {
         let w = (tk.text_w(F::Label, label) + tk.icon.md as f32 + tk.sp.x5 + 2.0 * tk.s(8.0) + 2.0)
             .ceil();
-        b.button(
-            R::new(bx, col.bottom() - bh, w, bh),
-            ctl,
-            label,
-            Some(icon),
-            false,
-            tip,
-        );
-        bx += w + tk.sp.x4;
+        // Retirer un cable : en haut a droite (la maquette) ; les autres en
+        // bas de la colonne.
+        let at = if ctl == Ctl::PatchRemove {
+            R::new(r.right() - tk.s(10.0) - w, r.y + tk.s(8.0), w, bh)
+        } else {
+            let at = R::new(bx, col.bottom() - bh, w, bh);
+            bx += w + tk.sp.x4;
+            at
+        };
+        b.button(at, ctl, label, Some(icon), false, tip);
     }
     b.panel(
         R::new(
