@@ -1,0 +1,12 @@
+[package]
+name = "cp_shape"
+description = "Shape, le modele unique de la modulation : points, courbes, marches, modes, vitesse, hasard par cycle ; l'evaluateur exact, le coureur, les presets, l'edition, le texte. Pur, sans REAPER"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

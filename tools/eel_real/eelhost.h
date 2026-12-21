@@ -49,6 +49,25 @@ struct HostFile {
   long tlen, tpos;
 };
 
+// L'ETAT DE L'EFFET (@serialize, 2026-12-21) : le fichier 0. En ecriture,
+// file_var / file_mem ajoutent au flux et file_avail(0) rend -1 ; en
+// lecture, ils reprennent le flux dans l'ordre et file_avail(0) rend ce qui
+// reste. eelrun le sauve et le relit (`save`, `load`).
+struct HostSer {
+  int mode;       // 0 aucun, 1 ecriture, 2 lecture
+  double *buf;
+  long n, cap, pos;
+};
+static HostSer host_ser = { 0, NULL, 0, 0, 0 };
+
+static void host_ser_push(double v) {
+  if (host_ser.n >= host_ser.cap) {
+    host_ser.cap = host_ser.cap ? host_ser.cap * 2 : 4096;
+    host_ser.buf = (double *)realloc(host_ser.buf, sizeof(double) * (size_t)host_ser.cap);
+  }
+  host_ser.buf[host_ser.n++] = v;
+}
+
 // Les chemins relatifs, comme REAPER : le dossier de l'effet, puis Data/.
 static char host_fxdir[1024] = "";
 static char host_datadir[1024] = "";
@@ -191,6 +210,9 @@ static EEL_F NSEEL_CGEN_CALL h_file_close(void *o, INT_PTR np, EEL_F **a) {
 
 static EEL_F NSEEL_CGEN_CALL h_file_avail(void *o, INT_PTR np, EEL_F **a) {
   (void)np;
+  if ((int)(*a[0] + 0.5) == 0 && host_ser.mode) {
+    return host_ser.mode == 1 ? -1 : (EEL_F)(host_ser.n - host_ser.pos);
+  }
   HostFile *f = host_file(o, *a[0]);
   if (f && f->text) return f->tpos < f->tlen ? 1 : 0;
   return f ? (EEL_F)(f->n - f->pos) : 0;
@@ -204,6 +226,11 @@ static EEL_F NSEEL_CGEN_CALL h_file_riff(void *o, INT_PTR np, EEL_F **a) {
 }
 
 static EEL_F NSEEL_CGEN_CALL h_file_var(void *o, INT_PTR np, EEL_F **a) {
+  if ((int)(*a[0] + 0.5) == 0 && host_ser.mode && np >= 2) {
+    if (host_ser.mode == 1) host_ser_push(*a[1]);
+    else if (host_ser.pos < host_ser.n) *a[1] = host_ser.buf[host_ser.pos++];
+    return *a[1];
+  }
   HostFile *f = host_file(o, *a[0]);
   if (np >= 2 && f && f->pos < f->n) *a[1] = f->data[f->pos++];
   return np >= 2 ? *a[1] : 0;
@@ -214,6 +241,25 @@ static EEL_F NSEEL_CGEN_CALL h_file_var(void *o, INT_PTR np, EEL_F **a) {
 static EEL_F NSEEL_CGEN_CALL h_file_mem(void *o, INT_PTR np, EEL_F **a) {
   (void)np;
   HostCtx *c = (HostCtx *)o;
+  if ((int)(*a[0] + 0.5) == 0 && host_ser.mode && c) {
+    long want = (long)(*a[2]);
+    unsigned int offs = (unsigned int)(*a[1] + 0.00001);
+    long done = 0;
+    if (host_ser.mode == 2 && want > host_ser.n - host_ser.pos) want = host_ser.n - host_ser.pos;
+    while (done < want) {
+      int valid = 0;
+      EEL_F *p = NSEEL_VM_getramptr(c->vm, offs + (unsigned int)done, &valid);
+      if (!p || valid < 1) break;
+      long k = want - done;
+      if (k > valid) k = valid;
+      for (long j = 0; j < k; j++) {
+        if (host_ser.mode == 1) host_ser_push(p[j]);
+        else p[j] = host_ser.buf[host_ser.pos++];
+      }
+      done += k;
+    }
+    return (EEL_F)done;
+  }
   HostFile *f = host_file(o, *a[0]);
   if (!f || !c) return 0;
   long want = (long)(*a[2]);

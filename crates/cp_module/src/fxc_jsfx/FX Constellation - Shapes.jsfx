@@ -1,0 +1,829 @@
+desc: FX Constellation - Shapes
+// Ecrit dans Effects par CP Studio (cp_module/src/fxc_sync.rs) : ne pas
+// editer la-bas, le fichier est reecrit au demarrage.
+// -----------------------------------------------------------------------------
+// LES FORMES D'UNE PISTE : 16 modulateurs, un seul modele (cp_shape, le crate
+// Rust qui en est la reference). Une forme : des points (x, y de 0 a 1), le
+// segment qui part de chaque point (courbe de tension k, marche, arc de
+// sinus), un mode (LOOP, TRIGGER, ONE-SHOT, SUSTAIN), une vitesse, une duree
+// ou une division, une polarite, amount, un lissage, un hasard par cycle.
+// La sortie de chaque slot est un curseur cache (« Shape n Out ») que les
+// liens de REAPER lisent.
+//
+// LES POINTS arrivent par une BOITE AUX LETTRES : CP Studio ecrit le texte de
+// la forme dans Data/CP_Studio/shapes/shape_<n>.txt puis pose n dans le
+// curseur « Points » du slot ; @block relit la boite quand n change. Les
+// points vivent aussi dans l'etat de l'effet (@serialize) : un projet rouvert
+// ou une annulation les retrouvent sans la boite. Une boite illisible garde
+// les points d'avant et leve le bit du slot dans « Mailbox errors ».
+//
+// LES MEMES CALCULS QUE cp_shape, DANS LE MEME ORDRE (cp_shape/src/model.rs,
+// runner.rs) : `tests/jsfx_exact.rs` joue cet effet par le vrai EEL2 et le
+// compare au coureur Rust, bloc par bloc. Changer un calcul ici = le changer
+// la-bas.
+//
+// LE TEMPS : la position avance a l'echantillon (une note agit a son
+// echantillon) ; le lissage avance sur une grille de 32 echantillons comptee
+// depuis @init ; la sortie se calcule a la fin du bloc. Le MIDI ressort tel
+// qu'il est entre (sysex compris) ; le son ne passe pas par ici.
+//
+// LES CURSEURS (APPEND-ONLY, un _COUNT par bande, cp_shape::jsfx) :
+// slot s (0..15), champ k (0..12) a l'indice 13 s + k : on, mode, vitesse
+// (Hz), synchro, duree (ms), polarite, amount, lissage (ms), hasard, graine,
+// boite, sortie, tete. Puis l'indice 208 : les boites illisibles.
+// Pas de forme (`:log`, `:sqr`) : l'API lit et ecrit la valeur brute.
+//
+// TROIS FILS : @block sur le fil audio ; @serialize sur celui de l'interface
+// (il lit dans une zone d'attente, @block la reprend : jamais de forme a
+// moitie ecrite). Pas d'ecriture scientifique (1e-9 ne compile pas).
+// -----------------------------------------------------------------------------
+slider1:s1_on=0<0,1,1{Off,On}>Shape 1 On
+slider2:s1_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 1 Mode
+slider3:s1_rate=1<0.01,50,0.001>Shape 1 Rate (Hz)
+slider4:s1_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 1 Sync
+slider5:s1_time=500<1,60000,0.1>Shape 1 Time (ms)
+slider6:s1_pol=1<0,1,1{Uni,Bi}>Shape 1 Polarity
+slider7:s1_amt=1<0,1,0.0001>Shape 1 Amount
+slider8:s1_smooth=0<0,5000,0.1>Shape 1 Smooth (ms)
+slider9:s1_rnd=0<0,1,0.0001>Shape 1 Random
+slider10:s1_seed=0<0,1000000,1>-Shape 1 Seed
+slider11:s1_pts=0<0,1000000,1>-Shape 1 Points
+slider12:s1_out=0.5<0,1,0.0001>-Shape 1 Out
+slider13:s1_pho=0<0,1,0.0001>-Shape 1 Phase
+slider14:s2_on=0<0,1,1{Off,On}>Shape 2 On
+slider15:s2_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 2 Mode
+slider16:s2_rate=1<0.01,50,0.001>Shape 2 Rate (Hz)
+slider17:s2_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 2 Sync
+slider18:s2_time=500<1,60000,0.1>Shape 2 Time (ms)
+slider19:s2_pol=1<0,1,1{Uni,Bi}>Shape 2 Polarity
+slider20:s2_amt=1<0,1,0.0001>Shape 2 Amount
+slider21:s2_smooth=0<0,5000,0.1>Shape 2 Smooth (ms)
+slider22:s2_rnd=0<0,1,0.0001>Shape 2 Random
+slider23:s2_seed=0<0,1000000,1>-Shape 2 Seed
+slider24:s2_pts=0<0,1000000,1>-Shape 2 Points
+slider25:s2_out=0.5<0,1,0.0001>-Shape 2 Out
+slider26:s2_pho=0<0,1,0.0001>-Shape 2 Phase
+slider27:s3_on=0<0,1,1{Off,On}>Shape 3 On
+slider28:s3_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 3 Mode
+slider29:s3_rate=1<0.01,50,0.001>Shape 3 Rate (Hz)
+slider30:s3_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 3 Sync
+slider31:s3_time=500<1,60000,0.1>Shape 3 Time (ms)
+slider32:s3_pol=1<0,1,1{Uni,Bi}>Shape 3 Polarity
+slider33:s3_amt=1<0,1,0.0001>Shape 3 Amount
+slider34:s3_smooth=0<0,5000,0.1>Shape 3 Smooth (ms)
+slider35:s3_rnd=0<0,1,0.0001>Shape 3 Random
+slider36:s3_seed=0<0,1000000,1>-Shape 3 Seed
+slider37:s3_pts=0<0,1000000,1>-Shape 3 Points
+slider38:s3_out=0.5<0,1,0.0001>-Shape 3 Out
+slider39:s3_pho=0<0,1,0.0001>-Shape 3 Phase
+slider40:s4_on=0<0,1,1{Off,On}>Shape 4 On
+slider41:s4_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 4 Mode
+slider42:s4_rate=1<0.01,50,0.001>Shape 4 Rate (Hz)
+slider43:s4_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 4 Sync
+slider44:s4_time=500<1,60000,0.1>Shape 4 Time (ms)
+slider45:s4_pol=1<0,1,1{Uni,Bi}>Shape 4 Polarity
+slider46:s4_amt=1<0,1,0.0001>Shape 4 Amount
+slider47:s4_smooth=0<0,5000,0.1>Shape 4 Smooth (ms)
+slider48:s4_rnd=0<0,1,0.0001>Shape 4 Random
+slider49:s4_seed=0<0,1000000,1>-Shape 4 Seed
+slider50:s4_pts=0<0,1000000,1>-Shape 4 Points
+slider51:s4_out=0.5<0,1,0.0001>-Shape 4 Out
+slider52:s4_pho=0<0,1,0.0001>-Shape 4 Phase
+slider53:s5_on=0<0,1,1{Off,On}>Shape 5 On
+slider54:s5_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 5 Mode
+slider55:s5_rate=1<0.01,50,0.001>Shape 5 Rate (Hz)
+slider56:s5_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 5 Sync
+slider57:s5_time=500<1,60000,0.1>Shape 5 Time (ms)
+slider58:s5_pol=1<0,1,1{Uni,Bi}>Shape 5 Polarity
+slider59:s5_amt=1<0,1,0.0001>Shape 5 Amount
+slider60:s5_smooth=0<0,5000,0.1>Shape 5 Smooth (ms)
+slider61:s5_rnd=0<0,1,0.0001>Shape 5 Random
+slider62:s5_seed=0<0,1000000,1>-Shape 5 Seed
+slider63:s5_pts=0<0,1000000,1>-Shape 5 Points
+slider64:s5_out=0.5<0,1,0.0001>-Shape 5 Out
+slider65:s5_pho=0<0,1,0.0001>-Shape 5 Phase
+slider66:s6_on=0<0,1,1{Off,On}>Shape 6 On
+slider67:s6_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 6 Mode
+slider68:s6_rate=1<0.01,50,0.001>Shape 6 Rate (Hz)
+slider69:s6_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 6 Sync
+slider70:s6_time=500<1,60000,0.1>Shape 6 Time (ms)
+slider71:s6_pol=1<0,1,1{Uni,Bi}>Shape 6 Polarity
+slider72:s6_amt=1<0,1,0.0001>Shape 6 Amount
+slider73:s6_smooth=0<0,5000,0.1>Shape 6 Smooth (ms)
+slider74:s6_rnd=0<0,1,0.0001>Shape 6 Random
+slider75:s6_seed=0<0,1000000,1>-Shape 6 Seed
+slider76:s6_pts=0<0,1000000,1>-Shape 6 Points
+slider77:s6_out=0.5<0,1,0.0001>-Shape 6 Out
+slider78:s6_pho=0<0,1,0.0001>-Shape 6 Phase
+slider79:s7_on=0<0,1,1{Off,On}>Shape 7 On
+slider80:s7_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 7 Mode
+slider81:s7_rate=1<0.01,50,0.001>Shape 7 Rate (Hz)
+slider82:s7_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 7 Sync
+slider83:s7_time=500<1,60000,0.1>Shape 7 Time (ms)
+slider84:s7_pol=1<0,1,1{Uni,Bi}>Shape 7 Polarity
+slider85:s7_amt=1<0,1,0.0001>Shape 7 Amount
+slider86:s7_smooth=0<0,5000,0.1>Shape 7 Smooth (ms)
+slider87:s7_rnd=0<0,1,0.0001>Shape 7 Random
+slider88:s7_seed=0<0,1000000,1>-Shape 7 Seed
+slider89:s7_pts=0<0,1000000,1>-Shape 7 Points
+slider90:s7_out=0.5<0,1,0.0001>-Shape 7 Out
+slider91:s7_pho=0<0,1,0.0001>-Shape 7 Phase
+slider92:s8_on=0<0,1,1{Off,On}>Shape 8 On
+slider93:s8_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 8 Mode
+slider94:s8_rate=1<0.01,50,0.001>Shape 8 Rate (Hz)
+slider95:s8_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 8 Sync
+slider96:s8_time=500<1,60000,0.1>Shape 8 Time (ms)
+slider97:s8_pol=1<0,1,1{Uni,Bi}>Shape 8 Polarity
+slider98:s8_amt=1<0,1,0.0001>Shape 8 Amount
+slider99:s8_smooth=0<0,5000,0.1>Shape 8 Smooth (ms)
+slider100:s8_rnd=0<0,1,0.0001>Shape 8 Random
+slider101:s8_seed=0<0,1000000,1>-Shape 8 Seed
+slider102:s8_pts=0<0,1000000,1>-Shape 8 Points
+slider103:s8_out=0.5<0,1,0.0001>-Shape 8 Out
+slider104:s8_pho=0<0,1,0.0001>-Shape 8 Phase
+slider105:s9_on=0<0,1,1{Off,On}>Shape 9 On
+slider106:s9_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 9 Mode
+slider107:s9_rate=1<0.01,50,0.001>Shape 9 Rate (Hz)
+slider108:s9_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 9 Sync
+slider109:s9_time=500<1,60000,0.1>Shape 9 Time (ms)
+slider110:s9_pol=1<0,1,1{Uni,Bi}>Shape 9 Polarity
+slider111:s9_amt=1<0,1,0.0001>Shape 9 Amount
+slider112:s9_smooth=0<0,5000,0.1>Shape 9 Smooth (ms)
+slider113:s9_rnd=0<0,1,0.0001>Shape 9 Random
+slider114:s9_seed=0<0,1000000,1>-Shape 9 Seed
+slider115:s9_pts=0<0,1000000,1>-Shape 9 Points
+slider116:s9_out=0.5<0,1,0.0001>-Shape 9 Out
+slider117:s9_pho=0<0,1,0.0001>-Shape 9 Phase
+slider118:s10_on=0<0,1,1{Off,On}>Shape 10 On
+slider119:s10_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 10 Mode
+slider120:s10_rate=1<0.01,50,0.001>Shape 10 Rate (Hz)
+slider121:s10_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 10 Sync
+slider122:s10_time=500<1,60000,0.1>Shape 10 Time (ms)
+slider123:s10_pol=1<0,1,1{Uni,Bi}>Shape 10 Polarity
+slider124:s10_amt=1<0,1,0.0001>Shape 10 Amount
+slider125:s10_smooth=0<0,5000,0.1>Shape 10 Smooth (ms)
+slider126:s10_rnd=0<0,1,0.0001>Shape 10 Random
+slider127:s10_seed=0<0,1000000,1>-Shape 10 Seed
+slider128:s10_pts=0<0,1000000,1>-Shape 10 Points
+slider129:s10_out=0.5<0,1,0.0001>-Shape 10 Out
+slider130:s10_pho=0<0,1,0.0001>-Shape 10 Phase
+slider131:s11_on=0<0,1,1{Off,On}>Shape 11 On
+slider132:s11_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 11 Mode
+slider133:s11_rate=1<0.01,50,0.001>Shape 11 Rate (Hz)
+slider134:s11_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 11 Sync
+slider135:s11_time=500<1,60000,0.1>Shape 11 Time (ms)
+slider136:s11_pol=1<0,1,1{Uni,Bi}>Shape 11 Polarity
+slider137:s11_amt=1<0,1,0.0001>Shape 11 Amount
+slider138:s11_smooth=0<0,5000,0.1>Shape 11 Smooth (ms)
+slider139:s11_rnd=0<0,1,0.0001>Shape 11 Random
+slider140:s11_seed=0<0,1000000,1>-Shape 11 Seed
+slider141:s11_pts=0<0,1000000,1>-Shape 11 Points
+slider142:s11_out=0.5<0,1,0.0001>-Shape 11 Out
+slider143:s11_pho=0<0,1,0.0001>-Shape 11 Phase
+slider144:s12_on=0<0,1,1{Off,On}>Shape 12 On
+slider145:s12_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 12 Mode
+slider146:s12_rate=1<0.01,50,0.001>Shape 12 Rate (Hz)
+slider147:s12_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 12 Sync
+slider148:s12_time=500<1,60000,0.1>Shape 12 Time (ms)
+slider149:s12_pol=1<0,1,1{Uni,Bi}>Shape 12 Polarity
+slider150:s12_amt=1<0,1,0.0001>Shape 12 Amount
+slider151:s12_smooth=0<0,5000,0.1>Shape 12 Smooth (ms)
+slider152:s12_rnd=0<0,1,0.0001>Shape 12 Random
+slider153:s12_seed=0<0,1000000,1>-Shape 12 Seed
+slider154:s12_pts=0<0,1000000,1>-Shape 12 Points
+slider155:s12_out=0.5<0,1,0.0001>-Shape 12 Out
+slider156:s12_pho=0<0,1,0.0001>-Shape 12 Phase
+slider157:s13_on=0<0,1,1{Off,On}>Shape 13 On
+slider158:s13_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 13 Mode
+slider159:s13_rate=1<0.01,50,0.001>Shape 13 Rate (Hz)
+slider160:s13_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 13 Sync
+slider161:s13_time=500<1,60000,0.1>Shape 13 Time (ms)
+slider162:s13_pol=1<0,1,1{Uni,Bi}>Shape 13 Polarity
+slider163:s13_amt=1<0,1,0.0001>Shape 13 Amount
+slider164:s13_smooth=0<0,5000,0.1>Shape 13 Smooth (ms)
+slider165:s13_rnd=0<0,1,0.0001>Shape 13 Random
+slider166:s13_seed=0<0,1000000,1>-Shape 13 Seed
+slider167:s13_pts=0<0,1000000,1>-Shape 13 Points
+slider168:s13_out=0.5<0,1,0.0001>-Shape 13 Out
+slider169:s13_pho=0<0,1,0.0001>-Shape 13 Phase
+slider170:s14_on=0<0,1,1{Off,On}>Shape 14 On
+slider171:s14_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 14 Mode
+slider172:s14_rate=1<0.01,50,0.001>Shape 14 Rate (Hz)
+slider173:s14_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 14 Sync
+slider174:s14_time=500<1,60000,0.1>Shape 14 Time (ms)
+slider175:s14_pol=1<0,1,1{Uni,Bi}>Shape 14 Polarity
+slider176:s14_amt=1<0,1,0.0001>Shape 14 Amount
+slider177:s14_smooth=0<0,5000,0.1>Shape 14 Smooth (ms)
+slider178:s14_rnd=0<0,1,0.0001>Shape 14 Random
+slider179:s14_seed=0<0,1000000,1>-Shape 14 Seed
+slider180:s14_pts=0<0,1000000,1>-Shape 14 Points
+slider181:s14_out=0.5<0,1,0.0001>-Shape 14 Out
+slider182:s14_pho=0<0,1,0.0001>-Shape 14 Phase
+slider183:s15_on=0<0,1,1{Off,On}>Shape 15 On
+slider184:s15_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 15 Mode
+slider185:s15_rate=1<0.01,50,0.001>Shape 15 Rate (Hz)
+slider186:s15_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 15 Sync
+slider187:s15_time=500<1,60000,0.1>Shape 15 Time (ms)
+slider188:s15_pol=1<0,1,1{Uni,Bi}>Shape 15 Polarity
+slider189:s15_amt=1<0,1,0.0001>Shape 15 Amount
+slider190:s15_smooth=0<0,5000,0.1>Shape 15 Smooth (ms)
+slider191:s15_rnd=0<0,1,0.0001>Shape 15 Random
+slider192:s15_seed=0<0,1000000,1>-Shape 15 Seed
+slider193:s15_pts=0<0,1000000,1>-Shape 15 Points
+slider194:s15_out=0.5<0,1,0.0001>-Shape 15 Out
+slider195:s15_pho=0<0,1,0.0001>-Shape 15 Phase
+slider196:s16_on=0<0,1,1{Off,On}>Shape 16 On
+slider197:s16_mode=0<0,3,1{Loop,Trigger,One-shot,Sustain}>Shape 16 Mode
+slider198:s16_rate=1<0.01,50,0.001>Shape 16 Rate (Hz)
+slider199:s16_sync=19<0,30,1{Free,1/64,1/64 D,1/64 T,1/32,1/32 D,1/32 T,1/16,1/16 D,1/16 T,1/8,1/8 D,1/8 T,1/4,1/4 D,1/4 T,1/2,1/2 D,1/2 T,1 bar,1 bar D,1 bar T,2 bars,2 bars D,2 bars T,4 bars,4 bars D,4 bars T,8 bars,8 bars D,8 bars T}>Shape 16 Sync
+slider200:s16_time=500<1,60000,0.1>Shape 16 Time (ms)
+slider201:s16_pol=1<0,1,1{Uni,Bi}>Shape 16 Polarity
+slider202:s16_amt=1<0,1,0.0001>Shape 16 Amount
+slider203:s16_smooth=0<0,5000,0.1>Shape 16 Smooth (ms)
+slider204:s16_rnd=0<0,1,0.0001>Shape 16 Random
+slider205:s16_seed=0<0,1000000,1>-Shape 16 Seed
+slider206:s16_pts=0<0,1000000,1>-Shape 16 Points
+slider207:s16_out=0.5<0,1,0.0001>-Shape 16 Out
+slider208:s16_pho=0<0,1,0.0001>-Shape 16 Phase
+slider209:sh_err=0<0,65535,1>-Mailbox errors
+
+options:no_meter
+
+@init
+ext_noinit = 1;
+NS = 16;        // les slots
+NF = 13;        // les curseurs d'un slot
+MAXP = 64;      // les points d'une forme, au plus
+TICK = 32;      // le pas de la grille du lissage
+// La memoire. SER : ce que l'etat garde, par slot [boite lue, nombre de
+// points, point SUSTAIN, phase, puis x y sorte reglage par point]. STAGE : la
+// zone d'attente de @serialize. RT : l'etat du coureur de chaque slot.
+SSTR = 4 + MAXP * 4;
+SERLEN = NS * SSTR;
+SER = 1024;
+STAGE = SER + SERLEN;
+RT = STAGE + SERLEN;
+RSTR = 32;
+HK = RT + NS * RSTR;   // les touches enfoncees
+SK = HK + 128;         // celles que la pedale tient
+MB = SK + 128;         // un message MIDI
+TMP = MB + 256;        // les points d'une boite en lecture
+// Les champs du coureur (cp_shape::Runner).
+R_POS = 0; R_ST = 1; R_CURN = 2; R_NCNT = 3; R_S = 4; R_FRESH = 5;
+R_G = 6; R_D = 7; R_YE = 8; R_MODE = 9; R_INC = 10; R_A = 11; R_SM = 12;
+R_AMT = 13; R_NEU = 14; R_DIV = 15; R_LOCK = 16; R_XS = 17; R_OUT = 18;
+R_PHO = 19; R_ON = 20; R_CLOSED = 21; R_RND = 22; R_SEED = 23; R_WASP = 24;
+R_ERR = 25; R_BASE = 26; R_CNT = 27; R_SEG = 28;
+// Le hasard : un premier sous 2^26 (s * s + ... reste un entier exact).
+P_MOD = 67108859;
+INV_P = 1 / P_MOD;
+HALF_PI = $pi / 2;
+
+// --- le hasard (cp_shape::model::hash) ---------------------------------------
+function hmod(v) local(r) (
+  r = v - floor(v / P_MOD) * P_MOD;
+  r < 0 ? r += P_MOD;
+  r >= P_MOD ? r -= P_MOD;
+  r;
+);
+
+function hsh(sd, n, c, j) local(s) (
+  s = hmod(sd);
+  s = hmod(s * s + hmod(n) + 1);
+  s = hmod(s * s + hmod(c) + 2);
+  s = hmod(s * s + j + 3);
+  s = hmod(s * s + 4);
+  s * INV_P;
+);
+
+// --- l'evaluation (cp_shape::model::eval, Draw) ------------------------------
+// Le tirage courant : dr_b la forme, dr_cnt ses points, le hasard, la note,
+// le cycle, la boucle qui se referme.
+function drawfor(i, n, c, lp) local(r) (
+  r = RT + i * RSTR;
+  dr_r = r;
+  dr_b = SER + i * SSTR;
+  dr_cnt = dr_b[1];
+  dr_amt = r[R_RND];
+  dr_seed = r[R_SEED];
+  dr_n = n;
+  dr_c = c;
+  dr_wrap = lp && r[R_CLOSED];
+);
+
+// La hauteur tiree du point j.
+function ydraw(j) local(y h) (
+  y = dr_b[4 + j * 4 + 1];
+  dr_amt > 0 ? (
+    h = (dr_wrap && j == dr_cnt - 1) ? hsh(dr_seed, dr_n, dr_c + 1, 0) : hsh(dr_seed, dr_n, dr_c, j);
+    y = max(0, min(1, y + (h - 0.5) * dr_amt));
+  );
+  y;
+);
+
+// La part parcourue d'un segment : courbe exponentielle (sorte 0) ou arc
+// de sinus (sorte 2).
+function segf(kd, pr, t) local(a b c0 c1) (
+  kd > 1.5 ? (
+    a = max(0, -pr) * HALF_PI;
+    b = $pi - max(0, pr) * HALF_PI;
+    c0 = -cos(a);
+    c1 = -cos(b);
+    (-cos(a + (b - a) * t) - c0) / (c1 - c0);
+  ) : (
+    abs(pr) < 0.001 ? t : (exp(pr * t) - 1) / (exp(pr) - 1);
+  );
+);
+
+// La valeur a x : le segment est le premier dont l'arrivee est apres x.
+// La recherche part du segment trouve la fois d'avant quand x n'est pas
+// avant lui (les x sont croissants : ceux d'avant ne peuvent pas etre le
+// bon) ; le meme segment que depuis 0, en un pas d'ordinaire.
+function ev(x) local(n j go v y0 y1 x0 x1 kd) (
+  n = dr_cnt;
+  x <= dr_b[4] ? (
+    v = ydraw(0);
+  ) : (
+    j = dr_r[R_SEG];
+    (j < 0 || j >= n - 1 || x < dr_b[4 + j * 4]) ? j = 0;
+    go = 1;
+    while (go && j < n - 1) (
+      x < dr_b[4 + (j + 1) * 4] ? go = 0 : j += 1;
+    );
+    dr_r[R_SEG] = go ? 0 : j;
+    go ? (
+      v = ydraw(n - 1);
+    ) : (
+      x0 = dr_b[4 + j * 4];
+      x1 = dr_b[4 + (j + 1) * 4];
+      kd = dr_b[4 + j * 4 + 2];
+      y0 = ydraw(j);
+      kd > 0.5 && kd < 1.5 ? (
+        v = y0;
+      ) : (
+        y1 = ydraw(j + 1);
+        v = y0 + (y1 - y0) * segf(kd, dr_b[4 + j * 4 + 3], (x - x0) / max(0.000000001, x1 - x0));
+      );
+    );
+  );
+  v;
+);
+
+// --- le coureur (cp_shape::Runner) -------------------------------------------
+// Ou lire la forme : pl_x, la note, le cycle, une boucle ?
+function place(i) local(r u) (
+  r = RT + i * RSTR;
+  r[R_MODE] < 1.5 ? (
+    u = r[R_POS] + SER[i * SSTR + 3];
+    pl_c = floor(u);
+    pl_x = u - pl_c;
+    pl_n = r[R_MODE] > 0.5 ? r[R_CURN] : 0;
+    pl_loop = 1;
+  ) : (
+    pl_x = r[R_POS];
+    pl_n = r[R_CURN];
+    pl_c = 0;
+    pl_loop = 0;
+  );
+);
+
+// La valeur maintenant : tiree, mise a l'echelle apres un relacher.
+function rawnow(i) local(r v t xs) (
+  r = RT + i * RSTR;
+  place(i);
+  drawfor(i, pl_n, pl_c, pl_loop);
+  v = ev(pl_x);
+  r[R_MODE] > 2.5 && r[R_ST] > 2.5 ? (
+    xs = r[R_XS];
+    t = xs < 1 ? (pl_x - xs) / (1 - xs) : 1;
+    t = max(0, min(1, t));
+    v = r[R_YE] + (v - r[R_YE]) * r[R_G] + (1 - t) * r[R_D];
+    v = max(0, min(1, v));
+  );
+  v;
+);
+
+// La position posee : une nouvelle base, le compte a zero (la position est
+// `base + pas x compte`, jamais une somme : la meme au bit pres quelle que
+// soit la decoupe en blocs).
+function setpos(r, p) (
+  r[R_POS] = p;
+  r[R_BASE] = p;
+  r[R_CNT] = 0;
+);
+
+// Des points neufs : le x du point SUSTAIN, la boucle fermee ; un SUSTAIN
+// tenu suit son point.
+function after_points(i) local(b r) (
+  b = SER + i * SSTR;
+  r = RT + i * RSTR;
+  r[R_XS] = b[4 + b[2] * 4];
+  r[R_CLOSED] = abs(b[5] - b[4 + (b[1] - 1) * 4 + 1]) < 0.000000001;
+  r[R_ST] > 1.5 && r[R_ST] < 2.5 ? setpos(r, r[R_XS]);
+);
+
+// La forme par defaut : le sinus (cp_shape::Preset::Sine).
+function set_sine(i) local(b) (
+  b = SER + i * SSTR;
+  b[0] = 0; b[1] = 5; b[2] = 0; b[3] = 0;
+  b[4] = 0;    b[5] = 0.5;  b[6] = 2;  b[7] = -1;
+  b[8] = 0.25; b[9] = 1;    b[10] = 2; b[11] = 1;
+  b[12] = 0.5; b[13] = 0.5; b[14] = 2; b[15] = -1;
+  b[16] = 0.75; b[17] = 0;  b[18] = 2; b[19] = 1;
+  b[20] = 1;   b[21] = 0.5; b[22] = 0; b[23] = 0;
+);
+
+// La duree d'une division (1..30) en noires ; une mesure fait sh_bar noires.
+function divbeats(sy) local(k q f b) (
+  k = sy - 1;
+  q = floor(k / 3);
+  f = k - q * 3;
+  b = q < 0.5 ? 0.0625 : q < 1.5 ? 0.125 : q < 2.5 ? 0.25 : q < 3.5 ? 0.5
+    : q < 4.5 ? 1 : q < 5.5 ? 2 : q < 6.5 ? sh_bar : q < 7.5 ? 2 * sh_bar
+    : q < 8.5 ? 4 * sh_bar : 8 * sh_bar;
+  f > 1.5 ? b * 2 / 3 : f > 0.5 ? b * 1.5 : b;
+);
+
+// Le debut d'un bloc pour un slot (cp_shape::Runner::begin).
+function begin_slot(i) local(r sl md sy div sm edge inc) (
+  r = RT + i * RSTR;
+  sl = 1 + i * NF;
+  slider(sl) >= 0.5 ? (
+    !r[R_ON] ? r[R_FRESH] = 1;
+    r[R_ON] = 1;
+    md = max(0, min(3, floor(slider(sl + 1) + 0.5)));
+    md != r[R_MODE] ? (
+      r[R_ST] = 0; r[R_G] = 1; r[R_D] = 0;
+      md > 1.5 ? setpos(r, 0);
+      r[R_MODE] = md;
+    );
+    sy = floor(slider(sl + 3) + 0.5);
+    div = sy >= 1 && sy <= 30 ? divbeats(sy) : 0;
+    inc = div > 0 ? sh_bps / div
+      : md < 1.5 ? max(0.01, min(50, slider(sl + 2))) / srate
+      : 1000 / (max(1, min(60000, slider(sl + 4))) * srate);
+    sm = max(0, min(5000, slider(sl + 7)));
+    r[R_A] = sm > 0 ? 1 - exp(-32000 / (sm * srate)) : 1;
+    // Un autre pas : la position d'ici devient la base.
+    inc !== r[R_INC] ? setpos(r, r[R_POS]);
+    r[R_INC] = inc;
+    r[R_SM] = sm;
+    r[R_AMT] = max(0, min(1, slider(sl + 6)));
+    r[R_NEU] = slider(sl + 5) >= 0.5 ? 0.5 : 0;
+    r[R_RND] = max(0, min(1, slider(sl + 8)));
+    r[R_SEED] = floor(max(0, min(1000000, slider(sl + 9))) + 0.5);
+    r[R_DIV] = div;
+    r[R_LOCK] = md < 0.5 && div > 0 && sh_play;
+    edge = sh_play && !r[R_WASP];
+    r[R_WASP] = sh_play;
+    edge ? (
+      !r[R_LOCK] && md < 1.5 ? setpos(r, 0);
+      r[R_NCNT] = 0;
+    );
+  ) : (
+    r[R_ON] = 0;
+    r[R_WASP] = 0;
+    r[R_OUT] = slider(sl + 5) >= 0.5 ? 0.5 : 0;
+    r[R_PHO] = 0;
+  );
+);
+
+// k echantillons (cp_shape::Runner::step).
+function smove(i, k) local(r p) (
+  r = RT + i * RSTR;
+  r[R_MODE] < 1.5 ? (
+    !r[R_LOCK] ? (
+      r[R_CNT] += k;
+      r[R_POS] = r[R_BASE] + r[R_INC] * r[R_CNT];
+    );
+  ) : r[R_ST] > 0.5 && r[R_ST] < 1.5 ? (
+    r[R_CNT] += k;
+    p = r[R_BASE] + r[R_INC] * r[R_CNT];
+    r[R_MODE] < 2.5 ? (
+      p >= 1 ? ( setpos(r, 1); r[R_ST] = 4; ) : r[R_POS] = p;
+    ) : (
+      p >= r[R_XS] ? ( setpos(r, r[R_XS]); r[R_ST] = 2; ) : r[R_POS] = p;
+    );
+  ) : r[R_ST] > 2.5 && r[R_ST] < 3.5 ? (
+    r[R_CNT] += k;
+    p = r[R_BASE] + r[R_INC] * r[R_CNT];
+    p >= 1 ? ( setpos(r, 1); r[R_ST] = 4; ) : r[R_POS] = p;
+  );
+);
+
+// Un pas de la grille : le lissage avance.
+function stick(i) local(r o) (
+  r = RT + i * RSTR;
+  r[R_LOCK] ? setpos(r, (beat_position + sh_boff * sh_bps) / r[R_DIV]);
+  o = r[R_NEU] + (rawnow(i) - r[R_NEU]) * r[R_AMT];
+  r[R_FRESH] ? (
+    r[R_S] = o;
+    r[R_FRESH] = 0;
+  ) : (
+    r[R_S] += (o - r[R_S]) * r[R_A];
+  );
+);
+
+// La fin du bloc : la sortie exacte, lissee depuis le dernier pas.
+function sfinish(i) local(r o m) (
+  r = RT + i * RSTR;
+  r[R_LOCK] ? setpos(r, (beat_position + sh_boff * sh_bps) / r[R_DIV]);
+  o = r[R_NEU] + (rawnow(i) - r[R_NEU]) * r[R_AMT];
+  m = TICK - sh_tleft;
+  r[R_OUT] = (r[R_FRESH] || r[R_SM] <= 0) ? o
+    : r[R_S] + (o - r[R_S]) * (1 - exp(-m * 1000 / (r[R_SM] * srate)));
+  r[R_PHO] = pl_x;
+);
+
+// Le depart d'une note neuve : la ou le premier segment passe par le niveau
+// courant l (strictement entre ses bouts), sinon 0.
+function legato(i, l) local(b r y0 y1 kd pr f t res a bb c0 c1 v) (
+  b = SER + i * SSTR;
+  r = RT + i * RSTR;
+  res = 0;
+  !(r[R_MODE] > 2.5 && b[2] < 1) ? (
+    drawfor(i, r[R_CURN], 0, 0);
+    y0 = ydraw(0);
+    y1 = ydraw(1);
+    kd = b[6];
+    pr = b[7];
+    !(kd > 0.5 && kd < 1.5) && abs(y1 - y0) > 0.000000001 ? (
+      f = (l - y0) / (y1 - y0);
+      f > 0 && f < 1 ? (
+        kd > 1.5 ? (
+          a = max(0, -pr) * HALF_PI;
+          bb = $pi - max(0, pr) * HALF_PI;
+          c0 = -cos(a);
+          c1 = -cos(bb);
+          v = max(-1, min(1, -(c0 + f * (c1 - c0))));
+          t = (acos(v) - a) / (bb - a);
+        ) : (
+          t = abs(pr) < 0.001 ? f : log(1 + f * (exp(pr) - 1)) / pr;
+        );
+        t = max(0, min(1, t));
+        res = b[4] + (b[8] - b[4]) * t;
+      );
+    );
+  );
+  res;
+);
+
+// Une note commence (cp_shape::Runner::strike).
+function sstrike(i) local(r md l p) (
+  r = RT + i * RSTR;
+  md = r[R_MODE];
+  md > 0.5 && md < 1.5 ? (
+    r[R_NCNT] += 1;
+    r[R_CURN] = r[R_NCNT];
+    setpos(r, 0);
+  ) : md > 1.5 ? (
+    l = rawnow(i);
+    r[R_NCNT] += 1;
+    r[R_CURN] = r[R_NCNT];
+    r[R_G] = 1;
+    r[R_D] = 0;
+    p = legato(i, l);
+    r[R_ST] = 1;
+    md > 2.5 && p >= r[R_XS] ? ( p = r[R_XS]; r[R_ST] = 2; );
+    setpos(r, p);
+  );
+);
+
+// Plus rien n'est tenu : SUSTAIN joue la fin depuis le niveau atteint.
+function srelease(i) local(r l ys ye) (
+  r = RT + i * RSTR;
+  r[R_MODE] > 2.5 && r[R_ST] > 0.5 && r[R_ST] < 2.5 ? (
+    l = rawnow(i);
+    drawfor(i, r[R_CURN], 0, 0);
+    ys = ev(r[R_XS]);
+    ye = ev(1);
+    abs(ys - ye) > 0.000000001 ? (
+      r[R_G] = (l - ye) / (ys - ye);
+      r[R_D] = 0;
+    ) : (
+      r[R_G] = 1;
+      r[R_D] = l - ys;
+    );
+    r[R_YE] = ye;
+    setpos(r, r[R_XS]);
+    r[R_ST] = r[R_XS] >= 1 ? 4 : 3;
+  );
+);
+
+function all_strike() local(i) (
+  i = 0;
+  loop(NS, RT[i * RSTR + R_ON] ? sstrike(i); i += 1; );
+);
+
+function all_release() local(i) (
+  i = 0;
+  loop(NS, RT[i * RSTR + R_ON] ? srelease(i); i += 1; );
+);
+
+// --- les notes (cp_shape::Gate) ----------------------------------------------
+function pedal_up() local(k) (
+  sh_pedal ? (
+    sh_pedal = 0;
+    k = 0;
+    loop(128, SK[k] ? ( SK[k] = 0; sh_nh -= 1; ); k += 1; );
+    sh_nh <= 0 ? ( sh_nh = 0; all_release(); );
+  );
+);
+
+function all_off() local(k) (
+  k = 0;
+  loop(128, HK[k] = 0; SK[k] = 0; k += 1; );
+  sh_nh = 0;
+  all_release();
+);
+
+function midi3(m1, m2, m3) local(st k) (
+  st = m1 & 0xF0;
+  k = m2 & 127;
+  st == 0x90 && m3 > 0 ? (
+    !(HK[k] || SK[k]) ? sh_nh += 1;
+    HK[k] = 1;
+    SK[k] = 0;
+    all_strike();
+  ) : st == 0x80 || st == 0x90 ? (
+    HK[k] ? (
+      HK[k] = 0;
+      sh_pedal ? SK[k] = 1 : (
+        sh_nh -= 1;
+        sh_nh <= 0 ? ( sh_nh = 0; all_release(); );
+      );
+    );
+  ) : st == 0xB0 ? (
+    k == 64 ? ( m3 >= 64 ? sh_pedal = 1 : pedal_up(); )
+    : k == 121 ? pedal_up()
+    : k == 120 || k == 123 ? all_off();
+  );
+);
+
+// n echantillons pour tous les slots ; un pas de la grille tous les 32.
+function adv(n) local(k i) (
+  while (n > 0) (
+    k = min(n, sh_tleft);
+    i = 0;
+    loop(NS, RT[i * RSTR + R_ON] ? smove(i, k); i += 1; );
+    n -= k;
+    sh_tleft -= k;
+    sh_boff += k;
+    sh_tleft <= 0 ? (
+      i = 0;
+      loop(NS, RT[i * RSTR + R_ON] ? stick(i); i += 1; );
+      sh_tleft = TICK;
+    );
+  );
+);
+
+// --- la boite aux lettres ----------------------------------------------------
+// Les points d'une forme : « p x y sorte reglage », « sus n », « phase v » ;
+// le reste du texte (les reglages, une version future) est ignore. Ramenes a
+// ce qu'ils peuvent etre comme cp_shape::Shape::validate : une forme valide
+// entre telle quelle.
+function load_box(i, v) local(h b cnt ok j x kd pr ph) (
+  b = SER + i * SSTR;
+  sprintf(#mb_name, "CP_Studio/shapes/shape_%d.txt", v);
+  h = file_open(#mb_name);
+  cnt = 0; ok = 0;
+  mb_sus = 0; mb_ph = 0;
+  h >= 0 ? (
+    file_text(h);
+    while (file_avail(h) > 0) (
+      #mb_line = "";
+      file_string(h, #mb_line);
+      match("p %f %f %d %f*", #mb_line, mb_x, mb_y, mb_k, mb_p) ? (
+        cnt < MAXP ? (
+          TMP[cnt * 4] = mb_x;
+          TMP[cnt * 4 + 1] = mb_y;
+          TMP[cnt * 4 + 2] = mb_k;
+          TMP[cnt * 4 + 3] = mb_p;
+          cnt += 1;
+        );
+      ) : match("sus %d*", #mb_line, mb_v) ? (
+        mb_sus = mb_v;
+      ) : match("phase %f*", #mb_line, mb_v) ? (
+        mb_ph = mb_v;
+      );
+    );
+    file_close(h);
+    cnt >= 2 ? (
+      j = 0;
+      loop(cnt,
+        x = max(0, min(1, TMP[j * 4]));
+        j > 0 ? x = max(x, b[4 + (j - 1) * 4]);
+        b[4 + j * 4] = x;
+        b[4 + j * 4 + 1] = max(0, min(1, TMP[j * 4 + 1]));
+        kd = floor(TMP[j * 4 + 2] + 0.5);
+        pr = TMP[j * 4 + 3];
+        kd > 1.5 ? (
+          kd = 2; pr = max(-1, min(1, pr));
+        ) : kd > 0.5 ? (
+          kd = 1; pr = 0;
+        ) : (
+          kd = 0; pr = max(-32, min(32, pr));
+        );
+        b[4 + j * 4 + 2] = kd;
+        b[4 + j * 4 + 3] = pr;
+        j += 1;
+      );
+      b[4] = 0;
+      b[4 + (cnt - 1) * 4] = 1;
+      b[1] = cnt;
+      b[2] = max(0, min(cnt - 1, floor(mb_sus + 0.5)));
+      ph = mb_ph - floor(mb_ph);
+      ph < 0 || ph >= 1 ? ph = 0;
+      b[3] = ph;
+      ok = 1;
+    );
+  );
+  // Lue ou non, cette valeur est vue : une boite absente ne se relit pas a
+  // chaque bloc (le module en ecrit une neuve a chaque changement).
+  b[0] = v;
+  RT[i * RSTR + R_ERR] = ok ? 0 : 1;
+  ok ? after_points(i);
+);
+
+// --- la premiere fois --------------------------------------------------------
+// Les appels suivants de @init (frequence changee) ne remettent rien : les
+// points et les coureurs restent, la grille continue.
+zs_first != 1 ? (
+  memset(SER, 0, SERLEN);
+  memset(RT, 0, NS * RSTR + 256);
+  i = 0;
+  loop(NS,
+    set_sine(i);
+    r = RT + i * RSTR;
+    r[R_FRESH] = 1;
+    r[R_G] = 1;
+    r[R_MODE] = -1;
+    after_points(i);
+    i += 1;
+  );
+  sh_tleft = TICK;
+  sh_nh = 0;
+  sh_pedal = 0;
+  zs_seen = 0;
+  zs_first = 1;
+);
+
+@block
+// Un etat relu (projet, annulation, preset) : les points de la zone d'attente.
+zs_seq != zs_seen ? (
+  zs_seen = zs_seq;
+  memcpy(SER, STAGE, SERLEN);
+  i = 0;
+  loop(NS, after_points(i); i += 1; );
+);
+// Les boites : une valeur neuve du curseur « Points » se relit.
+i = 0;
+loop(NS,
+  v = floor(slider(1 + i * NF + 10) + 0.5);
+  v > 0 && v != SER[i * SSTR] ? load_box(i, v);
+  i += 1;
+);
+// Le transport.
+sh_play = play_state & 1;
+sh_bps = tempo / (60 * srate);
+sh_bar = ts_num > 0 && ts_denom > 0 ? ts_num * 4 / ts_denom : 4;
+sh_boff = 0;
+i = 0;
+loop(NS, begin_slot(i); i += 1; );
+// Le MIDI de la piste, a son echantillon : les formes avancent jusqu'a lui,
+// puis il agit ; il ressort tel quel.
+sh_pos = 0;
+while ((mb_len = midirecv_buf(mb_ofs, MB, 256)) > 0) (
+  mb_at = max(sh_pos, min(mb_ofs, samplesblock));
+  adv(mb_at - sh_pos);
+  sh_pos = mb_at;
+  mb_len == 3 ? midi3(MB[0], MB[1], MB[2]);
+  midisend_buf(mb_ofs, MB, mb_len);
+);
+adv(samplesblock - sh_pos);
+// Les sorties, et les boites illisibles (un bit par slot).
+i = 0;
+sh_e = 0;
+loop(NS,
+  RT[i * RSTR + R_ON] ? sfinish(i);
+  slider(1 + i * NF + 11) = RT[i * RSTR + R_OUT];
+  slider(1 + i * NF + 12) = RT[i * RSTR + R_PHO];
+  RT[i * RSTR + R_ERR] ? sh_e += 2 ^ i;
+  i += 1;
+);
+sh_err = sh_e;
+
+@serialize
+// Les points de chaque slot et la boite lue. Relu : dans la zone d'attente,
+// @block la reprend (cet appel est sur le fil de l'interface).
+file_avail(0) >= 0 ? (
+  file_var(0, zs_ver);
+  zs_ver >= 1 ? (
+    file_mem(0, STAGE, SERLEN);
+    zs_seq += 1;
+  );
+) : (
+  zs_ver = 1;
+  file_var(0, zs_ver);
+  file_mem(0, SER, SERLEN);
+);

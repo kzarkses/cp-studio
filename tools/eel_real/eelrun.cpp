@@ -21,6 +21,15 @@
 //   raw T A B C      un message de trois octets quelconque (decimal)
 //   tempo BPM        la variable `tempo` (120)
 //   tsig N D         `ts_num` / `ts_denom` (4/4)
+//   play S           `play_state` (1 au depart ; 0 a l'arret)
+//   beat B           `beat_position` vaut B a ce frame, puis avance au tempo :
+//                    au debut de chaque bloc, B + (frame - frame du `beat`)
+//                    x tempo / (60 x srate) ; `tempo` repart du point atteint
+//   trace N...       apres chaque bloc, une ligne « trace FRAME v... » des
+//                    curseurs demandes (%.17g) ; `trace` seul l'arrete
+//   save FICHIER     @serialize en ecriture, le flux (doubles) dans FICHIER
+//   load FICHIER     @serialize en lecture depuis FICHIER (apres @init, comme
+//                    REAPER a l'ouverture d'un projet)
 //   sent             ecrit le MIDI renvoye depuis le dernier `sent`, une
 //                    ligne « sent T A B C » par message (T absolu), puis
 //                    l'oublie
@@ -145,9 +154,16 @@ static EEL_F NSEEL_CGEN_CALL f_midirecv_buf(void *o, INT_PTR np, EEL_F **a) {
   return (EEL_F)e.len;
 }
 
+// midisend_buf(offset, buf, len) : les trois premiers octets sont gardes,
+// `sent` les ecrit (un message plus long : « buf »).
 static EEL_F NSEEL_CGEN_CALL f_midisend_buf(void *o, INT_PTR np, EEL_F **a) {
   (void)o; (void)np;
-  Ev e; e.t = block_start + (long)*a[0]; e.len = 0;
+  Ev e; e.t = block_start + (long)*a[0]; e.len = (int)*a[2];
+  if (e.len < 1 || e.len > 3) e.len = 0;
+  unsigned int offs = (unsigned int)(*a[1] + 0.00001);
+  int valid = 0;
+  EEL_F *p = NSEEL_VM_getramptr(host.vm, offs, &valid);
+  for (int k = 0; k < 3; k++) e.b[k] = (p && k < e.len && k < valid) ? (unsigned char)p[k] : 0;
   sent.push_back(e);
   return *a[2];
 }
@@ -253,6 +269,9 @@ int main(int argc, char **argv) {
   EEL_F *v_ps = NSEEL_VM_regvar(vm, "play_state");
   EEL_F *v_tsn = NSEEL_VM_regvar(vm, "ts_num");
   EEL_F *v_tsd = NSEEL_VM_regvar(vm, "ts_denom");
+  EEL_F *v_beat = NSEEL_VM_regvar(vm, "beat_position");
+  double beat_base = 0; long beat_frame = 0;
+  std::vector<int> trace;
   for (int c = 0; c < 64; c++) { char nm[16]; sprintf(nm, "spl%d", c); splv[c] = NSEEL_VM_regvar(vm, nm); }
   for (int i = 0; i < nsl; i++) {
     EEL_F *v = NSEEL_VM_regvar(vm, sl[i].name);
@@ -304,7 +323,52 @@ int main(int argc, char **argv) {
         sscanf(line, "%*s %ld %ld %ld %ld", &a, &b, &c, &d);
         evq_add(a, (int)b, (int)c, (int)d, 3);
       }
-      else if (!strcmp(cmd, "tempo")) { sscanf(line, "%*s %lf", &v); *v_tempo = v; }
+      else if (!strcmp(cmd, "tempo")) {
+        sscanf(line, "%*s %lf", &v);
+        beat_base = beat_base + (double)(frame - beat_frame) * *v_tempo / (60.0 * srate);
+        beat_frame = frame;
+        *v_tempo = v;
+      }
+      else if (!strcmp(cmd, "play")) { sscanf(line, "%*s %lf", &v); *v_ps = v; }
+      else if (!strcmp(cmd, "beat")) { sscanf(line, "%*s %lf", &v); beat_base = v; beat_frame = frame; }
+      else if (!strcmp(cmd, "trace")) {
+        trace.clear();
+        char *q = line + strlen(cmd);
+        int n;
+        while (sscanf(q, "%d", &n) == 1) {
+          if (n >= 1 && n <= 256) trace.push_back(n);
+          while (*q == ' ') q++;
+          while (*q && *q != ' ') q++;
+        }
+      }
+      else if (!strcmp(cmd, "save") || !strcmp(cmd, "load")) {
+        char path[1024] = "";
+        sscanf(line, "%*s %1023[^\r\n]", path);
+        if (!inited) {
+          if (h[0]) NSEEL_code_execute(h[0]);
+          if (h[1]) NSEEL_code_execute(h[1]);
+          inited = 1;
+        }
+        host_ser.n = 0; host_ser.pos = 0;
+        if (!strcmp(cmd, "save")) {
+          host_ser.mode = 1;
+          if (h[5]) NSEEL_code_execute(h[5]);
+          FILE *sf = fopen(path, "wb");
+          if (sf) { fwrite(host_ser.buf, sizeof(double), (size_t)host_ser.n, sf); fclose(sf); }
+          else printf("ERREUR save %s\n", path);
+        } else {
+          FILE *sf = fopen(path, "rb");
+          if (!sf) printf("ERREUR load %s\n", path);
+          else {
+            double d;
+            while (fread(&d, sizeof(double), 1, sf) == 1) host_ser_push(d);
+            fclose(sf);
+          }
+          host_ser.mode = 2;
+          if (h[5]) NSEEL_code_execute(h[5]);
+        }
+        host_ser.mode = 0;
+      }
       else if (!strcmp(cmd, "tsig")) { sscanf(line, "%*s %ld %ld", &a, &b); *v_tsn = (EEL_F)a; *v_tsd = (EEL_F)b; }
       else if (!strcmp(cmd, "sent")) {
         for (; sent_pos < sent.size(); sent_pos++) {
@@ -335,6 +399,7 @@ int main(int argc, char **argv) {
           long n = end - frame < block_len ? end - frame : block_len;
           block_start = frame;
           *v_sb = (EEL_F)n;
+          *v_beat = beat_base + (double)(frame - beat_frame) * *v_tempo / (60.0 * srate);
           blockq.clear(); blockq_pos = 0;
           size_t k = 0;
           while (k < evq.size() && evq[k].t < frame + n) { blockq.push_back(evq[k]); k++; }
@@ -346,6 +411,11 @@ int main(int argc, char **argv) {
             for (int ch = 0; ch < 16; ch++) out.push_back((double)*splv[ch]);
           }
           frame += n;
+          if (!trace.empty()) {
+            printf("trace %ld", frame);
+            for (size_t k = 0; k < trace.size(); k++) printf(" %.17g", (double)*slv[trace[k]]);
+            printf("\n");
+          }
         }
       }
       (void)arg;
