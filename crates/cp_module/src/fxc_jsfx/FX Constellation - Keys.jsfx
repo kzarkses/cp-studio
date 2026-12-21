@@ -1,0 +1,54 @@
+desc: FX Constellation - Keys
+// Ecrit dans Effects par CP Studio (cp_module/src/fxc_sync.rs) : ne pas
+// editer la-bas, le fichier est reecrit au demarrage.
+// Le clavier de la fenetre de la WorkStation en VRAI MIDI, en tete de la
+// chaine (avant le sequenceur) : il joue n'importe quel instrument, passe par
+// les modes Keys du sequenceur, puis par le JSFX Notes. Le MIDI de la piste le
+// traverse tel quel ; il ne fait aucun son.
+//
+// ⚠ LE GATE EST L'ARETE, PAS LA HAUTEUR (comme le Sound Gen) : un clic dont
+// l'appui et le relachement tombent dans le meme bloc ne livre que la derniere
+// valeur d'un curseur. Une arete montante est une note, une arete descendante
+// sa fin ; une autre hauteur sous un gate tenu est la fin de l'ancienne puis
+// la nouvelle (un glissando). Tout part a l'echantillon 0 du bloc.
+slider1:ky_note=60<0,127,1>-Key Note
+slider2:ky_gate=0<0,1,1>-Key Gate
+slider3:ky_vel=100<1,127,1>-Key Velocity
+slider4:ky_chan=1<1,16,1>Channel
+
+@init
+ext_noinit = 1;
+// Sans @serialize, REAPER remet les variables a zero avant chaque @init :
+// aucune note ne sonne. Un gate range tenu dans le projet ne joue rien au
+// chargement (il n'y a pas d'arete) ; sa fin enverra quand meme une fin de
+// note, sans danger.
+kg_prev = ky_gate > 0.5;
+kn_prev = floor(ky_note + 0.5);
+ky_on = 0;  // la note qui sonne + 1 (0 : aucune)
+ky_ch = 0;  // son canal (0..15)
+
+@block
+kg = ky_gate > 0.5;
+kn = max(0, min(127, floor(ky_note + 0.5)));
+kv = max(1, min(127, floor(ky_vel + 0.5)));
+ch = max(0, min(15, floor(ky_chan + 0.5) - 1));
+kg ? (
+  (kg_prev < 0.5) || (kn != kn_prev) ? (
+    ky_on > 0 ? midisend(0, 0x80 | ky_ch, ky_on - 1, 0);
+    midisend(0, 0x90 | ch, kn, kv);
+    ky_on = kn + 1;
+    ky_ch = ch;
+  );
+) : kg_prev > 0.5 ? (
+  ky_on > 0 ? (
+    midisend(0, 0x80 | ky_ch, ky_on - 1, 0);
+  ) : (
+    midisend(0, 0x80 | ch, kn, 0);
+  );
+  ky_on = 0;
+);
+kg_prev = kg;
+kn_prev = kn;
+while (midirecv(mo, m1, m2, m3)) (
+  midisend(mo, m1, m2, m3);
+);

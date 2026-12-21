@@ -1,8 +1,11 @@
 desc: FX Constellation - Notes
-// Genere par FX Constellation (Modules/NoteSource.lua) : ne pas editer,
-// le fichier est reecrit a chaque ouverture de la fenetre.
-// Les notes qui traversent la piste, en quatre sources de modulation.
-// Le MIDI ressort tel qu'il est entre ; le son ne passe pas par ici.
+// Ecrit dans Effects par CP Studio (cp_module/src/fxc_sync.rs) : ne pas
+// editer la-bas, le fichier est reecrit au demarrage.
+// Les notes qui traversent la piste, en sources de modulation : quatre
+// sources de note (NOTE, VEL, RAND, OCT) et quatre enveloppes de note DAHDSR
+// globales (ENV 1-4, les sources 201..204), qui marchent avec n'importe quel
+// instrument. Le MIDI ressort tel qu'il est entre ; le son ne passe pas par
+// ici.
 slider1:ns_note=0<0,1,0.0001>-Note Pitch (mod source)
 slider2:ns_vel=0<0,1,0.0001>-Velocity (mod source)
 slider3:ns_rand=0.5<0,1,0.0001>-Note Random (mod source)
@@ -16,6 +19,56 @@ slider10:ns_goct=0<0,2000,1>-Note Octave Glide (ms)
 slider11:ns_knote=60<0,127,1>-Keyboard Note
 slider12:ns_kgate=0<0,1,1>-Keyboard Gate
 slider13:ns_kvel=100<1,127,1>-Keyboard Velocity
+// LES ENVELOPPES ENV 1-4 (curseurs 14..45, indices 13..44 : APPEND-ONLY).
+// ENV n (0..3), champ k, a l'indice 13 + 8 n + k (`cp_fxc::slots::notes`) :
+// retard, attaque, maintien, chute, palier, relachement (en secondes),
+// synchro, sortie (cachee : la source de modulation).
+//
+// LA LOI EST CELLE DE L'AMPLI DE CP SOURCE (cp_source/src/engine.rs) :
+// attaque lineaire, chute et relachement exponentiels de constante t / 4, le
+// palier glisse (la chute rejoint toujours le palier COURANT), extinction
+// sous 1e-5. ENV 1 copiee de l'ampli de CP Source donne donc la meme courbe.
+//
+// LA SYNCHRO : une etape calee vaut `pas x division`, pas = round(16 v) (au
+// moins 1 pour A, D, R ; 0 permis pour le retard et le maintien), v le temps
+// NORMALISE de CP Source (A, D, R : l'inverse de 0.001 + 5 v^3 ; retard et
+// maintien : l'inverse de 2 v^2). Les durees de l'ampli copiees ici donnent
+// les memes pas. Les divisions sont celles de `cp_source::AMP_SYNC_NAMES`.
+//
+// Pas de forme (`:sqr`) : la valeur lue et ecrite par l'API est la valeur
+// brute, en secondes.
+slider14:e1_dly=0<0,2,0.00001>ENV 1 Delay (s)
+slider15:e1_atk=0.00104<0.001,5,0.00001>ENV 1 Attack (s)
+slider16:e1_hld=0<0,2,0.00001>ENV 1 Hold (s)
+slider17:e1_dec=0.136<0.001,5,0.00001>ENV 1 Decay (s)
+slider18:e1_sus=0.7<0,1,0.0001>ENV 1 Sustain
+slider19:e1_rel=0.079125<0.001,5,0.00001>ENV 1 Release (s)
+slider20:e1_syn=0<0,7,1{Free,1/32,1/16,1/8,1/4,1/2,1 bar,2 bars}>ENV 1 Sync
+slider21:e1_out=0<0,1,0.0001>-ENV 1 Out (mod source)
+slider22:e2_dly=0<0,2,0.00001>ENV 2 Delay (s)
+slider23:e2_atk=0.001<0.001,5,0.00001>ENV 2 Attack (s)
+slider24:e2_hld=0<0,2,0.00001>ENV 2 Hold (s)
+slider25:e2_dec=0.4<0.001,5,0.00001>ENV 2 Decay (s)
+slider26:e2_sus=0<0,1,0.0001>ENV 2 Sustain
+slider27:e2_rel=0.3<0.001,5,0.00001>ENV 2 Release (s)
+slider28:e2_syn=0<0,7,1{Free,1/32,1/16,1/8,1/4,1/2,1 bar,2 bars}>ENV 2 Sync
+slider29:e2_out=0<0,1,0.0001>-ENV 2 Out (mod source)
+slider30:e3_dly=0<0,2,0.00001>ENV 3 Delay (s)
+slider31:e3_atk=0.8<0.001,5,0.00001>ENV 3 Attack (s)
+slider32:e3_hld=0<0,2,0.00001>ENV 3 Hold (s)
+slider33:e3_dec=1<0.001,5,0.00001>ENV 3 Decay (s)
+slider34:e3_sus=1<0,1,0.0001>ENV 3 Sustain
+slider35:e3_rel=1<0.001,5,0.00001>ENV 3 Release (s)
+slider36:e3_syn=0<0,7,1{Free,1/32,1/16,1/8,1/4,1/2,1 bar,2 bars}>ENV 3 Sync
+slider37:e3_out=0<0,1,0.0001>-ENV 3 Out (mod source)
+slider38:e4_dly=0<0,2,0.00001>ENV 4 Delay (s)
+slider39:e4_atk=0.01<0.001,5,0.00001>ENV 4 Attack (s)
+slider40:e4_hld=0<0,2,0.00001>ENV 4 Hold (s)
+slider41:e4_dec=0.1<0.001,5,0.00001>ENV 4 Decay (s)
+slider42:e4_sus=0.7<0,1,0.0001>ENV 4 Sustain
+slider43:e4_rel=0.2<0.001,5,0.00001>ENV 4 Release (s)
+slider44:e4_syn=0<0,7,1{Free,1/32,1/16,1/8,1/4,1/2,1 bar,2 bars}>ENV 4 Sync
+slider45:e4_out=0<0,1,0.0001>-ENV 4 Out (mod source)
 
 @init
 ext_noinit = 1;
@@ -23,6 +76,22 @@ ext_noinit = 1;
 // telle quelle au rechargement, sans saut.
 t_note = ns_note; t_vel = ns_vel; t_rand = ns_rand; t_oct = ns_oct;
 kg_prev = 0; kn_prev = -1;
+
+// La memoire des enveloppes (4 mots par champ) et des touches (128 + 128).
+// Sans @serialize, REAPER remet tout a zero avant chaque @init : les
+// enveloppes repartent au repos, aucune touche n'est tenue.
+EST = 0;    // l'etape : 0 repos, 1 retard, 2 attaque, 3 maintien, 4 chute, 5 relachement, 6 fondu
+ELV = 4;    // le niveau
+ECT = 8;    // les echantillons qui restent (retard, maintien)
+EATK = 12;  // le pas de l'attaque par echantillon
+EDEC = 16;  // 1 - exp(-4 / (chute * srate))
+EREL = 20;  // 1 - exp(-4 / (relachement * srate))
+EDLY = 24;  // le retard, en echantillons
+EHLD = 28;  // le maintien, en echantillons
+ESUS = 32;  // le palier
+EFD = 36;   // le pas du fondu de CC 120
+HK = 64;    // les touches enfoncees
+SK = 192;   // les touches relachees que la pedale tient
 
 // Une note : les quatre cibles d'un coup.
 function ns_hit(nt, vl) local(lo hi) (
@@ -45,18 +114,189 @@ function ns_glide(cur, tgt, ms) local(k) (
   );
 );
 
-@block
-while (midirecv(mo, m1, m2, m3)) (
-  ((m1 & 0xF0) == 0x90) && (m3 > 0) ? ( ns_hit(m2, m3); );
-  midisend(mo, m1, m2, m3);
+// La duree d'une division de la synchro, en noires (0 : libre), comme
+// `cp_source::amp_sync_beats` ; une mesure fait `ns_bar` noires.
+function ns_beats(k) (
+  k < 0.5 ? 0 : k < 1.5 ? 0.125 : k < 2.5 ? 0.25 : k < 3.5 ? 0.5
+  : k < 4.5 ? 1 : k < 5.5 ? 2 : k < 6.5 ? ns_bar : 2 * ns_bar;
 );
-// Le clavier de la fenetre : une arete montante, ou une autre touche tenue
-// (un glissando), est une note.
+
+// Les temps normalises de CP Source : l'inverse de `time_s` (A, D, R) et de
+// `dh_s` (retard, maintien), bornes a 0..1.
+function ns_tv(t) ( t <= 0.001 ? 0 : min(1, ((t - 0.001) / 5) ^ (1 / 3)); );
+function ns_dv(t) ( t <= 0 ? 0 : min(1, sqrt(t / 2)); );
+// Les pas d'une etape calee : `cp_source::env_steps`.
+function ns_steps(v, lo) ( max(lo, floor(v * 16 + 0.5)); );
+
+// Les coefficients d'une enveloppe pour ce bloc (le tempo peut changer).
+function ns_coefs(i) local(b dl at hd dc rl u) (
+  b = 14 + i * 8;
+  dl = slider(b); at = slider(b + 1); hd = slider(b + 2);
+  dc = slider(b + 3); rl = slider(b + 5);
+  u = ns_beats(floor(slider(b + 6) + 0.5)) * ns_spb;
+  u > 0 ? (
+    at = ns_steps(ns_tv(at), 1) * u;
+    dc = ns_steps(ns_tv(dc), 1) * u;
+    rl = ns_steps(ns_tv(rl), 1) * u;
+    dl = ns_steps(ns_dv(dl), 0) * u;
+    hd = ns_steps(ns_dv(hd), 0) * u;
+  );
+  at = max(at, 0.0001); dc = max(dc, 0.0001); rl = max(rl, 0.0001);
+  EATK[i] = 1 / (at * srate);
+  EDEC[i] = 1 - exp(-4 / (dc * srate));
+  EREL[i] = 1 - exp(-4 / (rl * srate));
+  EDLY[i] = floor(max(0, dl) * srate + 0.5);
+  EHLD[i] = floor(max(0, hd) * srate + 0.5);
+  ESUS[i] = max(0, min(1, slider(b + 4)));
+);
+
+// `n` echantillons d'une enveloppe, d'un coup : ce que CP Source fait un
+// echantillon apres l'autre (meme nombre d'echantillons par etape).
+function ns_adv(i, n) local(st lv ct k) (
+  st = EST[i]; lv = ELV[i]; ct = ECT[i];
+  while (n > 0 && st > 0) (
+    st == 1 || st == 3 ? (
+      // Le retard (le niveau ne bouge pas) ou le maintien (a 1).
+      k = min(n, ct); ct -= k; n -= k;
+      ct <= 0 ? ( st = (st == 1 ? 2 : 4); );
+    ) : st == 2 ? (
+      // Les echantillons qu'il faut pour atteindre 1 (le compte ideal : une
+      // somme pas a pas peut en prendre un de plus, au bruit pres).
+      k = max(1, ceil((1 - lv) / EATK[i] - 0.0000001));
+      k <= n ? (
+        lv = 1; n -= k;
+        EHLD[i] > 0 ? ( st = 3; ct = EHLD[i]; ) : ( st = 4; );
+      ) : (
+        lv += n * EATK[i]; n = 0;
+      );
+    ) : st == 4 ? (
+      lv = ESUS[i] + (lv - ESUS[i]) * (1 - EDEC[i]) ^ n; n = 0;
+      ESUS[i] <= 0 && lv < 0.00001 ? ( lv = 0; st = 0; );
+    ) : st == 5 ? (
+      lv *= (1 - EREL[i]) ^ n; n = 0;
+      lv < 0.00001 ? ( lv = 0; st = 0; );
+    ) : (
+      // Le fondu de CC 120 : a zero en 5 ms, en ligne droite.
+      k = ceil(lv / EFD[i]);
+      k <= n ? ( lv = 0; st = 0; n -= k; ) : ( lv -= n * EFD[i]; n = 0; );
+    );
+  );
+  EST[i] = st; ELV[i] = lv; ECT[i] = ct;
+);
+
+function ns_adv_all(n) ( n > 0 ? ( ns_adv(0, n); ns_adv(1, n); ns_adv(2, n); ns_adv(3, n); ); );
+
+// Une note frappe les quatre enveloppes, depuis leur niveau courant.
+function ns_strike() local(i) (
+  i = 0;
+  loop(4,
+    EDLY[i] > 0 ? ( EST[i] = 1; ECT[i] = EDLY[i]; ) : ( EST[i] = 2; ECT[i] = 0; );
+    i += 1;
+  );
+);
+
+// Plus rien de tenu (ni touche, ni pedale, ni le clavier de la fenetre) :
+// les quatre enveloppes relachent.
+function ns_check() local(i) (
+  ns_nh + ns_kbh + ns_kbs <= 0 ? (
+    i = 0;
+    loop(4,
+      EST[i] >= 1 && EST[i] <= 4 ? ( EST[i] = 5; );
+      i += 1;
+    );
+  );
+);
+
+function ns_on(k) (
+  !(HK[k] || SK[k]) ? ( ns_nh += 1; );
+  HK[k] = 1; SK[k] = 0;
+  ns_strike();
+);
+
+function ns_off(k) (
+  HK[k] ? (
+    HK[k] = 0;
+    ns_pedal ? ( SK[k] = 1; ) : ( ns_nh -= 1; ns_check(); );
+  );
+);
+
+// La pedale de maintien (CC 64) : levee, les touches qu'elle tenait tombent.
+function ns_set_pedal(down) local(k) (
+  down ? ( ns_pedal = 1; ) : ns_pedal ? (
+    ns_pedal = 0;
+    k = 0;
+    loop(128,
+      SK[k] ? ( SK[k] = 0; ns_nh -= 1; );
+      k += 1;
+    );
+    ns_kbs = 0;
+    ns_check();
+  );
+);
+
+// CC 123 (toutes les notes relachees) et CC 120 (tout se tait en 5 ms) :
+// plus rien n'est tenu, le clavier de la fenetre compris.
+function ns_all(fade) local(k i) (
+  k = 0;
+  loop(128, HK[k] = 0; SK[k] = 0; k += 1; );
+  ns_nh = 0; ns_kbh = 0; ns_kbs = 0;
+  fade ? (
+    i = 0;
+    loop(4,
+      EST[i] > 0 && ELV[i] > 0 ? (
+        EST[i] = 6; EFD[i] = ELV[i] / (0.005 * srate);
+      ) : ( EST[i] = 0; ELV[i] = 0; );
+      i += 1;
+    );
+  ) : ns_check();
+);
+
+@block
+ns_spb = tempo > 1 ? 60 / tempo : 0.5;
+ns_bar = (ts_num > 0 && ts_denom > 0) ? ts_num * 4 / ts_denom : 4;
+ns_coefs(0); ns_coefs(1); ns_coefs(2); ns_coefs(3);
+// Le clavier de la fenetre (en tete du bloc) : une arete montante, ou une
+// autre touche tenue (un glissando), est une note ; l'arete descendante la
+// relache. Il compte comme une touche tenue pour les enveloppes.
 kg = ns_kgate > 0.5;
 kn = floor(ns_knote + 0.5);
-kg && ((kg_prev < 0.5) || (kn != kn_prev)) ? ( ns_hit(kn, floor(ns_kvel + 0.5)); );
+kg && ((kg_prev < 0.5) || (kn != kn_prev)) ? (
+  ns_hit(kn, floor(ns_kvel + 0.5));
+  ns_kbh = 1; ns_kbs = 0;
+  ns_strike();
+);
+!kg && kg_prev > 0.5 && ns_kbh ? (
+  ns_kbh = 0;
+  ns_pedal ? ( ns_kbs = 1; ) : ns_check();
+);
 kg_prev = kg;
 kn_prev = kn;
+// Le MIDI de la piste, a son echantillon : les enveloppes avancent jusqu'a
+// lui, puis il agit.
+ns_pos = 0;
+while (midirecv(mo, m1, m2, m3)) (
+  mo = max(ns_pos, min(mo, samplesblock));
+  ns_adv_all(mo - ns_pos);
+  ns_pos = mo;
+  ms = m1 & 0xF0;
+  ms == 0x90 && m3 > 0 ? (
+    ns_hit(m2, m3);
+    ns_on(m2 & 127);
+  ) : ms == 0x80 || ms == 0x90 ? (
+    ns_off(m2 & 127);
+  ) : ms == 0xB0 ? (
+    m2 == 64 ? ns_set_pedal(m3 >= 64)
+    : m2 == 120 ? ns_all(1)
+    : m2 == 121 ? ns_set_pedal(0)
+    : m2 == 123 ? ns_all(0);
+  );
+  midisend(mo, m1, m2, m3);
+);
+ns_adv_all(samplesblock - ns_pos);
+e1_out = ELV[0];
+e2_out = ELV[1];
+e3_out = ELV[2];
+e4_out = ELV[3];
 ns_note = ns_glide(ns_note, t_note, ns_gnote);
 ns_vel = ns_glide(ns_vel, t_vel, ns_gvel);
 ns_rand = ns_glide(ns_rand, t_rand, ns_grand);
