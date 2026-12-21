@@ -103,6 +103,25 @@ impl App {
         moved
     }
 
+    /// Relit les curseurs du slot `n` seul (une forme vient d'y etre
+    /// ecrite, les autres n'ont pas bouge) : 26 appels a REAPER au lieu de
+    /// 418 a chaque ecriture d'un geste (25 par seconde). Une premiere
+    /// lecture, ou un JSFX d'une autre taille : tout.
+    fn fxc_read_shape_slot(&mut self, fx: usize, n: usize) {
+        let Some(t) = self.fxc.tk else { return };
+        let np = self.r.xc_param_count(t, fx);
+        match self.fxc.shapes.take() {
+            Some(prev) if prev.raw.len() == np => {
+                let ps: Vec<usize> = Field::ALL.iter().map(|&f| shapes::p(n, f)).collect();
+                let j = self.fxc_read_js(t, fx, false, false, Some(&prev), &ps);
+                self.fxc.shapes = Some(j);
+            }
+            _ => {
+                self.fxc_read_shapes(true);
+            }
+        }
+    }
+
     /// Le menage des boites, une fois par session : un fichier de plus d'une
     /// heure n'est plus lu par personne (chaque JSFX garde ses points dans
     /// son etat ; une boite ne sert que le temps d'etre lue).
@@ -145,18 +164,23 @@ impl App {
         }
     }
 
-    /// Un reglage d'un slot que des liens menent : sa base (le lien la
-    /// porte), sinon sa valeur.
-    fn shape_raw(&self, t: Tk, fx: usize, p: usize) -> f64 {
+    /// La base (normalisee) d'un reglage d'un slot que des liens menent :
+    /// le lien la porte ; rien s'il n'est pas mene.
+    fn shape_base(&self, t: Tk, fx: usize, p: usize) -> Option<f64> {
         let modded = self
             .r
             .xc_cfg(t, fx, &format!("param.{p}.mod.active"))
             .is_some_and(|s| s.trim() == "1");
-        let base = modded
+        modded
             .then(|| self.r.xc_cfg(t, fx, &format!("param.{p}.mod.baseline")))
             .flatten()
-            .and_then(|s| s.trim().parse::<f64>().ok());
-        match base {
+            .and_then(|s| s.trim().parse::<f64>().ok())
+    }
+
+    /// Un reglage d'un slot que des liens menent : sa base (le lien la
+    /// porte), sinon sa valeur.
+    fn shape_raw(&self, t: Tk, fx: usize, p: usize) -> f64 {
+        match self.shape_base(t, fx, p) {
             Some(b) => shapes::raw(p, b),
             None => self.r.xc_get_raw(t, fx, p).0,
         }
@@ -171,6 +195,12 @@ impl App {
     /// ECRIT une forme dans le slot `n` (1..16) : ses reglages (seulement ce
     /// qui differe), ses points par la boite aux lettres (`points`), son
     /// interrupteur (`on`).
+    ///
+    /// UN REGLAGE QUE DES SOURCES MENENT se compare a sa BASE et s'ecrit dans
+    /// son lien (`mod.baseline`), jamais dans le curseur : celui-ci porte la
+    /// valeur menee, qui bouge a chaque bloc. Avant, chaque ecriture d'un
+    /// geste (25 par seconde) la trouvait differente et y recrivait une valeur
+    /// menee perimee : l'amount ou la vitesse menes sautaient.
     pub(crate) fn shape_put(
         &mut self,
         t: Tk,
@@ -181,11 +211,36 @@ impl App {
         on: Option<bool>,
     ) {
         let r = self.r;
+        let guid = (self.fxc.tk == Some(t))
+            .then(|| self.fxc.chain.fx.get(fx).map(|f| f.guid.clone()))
+            .flatten();
         for f in sj::SETTINGS {
             let p = shapes::p(n, f);
             let v = sj::value(s, f);
-            if (r.xc_get_raw(t, fx, p).0 - v).abs() > 1e-9 {
-                r.xc_set_raw(t, fx, p, v);
+            match self.shape_base(t, fx, p) {
+                Some(b) => {
+                    let nb = shapes::norm(p, v);
+                    if (b - nb).abs() > 1e-8 {
+                        r.xc_set_cfg(
+                            t,
+                            fx,
+                            &format!("param.{p}.mod.baseline"),
+                            &format!("{nb:.9}"),
+                        );
+                        // Le modele de la piste montree suit son lien.
+                        if let Some(ps) = guid
+                            .as_ref()
+                            .and_then(|g| self.fxc.t.params.get_mut(&pkey(g, p)))
+                        {
+                            ps.base = nb;
+                        }
+                    }
+                }
+                None => {
+                    if (r.xc_get_raw(t, fx, p).0 - v).abs() > 1e-9 {
+                        r.xc_set_raw(t, fx, p, v);
+                    }
+                }
             }
         }
         if points {
@@ -215,7 +270,7 @@ impl App {
             r.xc_set_raw(t, fx, shapes::p(n, Field::On), o as u8 as f64);
         }
         if self.fxc.tk == Some(t) {
-            self.fxc_read_shapes(true);
+            self.fxc_read_shape_slot(fx, n);
         }
         // Sa copie dans CP Source (la modulation interne) suit.
         self.srcmod_patch(t, n, s);
