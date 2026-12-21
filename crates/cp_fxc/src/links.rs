@@ -63,6 +63,10 @@ pub struct Ctx {
     /// Les bus deja tenus par un parametre (relu des liens : « le lien est
     /// la verite »).
     pub prev_bus: BTreeMap<String, usize>,
+    /// La piste tient des sources de note ou des enveloppes (ses
+    /// modulateurs, `mods::TrackMods::wants_notes`) : le JSFX Notes reste,
+    /// et se pose s'il manque, meme sans lien.
+    pub keep_notes: bool,
 }
 
 /// La source d'un lien.
@@ -626,10 +630,10 @@ pub fn plan(t: &Track, chain: &Chain, ctx: &Ctx) -> Plan {
     let setting_led = keys
         .iter()
         .any(|&(fx, _, _)| chain.kind(fx) == FxKind::Notes);
-    let notes_wanted = note_wanted || env_wanted || setting_led;
+    let notes_wanted = note_wanted || env_wanted || setting_led || ctx.keep_notes;
     p.notes_unused = notes_fx.is_some() && !notes_wanted;
     let sg_env = chain.find(FxKind::SoundGen).is_some();
-    if notes_fx.is_none() && (note_wanted || (env_wanted && !sg_env)) {
+    if notes_fx.is_none() && (note_wanted || (env_wanted && !sg_env) || ctx.keep_notes) {
         p.notes_missing = true;
     }
     p

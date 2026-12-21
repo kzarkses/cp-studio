@@ -1317,6 +1317,15 @@ fn the_notes_jsfx_is_wanted_by_envelopes_and_its_settings() {
     let c = chain_ws();
     // Personne : a retirer.
     assert!(plan(&Track::default(), &c, &Ctx::default()).notes_unused);
+    // La piste tient une enveloppe ou une source de note (ses modulateurs),
+    // sans aucun lien : il reste, et se pose s'il manque.
+    let keep = Ctx {
+        keep_notes: true,
+        ..Ctx::default()
+    };
+    assert!(!plan(&Track::default(), &c, &keep).notes_unused);
+    assert!(plan(&Track::default(), &chain(), &keep).notes_missing);
+    assert!(!plan(&Track::default(), &chain(), &Ctx::default()).notes_missing);
     // Une enveloppe en profondeur (un lien sur un lien) le garde.
     let mut ps = led_by(2);
     ps.srcs[0].dmods.push(Src::new(204, 0.5));

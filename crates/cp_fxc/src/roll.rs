@@ -116,7 +116,7 @@ impl Axis {
             Axis::Invert => "Invert: flip at random",
             Axis::Bypass => "Bypass: bypass FX at random",
             Axis::Order => "Order: shuffle the chain",
-            Axis::Mods => "Modulators: random CP LFO sources",
+            Axis::Mods => "Modulators: random LFO sources",
         }
     }
     pub fn key(self) -> &'static str {

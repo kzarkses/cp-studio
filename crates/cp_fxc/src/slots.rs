@@ -91,7 +91,7 @@ pub fn short_label(slot: i32) -> String {
 pub fn long_label(slot: i32) -> String {
     match band_of(slot) {
         Some(Band::Pad) => "Pad".into(),
-        Some(Band::Lfo(n)) => format!("CP LFO {n}"),
+        Some(Band::Lfo(n)) => format!("LFO {n}"),
         Some(Band::Global(n)) => format!("Global LFO {n}"),
         Some(Band::Env(1)) => "ENV 1 (amp)".into(),
         Some(Band::Env(n)) => format!("ENV {n}"),
