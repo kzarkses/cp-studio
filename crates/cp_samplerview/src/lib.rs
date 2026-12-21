@@ -1,6 +1,6 @@
-//! La vue de CP Sampler : l'en-tete (le kit), la grille des 16 pads, et le
-//! pad choisi (son onde avec Start / End, ses sept boutons tournes, ses
-//! drapeaux).
+//! La vue de CP Sampler : la barre du haut (le kit, ses presets de kit et
+//! de pad, comme la WorkStation), la grille des 16 pads, et le pad choisi
+//! (son onde avec Start / End, ses sept boutons tournes, ses drapeaux).
 //!
 //! Ce crate ne connait ni Windows ni REAPER : le module lui donne a chaque
 //! image ce qu'il faut montrer ([`Data`]), il dessine, et chaque geste rend
@@ -16,9 +16,12 @@
 
 #![allow(clippy::too_many_arguments)]
 
+mod bar;
 mod draw;
 #[cfg(test)]
 mod tests;
+
+pub use bar::{NO_PRESET, PresetBar};
 
 use cp_sampler::{BASE_NOTE, PADS, flags, note_name};
 pub use cp_sampler::{P, Pad};
@@ -47,6 +50,37 @@ pub struct PadInfo<'a> {
     pub flags: u32,
 }
 
+/// Les deux niveaux de presets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Level {
+    /// Le kit entier (les 16 pads, leurs sons, tout).
+    Kit = 0,
+    /// Le pad choisi (ses reglages, son son en option).
+    Pad = 1,
+}
+
+/// Les parts d'un groupe de presets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    Prev,
+    /// Le champ : son nom, sa liste.
+    Field,
+    Next,
+    Save,
+}
+
+/// Les presets poses, pour la barre.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Presets<'a> {
+    /// Le preset du kit ; `None` : aucun.
+    pub kit: Option<&'a str>,
+    /// Le kit s'en est eloigne (le point ambre).
+    pub kit_modified: bool,
+    /// Le preset du pad choisi.
+    pub pad: Option<&'a str>,
+    pub pad_modified: bool,
+}
+
 /// Ce que le module donne a chaque image.
 #[derive(Clone, Copy, Debug)]
 pub struct Data<'a> {
@@ -63,8 +97,10 @@ pub struct Data<'a> {
     pub wave: Option<&'a [(f32, f32)]>,
     /// Ou joue le pad choisi (0..1 du fichier) ; `None` : il ne joue pas.
     pub play_pos: Option<f64>,
-    /// Un message bref (dans l'en-tete, a droite : il ne couvre rien).
+    /// Un message bref (dans l'en-tete, a droite).
     pub msg: Option<&'a str>,
+    /// Les presets du kit et du pad choisi.
+    pub presets: Presets<'a>,
 }
 
 /// Les temps d'un geste : `Begin`..`Move`..`End` = un seul pas d'annulation.
@@ -124,6 +160,24 @@ pub enum Act {
     Browse {
         pad: usize,
         dir: i32,
+    },
+    /// Le preset d'avant (-1) ou d'apres (+1), pose tout de suite (le
+    /// kit, ou le pad choisi).
+    PresetStep(Level, i32),
+    /// Enregistrer : par-dessus le preset pose, sinon sous un nom demande.
+    PresetSave(Level),
+    /// Le champ : la liste, enregistrer, renommer, supprimer (un menu sous
+    /// le champ).
+    PresetMenu {
+        level: Level,
+        x: f32,
+        y: f32,
+    },
+    /// Clic droit sur un groupe : renommer, supprimer.
+    PresetContext {
+        level: Level,
+        x: f32,
+        y: f32,
     },
     /// Ce qu'un popover ouvert a rendu : (son contexte, le resultat).
     Pop(u32, Out),
@@ -292,6 +346,8 @@ pub enum Hit {
     Browse(i32),
     /// Les onglets du docker, au pied de la vue ancree.
     DockHandle,
+    /// Une part d'un groupe de presets de la barre.
+    Preset(Level, Part),
 }
 
 /// La geometrie d'une image (en pixels de la vue).
@@ -302,6 +358,12 @@ pub struct Layout {
     pub h: f32,
     pub header: R,
     pub help: R,
+    /// Le tambour et le nom de la piste.
+    pub track: R,
+    /// La place du nom de la piste (vide : il se tait).
+    pub name: R,
+    /// Les groupes de presets : KIT puis PAD ([`Level`]).
+    pub bars: [PresetBar; 2],
     /// Les 16 pads (4 x 4).
     pub grid: R,
     /// Le cote d'un pad.
@@ -320,15 +382,13 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn new(th: &Theme, w: f32, h: f32) -> Layout {
+    pub fn new(th: &Theme, w: f32, h: f32, d: &Data) -> Layout {
         let k = |v: f32| th.s(v);
         let (w, h) = (w.max(0.0).floor(), h.max(0.0).floor());
-        let hh = k(28.0);
+        let head = bar::head(th, w, d);
+        let hh = head.header.h;
         let m = k(8.0);
         let gap = k(6.0);
-        let header = R::new(0.0, 0.0, w, hh);
-        let hb = k(24.0);
-        let help = R::new(w - hb - k(4.0), ((hh - hb) * 0.5).round(), hb, hb);
         let top = hh + m;
         let avail = (h - top - m).max(0.0);
         let stacked = w < k(640.0);
@@ -409,8 +469,11 @@ impl Layout {
             s: th.scale,
             w,
             h,
-            header,
-            help,
+            header: head.header,
+            help: head.help,
+            track: head.track,
+            name: head.name,
+            bars: head.bars,
             grid,
             pad,
             gap,
@@ -618,7 +681,12 @@ impl View {
             return Hit::Help;
         }
         if l.header.has(x, y) {
-            return if x < l.help.x - l.s * 8.0 {
+            for lv in [Level::Kit, Level::Pad] {
+                if let Some(p) = l.bars[lv as usize].part_at(x, y) {
+                    return Hit::Preset(lv, p);
+                }
+            }
+            return if l.track.has(x, y) {
                 Hit::Track
             } else {
                 Hit::None
@@ -813,6 +881,7 @@ impl View {
         if b == Button::Right {
             return match hit {
                 Hit::Pad(pad) => vec![Act::Menu { pad, x, y }],
+                Hit::Preset(level, _) => vec![Act::PresetContext { level, x, y }],
                 _ => Vec::new(),
             };
         }
@@ -827,6 +896,19 @@ impl View {
                 y: self.lay.help.bottom(),
             }],
             Hit::Browse(dir) => vec![Act::Browse { pad, dir }],
+            Hit::Preset(level, part) => vec![match part {
+                Part::Prev => Act::PresetStep(level, -1),
+                Part::Next => Act::PresetStep(level, 1),
+                Part::Save => Act::PresetSave(level),
+                Part::Field => {
+                    let f = self.lay.bars[level as usize].field;
+                    Act::PresetMenu {
+                        level,
+                        x: f.x,
+                        y: f.bottom(),
+                    }
+                }
+            }],
             // Alt+clic : la gomme, comme ailleurs.
             Hit::Pad(i) if mods.alt => vec![Act::Select(i), Act::ClearPad(i)],
             Hit::Pad(i) => {
@@ -1083,6 +1165,7 @@ impl View {
                 "Next sound in this folder"
             }
             .into(),
+            Hit::Preset(lv, part) => preset_tip(d, lv, part),
         })
     }
 
@@ -1143,6 +1226,34 @@ fn pad_tip(d: &Data, i: usize) -> String {
                 "Drag onto a pad: swap · right-click: menu".to_string()
             };
             format!("{n} · {note}\n{more}")
+        }
+    }
+}
+
+fn preset_tip(d: &Data, lv: Level, part: Part) -> String {
+    let what = match lv {
+        Level::Kit => "kit preset".to_string(),
+        Level::Pad => "pad preset".to_string(),
+    };
+    match part {
+        Part::Prev => format!("Previous {what}"),
+        Part::Next => format!("Next {what}"),
+        Part::Save => format!("Save the {what}"),
+        Part::Field => {
+            let (name, modified) = match lv {
+                Level::Kit => (d.presets.kit, d.presets.kit_modified),
+                Level::Pad => (d.presets.pad, d.presets.pad_modified),
+            };
+            let head = match lv {
+                Level::Kit => "Kit preset".to_string(),
+                Level::Pad => format!("Pad {} preset", d.sel + 1),
+            };
+            let name = match name.filter(|n| !n.is_empty()) {
+                Some(n) if modified => format!("{n} (modified)"),
+                Some(n) => n.to_string(),
+                None => "none".into(),
+            };
+            format!("{head}: {name}\nClick: load, save · right-click: rename, delete")
         }
     }
 }

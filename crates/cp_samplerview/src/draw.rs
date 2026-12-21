@@ -133,12 +133,12 @@ impl View {
         // Ancree, les onglets du docker prennent le pied : la grille et le
         // panneau s'arretent au-dessus d'eux.
         let foot = self.foot(w, h, th.scale);
-        self.lay = Layout::new(th, w, (h - foot).max(0.0));
+        self.lay = Layout::new(th, w, (h - foot).max(0.0), d);
         self.size = (w, h);
         let l = self.lay;
         let p = pal(th);
         cv.fill_rect(0.0, 0.0, w, h, th.bg);
-        self.draw_header(cv, text, icons, th, d, &l);
+        self.draw_bar(cv, text, icons, th, d);
         for i in 0..PADS {
             self.draw_pad(cv, text, th, &p, d, &l, i);
         }
@@ -151,94 +151,6 @@ impl View {
             pp.layout(th, text, w, h);
             pp.draw(cv, th, text, icons);
         }
-    }
-
-    fn draw_header(
-        &self,
-        cv: &mut Canvas<'_>,
-        text: &mut TextCache,
-        icons: &mut IconCache,
-        th: &Theme,
-        d: &Data,
-        l: &Layout,
-    ) {
-        let r = l.header;
-        cv.fill_rect(r.x, r.y, r.w, r.h, th.bar);
-        cv.fill_rect(r.x, r.bottom() - 1.0, r.w, 1.0, th.seam);
-        let isz = th.s(16.0);
-        let ix = th.s(9.0);
-        let iy = ((r.h - isz) * 0.5).round();
-        let kit = d.track.is_some();
-        // Le tambour : l'icone de l'outil dans CP Transport.
-        icons.draw(
-            cv,
-            Icon::Drum,
-            ix,
-            iy,
-            isz as u16,
-            if kit { th.text_dim } else { th.text_faint },
-            false,
-        );
-        let tx = ix + isz + th.s(8.0);
-        // Le message bref : une pastille a droite, avant l'aide.
-        let mut right = l.help.x - th.s(8.0);
-        if let Some(m) = d.msg.filter(|m| !m.is_empty()) {
-            let f = th.font_small();
-            let room = (right - tx - th.s(60.0)).max(0.0);
-            let tw = text.measure(f, m).ceil().min((room - th.s(16.0)).max(0.0));
-            if tw > 0.0 {
-                let (bw, bh) = (tw + th.s(16.0), th.s(20.0));
-                let (bx, by) = (right - bw, ((r.h - bh) * 0.5).round());
-                rrect(cv, bx, by, bw, bh, th.s(5.0), th.bar.mix(th.text, 0.12));
-                text.draw_in(cv, f, bx + th.s(8.0), by, tw, bh, m, th.text, Align::Left);
-                right = bx - th.s(8.0);
-            }
-        }
-        let (name, c) = match d.track {
-            Some(t) => (
-                t,
-                if self.hover == Hit::Track {
-                    th.text
-                } else {
-                    th.text.mix(th.text_dim, 0.25)
-                },
-            ),
-            None => ("No kit", th.text_faint),
-        };
-        text.draw_in(
-            cv,
-            th.font(),
-            tx,
-            r.y,
-            (right - tx).max(0.0),
-            r.h - 1.0,
-            name,
-            c,
-            Align::Left,
-        );
-        let hb = l.help;
-        let hov = self.hover == Hit::Help;
-        if hov {
-            rrect(
-                cv,
-                hb.x,
-                hb.y,
-                hb.w,
-                hb.h,
-                th.s(4.0),
-                th.bar.mix(th.text, 0.10),
-            );
-        }
-        let hs = th.s(16.0);
-        icons.draw(
-            cv,
-            Icon::Help,
-            hb.x + ((hb.w - hs) * 0.5).round(),
-            hb.y + ((hb.h - hs) * 0.5).round(),
-            hs as u16,
-            if hov { th.text } else { th.text_dim },
-            false,
-        );
     }
 
     fn draw_pad(

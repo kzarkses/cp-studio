@@ -199,6 +199,7 @@ fn data<'a>(k: &'a Kit, infos: &'a [PadInfo<'a>], sel: usize) -> Data<'a> {
         wave: (sel == 0).then_some(k.wave.as_slice()),
         play_pos: None,
         msg: None,
+        presets: Presets::default(),
     }
 }
 
@@ -249,6 +250,7 @@ fn planche_sans_kit() {
         wave: None,
         play_pos: None,
         msg: None,
+        presets: Presets::default(),
     };
     let mut v = View::new();
     let mut b = Bench::new(900, 420);
@@ -729,14 +731,14 @@ fn les_infobulles() {
         "Hold: the pad stops when the key is released"
     );
     assert_eq!(first_line(tip_at(l.chips[Chip::Choke.rank()])), "Choke: 1");
-    assert_eq!(first_line(tip_at(l.header)), "Drums");
+    assert_eq!(first_line(tip_at(l.name)), "Drums");
     assert_eq!(first_line(tip_at(l.help)), "Keys and gestures");
     // Loin de tout : rien.
     assert_eq!(tip_at(R::new(l.w - 4.0, l.h - 4.0, 1.0, 1.0)), None);
     // Sans kit, l'en-tete le dit au survol.
     let mut d2 = d;
     d2.track = None;
-    let (x, y) = center(l.header);
+    let (x, y) = center(l.track);
     v.event(&d2, &th, &mv(x.min(60.0), y, m));
     assert_eq!(first_line(v.tip(&d2)), "No kit");
 }
@@ -943,5 +945,220 @@ fn les_onglets_du_docker() {
     assert_eq!(
         v.event(&d, &th, &down(b0.0, b0.1, Button::Right, false)),
         vec![Act::ViewMenu { x: b0.0, y: b0.1 }]
+    );
+}
+
+/// Les presets d'une planche : un kit modifie, un pad tel quel.
+fn presets() -> Presets<'static> {
+    Presets {
+        kit: Some("808 Dry Room"),
+        kit_modified: true,
+        pad: Some("Pluck"),
+        pad_modified: false,
+    }
+}
+
+/// Les groupes tiennent dans la barre, l'un apres l'autre, avant l'aide.
+fn bars_fit(l: &Layout) {
+    let [k, p] = l.bars;
+    for b in [k, p] {
+        assert!(b.group.x >= 0.0 && b.group.right() <= l.help.x, "{b:?}");
+        assert!(b.group.y >= l.header.y && b.group.bottom() <= l.header.bottom());
+        assert!(b.field.w >= 40.0, "{b:?}");
+        assert_eq!(b.prev.right(), b.field.x);
+        assert_eq!(b.field.right(), b.next.x);
+        assert_eq!(b.next.right(), b.save.x);
+        assert_eq!(b.save.right(), b.group.right());
+    }
+    assert!(k.group.right() < p.group.x, "KIT puis PAD");
+    assert!(l.name.right() <= k.group.x);
+}
+
+#[test]
+fn planche_des_presets() {
+    let k = kit();
+    let infos = infos(&k);
+    let mut d = data(&k, &infos, 0);
+    d.presets = presets();
+    let th = Theme::dark(1.0);
+    let mut v = View::new();
+    let mut b = Bench::new(960, 440);
+    b.draw(&mut v, &d);
+    let l = *v.layout();
+    bars_fit(&l);
+    assert!(
+        l.bars[0].label.w > 0.0 && l.name.w > 0.0,
+        "tout tient a 960"
+    );
+    // Le champ du kit survole : son infobulle dit le preset modifie.
+    let (x, y) = center(l.bars[Level::Kit as usize].field);
+    v.event(&d, &th, &mv(x, y, Mods::default()));
+    assert_eq!(v.hover, Hit::Preset(Level::Kit, Part::Field));
+    assert_eq!(first_line(v.tip(&d)), "Kit preset: 808 Dry Room (modified)");
+    b.shot(&mut v, &d, "10_presets");
+    // Un message bref passe apres les groupes.
+    let mut d2 = d;
+    d2.msg = Some("Kit '808 Dry Room' · 2 samples missing");
+    b.shot(&mut v, &d2, "10a_presets_msg");
+    // Etroite, puis toute petite : le nom se tait, puis les mots, les
+    // champs se serrent ; rien ne deborde.
+    for (w, h, name) in [
+        (640, 400, "10b_presets_640"),
+        (520, 720, "10c_presets_narrow"),
+        (360, 480, "10d_presets_tiny"),
+    ] {
+        let mut b = Bench::new(w, h);
+        b.shot(&mut v, &d, name);
+        bars_fit(v.layout());
+    }
+    let l = *v.layout();
+    assert_eq!(l.name.w, 0.0, "a 360 px le nom se tait");
+    assert_eq!(l.bars[0].label.w, 0.0, "et les mots aussi");
+    // Haute densite : les memes regles, a l'echelle.
+    let mut b = Bench::with(1440, 660, Theme::dark(1.5));
+    let mut v = View::new();
+    b.shot(&mut v, &d, "10e_presets_hidpi");
+    bars_fit(v.layout());
+    // Sans preset : « No preset », en retrait.
+    let mut d3 = data(&k, &infos, 0);
+    d3.presets = Presets::default();
+    let mut b = Bench::new(960, 440);
+    let mut v = View::new();
+    b.draw(&mut v, &d3);
+    let (x, y) = center(v.layout().bars[Level::Pad as usize].field);
+    v.event(&d3, &th, &mv(x, y, Mods::default()));
+    assert_eq!(first_line(v.tip(&d3)), "Pad 1 preset: none");
+}
+
+#[test]
+fn les_gestes_des_presets() {
+    let k = kit();
+    let infos = infos(&k);
+    let mut d = data(&k, &infos, 4);
+    d.presets = presets();
+    let th = Theme::dark(1.0);
+    let mut v = View::new();
+    let mut b = Bench::new(960, 440);
+    b.draw(&mut v, &d);
+    let l = *v.layout();
+    let click = |v: &mut View, r: R, b: Button| {
+        let (x, y) = center(r);
+        let a = v.event(&d, &th, &down(x, y, b, false));
+        v.event(
+            &d,
+            &th,
+            &Ev::Up {
+                x,
+                y,
+                b,
+                mods: Mods::default(),
+            },
+        );
+        a
+    };
+    for lv in [Level::Kit, Level::Pad] {
+        let g = l.bars[lv as usize];
+        assert_eq!(
+            click(&mut v, g.prev, Button::Left),
+            vec![Act::PresetStep(lv, -1)]
+        );
+        assert_eq!(
+            click(&mut v, g.next, Button::Left),
+            vec![Act::PresetStep(lv, 1)]
+        );
+        assert_eq!(
+            click(&mut v, g.save, Button::Left),
+            vec![Act::PresetSave(lv)]
+        );
+        assert_eq!(
+            click(&mut v, g.field, Button::Left),
+            vec![Act::PresetMenu {
+                level: lv,
+                x: g.field.x,
+                y: g.field.bottom()
+            }]
+        );
+        // Clic droit n'importe ou sur le groupe : renommer, supprimer.
+        for r in [g.field, g.prev, g.save] {
+            let (x, y) = center(r);
+            assert_eq!(
+                click(&mut v, r, Button::Right),
+                vec![Act::PresetContext { level: lv, x, y }]
+            );
+        }
+        // Le mot n'est pas un bouton.
+        assert_eq!(click(&mut v, g.label, Button::Left), vec![]);
+    }
+    // Les infobulles de chaque part.
+    let tip = |v: &mut View, r: R| {
+        let (x, y) = center(r);
+        v.event(&d, &th, &mv(x, y, Mods::default()));
+        first_line(v.tip(&d))
+    };
+    let [kb, pb] = l.bars;
+    assert_eq!(tip(&mut v, kb.prev), "Previous kit preset");
+    assert_eq!(tip(&mut v, kb.next), "Next kit preset");
+    assert_eq!(tip(&mut v, kb.save), "Save the kit preset");
+    assert_eq!(tip(&mut v, pb.save), "Save the pad preset");
+    assert_eq!(tip(&mut v, pb.field), "Pad 5 preset: Pluck");
+    assert_eq!(tip(&mut v, l.name), "Drums");
+    // Un survol pose son fond : la vue le dit.
+    v.clean();
+    v.event(
+        &d,
+        &th,
+        &mv(center(pb.next).0, center(pb.next).1, Mods::default()),
+    );
+    assert!(v.dirty());
+    assert_eq!(v.hover, Hit::Preset(Level::Pad, Part::Next));
+    b.shot(&mut v, &d, "10f_pad_next_hover");
+}
+
+#[test]
+fn planche_du_menu_des_presets() {
+    let k = kit();
+    let infos = infos(&k);
+    let mut d = data(&k, &infos, 0);
+    d.presets = presets();
+    let mut v = View::new();
+    let mut b = Bench::new(960, 520);
+    b.draw(&mut v, &d);
+    let f = v.layout().bars[Level::Pad as usize].field;
+    // Le menu tel que le module le construit pour un pad.
+    let e = vec![
+        Entry::item(0, "Pluck").enabled(false),
+        Entry::item(2, "Save…"),
+        Entry::item(3, "Save as…"),
+        Entry::item(4, "Save with the sample…"),
+        Entry::Sep,
+        Entry::check(100, "Kick Tight", false),
+        Entry::check(101, "Snare Long", false),
+        Entry::Sep,
+        Entry::item(0, "Factory").enabled(false),
+        Entry::check(200, "Init", false),
+        Entry::check(201, "Pluck", true),
+        Entry::check(202, "Long", false),
+        Entry::check(203, "Reverse", false),
+        Entry::check(204, "Chop", false),
+        Entry::Sep,
+        Entry::item(5, "Rename…").enabled(false),
+        Entry::item(6, "Delete…").enabled(false),
+    ];
+    v.open_pop(Pop::menu(0, e, f.x, f.bottom()));
+    b.shot(&mut v, &d, "11_preset_menu");
+    // Le nom a donner, au-dessus de la vue.
+    v.open_pop(Pop::ask(
+        0,
+        "Save the kit preset",
+        "808 Dry Room",
+        "OK",
+        f.x,
+        f.bottom(),
+    ));
+    b.shot(&mut v, &d, "12_preset_name");
+    assert_eq!(
+        v.key_route(cp_ui::vk::SPACE, Mods::default()),
+        cp_ui::pop::KeyRoute::Text,
+        "la saisie prend ses touches"
     );
 }

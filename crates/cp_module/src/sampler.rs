@@ -11,6 +11,9 @@
 //!   Deposer un son sur un pad d'une piste sans kit pose le kit (une piste
 //!   neuve s'il n'y a pas de piste choisie).
 //!
+//! - Les presets (un kit entier, ou les reglages d'un pad) : la barre du
+//!   haut, `sampler_presets.rs`.
+//!
 //! Le modele est `cp_sampler`, la vue `cp_samplerview` ; ici, le lien a
 //! REAPER. Plan et etat : `ROADMAP_Sampler.md`.
 
@@ -22,6 +25,7 @@ use cp_abi::{
     PLACE_ARRANGE, PLACE_HELD, VIEW_DOCK, VIEW_FLOAT, VIEW_PLACED, WM_CP_ACCEL, WM_CP_FRAME,
 };
 use cp_gfx::IRect;
+use cp_sampler::preset::{KitPreset, PadPreset};
 use cp_sampler::{
     EXT_KEY, FX_ADD, FX_DESC, FX_FILE, Kit, P, PADS, flags, kid_from, note_name, param,
 };
@@ -38,6 +42,9 @@ use cp_ui::{Button, Ev, Theme};
 use crate::ask::Ask;
 use crate::gtab::{LOOK, selftest};
 use crate::{App, Place, SECTION, WinOp, hi16, lo16, mods, msg};
+
+#[path = "sampler_presets.rs"]
+mod presets;
 
 const TITLE: &str = "Sampler";
 const IDENT: &str = "cp_studio_sampler";
@@ -108,6 +115,14 @@ pub(crate) struct SmPart {
     /// Un son pris par les fleches : le pad, depuis quand, son chargement
     /// vu ; il se joue une fois charge.
     browse_play: Option<(usize, Instant, bool)>,
+    /// Le preset de kit pose, lu (son nom ; `None` : son fichier manque) :
+    /// le point d'un preset modifie se mesure contre lui.
+    kit_pre: Option<(String, Option<KitPreset>)>,
+    /// Les presets de pad lus, par nom.
+    pad_pre: HashMap<String, Option<PadPreset>>,
+    /// Les sons du kit sont-ils sur le disque (par chemin) : un son absent
+    /// se marque sur son pad, meme si l'effet ne tourne pas.
+    exists: HashMap<String, bool>,
 }
 
 impl SmPart {
@@ -135,6 +150,9 @@ impl SmPart {
             ticks: 0,
             gesture: None,
             browse_play: None,
+            kit_pre: None,
+            pad_pre: HashMap::new(),
+            exists: HashMap::new(),
         }
     }
 }
@@ -315,6 +333,7 @@ impl App {
         let r = self.r;
         self.smp.fx = None;
         self.smp.kit = Kit::new(0);
+        self.smp.exists.clear();
         if let Some(t) = self.smp_tk() {
             self.smp.fx = self.smp_find_fx(t);
             let g = self.smp.track.clone().unwrap_or_default();
@@ -350,6 +369,7 @@ impl App {
                     pd.v[p.k()] = r.xc_get_raw(t, fx, p.index(pad)).0;
                 }
             }
+            self.smp.kit.gain = r.xc_get_raw(t, fx, param::GAIN).0;
         }
         let get = |k: usize| r.xc_get_raw(t, fx, k).0;
         let ld = get(param::LOADING);
@@ -495,7 +515,8 @@ impl App {
     // Les formes d'onde
     // -----------------------------------------------------------------------
 
-    /// Chaque son des pads se lit une fois par le moteur, pour ses pics.
+    /// Chaque son des pads se lit une fois par le moteur, pour ses pics ; et
+    /// on sait s'il est sur le disque.
     fn smp_want_waves(&mut self) {
         let paths: Vec<String> = self
             .smp
@@ -504,6 +525,12 @@ impl App {
             .iter()
             .filter_map(|p| p.path.clone())
             .collect();
+        for p in &paths {
+            if !self.smp.exists.contains_key(p) {
+                let ok = presets::sample_exists(&self.r, p);
+                self.smp.exists.insert(p.clone(), ok);
+            }
+        }
         for p in paths {
             if !self.smp.waves.contains_key(&p) {
                 let ticket = self.host.audio_load(&p);
@@ -724,6 +751,10 @@ impl App {
                 let id = self.smp_tree(x, y, &e);
                 self.smp_place_pick(id);
             }
+            a @ (Act::PresetStep(..)
+            | Act::PresetSave(_)
+            | Act::PresetMenu { .. }
+            | Act::PresetContext { .. }) => self.smp_preset_act(a),
         }
     }
 
@@ -861,6 +892,10 @@ impl App {
             "Drop audio files on a pad: load them (the next pads too)",
             "Knob: drag up/down (Shift: fine), double-click: default",
             "Waveform handles: start and end of the sound",
+            "‹ ›: previous, next preset (KIT: the whole kit, PAD: the selected pad)",
+            "Preset name: the list, save as, save with the sample",
+            "Right-click a preset: rename, delete",
+            "Save icon: save over your preset (or name a new one)",
         ];
         let e: Vec<cp_ui::pop::Entry> = lines
             .iter()
@@ -1097,6 +1132,10 @@ impl App {
     }
 
     pub(crate) fn smp_render(&mut self, force: bool) {
+        if self.smp.win.is_none() {
+            return;
+        }
+        let pre = self.smp_preset_info();
         let Some(w) = self.smp.win.as_mut() else {
             return;
         };
@@ -1138,15 +1177,16 @@ impl App {
             .map(|t| self.r.xc_track_name(t).0);
         let msg = self.smp.flash.as_ref().map(|f| f.0.clone());
         // Champ par champ : la fenetre (`w`) reste empruntee a cote.
-        let (view, kit, waves, outs, sel) = (
+        let (view, kit, waves, outs, sel, exists) = (
             &mut self.smp.view,
             &self.smp.kit,
             &self.smp.waves,
             &self.smp.outs,
             self.smp.sel,
+            &self.smp.exists,
         );
         let shown = Shown::of(kit, outs);
-        let infos = shown.infos(kit, outs, waves);
+        let infos = shown.infos(kit, outs, waves, exists);
         let pad = &kit.pads[sel];
         let wave = pad
             .path
@@ -1163,6 +1203,7 @@ impl App {
             wave,
             play_pos,
             msg: msg.as_deref(),
+            presets: pre.view(),
         };
         let (text, icons, th) = (&mut self.text, &mut self.icons, &w.theme);
         w.frame.paint(&damage, &mut self.scratch, |cv| {
@@ -1175,6 +1216,7 @@ impl App {
     pub(crate) fn smp_feed(&mut self, ev: Ev) {
         let th = self.smp_theme();
         let msg = self.smp.flash.as_ref().map(|f| f.0.clone());
+        let pre = self.smp_preset_info();
         let acts = {
             let SmPart {
                 view,
@@ -1182,10 +1224,11 @@ impl App {
                 waves,
                 outs,
                 sel,
+                exists,
                 ..
             } = &mut self.smp;
             let shown = Shown::of(kit, outs);
-            let infos = shown.infos(kit, outs, waves);
+            let infos = shown.infos(kit, outs, waves, exists);
             let pad = &kit.pads[*sel];
             let wave = pad
                 .path
@@ -1200,6 +1243,7 @@ impl App {
                 wave,
                 play_pos: None,
                 msg: msg.as_deref(),
+                presets: pre.view(),
             };
             view.event(&d, &th, &ev)
         };
@@ -1214,16 +1258,18 @@ impl App {
         let text = if holding {
             None
         } else {
+            let pre = self.smp_preset_info();
             let SmPart {
                 view,
                 kit,
                 waves,
                 outs,
                 sel,
+                exists,
                 ..
             } = &self.smp;
             let shown = Shown::of(kit, outs);
-            let infos = shown.infos(kit, outs, waves);
+            let infos = shown.infos(kit, outs, waves, exists);
             let d = Data {
                 track: None,
                 pads: &infos,
@@ -1232,6 +1278,7 @@ impl App {
                 wave: None,
                 play_pos: None,
                 msg: None,
+                presets: pre.view(),
             };
             view.tip(&d)
         };
@@ -1314,9 +1361,26 @@ impl App {
             if self.smp.ticks % 10 == 0 {
                 let before: Vec<[f64; cp_sampler::PER_PAD]> =
                     self.smp.kit.pads.iter().map(|p| p.v).collect();
+                let gain = self.smp.kit.gain;
                 self.smp_read(true);
-                if self.smp.kit.pads.iter().map(|p| p.v).collect::<Vec<_>>() != before {
+                if self.smp.kit.pads.iter().map(|p| p.v).collect::<Vec<_>>() != before
+                    || self.smp.kit.gain != gain
+                {
                     self.smp.view.mark();
+                }
+                // Un son absent revient-il (un disque rebranche) ?
+                if self.smp.ticks % 90 == 0 && self.smp.exists.values().any(|v| !v) {
+                    let r = self.r;
+                    let mut changed = false;
+                    for (p, ok) in self.smp.exists.iter_mut().filter(|(_, ok)| !**ok) {
+                        if presets::sample_exists(&r, p) {
+                            *ok = true;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        self.smp.view.mark();
+                    }
                 }
                 // Une annulation ramene la piste : ses chemins aussi.
                 let g = self.smp.track.clone().unwrap_or_default();
@@ -1332,6 +1396,14 @@ impl App {
                                 self.smp.kit.pads[i].path = p.path.clone();
                                 changed = true;
                             }
+                            if p.preset != self.smp.kit.pads[i].preset {
+                                self.smp.kit.pads[i].preset = p.preset.clone();
+                                self.smp.view.mark();
+                            }
+                        }
+                        if k.preset != self.smp.kit.preset {
+                            self.smp.kit.preset = k.preset;
+                            self.smp.view.mark();
                         }
                         if changed {
                             self.smp_want_waves();
@@ -1407,7 +1479,17 @@ impl App {
                 // choisissent un pad, le reste va a REAPER.
                 use cp_ui::pop::KeyRoute;
                 let route = self.smp.view.key_route(vk, md);
+                let typing = self.smp.view.pop.as_ref().is_some_and(|p| p.wants_text());
                 Some(match (k.message, route) {
+                    // Le nom d'un preset se tape : le caractere va a la
+                    // fenetre (WM_CHAR), jamais a REAPER.
+                    (msg::CHAR | msg::SYSCHAR, _) => {
+                        if typing {
+                            -1
+                        } else {
+                            0
+                        }
+                    }
                     (_, KeyRoute::Pass) => 0,
                     (_, KeyRoute::Text) => -1,
                     (msg::KEYDOWN | msg::SYSKEYDOWN, KeyRoute::Eat) => {
@@ -1423,6 +1505,22 @@ impl App {
                 })
             }
             msg::GETDLGCODE => Some(0x0004 | 0x0080 | 0x0001),
+            // Une touche rendue a la fenetre (une saisie ouverte) : la
+            // fleche, Retour arriere... puis son caractere.
+            msg::KEYDOWN | msg::SYSKEYDOWN if self.smp.view.pop.is_some() => {
+                self.smp_feed(Ev::Key {
+                    vk: m.wp as u32,
+                    mods: md,
+                    text: None,
+                });
+                Some(0)
+            }
+            msg::CHAR => {
+                if let Some(c) = char::from_u32(m.wp as u32) {
+                    self.smp_feed(Ev::Char(c));
+                }
+                Some(0)
+            }
             msg::SIZE => {
                 self.smp.view.mark();
                 self.smp_render(true);
@@ -1633,6 +1731,7 @@ impl Shown {
         kit: &Kit,
         outs: &Outs,
         waves: &'a HashMap<String, Wave>,
+        exists: &HashMap<String, bool>,
     ) -> Vec<PadInfo<'a>> {
         (0..PADS)
             .map(|i| {
@@ -1643,7 +1742,11 @@ impl Shown {
                     note: self.notes[i].clone(),
                     loaded: outs.loaded & bit != 0 || (path.is_some() && outs.errors & bit == 0),
                     playing: outs.playing & bit != 0,
-                    error: outs.errors & bit != 0,
+                    // L'effet n'a pas pu le lire, ou il n'est pas sur le
+                    // disque (un preset qui vient d'ailleurs) : son chemin
+                    // reste, le pad le dit.
+                    error: outs.errors & bit != 0
+                        || path.is_some_and(|p| exists.get(p) == Some(&false)),
                     loading: outs.loading.filter(|l| l.0 == i).map(|l| l.1),
                     mini: path
                         .and_then(|p| waves.get(p))

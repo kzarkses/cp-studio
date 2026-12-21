@@ -133,3 +133,54 @@ fn copier_un_pad_garde_la_note_de_l_arrivee() {
     assert!(!w.iter().any(|(i, _)| *i == P::Key.index(5)));
     assert!(k.copy(2, 2).is_empty());
 }
+
+#[test]
+fn le_pas_de_chaque_reglage_est_celui_de_l_effet() {
+    let src = include_str!("../../cp_module/src/cp_sampler.jsfx");
+    let mut seen = 0;
+    for ln in src.lines() {
+        let Some((n, def)) = ln.strip_prefix("slider").and_then(|r| r.split_once(':')) else {
+            continue;
+        };
+        let Ok(n) = n.parse::<usize>() else { continue };
+        let Some((pad, p)) = P::of_index(n - 1) else {
+            continue;
+        };
+        let rng = def.split_once('<').unwrap().1.split_once('>').unwrap().0;
+        let step: f64 = rng.split(',').nth(2).unwrap().parse().unwrap();
+        assert_eq!(p.step(), step, "pad {} {}", pad + 1, p.key());
+        seen += 1;
+    }
+    assert_eq!(seen, PADS * PER_PAD);
+    for p in P::ALL {
+        assert_eq!(P::from_key(p.key()), Some(p));
+    }
+    assert_eq!(P::from_key("volume "), None);
+}
+
+#[test]
+fn la_piste_garde_les_noms_des_presets() {
+    let mut k = Kit::new(12);
+    k.preset = Some("808 Dry".into());
+    k.pads[0].path = Some("C:/kick.wav".into());
+    k.pads[0].preset = Some("Pluck".into());
+    k.pads[3].preset = Some("Long = tail".into());
+    let t = k.to_ext();
+    let back = Kit::from_ext(&t).unwrap();
+    assert_eq!(back.preset.as_deref(), Some("808 Dry"));
+    assert_eq!(back.pads[0].preset.as_deref(), Some("Pluck"));
+    assert_eq!(back.pads[3].preset.as_deref(), Some("Long = tail"));
+    assert_eq!(back.pads[3].path, None, "un nom n'est pas un son");
+    assert_eq!(back.pads[0].path.as_deref(), Some("C:/kick.wav"));
+    // Le texte d'avant les presets se lit toujours.
+    let old = Kit::from_ext("v1\nkid=3\n0=C:/a.wav\n").unwrap();
+    assert_eq!(old.preset, None);
+    assert_eq!(old.pads[0].preset, None);
+    // Echanger et copier emportent le nom avec le son.
+    let w = k.swap(0, 3);
+    assert!(!w.is_empty());
+    assert_eq!(k.pads[3].preset.as_deref(), Some("Pluck"));
+    assert_eq!(k.pads[0].preset.as_deref(), Some("Long = tail"));
+    k.copy(3, 9);
+    assert_eq!(k.pads[9].preset.as_deref(), Some("Pluck"));
+}

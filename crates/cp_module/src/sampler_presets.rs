@@ -1,0 +1,656 @@
+//! Les presets du Sampler dans REAPER : les fichiers, les listes, les menus
+//! de la barre ; charger (un seul pas d'annulation), enregistrer, renommer,
+//! supprimer ; le point d'un preset modifie.
+//!
+//! - Un preset de kit : `Data/CP_Studio/sampler/kits/<nom>.txt` ; un preset
+//!   de pad : `Data/CP_Studio/sampler/pads/<nom>.txt`, puis ceux d'usine
+//!   (`cp_sampler::preset::factory`), qu'un preset du meme nom cache.
+//! - La piste garde le nom du preset du kit et de chaque pad (`CPS_SAMPLER`) :
+//!   une annulation de REAPER le ramene avec le reste.
+//! - Le format, la comparaison et l'ordre d'un chargement sont dans
+//!   `cp_sampler::preset` (testes hors de REAPER) ; ici, le lien.
+
+use std::path::PathBuf;
+
+use cp_sampler::preset::{self as spre, KitPreset, PadPreset};
+use cp_sampler::{EXT_KEY, Kit, PADS};
+use cp_samplerview::{Act, Level, Presets};
+use cp_sys::fxc::Tk;
+use cp_sys::reaper::Reaper;
+use cp_sys::ui::MenuEntry;
+use cp_ui::pop::Pop;
+
+use super::natural_cmp;
+use crate::App;
+use crate::ask::Ask;
+
+/// Ce que la barre montre (les noms vivent ici, la vue les emprunte).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Info {
+    pub kit: Option<String>,
+    pub kit_mod: bool,
+    pub pad: Option<String>,
+    pub pad_mod: bool,
+}
+
+impl Info {
+    pub fn view(&self) -> Presets<'_> {
+        Presets {
+            kit: self.kit.as_deref(),
+            kit_modified: self.kit_mod,
+            pad: self.pad.as_deref(),
+            pad_modified: self.pad_mod,
+        }
+    }
+}
+
+/// Un son est-il sur le disque ? Un chemin relatif se cherche comme l'effet
+/// le cherche : dans le dossier de l'effet, puis dans `Data/`.
+pub(super) fn sample_exists(r: &Reaper, p: &str) -> bool {
+    let path = std::path::Path::new(p);
+    if path.is_absolute() {
+        return path.is_file();
+    }
+    r.resource_path().is_some_and(|res| {
+        res.join("Effects").join("CP_Studio").join(p).is_file()
+            || res.join("Data").join(p).is_file()
+    })
+}
+
+fn word(lv: Level) -> &'static str {
+    match lv {
+        Level::Kit => "kit",
+        Level::Pad => "pad",
+    }
+}
+
+/// Poser un preset dans REAPER : un pas d'annulation, le kit pose s'il
+/// n'existait pas, chaque reglage ecrit sur l'effet, la piste et la boite
+/// aux lettres a la fin (`cp_sampler::preset::Host`).
+struct Load<'a> {
+    app: &'a mut App,
+    at: Option<(Tk, usize)>,
+}
+
+impl spre::Host for Load<'_> {
+    fn begin(&mut self) -> Option<Kit> {
+        self.app.r.undo_begin();
+        self.at = self.app.smp_ensure_kit();
+        self.at?;
+        // Les valeurs du moment (l'automation a pu bouger depuis la
+        // derniere lecture) : un preset de pad garde ce qu'il ne porte pas.
+        self.app.smp_read(true);
+        Some(self.app.smp.kit.clone())
+    }
+
+    fn set(&mut self, index: usize, v: f64) {
+        if let Some((t, fx)) = self.at {
+            self.app.r.xc_set_raw(t, fx, index, v);
+        }
+    }
+
+    fn keep(&mut self, kit: &Kit, paths: bool) {
+        self.app.smp.kit = kit.clone();
+        if paths {
+            // Un son pose : la boite aux lettres et le compteur de l'effet.
+            self.app.smp.exists.clear();
+            self.app.smp_publish();
+        } else {
+            self.app.smp_keep_ext();
+        }
+        self.app.smp.view.mark();
+    }
+
+    fn end(&mut self, what: &str) {
+        self.app.r.undo_end(what, -1);
+    }
+}
+
+impl App {
+    // -----------------------------------------------------------------------
+    // Les fichiers et les listes
+    // -----------------------------------------------------------------------
+
+    fn smp_preset_dir(&self, lv: Level) -> Option<PathBuf> {
+        let sub = match lv {
+            Level::Kit => spre::KITS_DIR,
+            Level::Pad => spre::PADS_DIR,
+        };
+        self.r
+            .resource_path()
+            .map(|p| p.join("Data").join("CP_Studio").join("sampler").join(sub))
+    }
+
+    fn smp_preset_path(&self, lv: Level, name: &str) -> Option<PathBuf> {
+        self.smp_preset_dir(lv)
+            .map(|d| d.join(spre::file_name(name)))
+    }
+
+    /// Les presets de l'utilisateur, dans l'ordre des noms (les nombres
+    /// comptes comme des nombres).
+    fn smp_user_presets(&self, lv: Level) -> Vec<String> {
+        let Some(dir) = self.smp_preset_dir(lv) else {
+            return Vec::new();
+        };
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                    .filter_map(|e| spre::name_of(&e.file_name().to_string_lossy()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort_by(|a, b| natural_cmp(a, b));
+        v
+    }
+
+    /// Les presets a montrer : (nom, d'usine). Les kits : ceux de
+    /// l'utilisateur ; les pads : les siens, puis ceux d'usine.
+    fn smp_preset_names(&self, lv: Level) -> Vec<(String, bool)> {
+        let user = self.smp_user_presets(lv);
+        match lv {
+            Level::Kit => user.into_iter().map(|n| (n, false)).collect(),
+            Level::Pad => spre::pad_list(&user),
+        }
+    }
+
+    /// Un preset de l'utilisateur (un fichier a lui, qu'on peut ecraser,
+    /// renommer, supprimer).
+    fn smp_is_user(&self, lv: Level, name: &str) -> bool {
+        self.smp_preset_path(lv, name).is_some_and(|p| p.is_file())
+    }
+
+    fn smp_read_kit(&self, name: &str) -> Option<KitPreset> {
+        let p = self.smp_preset_path(Level::Kit, name)?;
+        let b = std::fs::read(p).ok()?;
+        spre::decode_kit(&String::from_utf8_lossy(&b))
+    }
+
+    /// Le fichier de l'utilisateur d'abord, puis celui d'usine.
+    fn smp_read_pad(&self, name: &str) -> Option<PadPreset> {
+        self.smp_preset_path(Level::Pad, name)
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| spre::decode_pad(&String::from_utf8_lossy(&b)))
+            .or_else(|| spre::factory_preset(name))
+    }
+
+    /// Le preset pose sur le niveau : celui du kit, ou du pad choisi.
+    fn smp_current(&self, lv: Level) -> Option<String> {
+        match lv {
+            Level::Kit => self.smp.kit.preset.clone(),
+            Level::Pad => self.smp.kit.pads.get(self.smp.sel)?.preset.clone(),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Le point d'un preset modifie
+    // -----------------------------------------------------------------------
+
+    /// Ce que la barre montre : les noms et leur point. Les fichiers ne se
+    /// relisent que quand le nom change (et apres un enregistrement).
+    pub(super) fn smp_preset_info(&mut self) -> Info {
+        if self.smp.fx.is_none() {
+            return Info::default();
+        }
+        let mut info = Info::default();
+        if let Some(n) = self.smp.kit.preset.clone() {
+            if self.smp.kit_pre.as_ref().is_none_or(|(k, _)| *k != n) {
+                let pr = self.smp_read_kit(&n);
+                self.smp.kit_pre = Some((n.clone(), pr));
+            }
+            info.kit_mod = self
+                .smp
+                .kit_pre
+                .as_ref()
+                .and_then(|(_, p)| p.as_ref())
+                .is_some_and(|p| p.differs(&self.smp.kit));
+            info.kit = Some(n);
+        }
+        let sel = self.smp.sel.min(PADS - 1);
+        if let Some(n) = self.smp.kit.pads[sel].preset.clone() {
+            if !self.smp.pad_pre.contains_key(&n) {
+                let pr = self.smp_read_pad(&n);
+                self.smp.pad_pre.insert(n.clone(), pr);
+            }
+            info.pad_mod = self
+                .smp
+                .pad_pre
+                .get(&n)
+                .and_then(Option::as_ref)
+                .is_some_and(|p| p.differs(&self.smp.kit.pads[sel]));
+            info.pad = Some(n);
+        }
+        info
+    }
+
+    /// Les presets ont change sur le disque : on les relira.
+    fn smp_preset_forget(&mut self) {
+        self.smp.kit_pre = None;
+        self.smp.pad_pre.clear();
+    }
+
+    /// La piste garde le kit (ses sons, les noms de ses presets), sans
+    /// toucher a la boite aux lettres.
+    pub(super) fn smp_keep_ext(&self) {
+        if self.smp.fx.is_none() {
+            return;
+        }
+        if let Some(g) = &self.smp.track {
+            self.r.set_track_ext(g, EXT_KEY, &self.smp.kit.to_ext());
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Les gestes de la barre
+    // -----------------------------------------------------------------------
+
+    pub(super) fn smp_preset_act(&mut self, a: Act) {
+        match a {
+            Act::PresetStep(lv, dir) => self.smp_preset_step(lv, dir),
+            Act::PresetSave(lv) => self.smp_preset_save(lv),
+            Act::PresetMenu { level, x, y } => self.smp_preset_menu(level, x, y),
+            Act::PresetContext { level, x, y } => self.smp_preset_context(level, x, y),
+            _ => {}
+        }
+    }
+
+    /// ‹ › : le preset d'avant ou d'apres, pose tout de suite.
+    fn smp_preset_step(&mut self, lv: Level, dir: i32) {
+        let names: Vec<String> = self
+            .smp_preset_names(lv)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        let cur = self.smp_current(lv);
+        match spre::step(&names, cur.as_deref(), dir) {
+            Some(i) => {
+                let n = names[i].clone();
+                self.smp_preset_load(lv, &n);
+            }
+            None => self.smp_say(format!("No {} preset yet", word(lv))),
+        }
+    }
+
+    /// Pose un preset : le kit entier, ou le pad choisi.
+    pub(super) fn smp_preset_load(&mut self, lv: Level, name: &str) {
+        let r = self.r;
+        match lv {
+            Level::Kit => {
+                let Some(pr) = self.smp_read_kit(name) else {
+                    self.smp_say(format!("Kit preset '{name}' not found"));
+                    return;
+                };
+                let done = spre::load_kit(
+                    &pr,
+                    name,
+                    &mut Load {
+                        app: self,
+                        at: None,
+                    },
+                );
+                if done.is_none() {
+                    self.smp_say("The kit could not be created");
+                    return;
+                }
+                let miss = pr.missing(|p| sample_exists(&r, p)).len();
+                self.smp.kit_pre = Some((name.to_string(), Some(pr)));
+                if miss > 0 {
+                    self.smp_say(format!(
+                        "Kit '{name}' · {miss} missing sample{}",
+                        if miss == 1 { "" } else { "s" }
+                    ));
+                }
+            }
+            Level::Pad => {
+                let pad = self.smp.sel.min(PADS - 1);
+                let Some(pr) = self.smp_read_pad(name) else {
+                    self.smp_say(format!("Pad preset '{name}' not found"));
+                    return;
+                };
+                let done = spre::load_pad(
+                    pad,
+                    &pr,
+                    name,
+                    &mut Load {
+                        app: self,
+                        at: None,
+                    },
+                );
+                if done.is_none() {
+                    self.smp_say("The kit could not be created");
+                    return;
+                }
+                if pr.path.as_deref().is_some_and(|p| !sample_exists(&r, p)) {
+                    self.smp_say(format!("Pad preset '{name}' · missing sample"));
+                }
+                self.smp.pad_pre.insert(name.to_string(), Some(pr));
+            }
+        }
+        self.smp.view.mark();
+    }
+
+    /// L'icone d'enregistrement : par-dessus le preset pose s'il est a
+    /// l'utilisateur, sinon sous un nom demande.
+    fn smp_preset_save(&mut self, lv: Level) {
+        if self.smp.fx.is_none() {
+            self.smp_say("No kit yet: drop a sound on a pad");
+            return;
+        }
+        let cur = self.smp_current(lv).filter(|n| self.smp_is_user(lv, n));
+        match cur {
+            Some(n) => {
+                // Un preset de pad garde son son s'il en avait un.
+                let with =
+                    lv == Level::Pad && self.smp_read_pad(&n).is_some_and(|p| p.path.is_some());
+                self.smp_preset_write(lv, &n, with);
+            }
+            None => {
+                // Un kit dont le fichier a disparu se propose sous son nom ;
+                // un pad d'usine, jamais (son nom cacherait celui d'usine).
+                let hint = match lv {
+                    Level::Kit => self.smp_current(lv).unwrap_or_default(),
+                    Level::Pad => String::new(),
+                };
+                if let Some(n) = self.smp_ask(&format!("Save the {} preset", word(lv)), &hint) {
+                    self.smp_preset_write(lv, &n, false);
+                }
+            }
+        }
+    }
+
+    /// Ecrit le preset `name` d'apres le kit (ou le pad choisi) tel qu'il
+    /// est ; il devient le preset pose.
+    fn smp_preset_write(&mut self, lv: Level, name: &str, with_sample: bool) {
+        let name = spre::clean_name(name);
+        if name.is_empty() {
+            self.smp_say("A preset needs a name");
+            return;
+        }
+        let Some(path) = self.smp_preset_path(lv, &name) else {
+            return;
+        };
+        self.smp_read(true);
+        let sel = self.smp.sel.min(PADS - 1);
+        let (text, kp, pp) = match lv {
+            Level::Kit => {
+                let p = KitPreset::capture(&self.smp.kit);
+                (spre::encode_kit(&p), Some(p), None)
+            }
+            Level::Pad => {
+                let p = PadPreset::capture(&self.smp.kit.pads[sel], with_sample);
+                (spre::encode_pad(&p), None, Some(p))
+            }
+        };
+        if let Some(d) = path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if let Err(e) = std::fs::write(&path, text) {
+            self.smp_say(format!("Preset not saved: {e}"));
+            return;
+        }
+        match lv {
+            Level::Kit => {
+                self.smp.kit.preset = Some(name.clone());
+                self.smp.kit_pre = Some((name.clone(), kp));
+            }
+            Level::Pad => {
+                self.smp.kit.pads[sel].preset = Some(name.clone());
+                self.smp.pad_pre.insert(name.clone(), pp);
+            }
+        }
+        self.smp_keep_ext();
+        self.smp_say(format!("{} preset '{name}' saved", cap(word(lv))));
+    }
+
+    /// Le champ : enregistrer, la liste, renommer, supprimer (comme la
+    /// WorkStation).
+    fn smp_preset_menu(&mut self, lv: Level, x: f32, y: f32) {
+        let names = self.smp_preset_names(lv);
+        let cur = self.smp_current(lv);
+        let own = cur.clone().filter(|n| self.smp_is_user(lv, n));
+        let sel = self.smp.sel.min(PADS - 1);
+        let has_sound = self.smp.kit.pads[sel].path.is_some();
+        let head = match (lv, &cur) {
+            (Level::Kit, Some(n)) => n.clone(),
+            (Level::Kit, None) => "No kit preset".into(),
+            (Level::Pad, Some(n)) => format!("Pad {}: {n}", sel + 1),
+            (Level::Pad, None) => format!("Pad {}: no preset", sel + 1),
+        };
+        let mut e = vec![
+            MenuEntry::off(head),
+            MenuEntry::item(
+                2,
+                match &own {
+                    Some(n) => format!("Save '{n}'"),
+                    None => "Save…".into(),
+                },
+            ),
+            MenuEntry::item(3, "Save as…"),
+        ];
+        if lv == Level::Pad {
+            e.push(MenuEntry::Item {
+                id: 6,
+                text: "Save with the sample…".into(),
+                checked: false,
+                enabled: has_sound,
+            });
+        }
+        let item = |id: u32, n: &str| MenuEntry::check(id, n, cur.as_deref() == Some(n));
+        let user: Vec<MenuEntry> = names
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, f))| !f)
+            .map(|(i, (n, _))| item(100 + i as u32, n))
+            .collect();
+        let fac: Vec<MenuEntry> = names
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, f))| *f)
+            .map(|(i, (n, _))| item(100 + i as u32, n))
+            .collect();
+        if !user.is_empty() {
+            e.push(MenuEntry::Sep);
+            if user.len() <= 24 {
+                e.extend(user);
+            } else {
+                e.push(MenuEntry::Sub("Load".into(), user));
+            }
+        } else if lv == Level::Kit {
+            e.push(MenuEntry::Sep);
+            e.push(MenuEntry::off("No kit preset saved yet"));
+        }
+        if !fac.is_empty() {
+            e.push(MenuEntry::Sep);
+            e.push(MenuEntry::off("Factory"));
+            e.extend(fac);
+        }
+        e.push(MenuEntry::Sep);
+        for (id, t) in [(4, "Rename…"), (5, "Delete…")] {
+            e.push(MenuEntry::Item {
+                id,
+                text: t.into(),
+                checked: false,
+                enabled: own.is_some(),
+            });
+        }
+        let id = self.smp_tree(x, y, &e);
+        match id {
+            2 => self.smp_preset_save(lv),
+            3 | 6 => {
+                let t = format!(
+                    "Save the {} preset as{}",
+                    word(lv),
+                    if id == 6 { " (with the sample)" } else { "" }
+                );
+                if let Some(n) = self.smp_ask(&t, cur.as_deref().unwrap_or("")) {
+                    self.smp_preset_write(lv, &n, id == 6);
+                }
+            }
+            4 => self.smp_preset_rename(lv),
+            5 => self.smp_preset_delete(lv),
+            i if i >= 100 => {
+                if let Some((n, _)) = names.get((i - 100) as usize).cloned() {
+                    self.smp_preset_load(lv, &n);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Clic droit sur un groupe : renommer, supprimer (et enregistrer sous).
+    fn smp_preset_context(&mut self, lv: Level, x: f32, y: f32) {
+        let cur = self.smp_current(lv);
+        let own = cur.clone().filter(|n| self.smp_is_user(lv, n));
+        let head = match &cur {
+            Some(n) if own.is_none() => format!("{n} (factory)"),
+            Some(n) => n.clone(),
+            None => format!("No {} preset", word(lv)),
+        };
+        let e = vec![
+            MenuEntry::off(head),
+            MenuEntry::Item {
+                id: 4,
+                text: "Rename…".into(),
+                checked: false,
+                enabled: own.is_some(),
+            },
+            MenuEntry::Item {
+                id: 5,
+                text: "Delete…".into(),
+                checked: false,
+                enabled: own.is_some(),
+            },
+            MenuEntry::Sep,
+            MenuEntry::item(3, "Save as…"),
+        ];
+        match self.smp_tree(x, y, &e) {
+            4 => self.smp_preset_rename(lv),
+            5 => self.smp_preset_delete(lv),
+            3 => {
+                if let Some(n) = self.smp_ask(
+                    &format!("Save the {} preset as", word(lv)),
+                    cur.as_deref().unwrap_or(""),
+                ) {
+                    self.smp_preset_write(lv, &n, false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn smp_preset_rename(&mut self, lv: Level) {
+        let Some(cur) = self.smp_current(lv).filter(|n| self.smp_is_user(lv, n)) else {
+            self.smp_say("Only your own presets can be renamed");
+            return;
+        };
+        let Some(n) = self.smp_ask(&format!("Rename the {} preset", word(lv)), &cur) else {
+            return;
+        };
+        let n = spre::clean_name(&n);
+        if n.is_empty() || n == cur {
+            return;
+        }
+        let (Some(a), Some(b)) = (self.smp_preset_path(lv, &cur), self.smp_preset_path(lv, &n))
+        else {
+            return;
+        };
+        // Windows ne distingue pas la casse : « kick » -> « Kick » est le
+        // meme fichier.
+        if b.exists() && !n.eq_ignore_ascii_case(&cur) {
+            self.smp_say(format!("A {} preset '{n}' already exists", word(lv)));
+            return;
+        }
+        if let Err(e) = std::fs::rename(&a, &b) {
+            self.smp_say(format!("Not renamed: {e}"));
+            return;
+        }
+        match lv {
+            Level::Kit => self.smp.kit.preset = Some(n.clone()),
+            Level::Pad => {
+                for p in &mut self.smp.kit.pads {
+                    if p.preset.as_deref() == Some(cur.as_str()) {
+                        p.preset = Some(n.clone());
+                    }
+                }
+            }
+        }
+        self.smp_preset_forget();
+        self.smp_keep_ext();
+        self.smp.view.mark();
+    }
+
+    fn smp_preset_delete(&mut self, lv: Level) {
+        let Some(cur) = self.smp_current(lv).filter(|n| self.smp_is_user(lv, n)) else {
+            self.smp_say("Only your own presets can be deleted");
+            return;
+        };
+        if !self.smp_confirm(
+            &format!("Delete the {} preset '{cur}'?", word(lv)),
+            "Delete",
+        ) {
+            return;
+        }
+        if let Some(a) = self.smp_preset_path(lv, &cur) {
+            if let Err(e) = std::fs::remove_file(a) {
+                self.smp_say(format!("Not deleted: {e}"));
+                return;
+            }
+        }
+        match lv {
+            Level::Kit => self.smp.kit.preset = None,
+            Level::Pad => {
+                for p in &mut self.smp.kit.pads {
+                    if p.preset.as_deref() == Some(cur.as_str()) {
+                        p.preset = None;
+                    }
+                }
+            }
+        }
+        self.smp_preset_forget();
+        self.smp_keep_ext();
+        self.smp_say(format!("{} preset '{cur}' deleted", cap(word(lv))));
+    }
+
+    // -----------------------------------------------------------------------
+    // Les questions (en popover, le geste se rejoue avec la reponse)
+    // -----------------------------------------------------------------------
+
+    /// Un nom : celui du rejeu, ou ouvrir la saisie (pres de la souris).
+    fn smp_ask(&mut self, title: &str, cur: &str) -> Option<String> {
+        match self.smp.ask.text() {
+            Ask::Ready(t) => Some(t.trim().to_string()).filter(|s| !s.is_empty()),
+            Ask::Open => {
+                let (x, y) = self.smp.view.mouse;
+                self.smp.view.open_pop(Pop::ask(0, title, cur, "OK", x, y));
+                self.smp_kick();
+                None
+            }
+            Ask::Skip => None,
+        }
+    }
+
+    /// Une confirmation (un geste qui detruit) : vrai une fois confirmee.
+    fn smp_confirm(&mut self, question: &str, ok: &str) -> bool {
+        match self.smp.ask.yes() {
+            Ask::Ready(()) => true,
+            Ask::Open => {
+                let (x, y) = self.smp.view.mouse;
+                self.smp
+                    .view
+                    .open_pop(Pop::confirm(0, question, ok, true, x, y));
+                self.smp_kick();
+                false
+            }
+            Ask::Skip => false,
+        }
+    }
+}
+
+/// « kit » -> « Kit ».
+fn cap(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
