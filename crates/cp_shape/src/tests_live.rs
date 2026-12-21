@@ -79,6 +79,25 @@ fn a_shape_goes_through_whole_with_its_version() {
 }
 
 #[test]
+fn the_space_has_one_name() {
+    assert_eq!(live::NAME_Z.to_str(), Ok(live::NAME));
+    // Le JSFX declare le meme espace, et la meme disposition.
+    let js = include_str!("../../cp_module/src/fxc_jsfx/FX Constellation - Shapes.jsfx");
+    assert!(js.contains(&format!("gmem={}", live::NAME)));
+    for (name, v) in [
+        ("G_HDR", live::HDR),
+        ("G_KEYS", live::KEYS),
+        ("G_RHDR", live::RHDR),
+        ("G_NREG", live::REGIONS),
+    ] {
+        assert!(js.contains(&format!("{name} = {v};")), "{name}");
+    }
+    assert!(js.contains("G_BUF = 4 + MAXP * 4;") && live::BUF == 4 + 4 * crate::MAX_POINTS);
+    assert!(js.contains("G_SLOT = 2 + 2 * G_BUF;") && live::SLOT == 2 + 2 * live::BUF);
+    assert!(js.contains("G_REGION = G_RHDR + NS * G_SLOT;"));
+}
+
+#[test]
 fn another_key_is_seen_and_left() {
     let m = mem();
     live::put(&m, 1, 0, 3.0, &flat(4, 0.5));
@@ -200,4 +219,59 @@ fn a_reader_never_accepts_a_mixed_copy_under_a_running_writer() {
     println!("{written} ecritures, {whole} copies entieres, {torn} refusees");
     assert!(whole > 100, "le lecteur a lu ({whole})");
     assert!(written > 1000, "l'ecrivain a ecrit ({written})");
+}
+
+/// LE COUT D'UNE ECRITURE PAR LA BOITE AUX LETTRES, sur cette machine (son
+/// antivirus compris) : ce que le module faisait a chaque ecriture d'un
+/// geste (le dossier, un fichier neuf, l'ancien efface), et ce que le JSFX
+/// faisait ensuite sur le fil audio (l'ouvrir, le lire). Contre le canal
+/// vivant (`put` dans une memoire). `cargo test -p cp_shape --lib
+/// write_cost -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn write_cost_mailbox_against_live() {
+    use std::time::Instant;
+    let dir = std::env::temp_dir().join(format!("cp_shape_cost_{}", std::process::id()));
+    let s = flat(24, 0.4);
+    let text = crate::mailbox::text(&s);
+    let n = 200;
+    let (mut w_sum, mut w_max, mut r_sum, mut r_max) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let mut prev: Option<std::path::PathBuf> = None;
+    for k in 1..=n {
+        let p = dir.join(format!("shape_{k}.txt"));
+        let t = Instant::now();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&p, &text).unwrap();
+        if let Some(o) = prev.take() {
+            let _ = std::fs::remove_file(o);
+        }
+        let d = t.elapsed().as_secs_f64() * 1e3;
+        w_sum += d;
+        w_max = w_max.max(d);
+        let t = Instant::now();
+        let back = std::fs::read_to_string(&p).unwrap();
+        let d = t.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(back.len(), text.len());
+        r_sum += d;
+        r_max = r_max.max(d);
+        prev = Some(p);
+    }
+    if let Some(o) = prev {
+        let _ = std::fs::remove_file(o);
+    }
+    let _ = std::fs::remove_dir(&dir);
+    let m = mem();
+    let t = Instant::now();
+    for _ in 0..n {
+        live::put(&m, 1, 0, 1.0, &s);
+    }
+    let live_ms = t.elapsed().as_secs_f64() * 1e3 / n as f64;
+    println!(
+        "boite aux lettres : ecrire {:.3} ms (pire {:.3}), relire {:.3} ms (pire {:.3}) ; canal vivant : {:.4} ms",
+        w_sum / n as f64,
+        w_max,
+        r_sum / n as f64,
+        r_max,
+        live_ms
+    );
 }

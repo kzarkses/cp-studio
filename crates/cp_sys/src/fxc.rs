@@ -1135,3 +1135,81 @@ impl Reaper {
         unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
     }
 }
+
+/// LA MEMOIRE PARTAGEE DES JSFX (gmem), attachee a un espace nomme le temps
+/// d'un lot de lectures et d'ecritures, puis rendue a l'espace d'avant (une
+/// autre extension s'en sert peut-etre) quand elle tombe. Lire et ecrire ne
+/// sont que des acces a la memoire, sans attente (REAPER alloue un bloc a la
+/// premiere ecriture d'une case). Les indices vont de 0 a 2^25.
+pub struct Gmem {
+    attach: GAttach,
+    read: GRead,
+    write: GWrite,
+    /// L'espace d'avant (REAPER 6.20 et plus le rend) ; `None` : ne rien
+    /// rendre.
+    prev: Option<CString>,
+}
+
+type GAttach = unsafe extern "C" fn(*const c_char) -> *const c_char;
+type GRead = unsafe extern "C" fn(i32) -> f64;
+type GWrite = unsafe extern "C" fn(i32, f64);
+
+/// La plus grande case de gmem, plus un.
+pub const GMEM_SIZE: usize = 1 << 25;
+
+impl Reaper {
+    /// gmem, attachee a l'espace `name` (le `options:gmem=` d'un JSFX) ;
+    /// `None` si REAPER ne l'offre pas aux extensions.
+    pub fn xc_gmem(&self, name: &CStr) -> Option<Gmem> {
+        let attach: GAttach = self.xf(c"gmem_attach")?;
+        let read: GRead = self.xf(c"gmem_read")?;
+        let write: GWrite = self.xf(c"gmem_write")?;
+        // Avant 6.20, gmem_attach ne rendait rien : son registre de retour ne
+        // se lit pas. (La version ne change pas : lue une fois.)
+        static TELLS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let tells = *TELLS.get_or_init(|| self.app_version().is_some_and(|v| v >= (6, 20)));
+        // SAFETY: const char* gmem_attach(const char*) ; nom termine par zero.
+        let p = unsafe { attach(name.as_ptr()) };
+        let prev = tells.then(|| {
+            if p.is_null() {
+                CString::default()
+            } else {
+                // SAFETY: REAPER rend le nom d'avant, termine par zero, valable
+                // jusqu'au prochain appel : copie tout de suite.
+                unsafe { CStr::from_ptr(p) }.to_owned()
+            }
+        });
+        Some(Gmem {
+            attach,
+            read,
+            write,
+            prev,
+        })
+    }
+}
+
+impl Gmem {
+    pub fn read(&self, i: usize) -> f64 {
+        if i >= GMEM_SIZE {
+            return 0.0;
+        }
+        // SAFETY: double gmem_read(int) ; indice dans l'espace.
+        unsafe { (self.read)(i as i32) }
+    }
+
+    pub fn write(&self, i: usize, v: f64) {
+        if i < GMEM_SIZE {
+            // SAFETY: void gmem_write(int, double) ; indice dans l'espace.
+            unsafe { (self.write)(i as i32, v) }
+        }
+    }
+}
+
+impl Drop for Gmem {
+    fn drop(&mut self) {
+        if let Some(p) = &self.prev {
+            // SAFETY: l'espace d'avant (vide : detacher), termine par zero.
+            unsafe { (self.attach)(p.as_ptr()) };
+        }
+    }
+}

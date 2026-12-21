@@ -11,8 +11,9 @@
 //!   modulation interne ([`App::srcmod_set_amp`], la boite aux lettres de CP
 //!   Source ; les formes qui suivent l'ampli la prennent) ; ses points cles
 //!   tires tournent les boutons qui les portent (`srcamp::knobs_of`). Pendant
-//!   un geste, au plus toutes les 40 ms ; au relachement, un pas
-//!   d'annulation.
+//!   un geste, une fois par image au plus, et seulement la table (la forme
+//!   tiree tenue en memoire, `amp_live`) ; au relachement, la piste la garde,
+//!   les formes qui suivent l'ampli la prennent, un pas d'annulation.
 //! - Revenir a l'ADSR : le dessin s'efface, les boutons restent.
 //! - Un preset : ses boutons, sa forme dessinee (Swell) ou aucune, son nom ;
 //!   un pas d'annulation.
@@ -108,10 +109,19 @@ impl App {
                 self.fxc_value(Ctl::Js(SRC, st.param()), k.get(st));
             }
         }
-        self.srcmod_set_amp(Some(&s));
         if end {
+            self.fxc.amp_live = None;
+            self.srcmod_set_amp(Some(&s));
             r.xc_undo_end("WorkStation: draw the AMP");
             self.fxc_count("amp_draw");
+        } else {
+            // Pendant le geste : la table de CP Source seule (au battement),
+            // la vue montre la forme tiree ; ni la piste ni les formes qui
+            // suivent l'ampli (le relachement).
+            self.fxc.amp_live = Some(s.clone());
+            self.fxc.amp_drawn = Some(s);
+            self.fxc.srcmod_dirty = true;
+            self.fxc.view.mark();
         }
     }
 

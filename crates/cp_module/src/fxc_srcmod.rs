@@ -3,11 +3,16 @@
 //! courent dans CP Source (les formes, a l'echantillon) ; ici, la table qu'il
 //! en fait (`cp_fxc::srcmod`) est ecrite dans le plugin.
 //!
-//! - La table : son texte dans `mod_<n>.txt` (`cp_source::modu::path`), puis
-//!   `n` dans le reglage « Mod Table » ; un `n` neuf a chaque ecriture,
-//!   jamais celui que le plugin tient (meme apres un rechargement du
-//!   module) ; l'ancienne boite s'efface. Rien ne s'ecrit si le texte n'a pas
-//!   change. La piste garde le texte ecrit (`P_EXT:CPS_SRCMOD`).
+//! - La table : son texte poste dans la MEMOIRE PARTAGEE du processus
+//!   (`cp_source::modlive`, ouverte par `cp_sys::shm` : aucun fichier ; a
+//!   defaut, ou trop longue, `mod_<n>.txt`), puis `n` dans le reglage « Mod
+//!   Table » ; un `n` neuf a chaque ecriture, jamais celui que le plugin
+//!   tient (meme apres un rechargement du module). Rien ne s'ecrit si le
+//!   texte n'a pas change. La piste garde le texte ecrit
+//!   (`P_EXT:CPS_SRCMOD`), hors des gestes (une fois relachee).
+//! - PENDANT UN GESTE (le grand editeur, une table par battement au plus) :
+//!   ni la piste ni les profondeurs (un point tire ne les change pas) ;
+//!   seulement le texte et le numero.
 //! - Les profondeurs : une par route, dans « Depth 1 » a « Depth 32 » (des
 //!   parametres CLAP : REAPER les livre a l'echantillon, lisses par le
 //!   plugin), seulement celles qui changent.
@@ -27,8 +32,9 @@
 use cp_fxc::slots::{FxKind, is_source, shapes};
 use cp_fxc::srcmod::{self, AMP_KEY, TRACK_KEY};
 use cp_shape::Shape;
-use cp_source::{mailbox, modu};
+use cp_source::{mailbox, modlive, modu};
 use cp_sys::fxc::Tk;
+use cp_sys::shm::Shared;
 
 use crate::App;
 
@@ -45,12 +51,28 @@ impl App {
             .and_then(|m| m.shape.clone())
     }
 
-    /// L'ampli dessine d'une piste.
+    /// L'ampli dessine d'une piste (celui que le geste en cours tire, sur
+    /// la piste montree).
     pub(crate) fn srcmod_amp(&self, t: Tk) -> Option<Shape> {
+        if self.fxc.tk == Some(t) {
+            if let Some(a) = &self.fxc.amp_live {
+                return Some(a.clone());
+            }
+        }
         self.r
             .xc_track_ext(t, AMP_KEY)
             .filter(|s| !s.trim().is_empty())
             .and_then(|s| Shape::from_text(&s))
+    }
+
+    /// La memoire partagee ou les tables se postent (ouverte au premier
+    /// besoin ; `None` si Windows la refuse).
+    fn srcmod_shm(&mut self) -> Option<&Shared> {
+        if self.fxc.srcmod_shm.is_none() {
+            self.fxc.srcmod_shm =
+                Shared::open(&modlive::name(cp_sys::shm::process_id()), modlive::WORDS);
+        }
+        self.fxc.srcmod_shm.as_ref()
     }
 
     /// Pose (ou retire) l'ampli dessine de la piste montree : il part dans la
@@ -94,10 +116,22 @@ impl App {
         let guid = self.fxc.guid.clone();
         let cur = mailbox::slot_of(r.xc_get(t, sfx, modu::MAILBOX));
         let same = self.fxc.srcmod_text.as_ref() == Some(&(guid.clone(), text.clone())) && cur != 0;
+        let gesture = self.fxc.view.dragging();
         if !same {
-            self.srcmod_write(t, sfx, &text, cur);
+            self.srcmod_write(t, sfx, &text, cur, !gesture);
             self.fxc.srcmod_text = Some((guid, text));
+        } else if !gesture && self.fxc.srcmod_ext_due {
+            // Le geste fini : la piste garde le texte de la derniere table.
+            r.xc_set_track_ext(t, TRACK_KEY, &text);
+            self.fxc.srcmod_ext_due = false;
         }
+        // Un point tire ne change aucune profondeur : elles attendent la fin
+        // du geste (32 lectures de moins par table).
+        if gesture {
+            self.fxc.srcmod_dirty_after = true;
+            return;
+        }
+        self.fxc.srcmod_dirty_after = false;
         for (k, &want) in built.depths.iter().enumerate() {
             let p = modu::DEPTH0 + k;
             if (r.xc_get(t, sfx, p) - want).abs() > 1e-9 {
@@ -106,9 +140,11 @@ impl App {
         }
     }
 
-    /// Ecrit une table dans le CP Source `sfx` de la piste `t` : sa boite
-    /// neuve, sa valeur dans « Mod Table », son texte dans la piste.
-    fn srcmod_write(&mut self, t: Tk, sfx: usize, text: &str, cur: u32) {
+    /// Ecrit une table dans le CP Source `sfx` de la piste `t` : son texte
+    /// poste dans la memoire partagee (a defaut une boite neuve), son numero
+    /// dans « Mod Table », son texte dans la piste (`keep` ; sinon a la fin
+    /// du geste).
+    fn srcmod_write(&mut self, t: Tk, sfx: usize, text: &str, cur: u32, keep: bool) {
         let r = self.r;
         let n = loop {
             let n = mailbox::next(self.fxc.srcmod_box);
@@ -117,18 +153,36 @@ impl App {
                 break n;
             }
         };
-        let _ = std::fs::create_dir_all(mailbox::dir());
-        if std::fs::write(modu::path(n), text).is_err() {
-            self.host
-                .error("CP Source : boite aux lettres de la modulation non ecrite");
-            return;
+        let posted = self
+            .srcmod_shm()
+            .is_some_and(|m| modlive::post(m.words(), n, text));
+        if !posted {
+            let _ = std::fs::create_dir_all(mailbox::dir());
+            if std::fs::write(modu::path(n), text).is_err() {
+                self.host
+                    .error("CP Source : boite aux lettres de la modulation non ecrite");
+                return;
+            }
         }
         r.xc_set(t, sfx, modu::MAILBOX, mailbox::value_of(n));
-        if cur != 0 && cur != n {
-            let _ = std::fs::remove_file(modu::path(cur));
+        // La derniere boite ecrite en fichier ne sert plus.
+        if let Some(old) = self.fxc.srcmod_file.take().filter(|&o| o != n) {
+            let _ = std::fs::remove_file(modu::path(old));
         }
-        r.xc_set_track_ext(t, TRACK_KEY, text);
-        self.fxc_count("srcmod_write");
+        if !posted {
+            self.fxc.srcmod_file = Some(n);
+        }
+        if keep {
+            r.xc_set_track_ext(t, TRACK_KEY, text);
+            self.fxc.srcmod_ext_due = false;
+        } else {
+            self.fxc.srcmod_ext_due = true;
+        }
+        self.fxc_count(if posted {
+            "srcmod_shared"
+        } else {
+            "srcmod_write"
+        });
     }
 
     /// LA COPIE D'UN GLOBAL a change sur la piste `t` (pas la montree) : sa
@@ -152,6 +206,6 @@ impl App {
             return;
         }
         let cur = mailbox::slot_of(r.xc_get(t, sfx, modu::MAILBOX));
-        self.srcmod_write(t, sfx, &text, cur);
+        self.srcmod_write(t, sfx, &text, cur, true);
     }
 }

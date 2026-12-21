@@ -52,6 +52,8 @@ use crate::model::{MAX_POINTS, Shape};
 /// L'espace de la memoire partagee (`options:gmem=` du JSFX). Une autre
 /// disposition prendra un autre nom.
 pub const NAME: &str = "CP_Studio_Shapes_1";
+/// Le meme, termine par zero (pour `gmem_attach`).
+pub const NAME_Z: &std::ffi::CStr = c"CP_Studio_Shapes_1";
 /// Les cases de l'en-tete.
 pub const HDR: usize = 16;
 /// Le compteur des cles des instances (le JSFX, a son premier @init).

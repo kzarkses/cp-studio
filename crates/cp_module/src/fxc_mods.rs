@@ -332,23 +332,27 @@ impl App {
         Some(slot)
     }
 
+    /// Les copies d'un global (sauf sur `skip`) : (piste, JSFX, slot 1..16).
+    pub(crate) fn mods_copies(
+        &self,
+        id: u32,
+        skip: Option<Tk>,
+    ) -> Vec<crate::fxc_shapes::LiveCopy> {
+        (0..self.r.xc_track_count())
+            .filter_map(|i| self.r.xc_track_index(i))
+            .filter(|&t2| Some(t2) != skip)
+            .filter_map(|t2| {
+                let n = self.mods_map(t2).slot_of(id)?;
+                Some((t2, self.shapes_fx_of(t2)?, n as usize))
+            })
+            .collect()
+    }
+
     /// La forme d'un global change : chacune de ses copies, sur chaque piste
     /// (sauf `skip`, deja ecrite), la prend (ses points si `points`).
     pub(crate) fn mods_spread(&mut self, id: u32, s: &Shape, points: bool, skip: Option<Tk>) {
-        for i in 0..self.r.xc_track_count() {
-            let Some(t2) = self.r.xc_track_index(i) else {
-                continue;
-            };
-            if Some(t2) == skip {
-                continue;
-            }
-            let Some(n) = self.mods_map(t2).slot_of(id) else {
-                continue;
-            };
-            let Some(fx) = self.shapes_fx_of(t2) else {
-                continue;
-            };
-            self.shape_put(t2, fx, n as usize, s, points, None);
+        for (t2, fx, n) in self.mods_copies(id, skip) {
+            self.shape_put(t2, fx, n, s, points, None);
         }
         self.r.mark_dirty();
     }
