@@ -74,6 +74,9 @@ use cp_fxc::roll::Settings;
 use cp_gfx::Color;
 use cp_gfx::text::TextCache;
 use cp_ui::handle::{DockTabs, HANDLE_DRAG_PX, Press};
+
+/// Ce que la souris allume dans les onglets (`DockTabs::lit`).
+type DockLit = (Option<usize>, bool, Option<usize>);
 use cp_ui::pop::{Out, Pop};
 use cp_ui::{Button, Ev, Icon, Mods, Theme, vk};
 
@@ -710,6 +713,9 @@ pub enum Act {
     /// Tirer l'onglet de la vue (le deplacer de docker).
     DockGrab,
     DockSwitch(usize),
+    /// La croix d'un onglet du docker (ou le bouton du milieu sur lui) :
+    /// fermer sa vue.
+    DockClose(usize),
     ViewMenu(f32, f32),
     /// Un en-tete d'effet tire dans l'autre colonne : (GUID, hors de ROLL).
     MoveFx(String, bool),
@@ -997,8 +1003,8 @@ pub struct View {
     drawn_hover: Ctl,
     pub(crate) prev_overlay: bool,
     drawn_overlay: bool,
-    pub(crate) prev_dock_hot: Option<usize>,
-    drawn_dock_hot: Option<usize>,
+    pub(crate) prev_dock_hot: DockLit,
+    drawn_dock_hot: DockLit,
     /// Le sillage du pad : ses dernieres positions, quoi qui le bouge
     /// (x, y, quand, debut d'un trait).
     pub(crate) trail: std::collections::VecDeque<(f64, f64, Instant, bool)>,
@@ -1104,8 +1110,8 @@ impl View {
             drawn_hover: Ctl::None,
             prev_overlay: false,
             drawn_overlay: false,
-            prev_dock_hot: None,
-            drawn_dock_hot: None,
+            prev_dock_hot: DockLit::default(),
+            drawn_dock_hot: DockLit::default(),
             full: true,
             full_now: true,
             trail: Default::default(),
@@ -1432,7 +1438,7 @@ impl View {
         self.modpop_after(d, th);
         let ov = self.overlay();
         self.prev_overlay = std::mem::replace(&mut self.drawn_overlay, ov);
-        self.prev_dock_hot = std::mem::replace(&mut self.drawn_dock_hot, self.dock.hot);
+        self.prev_dock_hot = std::mem::replace(&mut self.drawn_dock_hot, self.dock.lit());
         self.full_now = std::mem::take(&mut self.full);
     }
 
@@ -1491,6 +1497,12 @@ impl View {
             return Ctl::DockHandle;
         }
         self.item_at(x, y).map_or(Ctl::None, |i| i.ctl.clone())
+    }
+
+    /// Le curseur sur les onglets (la fleche sur une croix).
+    pub fn tab_pointer(&self, x: f32, y: f32) -> cp_ui::Pointer {
+        self.dock
+            .pointer(self.size.0, self.size.1, self.scale, x, y)
     }
 
     fn item_at(&self, x: f32, y: f32) -> Option<&Item> {
@@ -1746,6 +1758,17 @@ impl View {
             return self.pop_event(ev);
         }
         let (w, h) = self.size;
+        // Une fermeture armee sur les onglets : son lacher leur revient (la
+        // vue se ferme s'il tombe sur la meme cible).
+        if let Ev::Up { x, y, b, .. } = *ev {
+            if self.dock.armed_by(b) {
+                self.mark();
+                return self
+                    .dock
+                    .release(b, w, h, self.scale, x, y)
+                    .map(Act::DockClose);
+            }
+        }
         // Le bouton du milieu : la main fait defiler la zone sous elle.
         match *ev {
             Ev::Down {
@@ -1754,6 +1777,16 @@ impl View {
                 b: Button::Middle,
                 ..
             } => {
+                // Sur un onglet : sa fermeture, au lacher (la main ne part
+                // pas d'un onglet).
+                if self
+                    .dock
+                    .down(Button::Middle, w, h, self.scale, x, y)
+                    .is_some()
+                {
+                    self.mark();
+                    return None;
+                }
                 // Le grand editeur ouvert : rien ne defile dessous.
                 if self.big.is_open() {
                     return None;
@@ -1820,7 +1853,9 @@ impl View {
                 None
             }
             Ev::Leave => {
-                self.dock.hot = None;
+                if self.dock.leave() {
+                    self.mark();
+                }
                 self.mouse = (-1.0, -1.0);
                 self.dwell = None;
                 if self.drag.is_none() && self.hover != Ctl::None {
@@ -1883,8 +1918,14 @@ impl View {
             if b == Button::Right {
                 return Some(Act::ViewMenu(x, y));
             }
-            if let Some(Press::Switch(i)) = self.dock.press(w, h, self.scale, x, y) {
-                return Some(Act::DockSwitch(i));
+            match self.dock.down(b, w, h, self.scale, x, y) {
+                Some(Press::Switch(i)) => return Some(Act::DockSwitch(i)),
+                // Armee : la vue se ferme au lacher sur la croix.
+                Some(Press::Close(_)) => {
+                    self.mark();
+                    return None;
+                }
+                _ => {}
             }
             self.drag = Some(Drag::Handle { x0: x, y0: y });
             return None;

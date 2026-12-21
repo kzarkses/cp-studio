@@ -766,6 +766,38 @@ fn l_onglet_de_la_vue_ancree() {
         v.event(&ses, &strips, &th, &down(x, y, Button::Right, m)),
         Some(Act::ViewMenu { x, y })
     );
+    // La croix : la vue se ferme au lacher dessus, pas lachee ailleurs.
+    let c = cp_ui::handle::close_rect(v.dock.rects(620.0, 640.0, 1.0)[0], 1.0);
+    let (cx, cy) = (c.0 + c.2 * 0.5, c.1 + c.3 * 0.5);
+    assert!(v.on_tab(cx, cy));
+    assert_eq!(v.tab_pointer(cx, cy), cp_ui::Pointer::Arrow);
+    assert_eq!(v.tab_pointer(x, y), cp_ui::Pointer::ItemMove);
+    assert_eq!(
+        v.event(&ses, &strips, &th, &down(cx, cy, Button::Left, m)),
+        None
+    );
+    assert_eq!(
+        v.event(&ses, &strips, &th, &up(cx, cy)),
+        Some(Act::DockClose(0))
+    );
+    v.event(&ses, &strips, &th, &down(cx, cy, Button::Left, m));
+    assert_eq!(v.event(&ses, &strips, &th, &up(300.0, 300.0)), None);
+    // Le bouton du milieu sur l'onglet : il ferme, la grille ne defile pas.
+    assert_eq!(
+        v.event(&ses, &strips, &th, &down(x, y, Button::Middle, m)),
+        None
+    );
+    assert!(v.hand.is_none());
+    let mid_up = Ev::Up {
+        x,
+        y,
+        b: Button::Middle,
+        mods: m,
+    };
+    assert_eq!(
+        v.event(&ses, &strips, &th, &mid_up),
+        Some(Act::DockClose(0))
+    );
 }
 
 /// Le cout d'une image entiere, grande vue, deux cases qui jouent (mesure ;

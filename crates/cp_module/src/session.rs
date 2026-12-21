@@ -1319,6 +1319,11 @@ impl App {
                     self.dock_switch(h, i);
                 }
             }
+            Act::DockClose(i) => {
+                if let Some(h) = self.ses.win.as_ref().map(|w| w.hwnd) {
+                    self.dock_close(h, i);
+                }
+            }
             Act::ViewMenu { x, y } => {
                 let e = self.ses_place_entries();
                 let id = self.ses_tree(x, y, &e);
@@ -3157,7 +3162,7 @@ impl App {
                 let (cx, cy) = Self::mouse_over(hwnd)?;
                 let th = self.ses_theme();
                 if self.ses.view.on_tab(cx, cy) {
-                    ui::set_pointer(cp_ui::Pointer::ItemMove);
+                    ui::set_pointer(self.ses.view.tab_pointer(cx, cy));
                     Some(1)
                 } else if let Some(p) = self.ses.view.pointer(&self.ses.ses, &th, cx, cy) {
                     ui::set_pointer(p);

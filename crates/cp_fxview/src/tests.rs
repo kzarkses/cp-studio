@@ -761,4 +761,48 @@ fn l_onglet_de_la_vue_ancree() {
         },
     );
     assert_eq!(a, Some(Act::DockGrab));
+    b.ev(
+        &mut v,
+        &cat,
+        &mut st,
+        &ch,
+        Ev::Up {
+            x: 24.0,
+            y: 502.0,
+            b: Button::Left,
+            mods: none(),
+        },
+    );
+    // La croix : la vue se ferme au lacher dessus.
+    let c = cp_ui::handle::close_rect(v.dock.rects(760.0, 520.0, 1.0)[0], 1.0);
+    let (cx, cy) = (c.0 + c.2 * 0.5, c.1 + c.3 * 0.5);
+    assert_eq!(v.tab_pointer(cx, cy), cp_ui::Pointer::Arrow);
+    let press = |bt: Button| Ev::Down {
+        x: cx,
+        y: cy,
+        b: bt,
+        dbl: false,
+        mods: none(),
+    };
+    let lift = |bt: Button| Ev::Up {
+        x: cx,
+        y: cy,
+        b: bt,
+        mods: none(),
+    };
+    assert_eq!(b.ev(&mut v, &cat, &mut st, &ch, press(Button::Left)), None);
+    assert_eq!(
+        b.ev(&mut v, &cat, &mut st, &ch, lift(Button::Left)),
+        Some(Act::DockClose(0))
+    );
+    // Le bouton du milieu sur l'onglet : il ferme, la liste ne defile pas.
+    assert_eq!(
+        b.ev(&mut v, &cat, &mut st, &ch, press(Button::Middle)),
+        None
+    );
+    assert!(v.hand.is_none());
+    assert_eq!(
+        b.ev(&mut v, &cat, &mut st, &ch, lift(Button::Middle)),
+        Some(Act::DockClose(0))
+    );
 }

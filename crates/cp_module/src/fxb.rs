@@ -707,6 +707,11 @@ impl App {
                     self.dock_switch(h, i);
                 }
             }
+            Act::DockClose(i) => {
+                if let Some(h) = self.fxb.win.as_ref().map(|w| w.hwnd) {
+                    self.dock_close(h, i);
+                }
+            }
             Act::ViewMenu { x, y } => self.fxb_place_menu(x, y),
         }
         self.fxb.view.mark();
@@ -1768,7 +1773,7 @@ impl App {
                 let (cx, cy) = Self::mouse_over(hwnd)?;
                 let th = self.fxb_theme();
                 let p = match self.fxb.view.hit(&th, &self.fxb.st, cx, cy) {
-                    Hit::DockHandle => cp_ui::Pointer::ItemMove,
+                    Hit::DockHandle => self.fxb.view.tab_pointer(cx, cy),
                     Hit::SideSeam | Hit::ChainSeam => cp_ui::Pointer::ResizeWE,
                     Hit::Search => cp_ui::Pointer::IBeam,
                     _ => return None,

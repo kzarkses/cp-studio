@@ -90,6 +90,9 @@ pub trait Host {
     fn dock_grab(&mut self) {}
     /// Un autre onglet du docker est clique : montrer sa vue.
     fn dock_switch(&mut self, _i: usize) {}
+    /// La croix de l'onglet `i` du docker (ou le bouton du milieu sur lui) :
+    /// fermer sa vue.
+    fn dock_close(&mut self, _i: usize) {}
 
     // --- V2 (par defaut : absent)
     /// Le tempo du projet.
@@ -1564,6 +1567,12 @@ impl Browser {
         self.dock.at(l.w, l.h, self.scale, x, y).is_some()
     }
 
+    /// Le point est-il sur la croix d'un onglet ?
+    pub fn on_tab_close(&self, x: f32, y: f32) -> bool {
+        let l = self.lay;
+        self.dock.on_close(l.w, l.h, self.scale, x, y).is_some()
+    }
+
     /// Les onglets de la vue ancree (au pied de la vue, sur la ligne
     /// d'etat) : la rangee entiere.
     pub fn tab_rect(&self) -> (f32, f32, f32, f32) {
@@ -1757,9 +1766,8 @@ impl Browser {
                 self.dirty = true;
             }
             Ev::Leave => {
-                if self.hover.is_some() || self.dock.hot.is_some() {
+                if self.dock.leave() || self.hover.is_some() {
                     self.hover = None;
-                    self.dock.hot = None;
                     self.dirty = true;
                 }
             }
@@ -1772,14 +1780,16 @@ impl Browser {
     fn down(&mut self, h: &mut dyn Host, x: f32, y: f32, b: Button, dbl: bool, mods: Mods) {
         self.dirty = true;
         let l = self.lay;
-        if let Some(p) = self.dock.press(l.w, l.h, self.scale, x, y) {
-            match (b, p) {
-                (Button::Left, cp_ui::handle::Press::Switch(i)) => h.dock_switch(i),
-                (Button::Left, cp_ui::handle::Press::Grab) => {
-                    self.grab = Grab::Handle { x0: x, y0: y }
-                }
-                (Button::Right, _) => self.window_menu(h, x, y),
-                _ => {}
+        if self.on_tab(x, y) {
+            // Les onglets l'emportent, le bouton du milieu compris (il
+            // ferme l'onglet au lacher, la forme d'onde ne defile pas).
+            match self.dock.down(b, l.w, l.h, self.scale, x, y) {
+                Some(cp_ui::handle::Press::Switch(i)) => h.dock_switch(i),
+                Some(cp_ui::handle::Press::Grab) => self.grab = Grab::Handle { x0: x, y0: y },
+                // Armee : la vue se ferme au lacher sur la meme cible.
+                Some(cp_ui::handle::Press::Close(_)) => {}
+                None if b == Button::Right => self.window_menu(h, x, y),
+                None => {}
             }
             return;
         }
@@ -1952,8 +1962,16 @@ impl Browser {
     }
 
     fn up(&mut self, h: &mut dyn Host, x: f32, y: f32, b: Button) {
-        let _ = y;
         self.dirty = true;
+        // Une fermeture armee sur les onglets : lachee sur sa cible, la vue
+        // se ferme.
+        let l = self.lay;
+        if self.dock.armed_by(b) {
+            if let Some(i) = self.dock.release(b, l.w, l.h, self.scale, x, y) {
+                h.dock_close(i);
+            }
+            return;
+        }
         match std::mem::replace(&mut self.grab, Grab::None) {
             Grab::Scrollbar => {
                 self.scroll.grab = None;

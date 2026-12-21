@@ -370,6 +370,9 @@ pub enum Act {
     DockGrab,
     /// Un autre onglet du docker est clique : montrer sa vue.
     DockSwitch(usize),
+    /// La croix d'un onglet du docker (ou le bouton du milieu sur lui) :
+    /// fermer sa vue.
+    DockClose(usize),
 }
 
 /// Une cible de la barre : rectangle et ce qu'elle est.
@@ -972,7 +975,10 @@ impl Ed {
             Hit::BendPeak(_) if m.alt => P::NoteErase,
             Hit::BendFoot(_) if m.alt => P::NoteErase,
             Hit::BendPeak(_) => P::NoteMoveV,
-            Hit::DockHandle => P::ItemMove,
+            Hit::DockHandle => {
+                let l = self.lay;
+                self.dock.pointer(l.w, l.h, self.scale, x, y)
+            }
             Hit::CellEnd => P::TrimRight,
             Hit::CellLoop => P::TrimLeft,
             Hit::BendFoot(_) => P::NoteMoveH,
@@ -1766,7 +1772,7 @@ impl Ed {
             Ev::Move { x, y, mods } => self.on_move(x, y, mods),
             Ev::Leave => {
                 self.set_hover(Hit::None);
-                if self.dock.hot.take().is_some() {
+                if self.dock.leave() {
                     self.mark();
                 }
                 self.guide_q = None;
@@ -1779,6 +1785,13 @@ impl Ed {
                 ..
             } => {
                 let l = self.lay;
+                // Sur un onglet : sa fermeture, au lacher (la main ne part
+                // pas d'un onglet).
+                if self.hit(x, y) == Hit::DockHandle {
+                    self.dock.down(Button::Middle, l.w, l.h, self.scale, x, y);
+                    self.mark();
+                    return Vec::new();
+                }
                 if x >= l.sx && y >= l.top && y < l.hs_y {
                     self.drag = Some(Drag::Hand {
                         y0: y,
@@ -1888,10 +1901,11 @@ impl Ed {
             }
             if h == Hit::DockHandle {
                 let l = self.lay;
-                if let Some(cp_ui::handle::Press::Switch(i)) =
-                    self.dock.press(l.w, l.h, self.scale, x, y)
-                {
-                    return vec![Act::DockSwitch(i)];
+                match self.dock.down(Button::Left, l.w, l.h, self.scale, x, y) {
+                    Some(cp_ui::handle::Press::Switch(i)) => return vec![Act::DockSwitch(i)],
+                    // Armee : la vue se ferme au lacher sur la croix.
+                    Some(cp_ui::handle::Press::Close(_)) => return Vec::new(),
+                    _ => {}
                 }
                 self.drag = Some(Drag::Handle { x0: x, y0: y });
                 return Vec::new();
@@ -3002,6 +3016,17 @@ impl Ed {
     fn on_up(&mut self, x: f32, y: f32, b: Button, _mods: Mods) -> Vec<Act> {
         self.mouse.0 = x;
         self.mouse.1 = y;
+        // Une fermeture armee sur les onglets : lachee sur sa cible, la vue
+        // se ferme.
+        if self.dock.armed_by(b) {
+            let l = self.lay;
+            self.mark();
+            return self
+                .dock
+                .release(b, l.w, l.h, self.scale, x, y)
+                .map(|i| vec![Act::DockClose(i)])
+                .unwrap_or_default();
+        }
         let Some(d) = self.drag.take() else {
             return Vec::new();
         };
