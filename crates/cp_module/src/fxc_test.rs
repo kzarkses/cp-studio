@@ -1243,6 +1243,10 @@ impl App {
         };
         let guid = self.fxc.guid.clone();
         self.fxc_save_now();
+        // REAPER ne pose pas un point si rien n'a change depuis le dernier
+        // (la derniere retouche du sequenceur resterait au-dessus) : une
+        // marque dans la piste le rend reel.
+        r.xc_set_track_ext(t, "CPC_TEST_MARK", "before Init");
         r.xc_undo_point("CPC test: before Init");
         self.fxc_init();
         self.fxc_sync_tick(false);
