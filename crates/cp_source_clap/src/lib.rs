@@ -19,7 +19,9 @@
 //! L'etat « CPSRC3 » : une ligne `nom=valeur` par reglage enregistre (ni les
 //! boites aux lettres, ni les sorties, ni HOLD), puis `slot<l>` et `path<l>`
 //! par couche. CPSRC1 et CPSRC2 se relisent : tout reglage absent reprend son
-//! defaut (un etat v0.2 sonne comme en v0.2).
+//! defaut (un etat v0.2 sonne comme en v0.2). L'accord accroche du bourdon
+//! Keys n'y est pas : un etat relu (projet, preset) le relache, le silence
+//! jusqu'a la prochaine note.
 
 use std::ffi::CStr;
 use std::path::Path;
@@ -79,6 +81,9 @@ pub struct Source {
     /// le fil audio ne recopie jamais des reglages a moitie poses (un verrou
     /// de sequence, sans attente).
     generation: AtomicU32,
+    /// Le compte des relectures que le fil audio a deja vu passer (lui seul
+    /// l'ecrit) : un compte neuf, un etat relu, l'accord accroche s'oublie.
+    seen: AtomicU32,
     /// La valeur des sorties deja dite a l'hote.
     sent: [AtomicU64; 3],
 }
@@ -97,16 +102,17 @@ impl Source {
         std::array::from_fn(|i| self.value(i))
     }
 
-    /// Les reglages, s'ils ne sont pas en train d'etre poses par un etat
-    /// (`None` : ce bloc garde ceux qu'il a, le suivant les prendra).
-    fn consistent_snapshot(&self) -> Option<[f64; COUNT]> {
+    /// Les reglages et le compte des relectures, s'ils ne sont pas en train
+    /// d'etre poses par un etat (`None` : ce bloc garde ceux qu'il a, le
+    /// suivant les prendra).
+    fn consistent_snapshot(&self) -> Option<([f64; COUNT], u32)> {
         let g0 = self.generation.load(Ordering::Acquire);
         if g0 % 2 == 1 {
             return None;
         }
         let snap = self.snapshot();
         fence(Ordering::Acquire);
-        (self.generation.load(Ordering::Relaxed) == g0).then_some(snap)
+        (self.generation.load(Ordering::Relaxed) == g0).then_some((snap, g0))
     }
 
     /// Un reglage qui arrive (bloc ou flush) : la valeur, la boite, le moteur
@@ -258,6 +264,7 @@ impl ClapPlugin for Source {
             want: std::array::from_fn(|_| AtomicU32::new(0)),
             loaded: std::array::from_fn(|_| AtomicU32::new(0)),
             generation: AtomicU32::new(0),
+            seen: AtomicU32::new(0),
             sent: std::array::from_fn(|_| AtomicU64::new(0)),
         }
     }
@@ -316,9 +323,14 @@ impl ClapPlugin for Source {
         }
         // Le transport d'abord (un bourdon allume par ce qui suit se cale
         // dessus), puis ce que le fil principal a pose depuis le bloc d'avant.
+        // Un etat relu depuis : l'accord accroche ne s'enregistre pas, il
+        // s'oublie.
         e.set_transport(transport(ev.transport()));
-        if let Some(vals) = self.consistent_snapshot() {
+        if let Some((vals, relu)) = self.consistent_snapshot() {
             e.sync(&vals);
+            if self.seen.swap(relu, Ordering::Relaxed) != relu {
+                e.forget_latch();
+            }
         }
         let n = l.len().min(r.len());
         let mut at = 0;
@@ -846,5 +858,86 @@ mod tests {
         }
         let first = out.iter().position(|x| x.abs() > 1e-4).unwrap();
         assert!(first.abs_diff(12000) < 600, "{first}");
+    }
+
+    /// Le bourdon Keys : le silence (et le sommeil) avant la premiere note,
+    /// la note accrochee apres son note-off, et un etat relu qui l'oublie
+    /// (l'accord ne s'enregistre pas).
+    #[test]
+    fn the_keys_drone_waits_for_a_note_and_a_state_forgets_its_chord() {
+        let b = Bench::<Source>::new(48000.0, 512).unwrap();
+        b.flush(&[
+            param(p::TRIGGER, 0.75),
+            param(p::DRONE_PITCH, enum_value(p::DRONE_PITCH, 1).unwrap()),
+        ]);
+        let (l, _, st) = b.process(512, &[]);
+        assert_eq!((rms(&l), st), (0.0, 4), "rien avant la premiere note");
+        let (l, _, st) = b.process(
+            512,
+            &[
+                BenchEvent::Midi {
+                    time: 0,
+                    data: [0x90, 60, 100],
+                },
+                BenchEvent::Midi {
+                    time: 0,
+                    data: [0x90, 64, 100],
+                },
+                BenchEvent::Midi {
+                    time: 200,
+                    data: [0x80, 60, 0],
+                },
+                BenchEvent::Midi {
+                    time: 200,
+                    data: [0x80, 64, 0],
+                },
+            ],
+        );
+        assert_eq!(st, 1);
+        assert!(rms(&l) > 0.0);
+        for _ in 0..40 {
+            let (l, _, st) = b.process(512, &[]);
+            assert_eq!(st, 1, "l'accord accroche tient");
+            assert!(rms(&l) > 0.01, "{}", rms(&l));
+        }
+        assert_eq!(b.value(p::VOICES_OUT as u32), Some(2.0 / 16.0));
+        // L'etat relu (un preset, le meme projet) : l'accord se relache.
+        let saved = b.save().unwrap();
+        assert!(b.load(&saved));
+        let mut st = 1;
+        for _ in 0..800 {
+            st = b.process(512, &[]).2;
+            if st == 4 {
+                break;
+            }
+        }
+        assert_eq!(st, 4, "l'accord ne survit pas a un etat relu");
+        // Un plugin neuf sur cet etat : le silence aussi.
+        let c = Bench::<Source>::new(48000.0, 512).unwrap();
+        assert!(c.load(&saved));
+        let (l, _, st) = c.process(512, &[]);
+        assert_eq!((rms(&l), st), (0.0, 4));
+        // CLAP « toutes les notes » (touche -1) vide l'accord.
+        let _ = c.process(
+            512,
+            &[BenchEvent::NoteOn {
+                time: 0,
+                key: 67,
+                velocity: 1.0,
+            }],
+        );
+        let mut st = 1;
+        for k in 0..800 {
+            let evs = if k == 0 {
+                vec![BenchEvent::NoteOff { time: 0, key: -1 }]
+            } else {
+                vec![]
+            };
+            st = c.process(512, &evs).2;
+            if st == 4 {
+                break;
+            }
+        }
+        assert_eq!(st, 4);
     }
 }
