@@ -108,6 +108,9 @@ pub struct Plan {
     pub mix_full: bool,
     pub notes_missing: bool,
     pub notes_unused: bool,
+    /// Une enveloppe est voulue et le JSFX Notes de la piste est trop court
+    /// (une instance d'avant le bloc ENV 1-4) : a refaire, comme le Mod Mix.
+    pub notes_short: bool,
     /// Une source globale est voulue : la piste doit recevoir CP MOD.
     pub wants_global: bool,
     /// Un lien local est voulu et la banque manque.
@@ -152,17 +155,36 @@ fn resolve(slot: i32, chain: &Chain, ctx: &Ctx, plan: &mut Plan) -> Option<Resol
             })
         }
         Band::Env(n) => {
-            let fx = chain.find(FxKind::SoundGen)?;
-            if n > 1 && chain.np(fx) < sg::EXTRA_COUNT {
-                return None;
+            let i = (n - 1) as usize;
+            // Les enveloppes ENV 1-4 du JSFX Notes ; le Sound Gen d'une piste
+            // d'avant les porte tant qu'elle n'a pas de JSFX Notes.
+            if let Some(fx) = chain.find(FxKind::Notes) {
+                if chain.np(fx) > notes::ENV_OUT[i] {
+                    return Some(Resolved {
+                        src: LSrc::Fx {
+                            fx,
+                            param: notes::ENV_OUT[i],
+                        },
+                        center: 0.0,
+                    });
+                }
+                plan.notes_short = true;
             }
-            Some(Resolved {
-                src: LSrc::Fx {
-                    fx,
-                    param: sg::ENV_OUT[(n - 1) as usize],
-                },
-                center: 0.0,
-            })
+            match chain.find(FxKind::SoundGen) {
+                Some(fx) if n == 1 || chain.np(fx) >= sg::EXTRA_COUNT => Some(Resolved {
+                    src: LSrc::Fx {
+                        fx,
+                        param: sg::ENV_OUT[i],
+                    },
+                    center: 0.0,
+                }),
+                _ => {
+                    if chain.find(FxKind::Notes).is_none() {
+                        plan.notes_missing = true;
+                    }
+                    None
+                }
+            }
         }
         Band::Macro(n) => {
             let fx = chain.find(FxKind::Bridge)?;
@@ -259,6 +281,9 @@ pub fn plan(t: &Track, chain: &Chain, ctx: &Ctx) -> Plan {
                 // Le bridge : ses macros (leurs entrees), jamais x_pos / y_pos
                 // (les axes du pad ont leur propre lien).
                 FxKind::Bridge => (bridge::MACRO_IN..bridge::MACRO_IN + 8).contains(&i),
+                // Le JSFX Notes : les reglages de ses enveloppes, jamais ses
+                // sorties.
+                FxKind::Notes => notes::is_env_setting(i),
                 _ => false,
             };
             ok.then_some((fx, i, k))
@@ -575,20 +600,38 @@ pub fn plan(t: &Track, chain: &Chain, ctx: &Ctx) -> Plan {
         }
     }
 
-    let notes_wanted = t
-        .params
-        .values()
-        .filter(|ps| ps.sel)
-        .flat_map(|ps| ps.srcs.iter())
-        .any(|s| matches!(band_of(s.slot), Some(Band::Note(_))))
-        || [t.pad.src_x, t.pad.src_y]
-            .iter()
-            .any(|&s| matches!(band_of(s), Some(Band::Note(_))));
-    p.notes_unused = chain.find(FxKind::Notes).is_some() && !notes_wanted;
-    if chain.find(FxKind::Notes).is_none() && notes_wanted {
+    // Le JSFX Notes est voulu par une source de note ou une enveloppe (des
+    // liens, des liens sur des liens, les axes du pad), ou par un de ses
+    // reglages mene. Une enveloppe seule ne le reclame pas tant qu'un Sound
+    // Gen la porte (une piste d'avant, avant sa conversion).
+    let mut slots: Vec<i32> = vec![t.pad.src_x, t.pad.src_y];
+    fn walk(s: &crate::model::Src, out: &mut Vec<i32>) {
+        out.push(s.slot);
+        for d in &s.dmods {
+            walk(d, out);
+        }
+    }
+    for ps in t.params.values().filter(|ps| ps.sel) {
+        for s in &ps.srcs {
+            walk(s, &mut slots);
+        }
+    }
+    let note_wanted = slots
+        .iter()
+        .any(|&s| matches!(band_of(s), Some(Band::Note(_))));
+    let env_wanted = slots
+        .iter()
+        .any(|&s| matches!(band_of(s), Some(Band::Env(_))));
+    let notes_fx = chain.find(FxKind::Notes);
+    let setting_led = keys
+        .iter()
+        .any(|&(fx, _, _)| chain.kind(fx) == FxKind::Notes);
+    let notes_wanted = note_wanted || env_wanted || setting_led;
+    p.notes_unused = notes_fx.is_some() && !notes_wanted;
+    let sg_env = chain.find(FxKind::SoundGen).is_some();
+    if notes_fx.is_none() && (note_wanted || (env_wanted && !sg_env)) {
         p.notes_missing = true;
     }
-    let _ = notes::COUNT;
     p
 }
 

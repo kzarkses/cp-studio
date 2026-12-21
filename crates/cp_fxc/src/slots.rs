@@ -8,7 +8,8 @@
 //! - 1..8 : la banque locale `CP_Mod LFO` de la piste ;
 //! - 101..108 : la banque globale `CP_Mod MIDI` de la piste cachee « CP MOD »
 //!   (elle arrive par un CC MIDI 14 bits) ;
-//! - 201..204 : les enveloppes du Sound Gen ;
+//! - 201..204 : les enveloppes ENV 1-4 du JSFX Notes (celles du Sound Gen
+//!   tant qu'une piste d'avant n'a pas de JSFX Notes) ;
 //! - 211..218 : les macros du bridge ;
 //! - 221..222 : MOD A / MOD B du sequenceur ;
 //! - 231..234 : les sources de note (NOTE, VEL, RAND, OCT) ;
@@ -22,7 +23,8 @@ pub enum Band {
     Lfo(u8),
     /// La banque globale, slot 1..8.
     Global(u8),
-    /// Les enveloppes du Sound Gen, 1..4 (1 = celle de l'amplitude).
+    /// Les enveloppes ENV 1..4 du JSFX Notes (1 = la copie de l'ampli de CP
+    /// Source).
     Env(u8),
     Macro(u8),
     /// MOD A (1) / MOD B (2) du sequenceur.
@@ -384,7 +386,8 @@ pub mod notes {
     pub const KNOTE: usize = 10;
     pub const KGATE: usize = 11;
     pub const KVEL: usize = 12;
-    pub const COUNT: usize = 13;
+    /// Le nombre de curseurs (le bloc ENV 1-4 compris, `COUNT_ENV`).
+    pub const COUNT: usize = 45;
     pub const PARK: &str = "CP_FXC_NOTES_PARK";
 
     /// ENV 1..4 : des enveloppes de note DAHDSR globales, apres le clavier.
@@ -422,6 +425,54 @@ pub mod notes {
     pub fn env_p(n: usize, k: usize) -> usize {
         ENV_BASE + ENV_STRIDE * n + k
     }
+
+    /// L'enveloppe (0..3) et le champ ([`E_DELAY`]..[`E_OUT`]) d'un curseur
+    /// du bloc ENV.
+    pub fn env_of(p: usize) -> Option<(usize, usize)> {
+        let r = p.checked_sub(ENV_BASE)?;
+        (r < 4 * ENV_STRIDE).then_some((r / ENV_STRIDE, r % ENV_STRIDE))
+    }
+
+    /// Un reglage d'enveloppe (pas sa sortie) : une destination possible.
+    pub fn is_env_setting(p: usize) -> bool {
+        env_of(p).is_some_and(|(_, k)| k != E_OUT)
+    }
+
+    /// Ce que la piste garde quand le JSFX Notes est retire (`PARK`, des
+    /// valeurs brutes separees par des virgules) : les reglages des sources
+    /// de note (4..9), puis ceux des quatre enveloppes. La place `k` de la
+    /// liste vise le curseur `parked(k)` ; une liste d'avant (6 valeurs) se
+    /// relit telle quelle.
+    pub fn parked(k: usize) -> Option<usize> {
+        const NOTE_SET: usize = 6;
+        if k < NOTE_SET {
+            return Some(LO + k);
+        }
+        let k = k - NOTE_SET;
+        (k < 4 * E_OUT).then(|| env_p(k / E_OUT, k % E_OUT))
+    }
+
+    /// La longueur de la liste de `PARK`.
+    pub const PARK_LEN: usize = 6 + 4 * E_OUT;
+}
+
+/// « FX Constellation - Keys » : le clavier de la fenetre en vrai MIDI, en
+/// tete de la chaine (avant le sequenceur). Une note a l'arete montante de
+/// GATE, sa fin a l'arete descendante ; une autre NOTE sous un GATE tenu est
+/// la fin de l'ancienne puis la nouvelle.
+pub mod kbd {
+    pub const NAME: &str = "FX Constellation - Keys";
+    pub const ADD: &str = "JS:FX Constellation - Keys.jsfx";
+    /// 0..127 (brut).
+    pub const NOTE: usize = 0;
+    /// 0 / 1 : le geste.
+    pub const GATE: usize = 1;
+    /// 1..127 (brut).
+    pub const VEL: usize = 2;
+    /// Le canal MIDI, 1..16 (brut).
+    pub const CHAN: usize = 3;
+    pub const COUNT: usize = 4;
+    pub const PARK: &str = "CP_FXC_KEYS_PARK";
 }
 
 /// « FX Constellation - Sequencer ».
@@ -469,6 +520,10 @@ pub enum FxKind {
     Bank,
     Mix,
     Notes,
+    /// « FX Constellation - Keys », le clavier de la fenetre en MIDI : un
+    /// effet du systeme comme Notes (jamais liste, jamais tire, garde par
+    /// Init), sans reglage mene ni sortie.
+    Keys,
     Seq,
     SoundGen,
     /// « CP Source », l'instrument de la WorkStation (plugin CLAP) : un effet
@@ -496,6 +551,8 @@ pub fn fx_kind(name: &str) -> FxKind {
         FxKind::Mix
     } else if l.contains("fx constellation - notes") {
         FxKind::Notes
+    } else if l.contains("fx constellation - keys") {
+        FxKind::Keys
     } else if l.contains("fx constellation - sequencer") {
         FxKind::Seq
     } else if l.contains("sound generator") {

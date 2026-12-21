@@ -118,7 +118,7 @@ fn inner_name(k: FxKind) -> Option<&'static str> {
         FxKind::Seq => Some("Sequencer"),
         FxKind::Bank => Some("Modulators"),
         FxKind::Bridge => Some("Macros"),
-        FxKind::Mix | FxKind::Notes | FxKind::Protected | FxKind::User => None,
+        FxKind::Mix | FxKind::Notes | FxKind::Keys | FxKind::Protected | FxKind::User => None,
     }
 }
 
@@ -1539,8 +1539,8 @@ impl App {
                         .and_then(|t| self.r.xc_track_ext(t, notes::PARK)),
                 ) {
                     for (k, v) in park.split(',').enumerate() {
-                        if let Ok(v) = v.trim().parse::<f64>() {
-                            self.r.xc_set_raw(t, i, 4 + k, v);
+                        if let (Ok(v), Some(p)) = (v.trim().parse::<f64>(), notes::parked(k)) {
+                            self.r.xc_set_raw(t, i, p, v);
                         }
                     }
                     self.r.xc_set_track_ext(t, notes::PARK, "");
@@ -1556,7 +1556,8 @@ impl App {
                 .contains_key(&format!("{guid}|notes_unused"))
         {
             if let (Some(t), Some(i)) = (self.fxc_tk(), self.fxc.chain.find(FxKind::Notes)) {
-                let park: Vec<String> = (4..10)
+                let park: Vec<String> = (0..notes::PARK_LEN)
+                    .filter_map(notes::parked)
                     .map(|k| format!("{:.6}", self.r.xc_get_raw(t, i, k).0))
                     .collect();
                 match self.fxc_retire(i) {

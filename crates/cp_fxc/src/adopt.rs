@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::links::{Chain, LSrc};
 use crate::model::{PState, Src, Track, pkey};
-use crate::slots::{FxKind, Pol, bank, bridge, mix, sg, source_center, source_modulable};
+use crate::slots::{FxKind, Pol, bank, bridge, mix, notes, sg, source_center, source_modulable};
 
 /// Un lien lu sur (`fx`, `param`).
 #[derive(Clone, Debug, PartialEq)]
@@ -52,7 +52,18 @@ pub fn slot_of_source(chain: &Chain, src: LSrc) -> Option<(i32, Option<usize>)> 
                 .iter()
                 .position(|&p| p == param)
                 .map(|i| (221 + i as i32, None)),
-            FxKind::Notes => (param < 4).then_some((231 + param as i32, None)),
+            // Les sources de note (231..234) et les sorties des enveloppes
+            // ENV 1-4 (201..204).
+            FxKind::Notes => {
+                if param < 4 {
+                    Some((231 + param as i32, None))
+                } else {
+                    notes::ENV_OUT
+                        .iter()
+                        .position(|&p| p == param)
+                        .map(|i| (201 + i as i32, None))
+                }
+            }
             _ => None,
         },
     }
@@ -124,10 +135,12 @@ pub fn adopt(
         let kind = chain.kind(l.fx);
         // Les destinations : les effets de l'utilisateur, le Sound Gen, CP
         // Source (sauf ses boites aux lettres), et les reglages des effets
-        // internes (banque, macros du bridge, sequenceur).
+        // internes (banque, macros du bridge, sequenceur, enveloppes du JSFX
+        // Notes).
         let dest = match kind {
             FxKind::User | FxKind::SoundGen | FxKind::Seq => true,
             FxKind::Source => source_modulable(l.param),
+            FxKind::Notes => notes::is_env_setting(l.param),
             FxKind::Bank => (1..=8).any(|i| {
                 [bank::rate(i), bank::phase(i), bank::curve(i), bank::slew(i)].contains(&l.param)
             }),

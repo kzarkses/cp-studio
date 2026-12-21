@@ -5,7 +5,7 @@ use crate::pad::{figure_point, granular_values, init_grains, pad_value};
 use crate::preset::{Internals, Preset, PresetFx, Snapshot, next_snapshot_name};
 use crate::roll::{Rng, Settings};
 use crate::slots::{
-    Band, FxKind, Pol, band_of, bank, bridge, fx_kind, mix, short_fx_name, slot_of,
+    Band, FxKind, Pol, band_of, bank, bridge, fx_kind, kbd, mix, notes, sg, short_fx_name, slot_of,
 };
 use crate::{preset, roll, store};
 
@@ -1174,4 +1174,250 @@ fn a_global_source_is_retargeted_everywhere() {
     assert!(t.global_slots().is_empty());
     assert_eq!(t.params["k"].srcs[0].dmods[0].slot, 4);
     assert_eq!(t.pad.src_y, 6);
+}
+
+// ---------------------------------------------------------------------------
+// ENV 1-4 dans le JSFX Notes, le JSFX Keys (phase 3).
+
+/// Un reglage mene par la source `slot`.
+fn led_by(slot: i32) -> PState {
+    let mut ps = PState {
+        sel: true,
+        base: 0.3,
+        range: 0.5,
+        x: false,
+        y: false,
+        ..PState::default()
+    };
+    ps.add_source(slot).unwrap();
+    ps
+}
+
+/// Une piste d'avant : le Sound Gen (1), un effet de l'utilisateur (2), la
+/// banque (3) ; `notes` : avec le JSFX Notes (0) de `np` parametres.
+fn chain_sg(notes: Option<usize>) -> Chain {
+    let mut c = Chain {
+        fx: vec![
+            fx("{G}", "JS: FX Constellation - Sound Generator", 150),
+            fx("{A}", "VST3: Pro-Q 3 (FabFilter)", 50),
+            fx("{L}", "JS: CP_Mod LFO", 158),
+        ],
+    };
+    if let Some(np) = notes {
+        c.fx.insert(0, fx("{N}", "JS: FX Constellation - Notes", np));
+    }
+    c
+}
+
+#[test]
+fn the_keys_jsfx_is_a_hidden_system_effect() {
+    for n in [
+        "JS: FX Constellation - Keys",
+        "JS: FX Constellation - Keys.jsfx",
+        kbd::NAME,
+    ] {
+        assert_eq!(fx_kind(n), FxKind::Keys, "{n}");
+        assert!(cp_fxlist::is_internal(n), "{n}");
+    }
+    assert_eq!(fx_kind(notes::NAME), FxKind::Notes);
+    // En tete de la chaine : jamais dans le pool de ROLL, garde par Init,
+    // jamais une destination ni une source.
+    let mut c = chain_ws();
+    c.fx.insert(0, fx("{K}", "JS: FX Constellation - Keys", 7));
+    assert!(!roll::in_pool(c.kind(0), "{K}", &[]));
+    assert_eq!(roll::pool_fx(&c, &[]), vec!["{A}".to_string()]);
+    let mut t = Track::default();
+    t.params.insert(pkey("{K}", kbd::NOTE), led_by(2));
+    let p = plan(&t, &c, &Ctx::default());
+    assert!(p.links.is_empty());
+    assert!(!crate::links::owned(Some(FxKind::Keys), None));
+}
+
+#[test]
+fn an_envelope_reads_the_notes_jsfx() {
+    // chain_ws : le JSFX Notes en 1, CP Source en 2, l'effet en 3.
+    let c = chain_ws();
+    for n in 1..=4u8 {
+        let mut t = Track::default();
+        t.params.insert(pkey("{A}", 4), led_by(200 + n as i32));
+        let p = plan(&t, &c, &Ctx::default());
+        assert_eq!(
+            p.links
+                .iter()
+                .map(|l| (l.fx, l.param, l.src))
+                .collect::<Vec<_>>(),
+            vec![(
+                3,
+                4,
+                LSrc::Fx {
+                    fx: 1,
+                    param: notes::ENV_OUT[n as usize - 1]
+                }
+            )],
+            "ENV {n}"
+        );
+        // Unipolaire : neutre 0.
+        assert!(p.links[0].offset.abs() < 1e-12);
+        assert!(!p.notes_unused && !p.notes_missing && !p.notes_short);
+    }
+    // Le Sound Gen d'une piste d'avant ne les porte plus des qu'il y a un
+    // JSFX Notes.
+    let c = chain_sg(Some(48));
+    let mut t = Track::default();
+    t.params.insert(pkey("{A}", 4), led_by(202));
+    let p = plan(&t, &c, &Ctx::default());
+    assert_eq!(
+        p.links[0].src,
+        LSrc::Fx {
+            fx: 0,
+            param: notes::ENV_OUT[1]
+        }
+    );
+}
+
+#[test]
+fn the_sound_gen_carries_the_envelopes_until_converted() {
+    // Sans JSFX Notes : le Sound Gen, et rien a poser tant qu'il les porte.
+    let mut t = Track::default();
+    t.params.insert(pkey("{A}", 4), led_by(203));
+    let p = plan(&t, &chain_sg(None), &Ctx::default());
+    assert_eq!(
+        p.links[0].src,
+        LSrc::Fx {
+            fx: 0,
+            param: sg::ENV_OUT[2]
+        }
+    );
+    assert!(!p.notes_missing && !p.notes_unused);
+    // Un JSFX Notes d'avant le bloc ENV (13 curseurs + 3 de REAPER) : le
+    // Sound Gen en repli, et le JSFX est a refaire.
+    let p = plan(&t, &chain_sg(Some(16)), &Ctx::default());
+    assert_eq!(
+        p.links[0].src,
+        LSrc::Fx {
+            fx: 1,
+            param: sg::ENV_OUT[2]
+        }
+    );
+    assert!(p.notes_short && !p.notes_unused);
+    // Ni JSFX Notes ni Sound Gen : le JSFX Notes est demande.
+    let mut t2 = Track::default();
+    t2.params.insert(pkey("{A}", 4), led_by(201));
+    let p = plan(&t2, &chain(), &Ctx::default());
+    assert!(p.links.is_empty());
+    assert!(p.notes_missing);
+    // Une source de note le demande toujours, Sound Gen ou non.
+    let mut t3 = Track::default();
+    t3.params.insert(pkey("{A}", 4), led_by(231));
+    assert!(plan(&t3, &chain_sg(None), &Ctx::default()).notes_missing);
+}
+
+#[test]
+fn the_notes_jsfx_is_wanted_by_envelopes_and_its_settings() {
+    let c = chain_ws();
+    // Personne : a retirer.
+    assert!(plan(&Track::default(), &c, &Ctx::default()).notes_unused);
+    // Une enveloppe en profondeur (un lien sur un lien) le garde.
+    let mut ps = led_by(2);
+    ps.srcs[0].dmods.push(Src::new(204, 0.5));
+    let mut t = Track::default();
+    t.params.insert(pkey("{A}", 4), ps);
+    let p = plan(&t, &c_mix_ws(), &Ctx::default());
+    assert!(!p.notes_unused, "lien sur un lien");
+    // Un reglage d'enveloppe mene (ENV 2 Attack par l'LFO 3) : une
+    // destination, et le JSFX reste.
+    let a2 = notes::env_p(1, notes::E_ATTACK);
+    let mut t = Track::default();
+    t.params.insert(pkey("{N}", a2), led_by(3));
+    let p = plan(&t, &c, &Ctx::default());
+    assert_eq!(
+        p.links.iter().map(|l| (l.fx, l.param)).collect::<Vec<_>>(),
+        vec![(1, a2)]
+    );
+    assert!(!p.notes_unused);
+    // Jamais ses sorties ni ses sources de note.
+    for o in [notes::ENV_OUT[0], 0, notes::KGATE] {
+        let mut t = Track::default();
+        t.params.insert(pkey("{N}", o), led_by(3));
+        let p = plan(&t, &c, &Ctx::default());
+        assert!(p.links.is_empty(), "{o}");
+    }
+}
+
+/// chain_ws avec le Mod Mix en tete (les indices decalent de 1).
+fn c_mix_ws() -> Chain {
+    let mut c = chain_ws();
+    c.fx.insert(0, fx("{M}", "JS: FX Constellation - Mod Mix", 243));
+    c
+}
+
+#[test]
+fn envelope_links_are_adopted_back() {
+    let c = chain_ws();
+    let mut t = Track::default();
+    t.params.insert(pkey("{A}", 4), led_by(201));
+    t.params.insert(pkey("{S}", 13), led_by(204));
+    let a2 = notes::env_p(1, notes::E_DECAY);
+    t.params.insert(pkey("{N}", a2), led_by(2));
+    let p = plan(&t, &c, &Ctx::default());
+    assert_eq!(p.links.len(), 3);
+    let reads = as_read(&p);
+    let none = |_: usize, _: usize| 0.0;
+    let mut back = Track::default();
+    assert_eq!(
+        adopt(&mut back, &c, &reads, &none, &[false; 8], &[false; 8]),
+        3
+    );
+    for k in [pkey("{A}", 4), pkey("{S}", 13), pkey("{N}", a2)] {
+        let (a, b) = (&t.params[&k], &back.params[&k]);
+        let sa: Vec<i32> = a.srcs.iter().map(|s| s.slot).collect();
+        let sb: Vec<i32> = b.srcs.iter().map(|s| s.slot).collect();
+        assert_eq!(sa, sb, "{k}");
+        assert!((a.base - b.base).abs() < 1e-9, "{k}");
+    }
+    assert_eq!(plan(&back, &c, &Ctx::default()).links, p.links);
+    // Une sortie du JSFX Notes trouvee comme destination ne s'adopte pas.
+    let stray = ReadLink {
+        fx: 1,
+        param: notes::ENV_OUT[0],
+        src: LSrc::Fx {
+            fx: 5,
+            param: bank::out(1),
+        },
+        offset: -0.5,
+        scale: 0.5,
+        baseline: 0.5,
+    };
+    let mut t3 = Track::default();
+    assert_eq!(
+        adopt(&mut t3, &c, &[stray], &none, &[false; 8], &[false; 8]),
+        0
+    );
+    // Les sources : 201..204 du JSFX Notes, 231..234 toujours.
+    for n in 0..4 {
+        assert_eq!(
+            crate::adopt::slot_of_source(
+                &c,
+                LSrc::Fx {
+                    fx: 1,
+                    param: notes::ENV_OUT[n]
+                }
+            ),
+            Some((201 + n as i32, None))
+        );
+        assert_eq!(
+            crate::adopt::slot_of_source(&c, LSrc::Fx { fx: 1, param: n }),
+            Some((231 + n as i32, None))
+        );
+    }
+    assert_eq!(
+        crate::adopt::slot_of_source(
+            &c,
+            LSrc::Fx {
+                fx: 1,
+                param: notes::env_p(0, notes::E_ATTACK)
+            }
+        ),
+        None
+    );
 }
