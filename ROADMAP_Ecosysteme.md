@@ -359,6 +359,19 @@ L'ordre :
    du pad chez lui, des tuiles compactes (329b0bc).
 8. ✅ (20/12, a5ecf05) CP Source : trois sons superposés (A, B, C, chacun
    son mode et son son ; filtre et enveloppe partagés ; « + Layer »).
+9. ✅ (20-21/12, 7dcadc8 puis 59351a8, 69da8c0) La WorkStation comme la
+   maquette, et une seule Source :
+   - le dessin sur des jetons communs (rayons, polices, couleurs), le texte
+     par DirectWrite comme Chrome, CP Source cachée des listes d'effets ;
+   - CP Source v0.3 (128 réglages : PLAY notes/bourdon, poly/mono, glide,
+     anti-repliement, gammes, FM, bruit, filtre à 6 types, ampli DAHDSR
+     calé au tempo) ; l'onglet Source la montre toujours, le premier geste
+     la pose ;
+   - une piste Sound Gen se convertit seule à l'arrivée (un pas
+     d'annulation, après l'arrêt de la lecture) ;
+   - le clavier de la fenêtre joue en vrai MIDI (JSFX « Keys » en tête) ;
+     ENV 1-4 sont des enveloppes de note du JSFX Notes, ENV 1 suit l'AMP.
+   Auto-test REAPER : PASS (conversion, CP Source cachée, clavier, preset).
 
 Restent de l'ancien plan du hub : un panneau dans sa propre fenêtre (le
 standalone), remplacer ce que faisait gmem, enregistrer le clavier en item
