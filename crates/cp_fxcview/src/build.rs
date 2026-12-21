@@ -1494,19 +1494,18 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
         let kh = b.s(58.0);
         let kw = b.s(54.0).min((iw / 4.0).floor());
         let kp = kw + tk.sp.x2;
-        let knob =
-            |b: &mut B, i: usize, y: f32, f: PadF, v: f64, label: &str, val: String, tip: &str| {
-                b.knob(
-                    R::new(ix + kp * i as f32, y, kw, kh),
-                    Ctl::PadField(f),
-                    v,
-                    label,
-                    &val,
-                    true,
-                    false,
-                    tip,
-                );
-            };
+        let knob = |b: &mut B, i: usize, y: f32, f: PadF, label: &str, val: String, tip: &str| {
+            b.knob(
+                R::new(ix + kp * i as f32, y, kw, kh),
+                Ctl::PadField(f),
+                crate::pad_knob(f, p),
+                label,
+                &val,
+                true,
+                false,
+                tip,
+            );
+        };
         match p.nav {
             Nav::Manual => {
                 knob(
@@ -1514,7 +1513,6 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                     0,
                     y,
                     PadF::Smooth,
-                    p.smooth,
                     "SMOOTH",
                     format!("{:.2}", p.smooth),
                     "Smooth: the pad chases the mouse",
@@ -1524,7 +1522,6 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                     1,
                     y,
                     PadF::MaxSpeed,
-                    (p.max_speed - 0.1) / 9.9,
                     "SPEED",
                     format!("{:.1}", p.max_speed),
                     "Top speed of the smoothed pad",
@@ -1555,7 +1552,6 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                         0,
                         y,
                         PadF::WalkSpeed,
-                        (p.walk_speed - 0.1) / 9.9,
                         "SPEED",
                         format!("{:.1} Hz", p.walk_speed),
                         "Walk speed",
@@ -1565,7 +1561,6 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                         1,
                         y,
                         PadF::WalkJitter,
-                        p.walk_jitter,
                         "JITTER",
                         format!("{:.2}", p.walk_jitter),
                         "Walk jitter: uneven steps",
@@ -1593,7 +1588,6 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                     0,
                     y,
                     PadF::FigSpeed,
-                    (p.fig_speed - 0.01) / 9.99,
                     "SPEED",
                     format!("{:.2} Hz", p.fig_speed),
                     "Figure speed",
@@ -1603,7 +1597,6 @@ fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                     1,
                     y,
                     PadF::FigSize,
-                    (p.fig_size - 0.1) / 0.9,
                     "SIZE",
                     format!("{:.2}", p.fig_size),
                     "Figure size",

@@ -559,6 +559,19 @@ pub enum PadF {
     FigSize,
 }
 
+/// La position (0..1) du bouton d'un reglage du pad. Le module tient la loi
+/// inverse (`Act::Value`) ; le double-clic y pose le reglage d'un pad neuf.
+pub fn pad_knob(f: PadF, p: &cp_fxc::model::Pad) -> f64 {
+    match f {
+        PadF::Smooth => p.smooth,
+        PadF::MaxSpeed => (p.max_speed - 0.1) / 9.9,
+        PadF::WalkSpeed => (p.walk_speed - 0.1) / 9.9,
+        PadF::WalkJitter => p.walk_jitter,
+        PadF::FigSpeed => (p.fig_speed - 0.01) / 9.99,
+        PadF::FigSize => (p.fig_size - 0.1) / 0.9,
+    }
+}
+
 /// Ce qui distingue une image du popover d'une autre : sa marque et ses
 /// rectangles.
 type PopKey = (u32, Vec<(f32, f32, f32, f32)>);
@@ -581,7 +594,9 @@ pub enum Act {
     Depth(Ctl, f64),
     /// La fin d'un geste sur ce controle.
     End(Ctl),
-    /// Double-clic : la valeur d'origine.
+    /// Double-clic : le controle revient a son defaut (tout bouton : celui
+    /// de son effet ; une profondeur : zero ; la course du pad : entiere).
+    /// Le module connait les defauts.
     Reset(Ctl),
     /// Une pastille de source lachee sur un controle.
     Drop(i32, Ctl),
@@ -1571,6 +1586,8 @@ impl View {
                 if !enabled {
                     return None;
                 }
+                // Le double-clic : le defaut (Alt et Shift gardent leurs
+                // gestes, la profondeur et le reglage fin).
                 if dbl && !mods.alt && !mods.shift {
                     return Some(Act::Reset(c));
                 }
@@ -1606,6 +1623,11 @@ impl View {
                 None
             }
             (Ctl::GRange, Some(Look::Range { lo, hi })) => {
+                // Le double-clic : toute la course, comme un bouton revient a
+                // son defaut.
+                if dbl {
+                    return Some(Act::Reset(c));
+                }
                 let r = self.rect_of(&c)?;
                 let v = fader_value(r, x);
                 let which = if (v - lo).abs() < 0.04 {

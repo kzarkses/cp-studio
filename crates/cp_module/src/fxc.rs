@@ -97,8 +97,16 @@ pub(crate) struct CPart {
     pub(crate) ticks: u32,
     /// Ce que le bridge a recu (pour n'ecrire que ce qui change).
     pub(crate) eng_cache: Vec<f64>,
-    /// La valeur de chaque parametre au passage (le double-clic y revient).
+    /// La valeur de chaque parametre d'effet a sa premiere vue : celle qu'il
+    /// avait en arrivant sur la piste quand la WorkStation la montrait, sinon
+    /// a la premiere visite de la piste. Le double-clic y revient quand
+    /// l'effet ne dit pas son defaut (un VST, un CLAP : REAPER ne le donne
+    /// pas). Gardee d'une piste a l'autre (la cle porte le GUID de l'effet) :
+    /// revenir sur une piste ne la remplace pas par un reglage tourne depuis.
     pub(crate) scan: BTreeMap<String, f64>,
+    /// Les curseurs des JSFX de la chaine (par `fx_ident`), lus une fois : le
+    /// defaut d'un de leurs boutons.
+    pub(crate) js_sliders: BTreeMap<String, Vec<cp_fxc::jsfx::Slider>>,
     /// Les noms des parametres, par effet (GUID, nombre de parametres).
     pub(crate) names: BTreeMap<(String, usize), Vec<(String, u8)>>,
     pub(crate) kb_note: Option<u8>,
@@ -253,6 +261,7 @@ impl CPart {
             ticks: 0,
             eng_cache: Vec::new(),
             scan: BTreeMap::new(),
+            js_sliders: BTreeMap::new(),
             names: BTreeMap::new(),
             kb_note: None,
             morph: 0.0,
@@ -452,7 +461,6 @@ impl App {
         self.fxc.smooth.clear();
         self.fxc.sig.clear();
         self.fxc.eng_cache.clear();
-        self.fxc.scan.clear();
         self.fxc.linked.clear();
         self.fxc.seen_base.clear();
         self.fxc.last_saved.clear();

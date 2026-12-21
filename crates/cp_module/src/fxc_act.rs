@@ -573,7 +573,7 @@ impl App {
                     g("Base", "Drag"),
                     g("Depth", "Alt+drag"),
                     g("Fine", "Shift+drag"),
-                    g("Back to its value", "Double-click"),
+                    g("Back to its default", "Double-click"),
                     g("Release its sources", "Alt+click"),
                     g("Bypass its sources", "Shift+click"),
                     MenuEntry::Sep,
@@ -1069,20 +1069,64 @@ impl App {
         self.fxc_changed();
     }
 
+    /// Le double-clic : le controle revient a son defaut, par le chemin de
+    /// son geste (un reglage que des sources menent les garde : sa base y
+    /// revient), en un pas d'annulation. Chaque bouton de la WorkStation : un
+    /// parametre d'effet, un reglage de CP Source, du sequenceur, d'une
+    /// enveloppe, d'un LFO, une macro, un reglage du pad ; une profondeur
+    /// revient a zero, la course du pad a toute la course.
     fn fxc_reset(&mut self, c: Ctl) {
         match c {
-            Ctl::Knob(k) => {
-                if let Some(v) = self.fxc.scan.get(&k).copied() {
-                    self.fxc_set_base(&k, v);
-                }
-            }
             Ctl::LinkDepth(k, i) => {
                 let g = self.fxc.t.pad.gesture_range;
                 self.fxc.t.param_mut(&k).set_span(i, 0.0, g);
                 self.fxc_changed();
             }
-            _ => {}
+            Ctl::GRange => {
+                let d = Pad::default();
+                self.fxc.t.pad.gmin = d.gmin;
+                self.fxc.t.pad.gmax = d.gmax;
+                self.fxc_changed();
+            }
+            c => {
+                // Un effet interne absent : l'onglet montre deja ses defauts
+                // (le double-clic ne le pose pas).
+                if let Ctl::Js(panel, _) = &c {
+                    if self.fxc_js(*panel).is_none() {
+                        return;
+                    }
+                }
+                let v = match &c {
+                    Ctl::Knob(k) => self.fxc_param_default(k),
+                    other => knob_default(other),
+                };
+                let Some(v) = v else {
+                    return;
+                };
+                self.fxc_count("reset");
+                self.fxc_value(c.clone(), v);
+                // La fin du geste : un pas d'annulation, l'etat garde.
+                if let Ctl::Knob(k) = &c {
+                    if let Some((t, fx, p)) = self.fxc_loc(k) {
+                        self.r.xc_end_edit(t, fx, p);
+                    }
+                }
+                self.fxc.dirty_at = Some(std::time::Instant::now());
+            }
         }
+    }
+
+    /// Le defaut normalise d'un parametre d'effet (cle du modele) : celui de
+    /// la table de CP Source, celui du curseur d'un JSFX (ce que REAPER
+    /// remet) ; sinon (REAPER ne dit pas le defaut d'un VST ni d'un CLAP) la
+    /// valeur que l'effet avait a son arrivee, vue la premiere fois.
+    fn fxc_param_default(&mut self, key: &str) -> Option<f64> {
+        let (t, fx, p) = self.fxc_loc(key)?;
+        if self.fxc.chain.fx.get(fx).and_then(|f| f.kind) == Some(FxKind::Source) {
+            return cp_source::PARAMS.get(p).map(|d| d.1);
+        }
+        self.fxc_js_default(t, fx, p)
+            .or_else(|| self.fxc.scan.get(key).copied())
     }
 
     // -----------------------------------------------------------------------
@@ -3891,6 +3935,46 @@ pub(crate) enum SlotField {
     Uni,
     Sh,
     Len,
+}
+
+/// La position (0..1) que prend au double-clic un bouton d'un effet interne
+/// ou de la fenetre (celle que `fxc_value` recoit d'un geste) : le defaut de
+/// son curseur (le texte du JSFX, la table de CP Source), le reglage d'un pad
+/// neuf, une profondeur nulle. Aucune : un parametre d'effet (`Ctl::Knob`,
+/// `fxc_param_default`) ou un controle sans defaut.
+pub(crate) fn knob_default(c: &Ctl) -> Option<f64> {
+    use crate::fxc_sync::{JS_BRIDGE, JS_LFO, JS_NOTES, JS_SEQ, own_slider};
+    match c {
+        Ctl::Js(panels::SRC, p) => cp_source::PARAMS.get(*p).map(|d| d.1),
+        // Une enveloppe : le bouton suit la loi de CP Source.
+        Ctl::Js(panels::NOTES, p) => {
+            let s = own_slider(JS_NOTES, *p)?;
+            notes::env_of(*p).map(|_| notes::env_knob(*p, s.def))
+        }
+        Ctl::Js(SEQ, p) => own_slider(JS_SEQ, *p)?.norm_default(),
+        Ctl::Macro(n) => {
+            let m = (*n as usize).checked_sub(1)?;
+            own_slider(JS_BRIDGE, bridge::MACRO_IN + m)?.norm_default()
+        }
+        // RATE, PHASE, CURVE, SLEW : le bouton est le normalise de REAPER.
+        Ctl::SlotKnob(k) => {
+            let p = match k {
+                0 => bank::rate(1),
+                1 => bank::phase(1),
+                2 => bank::curve(1),
+                _ => bank::slew(1),
+            };
+            own_slider(JS_LFO, p)?.norm_default()
+        }
+        Ctl::PadField(f) => Some(cp_fxcview::pad_knob(*f, &Pad::default())),
+        Ctl::AxisKnob(a) => {
+            let d = Pad::default();
+            Some(if *a == 0 { d.x } else { d.y })
+        }
+        // Une profondeur de lien sur un lien : zero, le milieu du curseur.
+        Ctl::DmodDepth(..) => Some(0.5),
+        _ => None,
+    }
 }
 
 /// Une ecriture dans un slot.

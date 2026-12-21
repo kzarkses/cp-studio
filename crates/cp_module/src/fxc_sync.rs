@@ -3,9 +3,11 @@
 //! poses et retires (les liens recales par GUID autour), le moteur du pad.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cp_fxc::adopt::{ReadLink, adopt};
+use cp_fxc::jsfx::Slider;
 use cp_fxc::links::{Chain, ChainFx, Ctx, LSrc, Link, plan};
 use cp_fxc::model::{Nav, pkey, split_pkey};
 use cp_fxc::slots::{
@@ -84,6 +86,60 @@ pub(crate) fn install_jsfx(r: &Reaper, host: &HostRef) {
             Err(e) => host.error(&format!("FX Constellation : {name} non ecrit ({e})")),
         }
     }
+}
+
+/// Les fichiers des JSFX dont la WorkStation tourne les boutons.
+pub(crate) const JS_SEQ: &str = "FX Constellation - Sequencer.jsfx";
+pub(crate) const JS_NOTES: &str = "FX Constellation - Notes.jsfx";
+pub(crate) const JS_BRIDGE: &str = "FX Constellation Bridge.jsfx";
+pub(crate) const JS_LFO: &str = "CP_Mod LFO.jsfx";
+
+/// Les curseurs d'un JSFX que CP Studio garde (ceux de FX Constellation, les
+/// effets maison), lus une fois dans leur texte ; `file` : le nom du
+/// fichier, avec ou sans `.jsfx`. Vide : pas un des notres.
+pub(crate) fn own_sliders(file: &str) -> &'static [Slider] {
+    static ALL: OnceLock<Vec<(&'static str, Vec<Slider>)>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        FILES
+            .iter()
+            .chain(crate::house::HOUSE.iter())
+            .map(|(n, src)| (*n, cp_fxc::jsfx::sliders(src)))
+            .collect()
+    });
+    let f = file.trim();
+    all.iter()
+        .find(|(n, _)| {
+            n.eq_ignore_ascii_case(f)
+                || n.strip_suffix(".jsfx")
+                    .is_some_and(|b| b.eq_ignore_ascii_case(f))
+        })
+        .map_or(&[], |(_, s)| s.as_slice())
+}
+
+/// Le curseur du parametre `p` d'un JSFX de FX Constellation (numerotes sans
+/// trou, un test le verifie).
+pub(crate) fn own_slider(file: &str, p: usize) -> Option<&'static Slider> {
+    cp_fxc::jsfx::param(own_sliders(file), p, "")
+}
+
+/// Le texte d'un JSFX d'apres son identifiant (`fx_ident` : son chemin,
+/// entier ou sous le dossier `Effects` ; un JSFX de REAPER n'a souvent pas
+/// d'extension).
+fn js_text(r: &Reaper, ident: &str) -> Option<String> {
+    let id = std::path::Path::new(ident);
+    let mut at = Vec::new();
+    if id.is_absolute() {
+        at.push(id.to_path_buf());
+    } else if let Some(res) = r.resource_path() {
+        let e = res.join("Effects").join(ident);
+        if e.extension().is_none() {
+            at.push(e.with_extension("jsfx"));
+        }
+        at.push(e);
+    }
+    at.into_iter()
+        .filter(|p| p.is_file())
+        .find_map(|p| std::fs::read_to_string(p).ok())
 }
 
 /// Les curseurs courbes du Sound Gen (lu pour sa conversion) : `:log` (le
@@ -344,6 +400,33 @@ impl App {
             self.fxc.names.insert(key.clone(), v);
         }
         key
+    }
+
+    /// Le defaut normalise du parametre `p` d'un JSFX de la chaine : celui de
+    /// son curseur, que l'interface de REAPER remet (son fichier, lu une fois
+    /// par session ; sinon le texte que CP Studio garde des siens). Aucun :
+    /// pas un JSFX, un parametre que REAPER ajoute (Wet, Bypass), une forme
+    /// de curseur dont la loi n'est pas connue.
+    pub(crate) fn fxc_js_default(&mut self, t: Tk, fx: usize, p: usize) -> Option<f64> {
+        let r = self.r;
+        let ty = r.xc_cfg(t, fx, "fx_type").unwrap_or_default();
+        if !ty.trim().to_ascii_uppercase().starts_with("JS") {
+            return None;
+        }
+        let ident = r.xc_cfg(t, fx, "fx_ident")?;
+        if !self.fxc.js_sliders.contains_key(&ident) {
+            let base = ident.rsplit(['/', '\\']).next().unwrap_or(&ident);
+            let sl = js_text(&r, &ident)
+                .map(|s| cp_fxc::jsfx::sliders(&s))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| own_sliders(base).to_vec());
+            if self.fxc.js_sliders.len() >= 64 {
+                self.fxc.js_sliders.clear();
+            }
+            self.fxc.js_sliders.insert(ident.clone(), sl);
+        }
+        let name = r.xc_param_name(t, fx, p);
+        cp_fxc::jsfx::param(self.fxc.js_sliders.get(&ident)?, p, &name)?.norm_default()
     }
 
     // -----------------------------------------------------------------------
@@ -660,6 +743,11 @@ impl App {
             .iter()
             .map(|l| (l.fx, l.param))
             .collect();
+        // La valeur de chaque parametre a sa premiere vue (le defaut d'un
+        // effet qui ne dit pas le sien) : gardee d'une piste a l'autre, bornee.
+        if self.fxc.scan.len() > 200_000 {
+            self.fxc.scan.clear();
+        }
         let mut rows = std::mem::take(&mut self.fxc.rows);
         for row in rows.iter_mut() {
             let Some(fx) = chain.index_of(&row.guid) else {
@@ -2136,4 +2224,80 @@ impl App {
 pub(crate) fn preset_dir(r: &Reaper) -> Option<std::path::PathBuf> {
     r.resource_path()
         .map(|p| p.join("CP_Studio").join("FX Constellation"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fxc_act::knob_default;
+    use cp_fxcview::panels::{NOTES, SEQ, SRC};
+    use cp_fxcview::{Ctl, PadF};
+
+    #[test]
+    fn every_jsfx_kept_by_cp_studio_gives_its_sliders() {
+        for (name, _) in FILES.iter().chain(crate::house::HOUSE.iter()) {
+            // Le texte d'un .jsfx-inc n'a pas de curseur.
+            if name.ends_with(".jsfx") {
+                assert!(!own_sliders(name).is_empty(), "{name}");
+            }
+        }
+        // Le nom d'un fichier, sans extension, d'une autre casse.
+        assert_eq!(
+            own_sliders("fx constellation - sequencer").len(),
+            own_sliders(JS_SEQ).len()
+        );
+        assert!(own_sliders("Un JSFX de quelqu'un d'autre").is_empty());
+        // Les JSFX de FX Constellation sont numerotes sans trou : le
+        // parametre p est le curseur p + 1.
+        for f in [JS_SEQ, JS_NOTES, JS_BRIDGE, JS_LFO] {
+            let sl = own_sliders(f);
+            assert!(sl.iter().enumerate().all(|(i, s)| s.n == i + 1), "{f}");
+        }
+    }
+
+    #[test]
+    fn every_knob_of_the_workstation_has_a_default() {
+        use cp_source::{PARAMS, p};
+        let near = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 1e-9);
+        // CP Source : sa table.
+        assert!(near(
+            knob_default(&Ctl::Js(SRC, p::CUTOFF)),
+            PARAMS[p::CUTOFF].1
+        ));
+        // Le sequenceur : le swing a 0 %, la transposition au milieu.
+        assert!(near(knob_default(&Ctl::Js(SEQ, 4)), 0.0));
+        assert!(near(knob_default(&Ctl::Js(SEQ, 9)), 0.5));
+        // Une enveloppe : la position du bouton (loi de CP Source) de son
+        // defaut en secondes (ENV 2, chute de 0,4 s).
+        let dec = notes::env_p(1, notes::E_DECAY);
+        assert!(near(
+            knob_default(&Ctl::Js(NOTES, dec)),
+            notes::env_knob(dec, 0.4)
+        ));
+        // Les macros : 0.
+        assert!(near(knob_default(&Ctl::Macro(1)), 0.0));
+        assert!(near(knob_default(&Ctl::Macro(8)), 0.0));
+        // Un LFO : 1 Hz (le normalise de sa course `:log`), la phase et la
+        // courbe au repos, sans lissage.
+        let rate = knob_default(&Ctl::SlotKnob(0)).unwrap();
+        assert!((0.01 * 2000f64.powf(rate) - 1.0).abs() < 1e-9, "{rate}");
+        assert!(near(knob_default(&Ctl::SlotKnob(1)), 0.0));
+        assert!(near(knob_default(&Ctl::SlotKnob(2)), 0.5));
+        assert!(near(knob_default(&Ctl::SlotKnob(3)), 0.0));
+        // Le pad : celui d'un pad neuf.
+        let d = cp_fxc::model::Pad::default();
+        assert!(near(
+            knob_default(&Ctl::PadField(PadF::MaxSpeed)),
+            (d.max_speed - 0.1) / 9.9
+        ));
+        assert!(near(knob_default(&Ctl::PadField(PadF::Smooth)), d.smooth));
+        assert!(near(knob_default(&Ctl::AxisKnob(1)), 0.5));
+        // Une profondeur : zero.
+        assert!(near(
+            knob_default(&Ctl::DmodDepth(String::new(), 0, 0)),
+            0.5
+        ));
+        // Un parametre d'effet : le module le cherche dans la chaine.
+        assert_eq!(knob_default(&Ctl::Knob("{A}#1".into())), None);
+    }
 }

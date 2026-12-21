@@ -2343,3 +2343,177 @@ fn the_source_v03_boards() {
         }
     }
 }
+
+/// Un double-clic au point (x, y) : (premier appui, premier lacher, second
+/// appui, second lacher), comme Windows les envoie.
+fn double_click(v: &mut View, x: f32, y: f32, m: Mods) -> [Option<Act>; 4] {
+    [
+        v.event(&down(x, y, Button::Left, m)),
+        v.event(&up(x, y, Button::Left, m)),
+        v.event(&Ev::Down {
+            x,
+            y,
+            b: Button::Left,
+            dbl: true,
+            mods: m,
+        }),
+        v.event(&up(x, y, Button::Left, m)),
+    ]
+}
+
+/// Les boutons qu'on peut toucher : allumes, leur centre dans leur zone qui
+/// defile, rien de pose par-dessus (une pastille).
+fn touchable_knobs(v: &View) -> Vec<(Ctl, f32, f32)> {
+    let mut out: Vec<(Ctl, f32, f32)> = Vec::new();
+    for it in v.items() {
+        let Look::Knob { enabled: true, .. } = it.look else {
+            continue;
+        };
+        let (x, y) = (it.r.cx(), it.r.cy());
+        if it.ctl == Ctl::None || v.hit(x, y) != it.ctl || out.iter().any(|o| o.0 == it.ctl) {
+            continue;
+        }
+        out.push((it.ctl.clone(), x, y));
+    }
+    out
+}
+
+/// Le genre d'un bouton (pour dire lesquels un test a touches).
+fn knob_kind(c: &Ctl) -> &'static str {
+    match c {
+        Ctl::Knob(_) => "effect",
+        Ctl::Js(SRC, _) => "source",
+        Ctl::Js(panels::SEQ, _) => "sequencer",
+        Ctl::Js(panels::NOTES, _) => "envelope",
+        Ctl::Macro(_) => "macro",
+        Ctl::SlotKnob(_) => "lfo",
+        Ctl::PadField(_) => "pad",
+        _ => "other",
+    }
+}
+
+#[test]
+fn a_double_click_resets_every_knob() {
+    use cp_source::PARAMS;
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let src = Js {
+        raw: PARAMS.iter().map(|(_, v)| *v).collect(),
+        norm: PARAMS.iter().map(|(_, v)| *v).collect(),
+        enabled: true,
+    };
+    let guids = Guids {
+        source: Some("{SRC}".into()),
+        seq: Some("{SEQ}".into()),
+        notes: Some("{NT}".into()),
+        bank: Some("{BK}".into()),
+        bridge: Some("{BR}".into()),
+        ..Guids::default()
+    };
+    let th = Theme::dark(1.0);
+    let mut v = fx_view();
+    v.src_open = 0xff;
+    let mut seen = std::collections::BTreeSet::new();
+    // (panneau, modulateur choisi) : EFFECTS, la Source, le sequenceur, les
+    // macros, le pad, l'editeur d'un LFO, celui d'une enveloppe.
+    for (panel, sel) in [
+        ("fx", 0),
+        ("source", 0),
+        ("seq", 0),
+        ("macros", 0),
+        ("constellation", 0),
+        ("mods", 1),
+        ("mods", 202),
+    ] {
+        let d = Data {
+            source: Some(&src),
+            guids: guids.clone(),
+            ..data(&w, &p)
+        };
+        v.show_panel(panel);
+        v.sel_slot = sel;
+        v.layout(&d, &th, 1500.0, 820.0);
+        let knobs = touchable_knobs(&v);
+        assert!(!knobs.is_empty(), "{panel} {sel}");
+        for (c, x, y) in knobs {
+            // Le premier clic ne tourne rien ; le second rend le defaut.
+            let a = double_click(&mut v, x, y, none());
+            assert_eq!(
+                a,
+                [None, None, Some(Act::Reset(c.clone())), None],
+                "{panel} {sel} {c:?}"
+            );
+            assert!(!v.dragging(), "{c:?} : aucun geste ne reste");
+            seen.insert(knob_kind(&c));
+        }
+    }
+    for k in [
+        "effect",
+        "source",
+        "sequencer",
+        "envelope",
+        "macro",
+        "lfo",
+        "pad",
+    ] {
+        assert!(seen.contains(k), "{k} : {seen:?}");
+    }
+}
+
+#[test]
+fn alt_and_shift_keep_their_gestures_on_a_double_click() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let th = Theme::dark(1.0);
+    let mut v = fx_view();
+    v.layout(&d, &th, 1500.0, 820.0);
+    let k = Ctl::Knob(pkey("{A}", 3));
+    let r = rect(&v, &k);
+    for m in [
+        Mods {
+            alt: true,
+            ..Mods::default()
+        },
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    ] {
+        let a = double_click(&mut v, r.cx(), r.cy(), m);
+        assert!(
+            !a.iter().any(|x| matches!(x, Some(Act::Reset(_)))),
+            "{m:?} : {a:?}"
+        );
+        // Alt+clic relache ses sources, Shift+clic les contourne : deux fois.
+        assert_eq!(a[1], Some(Act::Click(k.clone(), m)));
+        assert_eq!(a[3], Some(Act::Click(k.clone(), m)));
+    }
+    // Un bouton eteint (les macros sans bridge) ne rend rien.
+    let d = Data {
+        bridge: false,
+        ..data(&w, &p)
+    };
+    v.show_panel("macros");
+    v.layout(&d, &th, 1500.0, 820.0);
+    let r = rect(&v, &Ctl::Macro(1));
+    assert_eq!(
+        double_click(&mut v, r.cx(), r.cy(), none()),
+        [None, None, None, None]
+    );
+}
+
+#[test]
+fn a_double_click_on_the_pad_range_opens_it_fully() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let th = Theme::dark(1.0);
+    let mut v = fx_view();
+    v.show_panel("constellation");
+    v.layout(&d, &th, 1500.0, 820.0);
+    let r = rect(&v, &Ctl::GRange);
+    let a = double_click(&mut v, r.cx(), r.cy(), none());
+    assert_eq!(a[2], Some(Act::Reset(Ctl::GRange)), "{a:?}");
+    assert!(!v.dragging());
+}
