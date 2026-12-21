@@ -128,8 +128,12 @@ impl App {
         vals
     }
 
-    /// Le pad a ce point (son ancre suit).
+    /// Le pad a ce point (son ancre suit). Ses deux axes menes par des
+    /// sources : il ne bouge pas (sans le dire a chaque tirage).
     fn fxc_roll_pad(&mut self, x: f64, y: f64) {
+        if self.fxc.plan.pad_link_x && self.fxc.plan.pad_link_y {
+            return;
+        }
         self.fxc.pad_target = None;
         self.fxc.t.pad.ax = x;
         self.fxc.t.pad.ay = y;
