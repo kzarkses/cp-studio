@@ -421,6 +421,10 @@ fn the_grip_resizes_and_the_view_bounds_it() {
     p.layout(&Theme::dark(1.0), &mut t, 520.0, 330.0);
     let c = q(&p).card;
     assert!(c.x >= 0.0 && c.y >= 0.0 && c.right() <= 520.0 && c.bottom() <= 330.0);
+    // Une vue basse (une Session ancree) : il y tient aussi.
+    p.layout(&Theme::dark(1.0), &mut t, 900.0, 200.0);
+    let c = q(&p).card;
+    assert!(c.y >= 6.0 && c.bottom() <= 194.0, "{c:?}");
     // Sous le bouton quand il y a la place, la pointe vers lui.
     let p = open(data(), &mut t);
     assert!(q(&p).card.y > 60.0);

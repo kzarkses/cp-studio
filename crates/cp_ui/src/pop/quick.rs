@@ -730,17 +730,11 @@ impl Quick {
         }
         self.refresh();
         self.view = (w, h);
+        // Sa taille (deja au moins la plus petite), bornee a la vue : il y
+        // tient toujours entier, a 6 px des bords.
         let m = th.s(6.0);
-        let cw = th
-            .s(self.size.0)
-            .min(w - 2.0 * m)
-            .max(th.s(QUICK_MIN.0).min(w))
-            .round();
-        let ch = th
-            .s(self.size.1)
-            .min(h - 2.0 * m)
-            .max(th.s(QUICK_MIN.1).min(h))
-            .round();
+        let cw = th.s(self.size.0).min((w - 2.0 * m).max(0.0)).round();
+        let ch = th.s(self.size.1).min((h - 2.0 * m).max(0.0)).round();
         let gap = th.s(10.0);
         let x = (at.0 - cw * 0.5).clamp(m, (w - cw - m).max(m)).round();
         let below = at.1 + gap + ch <= h - m;
