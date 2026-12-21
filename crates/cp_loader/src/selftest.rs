@@ -2031,17 +2031,17 @@ impl SelfTest {
                         "suivre un parametre pose le bridge et le lien du pad",
                     ),
                     (
-                        "lfo_link",
+                        "shape_link",
                         "1",
-                        "une source tiree pose la banque, le lien la lit",
+                        "une source tiree pose les Shapes, le lien la lit",
                     ),
-                    ("slot2_on", "1", "le slot tire s'allume"),
+                    ("slot2_on", "1", "la forme tiree s'allume"),
                     (
                         "bus_link",
                         "1",
                         "deux sources : le parametre lit un bus du Mod Mix",
                     ),
-                    ("bus_input", "1", "l'entree du bus lit la banque"),
+                    ("bus_input", "1", "l'entree du bus lit les Shapes"),
                     (
                         "pad_link_after",
                         "1",
