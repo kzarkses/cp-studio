@@ -252,6 +252,13 @@ Cedric : la molette nue sur un bouton (régler ou défiler).
   une case changée ailleurs (un geste après un overdub n'efface plus rien).
 - ✅ (20/12, 3db428d) La clock MIDI externe suivie en lecture, même sans
   Start (la vitesse de lecture suit le maître, « EXT » au transport).
+- ✅ (21/12) La tranche suit la grammaire : un effet s'ouvre au clic (la
+  rangée montrée n'était pas sa place dans la chaîne), Ctrl+clic le
+  contourne, Alt+clic le retire, on le glisse (Ctrl : copie) ; un envoi
+  ouvre son panneau au clic (Ctrl+clic : couper) ; le solo comme REAPER ;
+  le sidechain au glisser (la sortie d'une tranche sur un effet : 3/4).
+- ✅ (21/12) Un pattern du séquenceur devient un clip de la Session (sa
+  puce glissée, ou son menu), à la loi du JSFX.
 - ☐ Le clavier en données ; le décompte ; la capture MIDI ; sortir
   d'Arrange Rec sans arrêter ; les items déjà là.
 
