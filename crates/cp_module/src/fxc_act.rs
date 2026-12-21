@@ -450,6 +450,38 @@ impl App {
             .is_some_and(|p| p.sel && !p.srcs.is_empty())
     }
 
+    /// Le neutre propre d'une source (sans polarite de lien) : celui que le
+    /// plan pose (une forme unipolaire : 0).
+    fn fxc_natural_center(&self, slot: i32) -> f64 {
+        use cp_fxc::slots::shapes;
+        let uni = shapes::slot(slot).is_some_and(|n| {
+            self.fxc
+                .shapes
+                .as_ref()
+                .is_some_and(|j| j.r(shapes::p(n, shapes::Field::Polarity)) < 0.5)
+        });
+        cp_fxc::slots::source_center(slot, uni)
+    }
+
+    /// Le popover d'un bouton module dit ses valeurs (base, valeur jouee,
+    /// RANGE) dans les unites de l'effet : REAPER les met en texte, au plus
+    /// une fois par battement et seulement quand elles ont change.
+    pub(crate) fn fxc_modpop_texts(&mut self) {
+        let Some((key, vals)) = self
+            .fxc
+            .view
+            .modpop_wants()
+            .map(|(k, v)| (k.to_string(), v))
+        else {
+            return;
+        };
+        let Some((t, fx, p)) = self.fxc_loc(&key) else {
+            return;
+        };
+        let texts = vals.map(|v| self.r.xc_format_at(t, fx, p, v).unwrap_or_default());
+        self.fxc.view.set_modpop_texts(&key, vals, texts);
+    }
+
     /// La valeur qu'un parametre a dans REAPER (sa base s'il est lie).
     fn fxc_read_norm(&self, key: &str) -> f64 {
         self.fxc_loc(key)
@@ -918,6 +950,52 @@ impl App {
                 }
                 self.fxc_changed();
             }
+            // UNI / BI d'un lien, d'un lien sur un lien (le popover d'un
+            // bouton module).
+            Ctl::LinkPol(k, i) => {
+                let Some(slot) = self
+                    .fxc
+                    .t
+                    .params
+                    .get(&k)
+                    .and_then(|p| p.srcs.get(i))
+                    .map(|s| s.slot)
+                else {
+                    return;
+                };
+                let natural = self.fxc_natural_center(slot);
+                if let Some(s) = self.fxc.t.param_mut(&k).srcs.get_mut(i) {
+                    s.toggle_pol(natural);
+                }
+                self.fxc_count("link_pol");
+                self.fxc_changed();
+            }
+            Ctl::DmodPol(k, i, j) => {
+                let Some(slot) = self
+                    .fxc
+                    .t
+                    .params
+                    .get(&k)
+                    .and_then(|p| p.srcs.get(i))
+                    .and_then(|s| s.dmods.get(j))
+                    .map(|d| d.slot)
+                else {
+                    return;
+                };
+                let natural = self.fxc_natural_center(slot);
+                if let Some(d) = self
+                    .fxc
+                    .t
+                    .param_mut(&k)
+                    .srcs
+                    .get_mut(i)
+                    .and_then(|s| s.dmods.get_mut(j))
+                {
+                    d.toggle_pol(natural);
+                }
+                self.fxc_count("link_pol");
+                self.fxc_changed();
+            }
             Ctl::Pill(axis) => {
                 if axis == 0 {
                     self.fxc.t.pad.src_x = 0;
@@ -1310,6 +1388,21 @@ impl App {
 
     fn fxc_drop(&mut self, slot: i32, c: Ctl) {
         match c {
+            // Une puce sous un bouton module : la source module le montant
+            // de CE lien (une voie de profondeur du Mod Mix).
+            Ctl::DmodDrop(k, i) => {
+                if slot == 0 {
+                    return;
+                }
+                match cp_fxc::links::add_dmod(&mut self.fxc.t, &self.fxc.plan, &k, i, slot) {
+                    Ok(()) => {
+                        self.fxc_arm(slot);
+                        self.fxc_count("dmod_drop");
+                        self.fxc_changed();
+                    }
+                    Err(e) => self.fxc_say(e),
+                }
+            }
             Ctl::Knob(k) | Ctl::Src(k) | Ctl::Sel(k) => {
                 if slot < 0 {
                     // Un axe du pad : le parametre suit le pad sur cet axe.
@@ -1557,17 +1650,27 @@ impl App {
             i if (M_DMOD..M_DMOD + 4000).contains(&i) => {
                 let r = (i - M_DMOD) / 1000;
                 let slot = ((i - M_DMOD) % 1000) as i32 - 500;
-                if let Some(s) = ps.srcs.get_mut(r as usize) {
-                    match s.dmods.iter().position(|d| d.slot == slot) {
-                        Some(j) => {
+                let had = ps
+                    .srcs
+                    .get(r as usize)
+                    .and_then(|s| s.dmods.iter().position(|d| d.slot == slot));
+                match had {
+                    Some(j) => {
+                        if let Some(s) = ps.srcs.get_mut(r as usize) {
                             s.dmods.remove(j);
                         }
-                        None if s.dmods.len() < MAX_SOURCES => {
-                            s.dmods.push(cp_fxc::model::Src::new(slot, 0.25));
-                            self.fxc_arm(slot);
-                            self.fxc_count("dmod");
+                    }
+                    // Le chemin du lacher sur une puce : memes limites.
+                    None => {
+                        let (k, i) = (key.to_string(), r as usize);
+                        match cp_fxc::links::add_dmod(&mut self.fxc.t, &self.fxc.plan, &k, i, slot)
+                        {
+                            Ok(()) => {
+                                self.fxc_arm(slot);
+                                self.fxc_count("dmod");
+                            }
+                            Err(e) => self.fxc_say(e),
                         }
-                        None => self.fxc_say("four sources at most on one depth"),
                     }
                 }
             }
