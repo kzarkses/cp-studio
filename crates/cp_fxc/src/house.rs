@@ -93,7 +93,11 @@ pub const ALL: [Kind; 32] = [
     Kind::Vowel,
 ];
 
-/// Les familles du menu rapide (`FxPopup.dc.html`), dans son ordre.
+/// Les familles du menu rapide (`FxPopup.dc.html`), dans son ordre. Les
+/// memes, aux memes noms et dans le meme ordre, que `cp_fxlist::house::Family`
+/// (la table du menu rapide) ; les titres de [`Spec::title`] sont ses
+/// `HouseFx::name` : a la fusion, l'une se pose sur l'autre (seul le signe,
+/// [`Cat::glyph`], est en plus ici).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cat {
     Dynamics,
