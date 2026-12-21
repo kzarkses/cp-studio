@@ -827,13 +827,39 @@ impl Pop {
                 self.hits.push((dr, Hit::Swatch(SWATCH_DEFAULT)));
             }
             Kind::Panel(st) => {
-                let bw = th.s(660.0).min(w - 2.0 * m).max(th.s(240.0).min(w));
-                let bh = th.s(600.0).min(h - 2.0 * m).max(th.s(160.0).min(h));
-                let x = (self.at.0 + th.s(20.0) - bw).clamp(m, (w - bw - m).max(m));
-                let y = self.at.1.clamp(m, (h - bh - m).max(m));
+                let head = th.s(40.0);
+                // Une seule section : pas de rail, une carte a la hauteur de
+                // ses rangees, posee a la souris comme un menu (le reglage
+                // d'un envoi de la Session, une region audio).
+                let single = st.p.sections.len() == 1;
+                let (x, y, bw, bh) = if single {
+                    let rows_h: f32 = st.p.sections[0]
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            row_h(&tk, row)
+                                + if matches!(row, Row::Head(_)) {
+                                    0.0
+                                } else {
+                                    th.s(2.0)
+                                }
+                        })
+                        .sum();
+                    let bw = th.s(320.0).min(w - 2.0 * m);
+                    let bh = (head + th.s(24.0) + rows_h)
+                        .min(h - 2.0 * m)
+                        .max(th.s(120.0).min(h));
+                    let (x, y) = place(bw, bh, self.at.0, self.at.1, w, h, m);
+                    (x, y, bw, bh)
+                } else {
+                    let bw = th.s(660.0).min(w - 2.0 * m).max(th.s(240.0).min(w));
+                    let bh = th.s(600.0).min(h - 2.0 * m).max(th.s(160.0).min(h));
+                    let x = (self.at.0 + th.s(20.0) - bw).clamp(m, (w - bw - m).max(m));
+                    let y = self.at.1.clamp(m, (h - bh - m).max(m));
+                    (x, y, bw, bh)
+                };
                 let r = R::new(x, y, bw, bh);
                 self.bodies.push(r);
-                let head = th.s(40.0);
                 let cx = R::new(
                     r.right() - th.s(32.0),
                     y + th.s(8.0),
@@ -842,9 +868,16 @@ impl Pop {
                 );
                 self.hits.push((cx, Hit::Close));
                 let compact = bw < th.s(480.0);
-                let rail_w = if compact { th.s(48.0) } else { th.s(168.0) };
+                let rail_w = if single {
+                    0.0
+                } else if compact {
+                    th.s(48.0)
+                } else {
+                    th.s(168.0)
+                };
+                let pad = if single { th.s(14.0) } else { th.s(20.0) };
                 let ih = th.s(30.0);
-                for i in 0..st.p.sections.len() {
+                for i in (0..st.p.sections.len()).filter(|_| !single) {
                     let rr = R::new(
                         x + th.s(8.0),
                         y + head + th.s(10.0) + i as f32 * (ih + th.s(2.0)),
@@ -854,9 +887,9 @@ impl Pop {
                     self.hits.push((rr, Hit::Rail(i)));
                 }
                 let content = R::new(
-                    x + rail_w + th.s(20.0),
+                    x + rail_w + pad,
                     y + head + th.s(14.0),
-                    bw - rail_w - th.s(40.0),
+                    bw - rail_w - 2.0 * pad,
                     bh - head - th.s(24.0),
                 );
                 st.content = content;
@@ -1669,23 +1702,26 @@ impl Pop {
             })
             .collect();
         let rail_w = rails.first().map_or(0.0, |(rr, _)| rr.w + tk.s(16.0));
-        rrect_c(
-            cv,
-            r.x + 1.0,
-            r.y + head + 1.0,
-            rail_w - 1.0,
-            r.h - head - 2.0,
-            rad - 1.0,
-            Corners(Corners::BL),
-            p.rail,
-        );
-        cv.fill_rect(
-            r.x + rail_w,
-            r.y + head + 1.0,
-            1.0,
-            r.h - head - 2.0,
-            p.line,
-        );
+        // Une seule section : pas de rail.
+        if !rails.is_empty() {
+            rrect_c(
+                cv,
+                r.x + 1.0,
+                r.y + head + 1.0,
+                rail_w - 1.0,
+                r.h - head - 2.0,
+                rad - 1.0,
+                Corners(Corners::BL),
+                p.rail,
+            );
+            cv.fill_rect(
+                r.x + rail_w,
+                r.y + head + 1.0,
+                1.0,
+                r.h - head - 2.0,
+                p.line,
+            );
+        }
         let compact = rail_w < tk.s(100.0);
         for (rr, i) in rails {
             let Some(s) = st.p.sections.get(i) else {

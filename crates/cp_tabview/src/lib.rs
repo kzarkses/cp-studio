@@ -1391,26 +1391,8 @@ pub fn vibrato_curve(len: f64, bpm: f64) -> Vec<(f64, f32)> {
     v
 }
 
-/// Un clic sur Solo, comme dans REAPER : seul (en place), Alt (sans tenir
-/// compte du routage), Ctrl (toutes les pistes), Ctrl + Alt (exclusif).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SoloHow {
-    Toggle,
-    IgnoreRouting,
-    All,
-    Exclusive,
-}
-
-impl SoloHow {
-    pub fn of(m: Mods) -> SoloHow {
-        match (m.ctrl, m.alt) {
-            (true, true) => SoloHow::Exclusive,
-            (true, false) => SoloHow::All,
-            (false, true) => SoloHow::IgnoreRouting,
-            _ => SoloHow::Toggle,
-        }
-    }
-}
+/// Un clic sur Solo, comme dans REAPER (la grammaire commune, `cp_ui`).
+pub use cp_ui::gesture::SoloHow;
 
 /// Comment une note se joue, pour l'infobulle et la ligne d'etat :
 /// « · hammer-on », « · slide », « · slide in from below », « · bend full ».
