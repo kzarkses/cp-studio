@@ -590,6 +590,8 @@ pub struct Engine {
     mod_dirty: bool,
     /// Le niveau de sortie passait dans les voix au tick d'avant.
     level_pv: bool,
+    /// Les formes d'une voix pour le tick (une voix a la fois).
+    vbuf: Box<[[f64; TICK]; modu::SLOTS]>,
     rprev: [f64; r::N],
     rfresh: bool,
     out: Outputs,
@@ -655,6 +657,7 @@ impl Engine {
             mrt: ModRt::new(sr),
             mod_dirty: false,
             level_pv: false,
+            vbuf: Box::new([[0.0; TICK]; modu::SLOTS]),
             rprev: [0.0; r::N],
             rfresh: true,
             out: Outputs::default(),
@@ -2084,7 +2087,7 @@ impl Engine {
         };
         for v in self.voices.iter_mut() {
             if v.active {
-                render_voice(v, &c, &sh, &mut acc);
+                render_voice(v, &c, &sh, &mut acc, &mut self.vbuf);
             }
         }
         for s in 0..n {
@@ -2357,7 +2360,13 @@ fn norm_of(sm: &[Smooth; N_SM], i: usize) -> f64 {
 // ---------------------------------------------------------------------------
 // Le rendu d'une voix, pour un tick.
 
-fn render_voice(v: &mut Voice, c0: &Ctx, sh: &Shared, acc: &mut [[f64; TICK]; 2]) {
+fn render_voice(
+    v: &mut Voice,
+    c0: &Ctx,
+    sh: &Shared,
+    acc: &mut [[f64; TICK]; 2],
+    vbuf: &mut [[f64; TICK]; modu::SLOTS],
+) {
     let n = c0.n;
     // Le glide : un pole par tick (le Sound Gen, au bloc).
     if v.pitch != v.target {
@@ -2380,13 +2389,12 @@ fn render_voice(v: &mut Voice, c0: &Ctx, sh: &Shared, acc: &mut [[f64; TICK]; 2]
     // La modulation interne : les formes de la voix pour le tick, et sa copie
     // du tick, que les routes menent a chaque echantillon.
     let md = sh.md;
-    let mut vbuf = [[0.0f64; TICK]; modu::SLOTS];
     let mut sums = [0.0f64; ROUTES];
     let mut own: Option<Ctx> = None;
     if md.active() {
-        md.voice_tick(&mut v.vm, n, &mut vbuf);
+        md.voice_tick(&mut v.vm, n, vbuf);
         let mut o = c0.clone();
-        voice_prep(&mut o, md, &vbuf, n, &mut sums);
+        voice_prep(&mut o, md, vbuf, n, &mut sums);
         own = Some(o);
     }
     // Un etat de filtre qui n'est plus un nombre, ou qui tombe dans les
@@ -2407,23 +2415,22 @@ fn render_voice(v: &mut Voice, c0: &Ctx, sh: &Shared, acc: &mut [[f64; TICK]; 2]
     v.vg_prev = v.vg.z;
     let one_shot = (0..LAYERS).any(|l| c0.audible[l] && c0.lay[l].mode == Mode::Sample);
     let ampc = sh.amp;
+    // L'ampli du tick, d'un trait.
+    let mut envs = [0.0f64; TICK];
+    let alive = v
+        .amp
+        .render(&ampc.shape, ampc.dec, ampc.rel, &mut envs[..n]);
+    let mut done = false;
 
     for s in 0..n {
         // Les routes a cet echantillon : le niveau et la coupure de la voix,
         // le reste dans sa copie du tick.
         let (lev, cut) = match own.as_mut() {
-            Some(o) => voice_mods(o, md, &vbuf, s, &mut sums),
+            Some(o) => voice_mods(o, md, vbuf, s, &mut sums),
             None => (1.0, 0.0),
         };
         let c: &Ctx = own.as_ref().unwrap_or(c0);
-        // L'ampli : sa forme, a l'echantillon.
-        let env = match v.amp.step(&ampc.shape, ampc.dec, ampc.rel) {
-            Some(e) => e,
-            None => {
-                v.active = false;
-                return;
-            }
-        };
+        let env = envs[s];
         // Les generateurs, au taux de base ou surechantillonnes.
         let (a, b) = if c.os == 2 {
             let (a0, b0) = gen_step(v, c, sh, s);
@@ -2438,13 +2445,15 @@ fn render_voice(v: &mut Voice, c0: &Ctx, sh: &Shared, acc: &mut [[f64; TICK]; 2]
             let d = c.v(r::DRIVE, s);
             (dsp::drive(a, d), dsp::drive(b, d))
         };
-        // Tout ce qui jouait une fois a fini : la voix se relache.
+        // Tout ce qui jouait une fois a fini : la voix se relache (au bout
+        // du tick : elle ne sonne deja plus).
         if one_shot
+            && !done
             && !v.amp.rel
             && (0..LAYERS).all(|l| !c.audible[l] || c.lay[l].mode != Mode::Sample || v.lay[l].done)
             && (0..LAYERS).all(|l| !c.audible[l] || c.lay[l].mode == Mode::Sample)
         {
-            v.amp.release(&ampc.shape);
+            done = true;
         }
         // Le filtre (TPT SVF), sa coupure en octaves.
         let oct = fb0 + dfb * (s + 1) as f64 + c.v(r::ENV, s) * env + cut;
@@ -2463,6 +2472,12 @@ fn render_voice(v: &mut Voice, c0: &Ctx, sh: &Shared, acc: &mut [[f64; TICK]; 2]
         }
         acc[0][s] += a * amp;
         acc[1][s] += b * amp;
+    }
+    if done {
+        v.amp.release(&ampc.shape);
+    }
+    if !alive {
+        v.active = false;
     }
 }
 

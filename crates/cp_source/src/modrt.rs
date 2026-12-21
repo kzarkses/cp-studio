@@ -197,45 +197,50 @@ impl Amp {
         }
     }
 
-    /// Un echantillon : le niveau, ou `None` quand la voix s'eteint. `dec` :
-    /// le pole du palier (la vitesse de la chute) ; `rel` : celui du
-    /// relacher, quand une forme finie tient encore un niveau apres le
-    /// note-off.
+    /// UN TICK : le niveau de chaque echantillon dans `out` ; rend faux
+    /// quand la voix s'eteint (sous -100 dB et plus rien a venir : au bout
+    /// du tick, la v0.3 l'eteignait a l'echantillon, l'ecart reste sous
+    /// 1e-5). La forme se rend d'un trait (le chemin court du coeur) : rien
+    /// ne la refrappe ni ne la relache pendant un tick (les notes, les fronts
+    /// de la porte, l'accord coupent les ticks). `dec` : le pole de la chute
+    /// (l'ecart a la forme y retombe) ; `rel` : celui du relacher, quand une
+    /// forme finie tient encore un niveau apres le note-off.
     #[inline]
-    pub fn step(&mut self, sh: &Shape, dec: f64, rel: f64) -> Option<f64> {
-        let mut o = [0.0];
-        self.core.render(sh, &mut o);
-        let t = o[0];
-        let st = self.core.state();
-        match st {
+    pub fn render(&mut self, sh: &Shape, dec: f64, rel: f64, out: &mut [f64]) -> bool {
+        let ended = self.rel && self.core.state() == State::End;
+        self.core.render(sh, out);
+        if ended {
             // Une forme finie qui tient un niveau, la note lachee : elle
             // s'eteint au temps du relacher.
-            State::End if self.rel => self.env -= self.env * rel,
-            _ => {
-                if self.fix != 0.0 {
-                    self.fix -= self.fix * dec;
-                    if self.fix.abs() < 1e-12 {
-                        self.fix = 0.0;
-                    }
-                }
-                self.env = t + self.fix;
+            for o in out.iter_mut() {
+                self.env -= self.env * rel;
+                *o = self.env;
+            }
+        } else if self.fix != 0.0 {
+            for o in out.iter_mut() {
+                self.fix -= self.fix * dec;
+                *o += self.fix;
+            }
+            if self.fix.abs() < 1e-12 {
+                self.fix = 0.0;
             }
         }
-        if !self.env.is_finite() {
-            self.env = 0.0;
+        if let Some(&last) = out.last() {
+            self.env = if last.is_finite() { last } else { 0.0 };
         }
         if self.env < ENV_END {
-            let dead = match st {
+            let t = self.core.output();
+            let dead = match self.core.state() {
                 State::End => true,
                 State::Hold => t < ENV_END,
                 State::Release => self.future(sh) < ENV_END,
                 _ => false,
             };
             if dead {
-                return None;
+                return false;
             }
         }
-        Some(self.env)
+        true
     }
 
     /// La plus haute valeur que le relacher peut encore atteindre (la fin

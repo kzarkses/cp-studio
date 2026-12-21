@@ -386,8 +386,8 @@ L'ordre :
      automatisable), l'état CPSRC4 (aucun fichier à la réouverture) ;
    - l'ampli d'une voix est une forme : générée des réglages DAHDSR (le son
      de la v0.3 à 4e-5 près) ou dessinée, DLY/A/H/D/S/R en raccourcis ;
-   - coût, pire cas (16 voix, 8 routes à 1 kHz par voix) : 192 ms par
-     seconde de son contre 74 sans modulation (release).
+   - coût, pire cas (16 voix, 8 routes à 1 kHz par voix) : 185 ms par
+     seconde de son contre 61 sans modulation (release ; la v0.3 : 54).
    Reste : l'interface (dessiner l'ampli, voir les routes internes) ; les
    sources de note par voix (NOTE, VEL, RAND) ; à entendre dans REAPER.
 

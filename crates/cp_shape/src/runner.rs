@@ -792,7 +792,15 @@ impl Core {
                 };
                 let moving = matches!(self.st, State::Run | State::Release);
                 let scaled = sustain && matches!(self.st, State::Release | State::End);
+                // Tenue (le palier, la fin, le repos) : la meme valeur a
+                // chaque echantillon, calculee une fois.
+                let mut held: Option<f64> = None;
                 for o in out[..m].iter_mut() {
+                    if let Some(h) = held {
+                        *o = h;
+                        done += 1;
+                        continue;
+                    }
                     if moving {
                         let p = self.base + self.inc * (self.cnt + 1.0);
                         if p >= limit {
@@ -825,6 +833,9 @@ impl Core {
                         v = clamp01(v);
                     }
                     *o = neutral + (v - neutral) * amt;
+                    if !moving {
+                        held = Some(*o);
+                    }
                     done += 1;
                 }
             }

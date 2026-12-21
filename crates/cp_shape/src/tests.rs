@@ -1569,9 +1569,9 @@ fn the_segment_cache_is_exact() {
 
 /// Le cout du rendu a l'echantillon (`cargo test --release -p cp_shape --
 /// --ignored --nocapture bench`) : mesure le 21 decembre, 17 ns par
-/// echantillon pour un sinus a 1 kHz (un cosinus), 6 ns pour l'ampli, 7 ns
-/// pour une scie tiree au hasard (le segment en cache et le chemin court) ;
-/// 50, 40 et 112 ns avec la seule evaluation complete.
+/// echantillon pour un sinus a 1 kHz (un cosinus), 7 ns pour une scie tiree
+/// au hasard (le segment en cache et le chemin court), 1,5 ns pour un ampli
+/// tenu a son palier ; 50, 112 et 40 ns avec la seule evaluation complete.
 #[test]
 #[ignore]
 fn bench_render_cost() {

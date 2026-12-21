@@ -55,7 +55,8 @@
 //! l'y ecrit (une table par boite aux lettres, une profondeur par route en
 //! parametre) et garde le lien de REAPER a profondeur nulle. Le cout, pire cas
 //! (16 voix, 8 routes a 1 kHz par voix) : 12 % d'un coeur de plus que le meme
-//! son sans modulation.
+//! son sans modulation. L'ampli en forme, lui : 16 voix pour 61 ms par
+//! seconde de son, contre 54 ms en v0.3.
 
 mod dsp;
 mod engine;

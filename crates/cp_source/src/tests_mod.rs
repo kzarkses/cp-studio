@@ -681,7 +681,7 @@ fn everything_at_1khz_on_16_voices_stays_finite_and_bounded() {
 /// hauteur, la coupure, le niveau et la FM. Le cout est mesure contre le meme
 /// son sans modulation (`cargo test --release -p cp_source -- --ignored
 /// --nocapture cost_report` pour les nombres en release : le 21 decembre,
-/// 74 ms sans modulation, 192 ms avec, pour une seconde de son ; 12 % d'un
+/// 61 ms sans modulation, 185 ms avec, pour une seconde de son ; 12 % d'un
 /// coeur de plus).
 fn worst_case(modded: bool) -> f64 {
     let mut e = engine(|v| {
@@ -832,10 +832,11 @@ fn a_drawn_amp_plays_its_shape_and_the_knobs_are_shortcuts() {
 
 /// Le cout par morceaux (`cargo test --release -p cp_source -- --ignored
 /// --nocapture breakdown`), mesure le 21 decembre pour une seconde de son, 16
-/// voix : rien 75 ms ; 8 routes lentes globales vers Drive 94 ms (le chemin
-/// d'une voix modulee) ; lentes par voix 126 ms ; a 1 kHz globales 99 ms ; a
-/// 1 kHz par voix 167 ms ; une route de hauteur a 1 kHz par voix 122 ms ; une
-/// route de niveau 106 ms.
+/// voix : la v0.3 (ampli DAHDSR) 54 ms ; sans modulation (l'ampli en forme)
+/// 61 ms ; 8 routes lentes globales vers Drive 77 ms (le chemin d'une voix
+/// modulee) ; lentes par voix 108 ms ; a 1 kHz globales 79 ms ; a 1 kHz par
+/// voix 151 ms ; une route de hauteur a 1 kHz par voix 112 ms ; une route de
+/// niveau 90 ms.
 #[test]
 #[ignore]
 fn cost_breakdown() {
@@ -871,6 +872,21 @@ fn cost_breakdown() {
         t.elapsed().as_secs_f64() * 1000.0
     };
     let drive = [p::DRIVE; 8];
+    let v03 = {
+        let mut e = engine03(|v| {
+            v[p::B_ON] = 1.0;
+            v[layer_x(0, x::FM)] = 0.3;
+            v[p::SUSTAIN] = 1.0;
+        });
+        for k in 0..16 {
+            e.note_on(40 + k, 0.8);
+        }
+        let _ = render03(&mut e, 512, 512);
+        let t = std::time::Instant::now();
+        let _ = render03(&mut e, 48000, 512);
+        t.elapsed().as_secs_f64() * 1000.0
+    };
+    eprintln!("la v0.3 (ampli DAHDSR) : {v03:.1} ms");
     eprintln!("rien : {:.1} ms", run(&[], 1.0, false));
     eprintln!(
         "8 x drive lentes globales : {:.1} ms",
