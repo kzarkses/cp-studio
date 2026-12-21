@@ -2135,7 +2135,7 @@ impl SelfTest {
             }
             // Une piste du Sound Gen : la WorkStation arrive, CP Source le
             // remplace (les valeurs de `cp_fxc::convert`), il est range, et
-            // l'ENV 2 lache sur ReaEQ lit le JSFX Notes.
+            // l'ENV 2 lache sur ReaEQ devient une forme que son lien lit.
             32 => {
                 if t < 0.3 {
                     return false;
@@ -2160,9 +2160,21 @@ impl SelfTest {
                     ),
                     ("values", "1", "CP Source recoit les valeurs converties"),
                     ("known", "1", "scie, -12 et -5 demi-tons, LP 2000 Hz, 0,1 s"),
-                    ("env_link", "1", "le lien de l'ENV 2 lit le JSFX Notes"),
-                    ("notes", "1", "les ENV 2-4 du Sound Gen dans le JSFX Notes"),
-                    ("model", "1", "le modele garde l'ENV 2 sur ReaEQ"),
+                    (
+                        "env_link",
+                        "1",
+                        "le lien de l'ENV 2 lit la sortie de sa forme",
+                    ),
+                    (
+                        "notes",
+                        "1",
+                        "les ENV 2-4 du Sound Gen deviennent des Shapes (la loi exacte, sans JSFX Notes)",
+                    ),
+                    (
+                        "model",
+                        "1",
+                        "le modele garde la forme de l'ENV 2 sur ReaEQ",
+                    ),
                 ];
                 for (k, want, what) in checks {
                     self.say(field(&st, k) == want, format!("Conversion : {what}"));
