@@ -3289,7 +3289,7 @@ fn src_editor(b: &mut B, d: &Data, slot: i32, title: &str, r: R) -> f32 {
 /// Ce que la source `slot` mene, et de combien (la maquette : le nom, une
 /// barre de 10 px remplie depuis le milieu, la valeur dans 36 px a droite) ;
 /// rien : une ligne estompee. Rend le bas.
-fn targets(b: &mut B, d: &Data, slot: i32, col: Color, r: R, y0: f32) -> f32 {
+pub(crate) fn targets(b: &mut B, d: &Data, slot: i32, col: Color, r: R, y0: f32) -> f32 {
     let tk = b.tk;
     let c = tk.c;
     let bh = tk.h.sm;

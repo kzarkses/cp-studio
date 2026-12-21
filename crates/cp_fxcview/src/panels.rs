@@ -293,7 +293,9 @@ pub(crate) fn env_editor(b: &mut B, d: &Data, n: u8, title: &str, r: R) -> f32 {
         },
         "Envelope timing: seconds, or steps of a tempo division",
     );
-    y + tk.h.sm
+    // Ce qu'elle mene, et de combien.
+    let y = y + tk.h.sm + tk.sp.x5;
+    crate::build::targets(b, d, slot, col, r, y)
 }
 
 // ---------------------------------------------------------------------------
