@@ -21,6 +21,7 @@ pub mod big;
 mod build;
 mod damage;
 mod draw;
+pub mod modpop;
 pub mod panels;
 pub mod patch;
 mod patch_build;
@@ -476,6 +477,26 @@ pub enum Ctl {
     /// modulateur de sa profondeur).
     DmodDepth(String, usize, usize),
     DmodRemove(String, usize, usize),
+    /// La polarite d'un lien (parametre, rang de la source) : un clic
+    /// bascule UNI <-> BI.
+    LinkPol(String, usize),
+    /// La polarite d'un lien sur un lien (parametre, rang, rang).
+    DmodPol(String, usize, usize),
+    /// Le popover d'un bouton module (`modpop`) : sa carte (elle garde la
+    /// souris), le fermer. La vue s'en charge.
+    ModPopBody,
+    ModPopClose,
+    /// RANGE du popover : jusqu'ou toutes les modulations du parametre
+    /// emmenent le bouton ; tirer une poignee regle les montants de ce cote
+    /// (des `Act::Value` de [`Ctl::LinkDepth`]).
+    ModRange(String),
+    /// Une puce sous un bouton module pendant qu'on porte une pastille :
+    /// lachee dessus, la source module la profondeur de ce lien (parametre,
+    /// rang de la source).
+    DmodDrop(String, usize),
+    /// Le plateau de ces puces (et le pont jusqu'au bouton) : il garde la
+    /// pastille portee.
+    ModTray,
     // La barre d'etat.
     Pill(u8),
     AxisKnob(u8),
@@ -819,6 +840,25 @@ enum Drag {
     },
     /// Un geste dans le dessin du grand editeur (son brouillon : `big`).
     Shape(big::G),
+    /// Un montant du popover d'un bouton module : absolu (le clic pose la
+    /// valeur sous la souris) ; Shift, fin et relatif (x et valeur de
+    /// depart, -1..1).
+    Amount {
+        ctl: Ctl,
+        r: R,
+        fine: Option<(f32, f64)>,
+    },
+    /// RANGE du popover : une poignee tiree (vrai : celle du haut) ; les
+    /// profondeurs et neutres des modulations au depart.
+    ModRange {
+        key: String,
+        r: R,
+        hi: bool,
+        base: f64,
+        spans: Vec<(f64, f64)>,
+        x0: f32,
+        moved: bool,
+    },
 }
 
 impl View {
@@ -956,6 +996,18 @@ pub struct View {
     pub patch: patch::Patch,
     /// Le grand editeur d'une forme, par-dessus (PANELS ou PATCH).
     pub big: big::Big,
+    /// Le popover d'un bouton module (la maquette ModPopup), ouvert.
+    pub(crate) modpop: Option<modpop::ModPop>,
+    /// Le bouton module survole et depuis quand (il s'ouvre en popover au
+    /// bout de [`modpop::DWELL`]).
+    pub(crate) dwell: Option<(Ctl, Instant)>,
+    /// Le popover avant le dernier clic, et ou (un double-clic le rend tel
+    /// qu'il etait : le premier clic ne l'a pas change pour de bon).
+    pub(crate) pop_undo: Option<(Ctl, Option<modpop::ModPop>)>,
+    /// Le bouton module sous la pastille portee : ses puces sont posees.
+    pub(crate) tray: Option<Ctl>,
+    /// Ce que dit la pastille portee (aucun : le nom de sa source).
+    pub(crate) carry_hint: String,
 }
 
 /// Les pistes dont la vue retient la voie ouverte.
@@ -1031,6 +1083,11 @@ impl View {
             reveal: false,
             patch: patch::Patch::default(),
             big: big::Big::default(),
+            modpop: None,
+            dwell: None,
+            pop_undo: None,
+            tray: None,
+            carry_hint: String::new(),
         }
     }
 
@@ -1092,9 +1149,14 @@ impl View {
                 ctl, moved: true, ..
             } => Some(Act::End(ctl)),
             Drag::Shape(_) => self.big_end(),
+            Drag::Amount { ctl, .. } => Some(Act::End(ctl)),
+            Drag::ModRange {
+                key, moved: true, ..
+            } => Some(Act::End(Ctl::ModRange(key))),
             _ => None,
         };
         self.patch.link = None;
+        self.tray = None;
         self.pending.extend(a);
         self.mark();
     }
@@ -1134,6 +1196,7 @@ impl View {
     pub fn open_pop(&mut self, p: Pop) {
         self.drag = None;
         self.carry = None;
+        self.modpop = None;
         self.zone_preview = None;
         self.pop = Some(p);
         self.mark();
@@ -1296,6 +1359,7 @@ impl View {
             self.patch_prepare(d, th, w, h);
         }
         self.big_prepare(d, th, w, h);
+        self.modpop_prepare(d);
         let (items, content) = build::build(self, d, th, w, h);
         self.prev = std::mem::replace(&mut self.items, items);
         self.content_h = content;
@@ -1321,6 +1385,8 @@ impl View {
         if self.search_focus && !self.items.iter().any(|i| i.ctl == Ctl::Search) {
             self.search_focus = false;
         }
+        // Le popover d'un bouton module : ferme si l'image ne l'a pas pose.
+        self.modpop_after(d, th);
         let ov = self.overlay();
         self.prev_overlay = std::mem::replace(&mut self.drawn_overlay, ov);
         self.prev_dock_hot = std::mem::replace(&mut self.drawn_dock_hot, self.dock.hot);
@@ -1414,6 +1480,10 @@ impl View {
 
     /// Le texte d'aide d'un controle (les infobulles).
     pub fn label(&self, c: &Ctl) -> String {
+        // Le bouton dont la fenetre est ouverte : elle dit tout.
+        if self.modpop.as_ref().is_some_and(|m| &m.ctl == c) {
+            return String::new();
+        }
         self.items
             .iter()
             .rev()
@@ -1440,6 +1510,10 @@ impl View {
             };
         }
         let typing = self.search_focus || (self.patch.on && self.patch.find_focus);
+        // Echap ferme le popover d'un bouton module.
+        if !typing && vk_code == vk::ESCAPE && self.modpop.is_some() {
+            return KeyUse::Eat;
+        }
         if !typing && self.patch.on && self.patch_wants_key(vk_code) && !m.ctrl && !m.alt {
             return KeyUse::Eat;
         }
@@ -1526,6 +1600,11 @@ impl View {
                 return None;
             }
             self.close_big();
+            return Some(Act::Changed);
+        }
+        let typing = self.search_focus || (self.patch.on && self.patch.find_focus);
+        if !typing && vk_code == vk::ESCAPE && self.modpop.is_some() {
+            self.close_mod_pop();
             return Some(Act::Changed);
         }
         if self.patch.on && self.patch.find_focus {
@@ -1677,8 +1756,13 @@ impl View {
                 // suivent.
                 let step = self.lane_step_at(&c, x);
                 if c != self.hover || step != self.hover_step {
+                    let moved_on = c != self.hover;
                     self.hover = c;
                     self.hover_step = step;
+                    // Un bouton module : son arret ouvre sa fenetre.
+                    if moved_on {
+                        self.modpop_hover();
+                    }
                     self.mark();
                 }
                 // Le dessin du grand editeur : le point, le losange, la case
@@ -1691,6 +1775,7 @@ impl View {
             Ev::Leave => {
                 self.dock.hot = None;
                 self.mouse = (-1.0, -1.0);
+                self.dwell = None;
                 if self.drag.is_none() && self.hover != Ctl::None {
                     self.hover = Ctl::None;
                     self.mark();
@@ -1721,6 +1806,9 @@ impl View {
             self.cancel();
         }
         let c = self.hit(x, y);
+        // Le popover d'un bouton module : un appui dedans l'epingle, ailleurs
+        // le ferme (l'appui continue son chemin).
+        self.modpop_press(&c, x, y, dbl);
         if self.search_focus && c != Ctl::Search {
             self.search_focus = false;
             self.mark();
@@ -1749,8 +1837,9 @@ impl View {
             if b == Button::Left {
                 self.carry = None;
                 self.drag = None;
+                self.tray = None;
                 self.mark();
-                return (c != Ctl::None).then_some(Act::Drop(slot, c));
+                return self.drop_ctl(c).map(|c| Act::Drop(slot, c));
             }
         }
         if b == Button::Right && self.patch.on {
@@ -1794,6 +1883,12 @@ impl View {
         let look = self.look_of(&c).cloned();
         match (&c, look) {
             (Ctl::None, _) => None,
+            // Le popover : sa carte et le plateau des puces gardent la
+            // souris ; un montant, RANGE.
+            (Ctl::ModPopBody | Ctl::ModTray, _) => None,
+            (_, Some(Look::Amount { .. } | Look::ModRange(_))) => {
+                self.modpop_down(&c, x, dbl, mods.shift).flatten()
+            }
             (Ctl::PanelTab(i), _) => {
                 self.drag = Some(Drag::PanelTab {
                     panel: *i,
@@ -1903,6 +1998,8 @@ impl View {
                 // Le double-clic : le defaut (Alt et Shift gardent leurs
                 // gestes, la profondeur et le reglage fin).
                 if dbl && !mods.alt && !mods.shift {
+                    // Le premier clic n'a pas change la fenetre pour de bon.
+                    self.modpop_reset(&c);
                     return Some(Act::Reset(c));
                 }
                 self.drag = Some(Drag::Knob {
@@ -2142,6 +2239,9 @@ impl View {
         if let Some(a) = self.patch_drag_move(x, y, mods) {
             return a;
         }
+        if let Some(a) = self.modpop_drag(x, mods.shift) {
+            return a;
+        }
         let d = self.drag.clone()?;
         match d {
             Drag::Knob {
@@ -2263,6 +2363,8 @@ impl View {
                 });
                 self.carry = Some((slot, x, y));
                 self.hover = self.hit(x, y);
+                // Un bouton module sous la pastille : ses puces.
+                self.tray_follow();
                 self.mark();
                 Some(Act::Changed)
             }
@@ -2370,6 +2472,8 @@ impl View {
             | Drag::PatchLink { .. }
             | Drag::PatchDepth { .. }
             | Drag::PatchPan { .. } => None,
+            // Le popover : par `modpop_drag`.
+            Drag::Amount { .. } | Drag::ModRange { .. } => None,
             Drag::Scroll { z, y0, s0, k } => {
                 self.scroll[z as usize] = s0 + (y - y0) * k;
                 self.clamp_scroll(z as usize);
@@ -2386,6 +2490,9 @@ impl View {
             if let Some(a) = self.patch_up(dd, x, y) {
                 return a;
             }
+            if let Some(a) = self.modpop_up(dd) {
+                return a;
+            }
         }
         match d {
             Some(Drag::Knob {
@@ -2398,6 +2505,8 @@ impl View {
                 } else if self.map && self.linkable(&ctl) {
                     Some(Act::MapToggle(ctl))
                 } else {
+                    // Un clic sur un bouton module : sa fenetre.
+                    self.modpop_click(&ctl);
                     None
                 }
             }
@@ -2427,9 +2536,10 @@ impl View {
                     ));
                 }
                 self.carry = None;
+                self.tray = None;
                 self.mark();
                 let c = self.hit(x, y);
-                (c != Ctl::None).then_some(Act::Drop(slot, c))
+                self.drop_ctl(c).map(|c| Act::Drop(slot, c))
             }
             Some(Drag::Seam { .. }) | Some(Drag::LSeam { .. }) => Some(Act::Changed),
             Some(Drag::PanelTab { panel, moved, .. }) => {
@@ -2482,6 +2592,10 @@ impl View {
                 if here != ctl && !dropped {
                     return None;
                 }
+                if ctl == Ctl::ModPopClose {
+                    self.close_mod_pop();
+                    return None;
+                }
                 if let Some(a) = self.big_click(&ctl) {
                     return a;
                 }
@@ -2524,6 +2638,19 @@ impl View {
 
     fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, mods: Mods) -> Option<Act> {
         let c = self.hit(x, y);
+        // Le popover d'un bouton module : un montant tourne d'un cran, rien
+        // ne defile dessous.
+        if let Some(Look::Amount {
+            v, enabled: true, ..
+        }) = self.look_of(&c).cloned()
+        {
+            let k: f64 = if mods.shift || mods.ctrl { 0.01 } else { 0.04 };
+            let a = (((v + dy as f64 * k).clamp(-1.0, 1.0)) * 100.0).round() / 100.0;
+            return Some(Act::Value(c, (a + 1.0) / 2.0));
+        }
+        if self.modpop.as_ref().is_some_and(|m| m.card.has(x, y)) {
+            return None;
+        }
         // Le grand editeur ouvert : seuls ses boutons tournent, rien ne
         // defile dessous.
         if self.big.is_open() && !matches!(self.look_of(&c), Some(Look::Knob { .. })) {

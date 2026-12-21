@@ -27,6 +27,22 @@ pub struct Ring {
     /// Un arc fin (une source parmi plusieurs).
     pub thin: bool,
     pub dim: bool,
+    /// La profondeur de ce lien est modulee (des liens sur lui) : `lo` et
+    /// `hi` sont alors ce qu'il parcourt toujours, la fenetre qu'il a a son
+    /// plus petit montant.
+    pub swell: Option<Swell>,
+}
+
+/// Une modulation modulee (la maquette ModPopup) : l'anneau respire entre
+/// la fenetre de son plus petit montant (l'arc plein, un fantome dedans) et
+/// celle de son plus grand (un fantome dehors). `now` : la fenetre de
+/// l'instant, que la source du montant mene (elle respire avec elle).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swell {
+    /// La fenetre au plus grand montant (bas, haut).
+    pub max: (f64, f64),
+    /// La fenetre de l'instant.
+    pub now: (f64, f64),
 }
 
 /// Les polices : les roles de texte des jetons (`cp_ui::tokens`).
@@ -432,6 +448,43 @@ pub enum Look {
         label: String,
         color: Color,
     },
+    /// Le popover d'un bouton module, ou le plateau de ses puces (la
+    /// maquette ModPopup) : la carte, sa bande de titre (`head` px ; 0 :
+    /// aucune), son bec (`caret` : son x dans la carte ; `up` : en haut,
+    /// vers le bouton au-dessus ; sinon en bas) ; `tray` : le plateau (un
+    /// creux).
+    ModCard {
+        head: f32,
+        caret: f32,
+        up: bool,
+        tray: bool,
+    },
+    /// L'ombre d'un popover (celle des menus) : l'element la couvre, la
+    /// carte est `card`.
+    PopShadow {
+        card: R,
+    },
+    /// Un montant signe, -1..1 (la maquette : une piste de 6 px remplie
+    /// depuis le milieu dans la couleur de la source, un trait au milieu, le
+    /// pouce).
+    Amount {
+        v: f64,
+        color: Color,
+        enabled: bool,
+    },
+    /// Le coude d'une rangee de lien sur un lien ; `arrow` : la fleche de
+    /// son montant.
+    Elbow {
+        arrow: bool,
+    },
+    /// RANGE du popover.
+    ModRange(Box<crate::modpop::RangeLook>),
+    /// Une puce ou lacher une pastille (un lien du bouton vise) : son point,
+    /// « Shape 1 · 35 % ».
+    DropChip {
+        label: String,
+        color: Color,
+    },
 }
 
 /// Le dessin d'une bande de la Source (la maquette : un creux de 4 px et
@@ -817,7 +870,7 @@ pub(crate) fn src_color_tk(tk: &Tokens, slot: i32) -> Color {
 
 /// Le nom d'une source : celui de son modulateur (de la piste, ou la copie
 /// d'un global), sinon le nom de sa source (« SEQ A », « Macro 2 »).
-fn label_of(d: &Data, slot: i32) -> String {
+pub(crate) fn label_of(d: &Data, slot: i32) -> String {
     d.mods
         .iter()
         .find(|m| m.slot == Some(slot))
@@ -936,6 +989,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
             crate::big::overlay(&mut b, v, d, w, h);
         }
         dress_internal(&mut b.items, v, d, th);
+        crate::modpop::overlay(&mut b, v, d, w, h);
         toast(&mut b, d, h - foot);
         value_bubble(&mut b, v, d, w, h);
         return (b.items, content);
@@ -1044,6 +1098,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
         crate::big::overlay(&mut b, v, d, w, h);
     }
     dress_internal(&mut b.items, v, d, th);
+    crate::modpop::overlay(&mut b, v, d, w, h);
     toast(&mut b, d, h - foot);
     value_bubble(&mut b, v, d, w, h);
     (b.items, content)
@@ -2787,6 +2842,7 @@ pub(crate) fn rings_of(d: &Data, th: &Theme, ps: &PState, standby: bool) -> Vec<
                 color: th.accent,
                 thin: false,
                 dim: false,
+                swell: None,
             });
         }
         return out;
@@ -2794,17 +2850,59 @@ pub(crate) fn rings_of(d: &Data, th: &Theme, ps: &PState, standby: bool) -> Vec<
     let many = ps.srcs.len() > 1;
     for (i, s) in ps.srcs.iter().enumerate() {
         let c = link_center(d, s.slot, s.pol);
-        let (lo, hi) = mod_window(ps.base, ps.span(i, g), c);
+        let (mut lo, mut hi) = mod_window(ps.base, ps.span(i, g), c);
+        let mut swell = None;
+        if s.dmods.iter().any(|m| !m.off) {
+            // Un montant module : ce qu'il parcourt toujours (l'arc plein),
+            // la fenetre la plus large, celle de l'instant.
+            let (a, b, now) = span_reach(d, ps, i);
+            let w = |x: f64| {
+                let (p, q) = mod_window(ps.base, x, c);
+                (p.min(q), p.max(q))
+            };
+            let small = if a * b <= 0.0 {
+                0.0
+            } else if a > 0.0 {
+                a
+            } else {
+                b
+            };
+            (lo, hi) = mod_window(ps.base, small, c);
+            let (wa, wb) = (w(a), w(b));
+            swell = Some(Swell {
+                max: (wa.0.min(wb.0), wa.1.max(wb.1)),
+                now: w(now),
+            });
+        }
         out.push(Ring {
             lo,
             hi,
             color: src_color(th, s.slot),
             thin: many,
             dim: s.off,
+            swell,
         });
     }
     let _ = standby;
     out
+}
+
+/// Ce que vaut la profondeur effective de la source `i` (multipliee par
+/// `gesture_range`) quand des liens sur elle la modulent : (la plus basse,
+/// la plus haute, celle de l'instant, que les sources vives menent).
+pub(crate) fn span_reach(d: &Data, ps: &PState, i: usize) -> (f64, f64, f64) {
+    let g = d.t.pad.gesture_range;
+    let Some(s) = ps.srcs.get(i) else {
+        return (0.0, 0.0, 0.0);
+    };
+    let span = ps.span(i, g);
+    cp_fxc::links::depth_reach(
+        s,
+        span,
+        g,
+        &|slot, pol| link_center(d, slot, pol),
+        &|slot| d.src.get(&slot).copied(),
+    )
 }
 
 fn param_tip(d: &Data, p: &crate::ParamRow, ps: &PState, standby: bool) -> String {

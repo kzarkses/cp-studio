@@ -64,7 +64,7 @@ fn path_of(pts: &[(f32, f32)]) -> Path {
 }
 
 /// Des tirets le long d'une ligne brisee (`on`, `off` en px).
-fn dashes(pts: &[(f32, f32)], on: f32, off: f32) -> Path {
+pub(crate) fn dashes(pts: &[(f32, f32)], on: f32, off: f32) -> Path {
     let mut p = Path::new();
     let (mut drawing, mut left) = (true, on);
     let mut pen = false;

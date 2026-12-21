@@ -1292,6 +1292,7 @@ impl View {
             return;
         }
         self.sel_slot = slot;
+        self.modpop = None;
         let keep = Big {
             slot,
             tool: self.big.tool,
