@@ -1005,7 +1005,7 @@ impl App {
 
     /// La banque d'avant quitte la piste : ses liens a nous se relachent ;
     /// une automation (ou un lien qui n'est pas a nous) la garde, contournee.
-    fn fxc_retire_old_bank(&mut self, t: Tk) {
+    pub(crate) fn fxc_retire_old_bank(&mut self, t: Tk) {
         let Some(fx) = self.fxc.chain.find(FxKind::Bank) else {
             return;
         };

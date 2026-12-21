@@ -3,10 +3,10 @@
 //! son (deposer un WAV sur la fenetre, ou le fichier choisi dans le
 //! navigateur), la retirer. C'est un instrument du systeme
 //! (`FxKind::Source`) : aucune liste d'effets ne la montre, ROLL ne la
-//! touche pas, Init la garde. Ses reglages passent par l'onglet Source
-//! (`Ctl::Js(SRC, p)`, lus au battement, ses sorties a chaque image) et
-//! restent modulables (le plan, l'adoption, les snapshots par genre). Une
-//! piste du Sound Gen se convertit (`fxc_convert`).
+//! touche pas, Init la garde (a ses defauts, sans son). Ses reglages passent
+//! par l'onglet Source (`Ctl::Js(SRC, p)`, lus au battement, ses sorties a
+//! chaque image) et restent modulables (le plan, l'adoption, les snapshots
+//! par genre). Une piste du Sound Gen se convertit (`fxc_convert`).
 
 use cp_fxc::model::split_pkey;
 use cp_fxc::slots::{FxKind, is_source};

@@ -1,5 +1,5 @@
 //! FX Constellation : ce que font les gestes de la vue, les menus, ROLL,
-//! les presets et snapshots, Init.
+//! les presets et snapshots (Init : `fxc_init.rs`).
 
 use std::collections::BTreeMap;
 
@@ -2993,7 +2993,11 @@ impl App {
         };
         // Les seize patterns vivent dans la memoire du JSFX, qu'une extension
         // ne lit pas : seul le pattern courant reste avec la piste.
-        let mask = self.r.xc_get_raw(t, fx, 220).0.max(0.0) as u32;
+        let mask = self
+            .r
+            .xc_get_raw(t, fx, cp_fxc::slots::seq::MASK)
+            .0
+            .max(0.0) as u32;
         let n = mask.count_ones();
         if n > 1
             && !crate::gtab::selftest()
@@ -3005,11 +3009,8 @@ impl App {
         {
             return;
         }
-        let skip = [
-            12usize, 13, 14, 15, 16, 17, 18, 19, 218, 219, 220, 221, 222, 225, 226,
-        ];
         let park: Vec<String> = (0..self.r.xc_param_count(t, fx))
-            .filter(|p| !skip.contains(p))
+            .filter(|p| !cp_fxc::slots::seq::INTERNAL.contains(p))
             .map(|p| format!("{p}={:.9}", self.r.xc_get_raw(t, fx, p).0))
             .collect();
         match self.fxc_retire(fx) {
@@ -3025,14 +3026,15 @@ impl App {
     }
 
     /// Une requete de pattern : `nonce·4096 + op·256 + arg`.
-    fn fxc_seq_request(&mut self, op: u32, arg: u32) {
+    pub(crate) fn fxc_seq_request(&mut self, op: u32, arg: u32) {
         let Some((t, fx)) = self.fxc_js(SEQ) else {
             return;
         };
-        let cur = self.r.xc_get_raw(t, fx, 222).0 as u64;
+        let req = cp_fxc::slots::seq::REQ;
+        let cur = self.r.xc_get_raw(t, fx, req).0 as u64;
         let nonce = ((cur / 4096 + 1) % 1024).max(1);
         let v = nonce * 4096 + op as u64 * 256 + (arg as u64 & 255);
-        self.r.xc_set_raw(t, fx, 222, v as f64);
+        self.r.xc_set_raw(t, fx, req, v as f64);
     }
 
     /// Une requete de des : `nonce·512 + masque des voies`.
@@ -3819,7 +3821,7 @@ impl App {
             } else {
                 cur.clone()
             }),
-            MenuEntry::item(1, "Init — start from an empty constellation…"),
+            MenuEntry::item(1, "Init — start this track fresh…"),
             MenuEntry::item(6, "Move everything to a new track"),
             MenuEntry::Sep,
             MenuEntry::item(
@@ -4028,69 +4030,6 @@ impl App {
                 .map(|(_, v)| *v)
         };
         cp_fxc::preset::internal_restore_with(&mut self.fxc.t, &fx, int, &base);
-    }
-
-    /// Init : la chaine de ROLL vide, les liens relaches, le pad et les
-    /// sources a leur naissance. Les effets DETACHED restent.
-    pub(crate) fn fxc_init(&mut self) {
-        if !crate::gtab::selftest()
-            && !self.fxc_confirm("Init this constellation? (Undo restores it)", "Init", true)
-        {
-            return;
-        }
-        let Some(t) = self.fxc_t() else { return };
-        let r = self.r;
-        r.xc_undo_begin();
-        self.fxc.t.params.clear();
-        self.fxc.t.pad = Pad::default();
-        self.fxc.pad_target = None;
-        self.fxc.t.macro_names = Default::default();
-        self.fxc.t.preset.clear();
-        self.fxc.t.snapshot.clear();
-        self.fxc.t.morph_a = None;
-        self.fxc.t.morph_b = None;
-        self.fxc.t.grains.clear();
-        self.fxc_apply();
-        let detached: Vec<String> = self
-            .fxc
-            .rows
-            .iter()
-            .filter(|x| x.detached)
-            .map(|x| x.guid.clone())
-            .collect();
-        let snap = self.fxc_snapshot_links(t);
-        // Le pool de ROLL part ; les effets du systeme (CP Source, le Sound
-        // Gen...) et DETACHED restent.
-        for i in (0..r.xc_fx_count(t)).rev() {
-            let g = r.xc_fx_guid(t, i).unwrap_or_default();
-            if roll::in_pool(fx_kind_at(&r, t, i), &g, &detached) {
-                r.xc_fx_delete(t, i);
-            }
-        }
-        self.fxc_repair_links(t, &snap);
-        // La chaine a change : relue avant toute place.
-        self.fxc_scan_chain();
-        // Les formes de la piste restent (ses modulateurs) ; leurs liens
-        // sont partis avec les parametres.
-        if let Some(b) = self.fxc.chain.find(FxKind::Bridge) {
-            for n in 0..8 {
-                r.xc_set_raw(t, b, bridge::MACRO_IN + n, 0.0);
-            }
-            r.xc_set_raw(t, b, bridge::X_POS, 0.5);
-            r.xc_set_raw(t, b, bridge::Y_POS, 0.5);
-        }
-        self.fxc.preset = None;
-        self.fxc.eng_cache.clear();
-        self.fxc_scan_chain();
-        self.fxc_count("init");
-        self.fxc_changed();
-        self.fxc_apply();
-        if self.fxc_restructure() {
-            self.fxc_apply();
-        }
-        // L'etat dans le meme pas d'annulation.
-        self.fxc_save_now();
-        r.xc_undo_end("FX Constellation: Init");
     }
 
     /// Les liens de la piste avant de deplacer des effets (par GUID).

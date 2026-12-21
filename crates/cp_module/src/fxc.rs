@@ -203,6 +203,9 @@ pub(crate) struct CPart {
     pub(crate) mods_rows: Vec<cp_fxcview::ModRow>,
     /// La crete de la sortie de la piste (PATCH : le vu-metre de OUT).
     pub(crate) peak: f32,
+    /// Le dernier Init (sa piste, l'etat qu'il a ecrit, ce que la vue a
+    /// oublie) : une annulation le rend a la vue (`fxc_init.rs`).
+    pub(crate) init_undo: Option<crate::fxc_init::InitUndo>,
 }
 
 /// Les mots caches par defaut : ceux de l'ancienne version.
@@ -346,6 +349,7 @@ impl CPart {
             own: Default::default(),
             mods_rows: Vec::new(),
             peak: 0.0,
+            init_undo: None,
         }
     }
 }
@@ -397,6 +401,8 @@ impl App {
         // n'attend pas : chaque projet a la sienne, son GUID ne la designe
         // pas.
         let guid = self.fxc.guid.clone();
+        // Un geste apres Init : il ne se retablira plus.
+        self.fxc_init_forget_undo(&guid);
         let here = self.fxc.tk.filter(|&t| self.r.xc_guid(t).is_some());
         if let Some(t) = here {
             self.fxc_write_state(t, &guid, &s);
@@ -453,25 +459,38 @@ impl App {
     }
 
     /// L'etat de la piste a change sans nous (une annulation, un autre
-    /// projet) : le modele le reprend.
+    /// projet) : le modele le reprend. Un etat disparu (une annulation
+    /// d'avant sa premiere ecriture) : le modele se refait des liens, comme
+    /// a la premiere visite. Un Init annule rend a la vue ce qu'il avait
+    /// oublie (`fxc_init.rs`).
     pub(crate) fn fxc_reload_if_changed(&mut self) {
         let Some(t) = self.fxc.tk.filter(|&t| self.r.xc_guid(t).is_some()) else {
             return;
         };
-        let Some(s) = self.fxc_stored(t) else { return };
+        let s = self.fxc_stored(t).unwrap_or_default();
         if s == self.fxc.last_saved {
             return;
         }
-        if let Some(st) = cp_fxc::store::decode(&s) {
+        if s.is_empty() {
+            self.fxc_scan_chain();
+            self.fxc.t = Track::default();
+            if self.fxc_adopt() > 0 {
+                self.fxc.dirty_at = Some(Instant::now());
+            }
+        } else {
+            let Some(st) = cp_fxc::store::decode(&s) else {
+                return;
+            };
             self.fxc.t = st;
-            self.fxc.pad_target = None;
-            self.fxc.last_saved = s;
-            self.fxc.eng_cache.clear();
-            self.fxc_read_preset();
-            self.fxc.links_dirty = true;
-            self.fxc.view.mark();
-            self.fxc_count("reload");
         }
+        self.fxc.pad_target = None;
+        self.fxc.last_saved = s.clone();
+        self.fxc.eng_cache.clear();
+        self.fxc_read_preset();
+        self.fxc.links_dirty = true;
+        self.fxc.view.mark();
+        self.fxc_count("reload");
+        self.fxc_init_follow(&s);
     }
 
     pub(crate) fn fxc_save_prefs(&mut self) {
@@ -574,6 +593,10 @@ impl App {
                 }
             }
         }
+        // Un Init de cette piste annule pendant qu'une autre etait montree :
+        // la vue retrouve ce qu'il avait oublie.
+        let state = self.fxc.last_saved.clone();
+        self.fxc_init_follow(&state);
         // Le modele de cette piste est la : ce que CP Source ne laisse pas
         // mener.
         self.fxc_calm_mailboxes();
