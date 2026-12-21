@@ -278,6 +278,7 @@ impl Runner {
     /// exactement ce que `advance(1)` puis `finish()` y rendraient.
     pub fn render(&mut self, out: &mut [f64]) {
         self.core.render(&self.shape, out);
+        self.core.pho = self.core.place(&self.shape).0;
     }
 
     /// La valeur de la forme maintenant (avant le neutre, amount, le
@@ -487,8 +488,10 @@ impl SegCache {
 
 impl Core {
     pub fn new(shape: &Shape) -> Core {
-        let neutral = shape.neutral();
-        let xs = shape.sus_x();
+        Core::with(shape.neutral(), shape.sus_x())
+    }
+
+    fn with(neutral: f64, xs: f64) -> Core {
         Core {
             st: State::Rest,
             pos: 0.0,
@@ -523,6 +526,13 @@ impl Core {
             pho: 0.0,
             seg: SegCache::NONE,
         }
+    }
+
+    /// Un etat au repos, sans forme (une voix de CP Source qui n'en a pas
+    /// encore : le neutre 0, le point SUSTAIN au bout). Avant de courir, il
+    /// recoit sa forme par [`Core::reshape`].
+    pub fn blank() -> Core {
+        Core::with(0.0, 1.0)
     }
 
     /// La forme a change (ses points, ses reglages) : l'etat reste. Un point
@@ -685,28 +695,150 @@ impl Core {
     /// exacte, lissee depuis le dernier pas de la grille (`m` echantillons)
     /// sans changer l'etat du lissage.
     pub fn finish(&mut self, sh: &Shape) {
+        self.settle(sh);
+        self.pho = self.place(sh).0;
+    }
+
+    /// [`Core::finish`] sans la tete de lecture (le rendu a l'echantillon la
+    /// pose une fois, a la fin).
+    #[inline]
+    fn settle(&mut self, sh: &Shape) {
         if self.lock {
             self.set_pos((self.beat + self.boff as f64 * self.bps) / self.div);
         }
         let o = self.neutral + (self.raw_fast(sh) - self.neutral) * self.amt;
-        let m = (TICK - self.tleft) as f64;
         self.out = if self.fresh || self.sm <= 0.0 {
             o
         } else {
+            let m = (TICK - self.tleft) as f64;
             self.s + (o - self.s) * (1.0 - (-m * 1000.0 / (self.sm * self.sr)).exp())
         };
-        self.pho = self.place(sh).0;
     }
 
     /// LA SORTIE A CHAQUE ECHANTILLON : `out[i]` est exactement ce que
     /// `advance(1)` puis `finish()` rendraient a cet echantillon (la
-    /// modulation a la frequence audio de CP Source). Sans allocation.
+    /// modulation a la frequence audio de CP Source). Sans allocation. La
+    /// tete de lecture ([`Core::phase`]) n'y est pas tenue a jour (le
+    /// [`Runner`] la pose).
+    ///
+    /// LE CHEMIN COURT : sans lissage ni calage, une boucle, ou une forme
+    /// qui s'arrete loin de ses bornes, avance d'un echantillon a l'autre
+    /// dans le segment en cache, sans repasser par la machinerie generale
+    /// (les memes operations, au bit pres : le test le verifie).
     pub fn render(&mut self, sh: &Shape, out: &mut [f64]) {
-        for o in out.iter_mut() {
-            self.advance(sh, 1);
-            self.finish(sh);
-            *o = self.out;
+        let mut i = 0;
+        while i < out.len() {
+            if self.sm <= 0.0 && !self.lock && !self.hold_on {
+                let m = self.render_fast(sh, &mut out[i..]);
+                if m > 0 {
+                    i += m;
+                    continue;
+                }
+            }
+            // advance(1), en ligne : un pas de la grille au bout de 32.
+            self.step(sh, 1);
+            self.tleft -= 1;
+            self.boff += 1;
+            if self.tleft == 0 {
+                self.tick(sh);
+                self.tleft = TICK;
+            }
+            self.settle(sh);
+            out[i] = self.out;
+            i += 1;
         }
+    }
+
+    /// Le chemin court jusqu'au prochain pas de la grille (ou la fin de
+    /// `out`) ; rend le nombre d'echantillons rendus (0 : la machinerie
+    /// generale prend cet echantillon, une borne est franchie).
+    fn render_fast(&mut self, sh: &Shape, out: &mut [f64]) -> usize {
+        let m = (self.tleft as usize).min(out.len());
+        let (neutral, amt) = (self.neutral, self.amt);
+        let mut done = 0;
+        match sh.mode {
+            Mode::Loop | Mode::Trigger => {
+                let n = if sh.mode == Mode::Trigger {
+                    self.cur_n
+                } else {
+                    0.0
+                };
+                let ph = sh.phase;
+                for o in out[..m].iter_mut() {
+                    self.cnt += 1.0;
+                    self.pos = self.base + self.inc * self.cnt;
+                    let u = self.pos + ph;
+                    let k = &self.seg;
+                    let hit = k.ok && k.n == n && u >= k.c && u < k.c + 1.0 && {
+                        let x = u - k.c;
+                        x > 0.0 && x >= k.x0 && x < k.x1
+                    };
+                    let v = if hit {
+                        k.value(u - k.c)
+                    } else {
+                        self.raw_fast(sh)
+                    };
+                    *o = neutral + (v - neutral) * amt;
+                    done += 1;
+                }
+            }
+            Mode::OneShot | Mode::Sustain => {
+                let n = self.cur_n;
+                let sustain = sh.mode == Mode::Sustain;
+                let limit = match self.st {
+                    State::Run if sustain => self.xs,
+                    State::Run | State::Release => 1.0,
+                    _ => f64::INFINITY,
+                };
+                let moving = matches!(self.st, State::Run | State::Release);
+                let scaled = sustain && matches!(self.st, State::Release | State::End);
+                for o in out[..m].iter_mut() {
+                    if moving {
+                        let p = self.base + self.inc * (self.cnt + 1.0);
+                        if p >= limit {
+                            break;
+                        }
+                        self.cnt += 1.0;
+                        self.pos = p;
+                    }
+                    let x = self.pos;
+                    let k = &self.seg;
+                    let hit = k.ok && k.n == n && k.c == 0.0 && x > 0.0 && x >= k.x0 && x < k.x1;
+                    let mut v = if hit {
+                        k.value(x)
+                    } else {
+                        let pts = sh.points();
+                        if x <= pts[0].x {
+                            Draw::of(sh, n, 0.0, false).y(sh, 0)
+                        } else {
+                            self.eval_fast(sh, x, n, 0.0, false)
+                        }
+                    };
+                    if scaled {
+                        let t = if self.xs < 1.0 {
+                            (x - self.xs) / (1.0 - self.xs)
+                        } else {
+                            1.0
+                        };
+                        let t = t.clamp(0.0, 1.0);
+                        v = self.ye + (v - self.ye) * self.g + (1.0 - t) * self.d;
+                        v = clamp01(v);
+                    }
+                    *o = neutral + (v - neutral) * amt;
+                    done += 1;
+                }
+            }
+        }
+        if done > 0 {
+            self.tleft -= done as u32;
+            self.boff += done as u32;
+            if self.tleft == 0 {
+                self.tick(sh);
+                self.tleft = TICK;
+            }
+            self.out = out[done - 1];
+        }
+        done
     }
 
     fn step(&mut self, sh: &Shape, k: u32) {
@@ -801,7 +933,25 @@ impl Core {
     /// [`Core::raw`] par le segment en cache : les memes nombres au bit
     /// pres.
     fn raw_fast(&mut self, sh: &Shape) -> f64 {
-        let (x, n, c, loops) = self.place(sh);
+        let (x, n, c, loops) = match sh.mode {
+            Mode::Loop | Mode::Trigger => {
+                let u = self.pos + sh.phase;
+                // Le cycle du cache tant que u y reste (floor sans appel).
+                let k = &self.seg;
+                let c = if k.ok && u >= k.c && u < k.c + 1.0 {
+                    k.c
+                } else {
+                    u.floor()
+                };
+                let n = if sh.mode == Mode::Trigger {
+                    self.cur_n
+                } else {
+                    0.0
+                };
+                (u - c, n, c, true)
+            }
+            _ => (self.pos, self.cur_n, 0.0, false),
+        };
         if self.hold_on && self.st == State::Run && x < x1(sh) {
             return self.hold;
         }
@@ -829,14 +979,14 @@ impl Core {
     /// L'evaluation (`model::eval`) par le segment en cache.
     fn eval_fast(&mut self, sh: &Shape, x: f64, n: f64, c: f64, loops: bool) -> f64 {
         let pts = sh.points();
-        let d = Draw::of(sh, n, c, loops);
         if x <= pts[0].x {
-            return d.y(sh, 0);
+            return Draw::of(sh, n, c, loops).y(sh, 0);
         }
         let k = &self.seg;
         if k.ok && k.n == n && k.c == c && x >= k.x0 && x < k.x1 {
             return k.value(x);
         }
+        let d = Draw::of(sh, n, c, loops);
         // Le premier segment dont l'arrivee est apres x : depuis celui du
         // cache s'il est avant x (aucun segment d'avant ne finit apres lui).
         let last = pts.len() - 1;
