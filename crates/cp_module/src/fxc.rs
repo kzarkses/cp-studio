@@ -74,6 +74,8 @@ pub(crate) struct CPart {
     pub(crate) heads: BTreeMap<i32, f64>,
     /// La derniere boite aux lettres des formes ecrite.
     pub(crate) shape_box: u32,
+    /// Le menage des boites des formes deja fait dans cette session.
+    pub(crate) shape_swept: bool,
     /// La piste montree porte des modulateurs d'avant (la banque, les
     /// enveloppes ENV 1-4) : la migration vers les formes attend (que
     /// REAPER s'arrete de jouer).
@@ -253,6 +255,7 @@ impl CPart {
             heads: BTreeMap::new(),
             // Une boite par session et par ecriture : le compte part d'une
             // valeur qui change d'une session a l'autre.
+            shape_swept: false,
             shape_box: (std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(1, |d| d.as_secs())

@@ -103,6 +103,36 @@ impl App {
         moved
     }
 
+    /// Le menage des boites, une fois par session : un fichier de plus d'une
+    /// heure n'est plus lu par personne (chaque JSFX garde ses points dans
+    /// son etat ; une boite ne sert que le temps d'etre lue).
+    fn shape_sweep(&mut self, res: &std::path::Path) {
+        if self.fxc.shape_swept {
+            return;
+        }
+        self.fxc.shape_swept = true;
+        let Ok(rd) = std::fs::read_dir(mailbox::dir(res)) else {
+            return;
+        };
+        let old = std::time::Duration::from_secs(3600);
+        for e in rd.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if !(name.starts_with("shape_") && name.ends_with(".txt")) {
+                continue;
+            }
+            let stale = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > old);
+            if stale {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+
     /// La boite aux lettres suivante : jamais 0, jamais la valeur courante
     /// du slot (une meme valeur ne relit rien).
     fn shape_box(&mut self, cur: u32) -> u32 {
@@ -162,12 +192,20 @@ impl App {
             let pp = shapes::p(n, Field::Points);
             let cur = r.xc_get_raw(t, fx, pp).0.round().max(0.0) as u32;
             let k = self.shape_box(cur);
-            let wrote = r.resource_path().is_some_and(|res| {
-                let _ = std::fs::create_dir_all(mailbox::dir(&res));
-                std::fs::write(mailbox::path(&res, k), mailbox::text(s)).is_ok()
+            let res = r.resource_path();
+            let wrote = res.as_ref().is_some_and(|res| {
+                let _ = std::fs::create_dir_all(mailbox::dir(res));
+                self.shape_sweep(res);
+                std::fs::write(mailbox::path(res, k), mailbox::text(s)).is_ok()
             });
             if wrote {
                 r.xc_set_raw(t, fx, pp, k as f64);
+                // L'ancienne boite du slot ne sert plus : le JSFX garde ses
+                // points dans son etat (@serialize) et lit la nouvelle. Sans
+                // ce menage, un geste laisserait 25 fichiers par seconde.
+                if let Some(res) = res.as_ref().filter(|_| cur != 0 && cur != k) {
+                    let _ = std::fs::remove_file(mailbox::path(res, cur));
+                }
             } else {
                 self.host
                     .error("FX Constellation : boite aux lettres des formes non ecrite");
