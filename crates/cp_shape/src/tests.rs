@@ -1613,3 +1613,126 @@ fn bench_render_cost() {
         eprintln!("{name}: {ns:.1} ns/ech ({acc})");
     }
 }
+
+// ---------------------------------------------------------------------------
+// La vitesse calee : le bouton RATE parcourt les divisions
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_divisions_go_from_slow_to_fast_by_real_length() {
+    for bar in [4.0, 3.0, 3.5, 2.0, 5.0, 6.0] {
+        let o = rate::ordered(bar);
+        // Toutes, une fois chacune.
+        let mut idx: Vec<u8> = o.iter().map(|d| d.index()).collect();
+        idx.sort();
+        assert_eq!(idx, (1..=30).collect::<Vec<u8>>(), "{bar}");
+        // De la plus lente a la plus rapide.
+        for w in o.windows(2) {
+            assert!(w[0].beats(bar) >= w[1].beats(bar), "{bar} : {w:?}");
+        }
+        assert_eq!(o[0].label(), "8 bars d");
+        assert_eq!(o[29].label(), "1/64t");
+        // Un rang par division, aller-retour.
+        for (r, d) in o.iter().enumerate() {
+            assert_eq!(rate::rank(*d, bar), r);
+            assert_eq!(rate::at_rank(r, bar), *d);
+            assert_eq!(rate::div_at(rate::knob_of(*d, bar), bar), *d);
+        }
+    }
+    // En 4/4, le milieu de la liste : 1/2, 1/4d, 1/2t, 1/4, 1/8d, 1/4t.
+    let o = rate::ordered(4.0);
+    let half = o.iter().position(|d| d.label() == "1/2").unwrap();
+    let names: Vec<&str> = o[half..half + 6].iter().map(|d| d.label()).collect();
+    assert_eq!(names, ["1/2", "1/4d", "1/2t", "1/4", "1/8d", "1/4t"]);
+    // En 4/4, une mesure avant 1/2d ; en 2/4, 2 bars t (2,67 noires) apres
+    // 1/2d (3).
+    let r4 = |n: &str, bar: f64| rate::rank(Div::from_name(n).unwrap(), bar);
+    assert!(r4("1 bar", 4.0) < r4("1/2 D", 4.0));
+    assert!(r4("2 bars T", 2.0) > r4("1/2 D", 2.0));
+    assert!(r4("2 bars T", 4.0) < r4("1/2 D", 4.0));
+}
+
+#[test]
+fn the_synced_knob_snaps_to_the_nearest_division() {
+    let bar = 4.0;
+    // 30 divisions sur la course : un pas tous les 1/29.
+    let step = 1.0 / 29.0;
+    let quarter = Div::QUARTER;
+    let at = rate::knob_of(quarter, bar);
+    assert_eq!(rate::div_at(at + 0.49 * step, bar), quarter);
+    assert_eq!(rate::div_at(at - 0.49 * step, bar), quarter);
+    assert_ne!(rate::div_at(at + 0.51 * step, bar), quarter);
+    // Les bouts, et au-dela.
+    assert_eq!(rate::div_at(-1.0, bar).label(), "8 bars d");
+    assert_eq!(rate::div_at(2.0, bar).label(), "1/64t");
+    assert_eq!(rate::div_at(f64::NAN, bar).label(), "8 bars d");
+    // Un geste qui monte : les divisions de plus en plus rapides, jamais
+    // de retour en arriere.
+    let mut prev = 0.0f64;
+    for i in 0..=1000 {
+        let d = rate::div_at(i as f64 / 1000.0, bar);
+        let len = d.beats(bar);
+        if i > 0 {
+            assert!(len <= prev, "{i}");
+        }
+        prev = len;
+    }
+}
+
+#[test]
+fn sync_on_and_off_keep_the_pace() {
+    // 2 Hz a 120 : une noire. 0,4 Hz a 120 : 5 noires ; au rapport, 2 bars
+    // t (5,33) est la plus proche (1 bar d : 6, 1 bar : 4).
+    let mut s = Preset::Sine.shape();
+    s.sync = None;
+    s.hz = 2.0;
+    rate::sync_on(&mut s, 120.0, 4.0);
+    assert_eq!(s.sync, Some(Div::QUARTER));
+    s.sync = None;
+    s.hz = 0.4;
+    rate::sync_on(&mut s, 120.0, 4.0);
+    assert_eq!(s.sync.map(Div::label), Some("2 bars t"));
+    // Eteint : la vitesse de la division (une noire a 90 : 1,5 Hz).
+    s.sync = Some(Div::QUARTER);
+    rate::sync_off(&mut s, 90.0, 4.0);
+    assert_eq!(s.sync, None);
+    assert!((s.hz - 1.5).abs() < 1e-12, "{}", s.hz);
+    // Une enveloppe : sa duree. 375 ms a 120 : 3/4 de noire, 1/8d.
+    let mut e = Preset::Adsr.shape();
+    e.ms = 375.0;
+    rate::sync_on(&mut e, 120.0, 4.0);
+    assert_eq!(e.sync.map(Div::label), Some("1/8d"));
+    rate::sync_off(&mut e, 120.0, 4.0);
+    assert!((e.ms - 375.0).abs() < 1e-9, "{}", e.ms);
+    // Aller-retour : on retombe sur la meme division.
+    for d in rate::ordered(4.0) {
+        let mut s = Preset::Ramp.shape();
+        s.sync = Some(d);
+        rate::sync_off(&mut s, 133.0, 4.0);
+        rate::sync_on(&mut s, 133.0, 4.0);
+        // 8 bars d a 133 : 21,7 s, plus lente que 0,01 Hz : bornee.
+        if d.label() != "8 bars d" {
+            assert_eq!(s.sync, Some(d), "{}", d.label());
+        }
+    }
+    // Les vitesses extremes restent dans leur course.
+    let mut s = Preset::Sine.shape();
+    s.sync = Some(Div::from_name("1/64 T").unwrap());
+    rate::sync_off(&mut s, 300.0, 4.0);
+    assert!(s.hz <= 1000.0 && s.hz > 100.0);
+}
+
+#[test]
+fn short_and_long_division_names_read_back() {
+    for i in 1..=30u8 {
+        let d = Div::new(i).unwrap();
+        assert_eq!(Div::from_name(d.name()), Some(d));
+        assert_eq!(Div::from_name(d.label()), Some(d), "{}", d.label());
+    }
+    assert_eq!(Div::from_name("1/4d").map(Div::name), Some("1/4 D"));
+    assert_eq!(Div::from_name("2 bars t").map(Div::name), Some("2 bars T"));
+    // Le texte d'une forme garde le nom long.
+    let mut s = Preset::Sine.shape();
+    s.sync = Div::from_name("1/8t");
+    assert!(s.to_text().contains("sync 1/8 T"));
+}

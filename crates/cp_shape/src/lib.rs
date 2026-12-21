@@ -174,6 +174,24 @@
 //! L'enveloppe d'ampli de CP Source est une forme ([`amp`]) : generee de
 //! ses reglages DAHDSR a la loi exacte, ou dessinee, ses reglages devenant
 //! des raccourcis sur le dessin.
+//!
+//! # Le raccord (21 decembre, « des clics quand je modifie les courbes »)
+//!
+//! Une forme qui change en courant (ses points, son point SUSTAIN, sa phase
+//! ; un autre mode, une autre division, une autre polarite, une autre
+//! graine) garde sa phase et son etat, et sa sortie ne saute jamais : l'ecart
+//! a ce qui sortait retombe en ligne droite a zero en [`GLIDE_S`] (20 ms).
+//! Le coureur, le JSFX et CP Source font le meme raccord ; sans changement,
+//! la sortie reste la forme au bit pres. Les preuves : `tests_glide.rs`
+//! (le seuil d'un claquement y est justifie), `tests/jsfx_exact.rs` (le vrai
+//! JSFX sous 25 editions par seconde), `cp_source` (`tests_mod.rs`).
+//!
+//! # La vitesse calee ([`rate`])
+//!
+//! Calee, le bouton RATE (ou TIME) parcourt les trente divisions par duree
+//! reelle, de la plus lente a la plus rapide (`1/2`, `1/4d`, `1/2t`, `1/4`
+//! ...) ; SYNC qu'on allume prend la division la plus proche de la vitesse,
+//! qu'on eteint la vitesse de la division.
 
 pub mod amp;
 pub mod edit;
@@ -181,6 +199,7 @@ pub mod jsfx;
 pub mod mailbox;
 pub mod model;
 pub mod presets;
+pub mod rate;
 pub mod runner;
 pub mod text;
 

@@ -140,8 +140,8 @@ pub(crate) fn key_of(v: &View, d: &Data, c: &Ctl) -> Option<String> {
     match c {
         Ctl::Knob(k) => Some(k.clone()),
         _ => {
-            let loops = crate::shapes::shape_of(d, v.sel_slot).is_none_or(|s| s.mode.loops());
-            crate::internal_key(c, &d.guids, v.sel_slot, loops)
+            let first = crate::First::of(crate::shapes::shape_of(d, v.sel_slot));
+            crate::internal_key(c, &d.guids, v.sel_slot, first)
         }
     }
 }

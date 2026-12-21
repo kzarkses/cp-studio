@@ -27,7 +27,7 @@ use cp_fxc::mods::{self, OldEnv, OldLfo, SlotMap, TrackMods};
 use cp_fxc::mods_old;
 use cp_fxc::slots::{FxKind, bank, notes, shapes};
 use cp_shape::jsfx::{self as sj, Field};
-use cp_shape::{Mode, Shape, mailbox};
+use cp_shape::{Mode, Shape, mailbox, rate};
 use cp_sys::fxc::Tk;
 
 use crate::App;
@@ -374,12 +374,18 @@ impl App {
         }
     }
 
-    /// SYNC du grand editeur : la forme se cale sur le tempo (la derniere
-    /// division qu'elle avait), ou redevient libre.
+    /// SYNC du grand editeur : la forme se cale sur le tempo (la division la
+    /// plus proche de sa vitesse, ou de sa duree, au tempo du moment), ou
+    /// redevient libre (la vitesse, ou la duree, de sa division) : la forme
+    /// garde son allure (`cp_shape::rate`).
     pub(crate) fn shape_sync_toggle(&mut self) {
-        let d = self.fxc.view.big.last_div();
+        let tempo = self.fxc.amp_tempo;
         self.shape_edit(false, |s| {
-            s.sync = if s.sync.is_some() { None } else { Some(d) };
+            if s.sync.is_some() {
+                rate::sync_off(s, tempo.bpm, tempo.bar);
+            } else {
+                rate::sync_on(s, tempo.bpm, tempo.bar);
+            }
             // Comme le menu de la synchro : un reglage que l'ampli ne tient
             // plus.
             true
@@ -419,7 +425,8 @@ impl App {
         }
     }
 
-    /// Le menu de la synchro : libre, ou une des 30 divisions.
+    /// Le menu de la synchro : libre, ou une des 30 divisions. Libre : la
+    /// vitesse (ou la duree) de la division d'avant.
     pub(crate) fn shape_sync_menu(&mut self, x: f32, y: f32) {
         use cp_sys::ui::MenuEntry;
         let Some((_, _, _, s, _)) = self.sel_shape() else {
@@ -432,19 +439,23 @@ impl App {
             let subs: Vec<MenuEntry> = (0..3u32)
                 .map(|k| {
                     let i = 1 + 3 * b + k;
-                    MenuEntry::check(100 + i, cp_shape::DIV_NAMES[i as usize], cur == i)
+                    MenuEntry::check(100 + i, rate::DIV_LABELS[i as usize], cur == i)
                 })
                 .collect();
             e.push(MenuEntry::Sub(
-                cp_shape::DIV_NAMES[(1 + 3 * b) as usize].to_string(),
+                rate::DIV_LABELS[(1 + 3 * b) as usize].to_string(),
                 subs,
             ));
         }
         let k = self.fxc_popup(x, y, &e);
         if (100..=130).contains(&k) {
             let d = cp_shape::Div::new((k - 100) as u8);
+            let tempo = self.fxc.amp_tempo;
             self.shape_edit(false, |s| {
-                s.sync = d;
+                match d {
+                    Some(d) => s.sync = Some(d),
+                    None => rate::sync_off(s, tempo.bpm, tempo.bar),
+                }
                 // Une forme qui suit l'ampli tient sa synchro de lui.
                 true
             });
@@ -452,9 +463,21 @@ impl App {
     }
 
     /// Un bouton de l'editeur tourne (sa position 0..1) : RATE ou TIME,
-    /// AMOUNT, SMOOTH, RANDOM.
+    /// AMOUNT, SMOOTH, RANDOM. CALEE, RATE (ou TIME) parcourt les trente
+    /// divisions de la plus lente a la plus rapide : la position tombe sur
+    /// la plus proche, un geste saute de division en division
+    /// (`cp_shape::rate::div_at`, la mesure du projet).
     pub(crate) fn shape_knob(&mut self, k: u8, v: f64) {
+        let bar = self.fxc.amp_tempo.bar;
         self.shape_edit(false, |s| {
+            if k == 0 && s.sync.is_some() {
+                let d = rate::div_at(v, bar);
+                let moved = s.sync != Some(d);
+                s.sync = Some(d);
+                // Une forme qui suit l'ampli tient sa synchro de lui : une
+                // autre division le quitte.
+                return moved;
+            }
             let f = match k {
                 0 if s.mode.loops() => Field::Rate,
                 0 => Field::Time,
@@ -476,11 +499,17 @@ impl App {
     }
 
     /// Le defaut d'un bouton de l'editeur (le double-clic) : celui d'une
-    /// forme neuve.
+    /// forme neuve ; calee, RATE (ou TIME) revient a la division par defaut
+    /// (une mesure).
     pub(crate) fn shape_knob_reset(&mut self, k: u8) {
         let d = Shape::default();
         let env = cp_shape::Preset::Adsr.shape();
         self.shape_edit(false, |s| {
+            if k == 0 && s.sync.is_some() {
+                let moved = s.sync != Some(rate::DEFAULT);
+                s.sync = Some(rate::DEFAULT);
+                return moved;
+            }
             match k {
                 0 if s.mode.loops() => s.hz = d.hz,
                 0 => s.ms = env.ms,

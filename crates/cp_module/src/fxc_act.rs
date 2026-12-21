@@ -437,8 +437,10 @@ impl App {
 
     /// Le parametre qu'un bouton d'un effet interne tient.
     fn fxc_ikey(&self, c: &Ctl) -> Option<String> {
-        let loops = self.sel_shape().is_none_or(|s| s.3.mode.loops());
-        cp_fxcview::internal_key(c, &self.fxc_guids(), self.fxc.view.sel_slot, loops)
+        // Calee, le premier bouton d'une forme parcourt les divisions : aucun
+        // curseur mene (`cp_fxcview::First`).
+        let first = cp_fxcview::First::of(self.sel_shape().as_ref().map(|s| &s.3));
+        cp_fxcview::internal_key(c, &self.fxc_guids(), self.fxc.view.sel_slot, first)
     }
 
     /// Des sources menent-elles ce parametre ?
@@ -1474,7 +1476,11 @@ impl App {
                     _ => {}
                 }
                 let Some(k) = self.fxc_ikey(&c) else {
+                    let synced = self.sel_shape().is_some_and(|s| s.3.sync.is_some());
                     self.fxc_say(match c {
+                        Ctl::ShapeKnob(0) if synced => {
+                            "synced: RATE steps through the divisions (SYNC off to modulate it)"
+                        }
                         Ctl::ShapeKnob(_) => "no shape chosen here",
                         Ctl::Js(SEQ, _) => "this sequencer setting cannot be modulated",
                         _ => "nothing to modulate here",

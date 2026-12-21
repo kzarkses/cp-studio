@@ -1072,7 +1072,7 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
         crate::source::amp_knob_row(b, d, band);
     } else {
         let (kw, kh) = (tk.s(54.0), tk.s(58.0));
-        let knobs = crate::shapes::knob_specs(s);
+        let knobs = crate::shapes::knob_specs(s, d.amp.tempo.bar);
         let knob = |b: &mut B, x: f32, i: usize| {
             let (k, val, label, txt, en) = knobs[i].clone();
             b.knob(
@@ -1083,11 +1083,7 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
                 &txt,
                 en,
                 false,
-                if k == 0 && !en {
-                    "Synced: the division sets it (turn SYNC off to set it free)"
-                } else {
-                    "Drop a source here to modulate it · double-click: default"
-                },
+                crate::shapes::knob_tip(s, k),
             );
         };
         let mut x = band.x + tk.s(10.0);
@@ -1096,7 +1092,7 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
         let synced = s.sync.is_some();
         let div = s.sync.unwrap_or(v.big.last_div);
         let sw = b.chip_w_pad("SYNC", F::Seg, 8.0);
-        let mw = b.menu_w(div.name());
+        let mw = b.menu_w(div.label());
         let colw = sw.max(mw);
         let loops = s.mode.loops();
         b.chip_k(
@@ -1115,7 +1111,7 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
         b.menu(
             R::new(x, cy + tk.s(2.0), colw, bh),
             Ctl::ShapeSync,
-            div.name(),
+            div.label(),
             false,
             synced,
             if loops {
