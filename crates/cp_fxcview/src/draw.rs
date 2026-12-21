@@ -1781,7 +1781,9 @@ fn draw_display(cv: &mut Canvas<'_>, tk: &Tokens, r: R, d: &Disp) {
     let c = &tk.c;
     let rr = if d.small { tk.r.chip } else { tk.r.ctl };
     rrect(cv, r.x, r.y, r.w, r.h, rr, c.field);
-    let px = |x: f32| r.x + r.w * x;
+    // La boite, a son arrondi des bords : rien ne deborde des coins (la
+    // maquette coupe son dessin a l'arrondi).
+    let px = |x: f32| r.x + rr + (r.w - 2.0 * rr).max(1.0) * x;
     let py = |y: f32| r.y + r.h * y;
     if let Some((n, allowed, on)) = d.cells {
         // Seize cases de 14 x 20 tous les 18 (sur 300 x 60).
@@ -1814,6 +1816,7 @@ fn draw_display(cv: &mut Canvas<'_>, tk: &Tokens, r: R, d: &Disp) {
     if !d.bars.is_empty() {
         // Chaque barre : 70 % de sa colonne, centree, 4 px au moins.
         let n = d.bars.len() as f32;
+        let bw = (r.w - 2.0 * rr).max(1.0);
         let col = if d.bars_dim {
             c.dim_line
         } else {
@@ -1821,7 +1824,7 @@ fn draw_display(cv: &mut Canvas<'_>, tk: &Tokens, r: R, d: &Disp) {
         };
         for (i, a) in d.bars.iter().enumerate() {
             let x0 = px(i as f32 / n);
-            let w = (r.w / n * 0.7).max(1.0);
+            let w = (bw / n * 0.7).max(1.0);
             let h = r.h * (4.0 + a.clamp(0.0, 1.0) * 50.0) / 60.0;
             cv.fill_rect(x0, r.cy() - h / 2.0, w, h, col);
         }
@@ -1849,7 +1852,7 @@ fn draw_display(cv: &mut Canvas<'_>, tk: &Tokens, r: R, d: &Disp) {
     if !d.small {
         let mw = tk.stroke(2.0);
         for (x, y0, y1) in &d.marks {
-            let x = px(*x).clamp(r.x + mw / 2.0, r.right() - mw / 2.0);
+            let x = px(*x);
             cv.fill_rect(x - mw / 2.0, py(*y0), mw, py(*y1) - py(*y0), c.warn);
         }
         for (x, y, rad) in &d.dots {

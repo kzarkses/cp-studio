@@ -303,7 +303,7 @@ fn osc_line(shape: f64, noise: f64) -> Vec<(f32, f32)> {
 }
 
 /// Une image de la table d'ondes, en perspective (la maquette : la `f`-ieme
-/// decalee de 18 vers la droite et de 4 vers le haut).
+/// decalee vers la droite et de 4 vers le haut ; toutes dans la boite).
 fn wt_frame(f: f32, pos: f64, warp: f64) -> Vec<(f32, f32)> {
     let t = table();
     (0..=40)
@@ -314,10 +314,10 @@ fn wt_frame(f: f32, pos: f64, warp: f64) -> Vec<(f32, f32)> {
             } else {
                 ph
             };
-            let x0 = 30.0 + 18.0 * f;
+            let x0 = 24.0 + 17.0 * f;
             let y0 = 44.0 - 4.0 * f;
             (
-                bx(x0 + 150.0 * ph as f32),
+                bx(x0 + 140.0 * ph as f32),
                 by(y0 - 12.0 * t.at(pw, pos).clamp(-1.0, 1.0)),
             )
         })
