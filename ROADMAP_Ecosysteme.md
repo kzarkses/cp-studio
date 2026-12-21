@@ -372,6 +372,24 @@ L'ordre :
    - le clavier de la fenêtre joue en vrai MIDI (JSFX « Keys » en tête) ;
      ENV 1-4 sont des enveloppes de note du JSFX Notes, ENV 1 suit l'AMP.
    Auto-test REAPER : PASS (conversion, CP Source cachée, clavier, preset).
+10. ✅ (21/12, e229fb9 à e3b9de8) La modulation à la fréquence audio dans
+   CP Source, et l'ampli en forme (moteur, plugin, routage ; l'interface
+   attend sa maquette) :
+   - une forme liée à un réglage de CP Source court aussi DANS CP Source, à
+     l'échantillon et par voix (TRIGGER, ONE-SHOT, SUSTAIN à la note de
+     chaque voix ; LOOP une fois pour toutes, calée comme sa copie de la
+     piste) ; modulation d'amplitude, de hauteur, d'index de FM et de
+     coupure à la fréquence audio ; le lien de REAPER reste à profondeur
+     nulle (la base, l'anneau, la poignée de profondeur : le même modèle) ;
+   - la table par une boîte aux lettres (« Mod Table »), une profondeur par
+     route en paramètre CLAP (« Depth 1..32 », à l'échantillon,
+     automatisable), l'état CPSRC4 (aucun fichier à la réouverture) ;
+   - l'ampli d'une voix est une forme : générée des réglages DAHDSR (le son
+     de la v0.3 à 4e-5 près) ou dessinée, DLY/A/H/D/S/R en raccourcis ;
+   - coût, pire cas (16 voix, 8 routes à 1 kHz par voix) : 192 ms par
+     seconde de son contre 74 sans modulation (release).
+   Reste : l'interface (dessiner l'ampli, voir les routes internes) ; les
+   sources de note par voix (NOTE, VEL, RAND) ; à entendre dans REAPER.
 
 Restent de l'ancien plan du hub : un panneau dans sa propre fenêtre (le
 standalone), remplacer ce que faisait gmem, enregistrer le clavier en item
