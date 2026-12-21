@@ -1233,7 +1233,8 @@ mod tests {
             amp: Some(d.clone()),
             ..Table::default()
         };
-        let n = 3556;
+        // Une boite a lui (les tests tournent ensemble).
+        let n = 3557;
         std::fs::create_dir_all(mailbox::dir()).unwrap();
         std::fs::write(modu::path(n), table.to_text()).unwrap();
         let level = |x: &[f32]| rms(&x[at - 300..at + 300]);
