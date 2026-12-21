@@ -12,6 +12,7 @@
 //! Pur : ni Windows ni REAPER. Le module lit les fichiers et la liste, et
 //! passe le texte.
 
+pub mod house;
 pub mod ini;
 mod store;
 #[cfg(test)]
@@ -117,6 +118,9 @@ pub struct Plugin {
     /// chemin). Vide si REAPER ne l'a pas dit.
     pub file: String,
     pub cats: Vec<String>,
+    /// Un de nos effets : son rang dans [`house::HOUSE`] (son nom montre est
+    /// alors le sien, sans « CP »).
+    pub house: Option<u8>,
     /// Ce que la recherche lit (minuscules).
     hay: String,
 }
@@ -144,6 +148,11 @@ impl Plugin {
         }
         if self.instrument {
             h.push_str(" instrument synth");
+        }
+        // Les notres se trouvent aussi par leur famille.
+        if let Some(f) = self.house.and_then(|k| house::HOUSE.get(k as usize)) {
+            h.push(' ');
+            h.push_str(f.family.label());
         }
         self.hay = h.to_lowercase();
     }
@@ -393,6 +402,15 @@ impl Catalog {
                 label = rest.clone();
             }
             let cats = tags.cat.get(&tag_key).cloned().unwrap_or_default();
+            // Un des notres : son nom, sans « CP - » ni « (FX Constellation) ».
+            let house = if kind == Kind::Js {
+                house::find(&rest).or_else(|| house::find(&file))
+            } else {
+                None
+            };
+            if let Some(k) = house {
+                label = house::HOUSE[k].name.to_string();
+            }
             let mut p = Plugin {
                 name: name.clone(),
                 label,
@@ -401,6 +419,7 @@ impl Catalog {
                 instrument,
                 file,
                 cats,
+                house: house.map(|k| k as u8),
                 hay: String::new(),
             };
             p.index();
@@ -422,6 +441,7 @@ impl Catalog {
                 instrument: false,
                 file: norm_file(stem),
                 cats: Vec::new(),
+                house: None,
                 hay: String::new(),
             };
             p.index();
@@ -481,6 +501,42 @@ impl Catalog {
         self.cats = c;
         self.devs = d;
         self.kinds = k;
+    }
+
+    /// Ajoute ceux de nos effets que la liste de REAPER n'a pas encore vus
+    /// (poses dans `Effects` depuis son dernier examen) : ils se posent par
+    /// leur fichier ([`house::HouseFx::add_name`]). Rend combien.
+    pub fn add_missing_house(&mut self) -> usize {
+        let mut have = [false; house::HOUSE.len()];
+        for p in &self.plugins {
+            if let Some(k) = p.house {
+                have[k as usize] = true;
+            }
+        }
+        let mut n = 0;
+        for (k, h) in house::HOUSE.iter().enumerate() {
+            if have[k] {
+                continue;
+            }
+            let mut p = Plugin {
+                name: h.add_name(),
+                label: h.name.to_string(),
+                dev: String::new(),
+                kind: Kind::Js,
+                instrument: false,
+                file: norm_js(&format!("{}/{}.jsfx", house::DIR, h.file)),
+                cats: Vec::new(),
+                house: Some(k as u8),
+                hay: String::new(),
+            };
+            p.index();
+            self.plugins.push(p);
+            n += 1;
+        }
+        if n > 0 {
+            self.reindex();
+        }
+        n
     }
 
     /// Les effets d'un dossier de REAPER.
