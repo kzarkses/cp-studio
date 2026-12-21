@@ -195,7 +195,7 @@ impl App {
     }
 
     /// Un nom, en popover (meme rejeu que [`App::fxc_popup`]).
-    fn fxc_ask(&mut self, title: &str, _caption: &str, cur: &str) -> Option<String> {
+    pub(crate) fn fxc_ask(&mut self, title: &str, _caption: &str, cur: &str) -> Option<String> {
         match self.fxc.ask.text() {
             Ask::Ready(t) => Some(t.trim().to_string()).filter(|s| !s.is_empty()),
             Ask::Open => {
@@ -722,7 +722,8 @@ impl App {
             }
             Ctl::RackTab(i) => {
                 self.fxc.view.rack_tab = i;
-                self.fxc.view.sel_slot = if i == 1 { 101 } else { 1 };
+                // Rien n'est choisi : pas d'editeur fantome.
+                self.fxc.view.sel_slot = 0;
                 self.fxc.prefs_dirty = true;
             }
             Ctl::Map => self.fxc.view.map = !self.fxc.view.map,
@@ -736,9 +737,18 @@ impl App {
                     self.fxc.view.sel_slot = s as i32;
                 }
             }
-            Ctl::ModAdd => self.mods_new(),
+            Ctl::ModAdd(c) => {
+                if let Some(cat) = cp_fxc::mods::Cat::from_index(c) {
+                    self.mods_add(cat);
+                }
+            }
+            Ctl::ModGlobal => self.mods_toggle_global(),
             Ctl::Tile(s) => {
-                self.fxc.view.sel_slot = s;
+                // Un clic choisit la tuile, un second ne choisit plus rien.
+                self.mods_pick(s);
+                if self.fxc.view.sel_slot != s {
+                    return;
+                }
                 match band_of(s) {
                     Some(Band::Env(1)) => self.fxc.view.show_panel("source"),
                     Some(Band::Seq(_)) => self.fxc.view.show_panel("seq"),
@@ -763,7 +773,11 @@ impl App {
                 }
                 self.fxc_read_values(true);
             }
-            Ctl::SlotOn => self.fxc_slot_write(SlotW::On(None)),
+            Ctl::SlotOn => match band_of(self.fxc.view.sel_slot) {
+                Some(Band::Lfo(_)) | Some(Band::Global(_)) => self.fxc_slot_write(SlotW::On(None)),
+                // Une enveloppe, une note, une voie : ses liens.
+                _ => self.mods_power(self.fxc.view.sel_slot),
+            },
             Ctl::SlotPol(uni) => {
                 self.fxc_slot_write(SlotW::Raw(SlotField::Uni, uni as u8 as f64));
                 self.fxc_changed();
@@ -1276,14 +1290,22 @@ impl App {
             rm.push(MenuEntry::Sep);
             rm.push(MenuEntry::item(M_REMOVE + 99, "All sources"));
             e.push(MenuEntry::Sub("Remove source".into(), rm));
-            // Moduler la profondeur d'un lien par une autre source.
-            let cands: Vec<(i32, String)> = (1..=8)
-                .map(|n| (n, format!("CP LFO {n}")))
-                .chain((101..=108).map(|n| (n, format!("Global LFO {}", n - 100))))
+            // Moduler la profondeur d'un lien par une autre source : les
+            // LFO de la piste (par leur nom), l'ancienne banque globale si
+            // elle est la, les macros, les enveloppes, les voies, les notes.
+            let old_bank: Vec<(i32, String)> = if self.fxc.gbank.is_some() {
+                (101..=108).map(|n| (n, long_label(n))).collect()
+            } else {
+                Vec::new()
+            };
+            let cands: Vec<(i32, String)> = self
+                .mods_lfos()
+                .into_iter()
+                .chain(old_bank)
                 .chain((211..=218).map(|n| (n, self.fxc.t.macro_name((n - 210) as usize))))
-                .chain((201..=204).map(|n| (n, long_label(n))))
-                .chain((221..=222).map(|n| (n, long_label(n))))
-                .chain((231..=234).map(|n| (n, long_label(n))))
+                .chain((201..=204).map(|n| (n, self.mods_name(n))))
+                .chain((221..=222).map(|n| (n, self.mods_name(n))))
+                .chain((231..=234).map(|n| (n, self.mods_name(n))))
                 .chain([(-1, "Pad X".to_string()), (-2, "Pad Y".to_string())])
                 .collect();
             let dm: Vec<MenuEntry> = ps
@@ -1338,16 +1360,17 @@ impl App {
                     .collect(),
             )
         };
-        e.push(family(
-            "CP LFO",
-            (1..=8).map(|n| (n, format!("LFO {n}"))).collect(),
-        ));
-        e.push(family(
-            "Global LFO",
-            (101..=108)
-                .map(|n| (n, format!("Global {}", n - 100)))
-                .collect(),
-        ));
+        // Les LFO de la piste et les copies des globaux, par leur nom.
+        let lfos = self.mods_lfos();
+        if !lfos.is_empty() {
+            e.push(family("LFO", lfos));
+        }
+        if self.fxc.gbank.is_some() {
+            e.push(family(
+                "Old global bank",
+                (101..=108).map(|n| (n, long_label(n))).collect(),
+            ));
+        }
         e.push(family(
             "Macro",
             (211..=218)
@@ -1356,15 +1379,15 @@ impl App {
         ));
         e.push(family(
             "Note Envelope",
-            (201..=204).map(|n| (n, long_label(n))).collect(),
+            (201..=204).map(|n| (n, self.mods_name(n))).collect(),
         ));
         e.push(family(
             "Sequencer",
-            (221..=222).map(|n| (n, long_label(n))).collect(),
+            (221..=222).map(|n| (n, self.mods_name(n))).collect(),
         ));
         e.push(family(
             "Note",
-            (231..=234).map(|n| (n, long_label(n))).collect(),
+            (231..=234).map(|n| (n, self.mods_name(n))).collect(),
         ));
         let id = self.fxc_popup(x, y, &e);
         let read = self.fxc_read_norm(key);
@@ -1598,19 +1621,12 @@ impl App {
             Ctl::SlotType | Ctl::SlotShape | Ctl::SlotSync | Ctl::SlotMode | Ctl::SlotSh => {
                 self.fxc_slot_menu(c, x, y)
             }
-            Ctl::Tile(s) if (231..=234).contains(&s) => self.fxc_notes_menu(s, x, y),
-            Ctl::ModTile(id) => self.mods_menu(id, None, x, y),
-            Ctl::Tile(s) if self.mods_id_of_slot(s).is_some() => {
-                if let Some(id) = self.mods_id_of_slot(s) {
-                    self.fxc.view.sel_slot = s;
-                    self.mods_menu(id, Some(s), x, y);
-                }
-            }
-            Ctl::Tile(s) => {
+            Ctl::ModTile(id) => self.mods_menu(None, Some(id), x, y),
+            Ctl::Tile(s) if self.mods_has_menu(&c) => self.mods_menu(Some(s), None, x, y),
+            // L'ancienne banque globale : la sorte du slot.
+            Ctl::Tile(s) if matches!(band_of(s), Some(Band::Global(_))) => {
                 self.fxc.view.sel_slot = s;
-                if let Some(Band::Lfo(_)) | Some(Band::Global(_)) = band_of(s) {
-                    self.fxc_slot_menu(Ctl::SlotType, x, y);
-                }
+                self.fxc_slot_menu(Ctl::SlotType, x, y);
             }
             Ctl::JsMenu(panel, p) => self.fxc_js_menu(panel, p, x, y),
             Ctl::SourceMore => self.fxc_source_more(x, y),
@@ -1630,41 +1646,6 @@ impl App {
                     _ => {}
                 }
             }
-            _ => {}
-        }
-    }
-
-    /// Le menu d'un modulateur du projet (`slot` : sa copie sur la piste).
-    fn mods_menu(&mut self, id: u32, slot: Option<i32>, x: f32, y: f32) {
-        let name = self
-            .fxc
-            .mods
-            .get(id)
-            .map(|m| m.name.clone())
-            .unwrap_or_default();
-        let mut e = vec![MenuEntry::off(name.clone()), MenuEntry::item(1, "Rename…")];
-        if slot.is_some() {
-            e.push(MenuEntry::item(2, "Shape…"));
-            e.push(MenuEntry::item(3, "Remove from this track"));
-        } else {
-            e.push(MenuEntry::item(4, "Bring it to this track"));
-        }
-        e.push(MenuEntry::Sep);
-        e.push(MenuEntry::item(5, "Delete everywhere"));
-        match self.fxc_popup(x, y, &e) {
-            1 => {
-                if let Some(n) = self.fxc_ask("Rename the modulator", "Name", &name) {
-                    self.mods_rename(id, &n);
-                }
-            }
-            2 => self.fxc_slot_menu(Ctl::SlotType, x, y),
-            3 => self.mods_take_off(id),
-            4 => {
-                if let Some(s) = self.mods_place(id) {
-                    self.fxc.view.sel_slot = s as i32;
-                }
-            }
-            5 => self.mods_delete(id),
             _ => {}
         }
     }
@@ -2654,65 +2635,6 @@ impl App {
         }
     }
 
-    /// Une source de note : l'etendue des notes (NOTE) et le glisse.
-    fn fxc_notes_menu(&mut self, slot: i32, x: f32, y: f32) {
-        let Some(t) = self.fxc_t() else { return };
-        let Some(fx) = self.fxc.chain.find(FxKind::Notes) else {
-            self.fxc_say("the note sources arrive with their first link");
-            return;
-        };
-        let k = (slot - 231) as usize;
-        let lo = self.r.xc_get_raw(t, fx, 4).0.round() as i64;
-        let hi = self.r.xc_get_raw(t, fx, 5).0.round() as i64;
-        let gl = self.r.xc_get_raw(t, fx, 6 + k).0.round() as i64;
-        let ranges = [
-            (24, 96, "C1 - C7"),
-            (36, 84, "C2 - C6"),
-            (48, 72, "C3 - C5"),
-            (12, 108, "C0 - C8"),
-            (0, 127, "Full 0 - 127"),
-        ];
-        let glides = [
-            (0, "Off"),
-            (10, "10 ms"),
-            (30, "30 ms"),
-            (100, "100 ms"),
-            (300, "300 ms"),
-            (1000, "1 s"),
-        ];
-        let e = vec![
-            MenuEntry::off(long_label(slot)),
-            MenuEntry::Sub(
-                "Range".into(),
-                ranges
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (a, b, l))| MenuEntry::check(10 + i as u32, *l, lo == *a && hi == *b))
-                    .collect(),
-            ),
-            MenuEntry::Sub(
-                "Glide".into(),
-                glides
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (ms, l))| MenuEntry::check(20 + i as u32, *l, gl == *ms))
-                    .collect(),
-            ),
-        ];
-        match self.fxc_popup(x, y, &e) {
-            i @ 10..=14 => {
-                let (a, b, _) = ranges[(i - 10) as usize];
-                self.r.xc_set_raw(t, fx, 4, a as f64);
-                self.r.xc_set_raw(t, fx, 5, b as f64);
-            }
-            i @ 20..=25 => {
-                self.r
-                    .xc_set_raw(t, fx, 6 + k, glides[(i - 20) as usize].0 as f64);
-            }
-            _ => {}
-        }
-    }
-
     /// Une voie du sequenceur : la rouler, la remettre, la decaler.
     fn fxc_lane_menu(&mut self, l: u8, x: f32, y: f32) {
         let Some((t, fx)) = self.fxc_js(SEQ) else {
@@ -2802,7 +2724,7 @@ impl App {
                     if let Some(v) = enum_value(sp::TRIGGER, 0) {
                         self.r.xc_set(t, sfx, sp::TRIGGER, v);
                     }
-                    self.fxc_say("CP Source set to Notes so it plays the sequence");
+                    self.fxc_say("Source set to Notes so it plays the sequence");
                 }
             }
             self.fxc_count("seq_add");

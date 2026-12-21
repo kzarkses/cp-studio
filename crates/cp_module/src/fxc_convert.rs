@@ -72,7 +72,7 @@ impl App {
         }
         let done = self.fxc_convert_body(t, sgfx);
         if own_undo {
-            r.xc_undo_end("WorkStation: Sound Gen → CP Source");
+            r.xc_undo_end("WorkStation: Sound Gen → Source");
         }
         done
     }
@@ -258,9 +258,9 @@ impl App {
         self.host.info(&log);
         match kept {
             Some(e) => self.fxc_say(format!("Sound Gen kept, bypassed: {e}")),
-            None if conv.lost.is_empty() => self.fxc_say("Sound Gen → CP Source (Ctrl+Z undoes)"),
+            None if conv.lost.is_empty() => self.fxc_say("Sound Gen → Source (Ctrl+Z undoes)"),
             None => self.fxc_say(format!(
-                "Sound Gen → CP Source (Ctrl+Z undoes) · {} approximate, see the log",
+                "Sound Gen → Source (Ctrl+Z undoes) · {} approximate, see the log",
                 conv.lost.len()
             )),
         }

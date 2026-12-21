@@ -159,9 +159,10 @@ pub(crate) struct CPart {
     pub(crate) gbank_at: Option<(cp_sys::fxc::Tk, usize)>,
     /// Les sources montrees, lissees entre deux blocs audio.
     pub(crate) smooth: crate::fxc_smooth::Smooth,
-    /// Les modulateurs du projet (un seul modele), et leurs lignes pour le
-    /// panneau (le slot de chacun sur la piste montree).
+    /// Les globaux du projet, les modulateurs de la piste montree, et
+    /// leurs lignes pour le panneau.
     pub(crate) mods: cp_fxc::mods::Mods,
+    pub(crate) own: cp_fxc::mods::TrackMods,
     pub(crate) mods_rows: Vec<cp_fxcview::ModRow>,
 }
 
@@ -280,6 +281,7 @@ impl CPart {
             gbank_at: None,
             smooth: Default::default(),
             mods: Default::default(),
+            own: Default::default(),
             mods_rows: Vec::new(),
         }
     }
@@ -461,11 +463,17 @@ impl App {
         self.fxc.preset_modified = false;
         self.fxc.view.carry = None;
         self.fxc.view.scroll[0] = 0.0;
+        // Le choix d'un modulateur est celui d'une piste : rien de choisi en
+        // arrivant (jamais l'editeur d'un slot de l'autre piste).
+        self.fxc.view.sel_slot = 0;
         self.fxc.pad_target = None;
         self.fxc.rows.clear();
         self.fxc.inner_rows.clear();
         self.fxc.plan = Plan::default();
         self.fxc_flush_unsaved();
+        // Ses modulateurs.
+        self.own_load();
+        self.mods_refresh_rows();
         let Some(t) = tk else {
             self.fxc.t = Track::default();
             self.fxc.view.mark();
@@ -939,7 +947,7 @@ impl App {
         if self.fxc.ticks % 3 == 0 && !down {
             self.fxc_follow();
         }
-        // Les modulateurs du projet : la liste, la reprise, les copies.
+        // Les modulateurs : la migration, la reprise, les copies des globaux.
         if self.fxc.ticks % 6 == 0 && !down {
             self.mods_tick();
         }

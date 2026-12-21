@@ -240,7 +240,9 @@ pub struct Data<'a> {
     pub guids: Guids,
     /// Les sources armees pour la capture.
     pub capture: usize,
-    /// Les modulateurs du projet (un seul modele : ni piste, ni global).
+    /// Les modulateurs de la piste montree, puis les globaux du projet
+    /// (`cp_fxc::mods`). Les voies SEQ A / B n'y sont pas : elles viennent
+    /// avec le sequenceur ([`Data::seq`]).
     pub mods: &'a [ModRow],
 }
 
@@ -253,14 +255,24 @@ impl Data<'_> {
     }
 }
 
-/// Un modulateur du projet, tel que la vue le montre : son slot sur la
-/// piste montree (aucun : il n'y a pas encore de copie).
+/// Un modulateur tel que la vue le montre.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModRow {
+    /// Le global du projet qu'il est ; 0 : un modulateur de la piste.
     pub id: u32,
     pub name: String,
+    /// Le rang de sa couleur (la palette des sources).
     pub color: u8,
-    pub slot: Option<u8>,
+    /// Sa source sur la piste montree : 1..8 (un LFO de la piste ou la
+    /// copie d'un global), 201..204 (une enveloppe), 231..234 (une source
+    /// de note). Aucune : un global qui n'a pas encore de copie ici.
+    pub slot: Option<i32>,
+}
+
+impl ModRow {
+    pub fn global(&self) -> bool {
+        self.id != 0
+    }
 }
 
 /// Les GUID des effets internes de la piste (les reglages modulables).
@@ -509,10 +521,15 @@ pub enum Ctl {
     KbFold,
     Key(u8),
     Seam(u8),
-    /// Un modulateur du projet sans copie sur cette piste : un clic l'y pose.
+    /// Un global du projet sans copie sur cette piste : un clic l'y pose.
     ModTile(u32),
-    /// Un modulateur neuf.
-    ModAdd,
+    /// Le « + » d'une categorie (`cp_fxc::mods::Cat::index`) : un LFO, une
+    /// enveloppe, une source de note (un menu s'il en manque plusieurs), un
+    /// global.
+    ModAdd(u8),
+    /// Le globe de l'editeur : rendre global le LFO choisi, ou le rendre a
+    /// cette piste.
+    ModGlobal,
     /// L'onglet d'un panneau (son rang dans [`PANELS`]).
     PanelTab(u8),
     /// Une couture de la disposition (son rang parmi celles posees).
@@ -734,7 +751,9 @@ pub struct View {
     /// Le mode Map (a la Bitwig) : tirer un bouton regle la profondeur de la
     /// source choisie. Jamais garde.
     pub map: bool,
-    /// La source choisie dans le rack.
+    /// La source choisie dans le rack (0 : aucune ; le module la remet a 0
+    /// quand la piste change). L'editeur ne montre qu'un modulateur qui
+    /// existe et qui est choisi.
     pub sel_slot: i32,
     pub left_w: f32,
     pub right_w: f32,
@@ -832,7 +851,7 @@ impl View {
             rack_tab: 0,
             rack_fold: false,
             map: false,
-            sel_slot: 1,
+            sel_slot: 0,
             left_w: 300.0,
             right_w: 280.0,
             scroll: [0.0; 6],

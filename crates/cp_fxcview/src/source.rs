@@ -1265,7 +1265,7 @@ fn place_rows(b: &mut B, m: &M, bd: &Band, x: f32, y: f32) {
 }
 
 /// La rangee du haut : ON, le mode de la couche choisie, son son ; a
-/// droite, « + Layer », le nom du plugin, la corbeille. Rend son bas.
+/// droite, « + Layer », la corbeille. Rend son bas.
 fn top_row(b: &mut B, d: &Data, j: &Js, r: R, sel: usize, n_layers: usize) -> f32 {
     let tk = b.tk;
     let bh = tk.h.md;
@@ -1281,9 +1281,9 @@ fn top_row(b: &mut B, d: &Data, j: &Js, r: R, sel: usize, n_layers: usize) -> f3
         true,
         Chip::Caps,
         if present {
-            "Turn CP Source on or off"
+            "Turn the Source on or off"
         } else {
-            "CP Source is not on this track yet: any change here puts it there"
+            "The Source is not on this track yet: any change here puts it there"
         },
     );
     let mi = layer_param(sel, g::MODE);
@@ -1327,17 +1327,16 @@ fn top_row(b: &mut B, d: &Data, j: &Js, r: R, sel: usize, n_layers: usize) -> f3
             "The sound of this layer: drop a WAV here, or click to take the file selected in the browser",
         );
     }
-    // A droite : + Layer, CP Source, la corbeille.
-    let tag = "CP Source";
-    let tagw = (tk.text_w(F::Label, tag) + 2.0).ceil();
+    // A droite : + Layer, la corbeille (tout est a nous : l'ecran ne nomme
+    // pas le plugin).
     let lw = if n_layers < LAYERS {
         b.chip_w_pad("+ Layer", F::Label, 8.0)
     } else {
         0.0
     };
     let trash = if present { bh } else { 0.0 };
-    let gaps = |w: f32| if w > 0.0 { w + g4 } else { 0.0 };
-    let rw = gaps(lw) + tk.sp.x4 + tagw + tk.sp.x2 + gaps(trash);
+    let both = if lw > 0.0 && trash > 0.0 { g4 } else { 0.0 };
+    let rw = lw + both + trash;
     let (mut x, y) = if fl.room() >= rw {
         (r.right() - rw, fl.y)
     } else {
@@ -1354,9 +1353,6 @@ fn top_row(b: &mut B, d: &Data, j: &Js, r: R, sel: usize, n_layers: usize) -> f3
         );
         x += lw + g4;
     }
-    x += tk.sp.x4;
-    b.text(R::new(x, y, tagw, bh), tag, F::Label, tk.c.dim, Align::Left);
-    x += tagw + tk.sp.x2 + g4;
     if present {
         b.button_ex(
             R::new(x, y, bh, bh),
@@ -1366,7 +1362,7 @@ fn top_row(b: &mut B, d: &Data, j: &Js, r: R, sel: usize, n_layers: usize) -> f3
             false,
             true,
             Tone::Quiet,
-            "Remove CP Source from the track (Ctrl+Z brings it back)",
+            "Remove the Source from the track (Ctrl+Z brings it back)",
         );
     }
     y + bh

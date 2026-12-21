@@ -74,7 +74,7 @@ impl App {
             self.r.xc_fx_delete(t, fx);
             self.fxc_scan_chain();
         }
-        self.fxc_say("CP Source not found: restart REAPER so it scans the new plug-in");
+        self.fxc_say("Source not found: restart REAPER so it scans the new plug-in");
         None
     }
 
@@ -104,7 +104,7 @@ impl App {
         if links + sounds > 0
             && !crate::gtab::selftest()
             && !self.fxc_confirm(
-                "Remove CP Source, its sounds and links? (Undo restores them)",
+                "Remove the Source, its sounds and links? (Undo restores them)",
                 "Remove",
                 true,
             )
@@ -123,12 +123,12 @@ impl App {
         match gone {
             Ok(()) => {
                 self.fxc_count("source_remove");
-                self.fxc_say("CP Source removed (Ctrl+Z brings it back)");
+                self.fxc_say("Source removed (Ctrl+Z brings it back)");
             }
             Err(e) => {
                 // Elle reste : ses liens reviennent.
                 self.fxc.t.params = kept;
-                self.fxc_say(format!("CP Source stays: {e}"));
+                self.fxc_say(format!("The Source stays: {e}"));
             }
         }
         self.fxc_changed();
@@ -139,7 +139,7 @@ impl App {
         self.fxc_read_values(true);
         // L'etat dans le meme pas d'annulation.
         self.fxc_save_now();
-        self.r.xc_undo_end("WorkStation: remove CP Source");
+        self.r.xc_undo_end("WorkStation: remove the Source");
     }
 
     /// ON : allume ou eteint CP Source ; absente, le geste la pose (allumee).
@@ -218,7 +218,7 @@ impl App {
     pub(crate) fn fxc_source_load_into(&mut self, layer: usize, path: &str) {
         let low = path.to_lowercase();
         if !low.ends_with(".wav") {
-            self.fxc_say("CP Source plays WAV files");
+            self.fxc_say("The Source plays WAV files");
             return;
         }
         let Some(fx) = self.fxc_source_add() else {
@@ -236,7 +236,7 @@ impl App {
         let written = std::fs::create_dir_all(mailbox::dir())
             .and_then(|_| std::fs::write(mailbox::path(n), path.as_bytes()));
         if written.is_err() {
-            self.fxc_say("the sound could not be handed to CP Source");
+            self.fxc_say("the sound could not be handed to the Source");
             return;
         }
         self.r
@@ -250,7 +250,7 @@ impl App {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.fxc_say(format!("{name} → CP Source"));
+        self.fxc_say(format!("{name} → Source"));
         self.fxc_count("source_sample");
         self.fxc_read_values(true);
     }
