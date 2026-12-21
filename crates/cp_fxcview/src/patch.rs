@@ -495,6 +495,36 @@ impl Patch {
             v.push(key.to_string());
         }
     }
+    /// Retire ce que PATCH retient d'une piste (ses places tirees, ses
+    /// parametres montres) : Init l'oublie, Ctrl+Z le rend
+    /// ([`Patch::give_track`]). Le graphe se recadre.
+    pub fn take_track(&mut self, track: &str) -> (Option<Places>, Option<Vec<String>>) {
+        fn take<T>(list: &mut Vec<(String, Vec<T>)>, track: &str) -> Option<Vec<T>> {
+            let i = list.iter().position(|(t, _)| t == track)?;
+            Some(list.remove(i).1)
+        }
+        let out = (take(&mut self.pos, track), take(&mut self.exposed, track));
+        if track == self.track {
+            self.sel = None;
+            self.frame = Some(Frame::Arrive);
+        }
+        out
+    }
+
+    /// Rend ce que [`Patch::take_track`] avait retire (a la place de ce que
+    /// la piste a depuis).
+    pub fn give_track(&mut self, track: &str, pos: Option<Places>, exposed: Option<Vec<String>>) {
+        if let Some(v) = pos.filter(|v| !v.is_empty()) {
+            *per_track(&mut self.pos, track) = v;
+        }
+        if let Some(v) = exposed.filter(|v| !v.is_empty()) {
+            *per_track(&mut self.exposed, track) = v;
+        }
+        if track == self.track {
+            self.frame = Some(Frame::Arrive);
+        }
+    }
+
     /// Oublie les places tirees de la piste montree (« re-arrange »).
     pub fn rearrange(&mut self) {
         let t = self.track.clone();

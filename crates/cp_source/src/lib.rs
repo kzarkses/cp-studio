@@ -882,13 +882,29 @@ pub fn defaults() -> [f64; N_PARAMS] {
 /// [`mailbox::value_of`]`(n)` ; le plugin lit la boite sur son fil principal
 /// et garde le chemin dans son etat (le projet rouvert le retrouve sans
 /// boite). Le dossier temporaire : le plugin et le module vivent dans le meme
-/// processus REAPER.
+/// processus REAPER. Une boite qui dit [`mailbox::NONE`] retire le son de la
+/// couche (Init) ; une boite vide ou absente ne change rien.
 pub mod mailbox {
     use std::path::PathBuf;
 
     /// Le reglage « Sample » de la couche A (avant les couches : le dernier).
     pub const PARAM: usize = 22;
     pub const SLOTS: u32 = 4096;
+
+    /// Le texte d'une boite qui retire le son de la couche (aucun chemin de
+    /// Windows ne s'ecrit ainsi : `<` et `>` y sont interdits).
+    pub const NONE: &str = "<none>";
+
+    /// Ce qu'une boite demande : `Some("")` retirer le son, `Some(chemin)`
+    /// le charger, `None` rien (une boite vide, illisible ou absente : un
+    /// reglage tourne a la main ne vide jamais une couche).
+    pub fn request(text: &str) -> Option<&str> {
+        match text.trim() {
+            "" => None,
+            NONE => Some(""),
+            p => Some(p),
+        }
+    }
 
     pub fn dir() -> PathBuf {
         std::env::temp_dir().join("cp_studio_source")
@@ -929,5 +945,15 @@ pub mod mailbox {
         }
         assert_eq!(next(SLOTS - 1), 1);
         assert_eq!(slot_of(0.0), 0);
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_box_says_load_clear_or_nothing() {
+        assert_eq!(request("C:\\s\\kick.wav\r\n"), Some("C:\\s\\kick.wav"));
+        assert_eq!(request(NONE), Some(""));
+        assert_eq!(request(&format!(" {NONE}\n")), Some(""));
+        assert_eq!(request(""), None);
+        assert_eq!(request("  \n"), None);
     }
 }

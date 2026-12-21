@@ -100,6 +100,7 @@ pub(crate) const JS_SEQ: &str = "FX Constellation - Sequencer.jsfx";
 #[cfg(test)]
 pub(crate) const JS_NOTES: &str = "FX Constellation - Notes.jsfx";
 pub(crate) const JS_BRIDGE: &str = "FX Constellation Bridge.jsfx";
+pub(crate) const JS_KEYS: &str = "FX Constellation - Keys.jsfx";
 #[cfg(test)]
 pub(crate) const JS_LFO: &str = "CP_Mod LFO.jsfx";
 #[cfg(test)]
@@ -626,11 +627,13 @@ impl App {
                 continue;
             }
             self.fxc.source_paths[l] = key;
+            // Une boite `NONE` (Init) n'est pas un chemin.
             let path = if slot == 0 {
                 String::new()
             } else {
                 std::fs::read_to_string(mailbox::path(slot))
-                    .map(|s| s.trim().to_string())
+                    .ok()
+                    .and_then(|s| mailbox::request(&s).map(str::to_string))
                     .unwrap_or_default()
             };
             let wave = if path.is_empty() {
@@ -2026,7 +2029,7 @@ impl App {
     // Le moteur du pad (dans le bridge)
     // -----------------------------------------------------------------------
 
-    fn fxc_push_engine(&mut self) {
+    pub(crate) fn fxc_push_engine(&mut self) {
         let Some(t) = self.fxc_tk() else { return };
         let Some(bfx) = self.fxc.chain.find(FxKind::Bridge) else {
             return;

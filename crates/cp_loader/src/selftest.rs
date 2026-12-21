@@ -2301,6 +2301,146 @@ impl SelfTest {
                     field(&st, "chain") == "1" && field(&st, "values") == "1",
                     format!("CP Source : un preset enregistre puis rappele rend la meme chaine et les memes valeurs ({st})"),
                 );
+                self.keys_step = 38;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // INIT, LE VRAI : une piste chargee de tout (un effet du pool,
+            // un son, une forme sur CP Source et un lien sur son lien,
+            // l'ampli dessine, un pattern, ROLL, PATCH).
+            38 => {
+                if t < 0.3 {
+                    return false;
+                }
+                act("init_setup");
+                let st = out();
+                self.say(
+                    field(&st, "eq") == "1"
+                        && field(&st, "shapes") == "2"
+                        && field(&st, "internal").parse::<u32>().unwrap_or(0) >= 1
+                        && field(&st, "amp") == "1"
+                        && field(&st, "seq") == "1",
+                    format!("Init : la piste chargee (effet, son, formes sur CP Source, ampli dessine, pattern, ROLL, PATCH) ({st})"),
+                );
+                self.keys_step = 39;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // Le plugin a lu son son et sa table, le JSFX a change de
+            // pattern ; puis Init.
+            39 => {
+                if t < 0.5 {
+                    return false;
+                }
+                act("init_ready");
+                let ready = out();
+                if field(&ready, "ready") != "1" && t < 4.0 {
+                    return false;
+                }
+                self.say(
+                    field(&ready, "ready") == "1",
+                    format!("Init : le son, la table de CP Source et le pattern sont arrives avant Init ({ready})"),
+                );
+                act("init_do");
+                let st = out();
+                let checks = [
+                    (
+                        "model",
+                        "1",
+                        "le modele d'une piste neuve (liens, liens sur liens, pad, ROLL par bouton, formes)",
+                    ),
+                    (
+                        "keys",
+                        "1",
+                        "les cles de la piste videes (formes, copies des globaux, ampli dessine, rangements)",
+                    ),
+                    (
+                        "gone",
+                        "1",
+                        "le JSFX Shapes, le JSFX Notes, le Mod Mix et la banque d'avant partent",
+                    ),
+                    ("kept", "1", "CP Source et le sequenceur restent"),
+                    ("pool", "0", "le pool de ROLL part"),
+                    ("links", "0", "plus aucun lien a nous"),
+                    ("seq", "1", "les curseurs du sequenceur a leur defaut"),
+                    (
+                        "view",
+                        "1",
+                        "la vue fermee, PATCH et l'histoire de ROLL oublies pour la piste",
+                    ),
+                    ("amp", "1", "l'ampli redevient l'ADSR"),
+                    ("label", "WorkStation:_Init", "un seul pas d'annulation"),
+                ];
+                for (k, want, what) in checks {
+                    self.say(
+                        field(&st, k) == want,
+                        format!("Init : {what} ({k}={})", field(&st, k)),
+                    );
+                }
+                self.say(true, format!("Init : {st}"));
+                self.keys_step = 40;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // Ce qui arrive au bloc suivant : le son retire, la table vide,
+            // les reglages de CP Source a leur defaut, un seul pattern.
+            40 => {
+                if t < 0.5 {
+                    return false;
+                }
+                act("init_async");
+                let st = out();
+                if field(&st, "ok") != "1" && t < 4.0 {
+                    return false;
+                }
+                self.say(
+                    field(&st, "ok") == "1",
+                    format!("Init : CP Source sans son, sa table vide, ses profondeurs neutres, ses reglages a leur defaut ; un seul pattern ({st})"),
+                );
+                self.keys_step = 41;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // Init refait ne change rien ; Ctrl+Z rend tout.
+            41 => {
+                if t < 0.3 {
+                    return false;
+                }
+                act("init_undo");
+                let st = out();
+                let checks = [
+                    ("same", "1", "Init refait ne change rien"),
+                    (
+                        "label",
+                        "CPC_test:_before_Init",
+                        "Ctrl+Z revient avant Init",
+                    ),
+                    (
+                        "model",
+                        "1",
+                        "Ctrl+Z : le modele (le lien et son lien sur lien, ROLL par bouton)",
+                    ),
+                    ("shapes", "1", "Ctrl+Z : les formes et le JSFX Shapes"),
+                    ("link", "1", "Ctrl+Z : le lien de la forme sur CP Source"),
+                    ("amp", "1", "Ctrl+Z : l'ampli dessine et son preset"),
+                    ("sound", "1", "Ctrl+Z : le son de CP Source"),
+                    ("routes", "1", "Ctrl+Z : la table de la modulation interne"),
+                    ("src", "1", "Ctrl+Z : les reglages de CP Source"),
+                    ("seq", "1", "Ctrl+Z : le pattern du sequenceur"),
+                    ("pool", "1", "Ctrl+Z : l'effet du pool"),
+                    (
+                        "view",
+                        "1",
+                        "Ctrl+Z : PATCH et l'histoire de ROLL de la piste",
+                    ),
+                ];
+                for (k, want, what) in checks {
+                    self.say(
+                        field(&st, k) == want,
+                        format!("Init : {what} ({k}={})", field(&st, k)),
+                    );
+                }
+                self.say(true, format!("Init : {st}"));
                 self.keys_step = 4;
                 self.ui_at = Some(Instant::now());
                 false

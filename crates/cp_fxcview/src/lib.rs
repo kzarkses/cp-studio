@@ -1324,6 +1324,41 @@ impl View {
         self.mark();
     }
 
+    /// INIT : tout ce qui est ouvert se ferme (un popover, la fenetre d'un
+    /// bouton module, le menu et les reglages de ROLL, le grand editeur, le
+    /// puits de l'ampli, ce qu'on tire, le choix de PATCH), plus rien n'est
+    /// choisi (le modulateur, le device ; la couche de la Source revient a
+    /// A : B et C s'eteignent), le mode Map s'eteint. Aucun geste ne se
+    /// termine (rien n'est rejoue) ; les preferences de la vue
+    /// (dispositions, outils du grand editeur) restent.
+    pub fn shut(&mut self) {
+        self.drag = None;
+        self.hand = None;
+        self.pop = None;
+        self.modpop = None;
+        self.dwell = None;
+        self.pop_undo = None;
+        self.tray = None;
+        self.roll.menu = None;
+        self.roll.settings = false;
+        self.carry = None;
+        self.carry_hint.clear();
+        self.zone_preview = None;
+        self.drop_preview = None;
+        self.map = false;
+        self.sel_slot = 0;
+        self.src_layer = 0;
+        self.dev.sel = None;
+        self.dev.grip = None;
+        self.patch.sel = None;
+        self.patch.pick = None;
+        self.patch.link = None;
+        self.patch.want = None;
+        self.amp_forget();
+        self.close_big();
+        self.mark_full();
+    }
+
     pub fn mark(&mut self) {
         self.dirty = true;
     }

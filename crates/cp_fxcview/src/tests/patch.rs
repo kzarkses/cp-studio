@@ -1299,3 +1299,54 @@ fn a_link_dropped_on_a_depth_handle_modulates_that_amount() {
     b.th = th.clone();
     b.shot(&mut v, &d, "modpop_patch");
 }
+
+/// INIT : ce que PATCH retient d'une piste part (ses places, ses
+/// parametres montres), celui des autres pistes reste ; Ctrl+Z le rend tel
+/// quel. La vue se ferme : rien de choisi, aucun popover, le grand editeur
+/// ferme, ses outils gardes.
+#[test]
+fn init_takes_a_track_away_from_patch_and_undo_gives_it_back() {
+    let mut v = View::new();
+    v.patch.track = "{T1}".into();
+    v.patch.place("src", 10.0, 232.0);
+    v.patch.place("mod:301", 300.0, 20.0);
+    v.patch.expose("{A}#3");
+    v.patch.track = "{T2}".into();
+    v.patch.place("src", 50.0, 60.0);
+    v.patch.track = "{T1}".into();
+    let before = (v.patch.pos.clone(), v.patch.exposed.clone());
+    let (pos, exp) = v.patch.take_track("{T1}");
+    assert_eq!(pos.as_ref().map(Vec::len), Some(2));
+    assert_eq!(exp, Some(vec!["{A}#3".to_string()]));
+    assert!(v.patch.positions().is_empty() && v.patch.exposed_keys().is_empty());
+    assert_eq!(v.patch.pos.len(), 1, "l'autre piste garde ses places");
+    // Rien a retirer une seconde fois.
+    assert_eq!(v.patch.take_track("{T1}"), (None, None));
+    v.patch.give_track("{T1}", pos, exp);
+    let mut a = before.0.clone();
+    let mut b = v.patch.pos.clone();
+    a.sort_by(|x, y| x.0.cmp(&y.0));
+    b.sort_by(|x, y| x.0.cmp(&y.0));
+    assert_eq!(a, b);
+    assert_eq!(v.patch.exposed, before.1);
+    // Rendre rien ne cree rien.
+    v.patch.give_track("{T9}", None, Some(Vec::new()));
+    assert!(!v.patch.pos.iter().any(|(t, _)| t == "{T9}"));
+    assert!(!v.patch.exposed.iter().any(|(t, _)| t == "{T9}"));
+
+    // La vue fermee par Init.
+    v.big.tool = crate::big::Tool::Brush;
+    v.open_big(301);
+    v.sel_slot = 302;
+    v.map = true;
+    v.dev.sel = Some("{FX}".into());
+    v.patch.sel = Some(Sel::Node("src".into()));
+    v.carry = Some((301, 4.0, 5.0));
+    v.shut();
+    assert!(!v.big_open());
+    assert_eq!(v.big.tool, crate::big::Tool::Brush, "l'outil reste");
+    assert_eq!(v.sel_slot, 0);
+    assert!(!v.map && v.dev.sel.is_none() && v.patch.sel.is_none());
+    assert!(v.pop.is_none() && v.carry.is_none() && v.mod_pop().is_none());
+    assert!(v.take_pending().is_empty(), "aucun geste rejoue");
+}

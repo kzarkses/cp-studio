@@ -1075,8 +1075,9 @@ fn roll_and_init_leave_cp_source_alone() {
     let fx = roll::pool_fx(&c, &[]);
     assert_eq!(fx, vec!["{A}".to_string()]);
     assert!(roll::pool_fx(&c, &["{A}".to_string()]).is_empty());
-    // Init retire le pool, rien d'autre : CP Source reste, comme le
-    // sequenceur, les notes, le bridge et la banque.
+    // Le pool d'Init : l'effet de l'utilisateur, rien d'autre (CP Source,
+    // le sequenceur et le bridge restent ; les formes, les notes et la
+    // banque partent parce qu'elles ne servent plus : `crate::init`).
     let kept: Vec<&str> =
         c.fx.iter()
             .enumerate()
