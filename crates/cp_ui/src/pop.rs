@@ -25,6 +25,9 @@ pub const SUB_DELAY: Duration = Duration::from_millis(200);
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color};
 
+mod quick;
+pub use quick::{Glyph, QUICK_RECENT, QUICK_SIZE, QuickData, QuickGroup, QuickItem, QuickOut};
+
 use crate::paint::{Corners, rline, rline_c, rrect, rrect_c};
 use crate::tokens::Type;
 use crate::{Button, Ev, Icon, IconCache, Role, TextField, Theme, Tokens, vk};
@@ -265,6 +268,9 @@ pub enum Out {
     Check(u32, usize),
     Remove(u32, usize),
     Add(u32, String),
+    /// Le menu rapide d'ajout d'effet (il reste ouvert ; l'appelant garde
+    /// le reglage).
+    Quick(QuickOut),
 }
 
 impl Out {
@@ -346,6 +352,8 @@ enum Kind {
         /// Le rang choisi parmi les lignes montrees.
         hot: usize,
     },
+    /// Le menu rapide d'ajout d'effet ([`Pop::quick`]).
+    Quick(Box<quick::Quick>),
     /// Des pastilles de couleur, en grille : un clic choisit (`Pick` de son
     /// rang + 1), « Default » rend [`SWATCH_DEFAULT`].
     Swatches {
@@ -493,6 +501,46 @@ impl Pop {
         )
     }
 
+    /// Le menu rapide d'ajout d'effet sous (x, y) (le bouton qui l'ouvre) :
+    /// tout le catalogue, la recherche deja active. Un choix rend
+    /// `Out::Pick(id)` ; une etoile, l'ordre, le rangement des tiers ou la
+    /// taille rendent `Out::Quick` sans fermer.
+    pub fn quick(ctx: u32, data: QuickData, x: f32, y: f32) -> Pop {
+        Pop::new(ctx, Kind::Quick(Box::new(quick::Quick::new(data))), x, y)
+    }
+
+    /// Le menu rapide ouvert (les essais) : les noms montres, dans l'ordre.
+    pub fn quick_rows(&mut self) -> Vec<String> {
+        match &mut self.kind {
+            Kind::Quick(q) => q.shown(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Le menu rapide ouvert : les titres de ses sections.
+    pub fn quick_sections(&mut self) -> Vec<&'static str> {
+        match &mut self.kind {
+            Kind::Quick(q) => q.sections(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Le menu rapide ouvert : le numero de la ligne choisie.
+    pub fn quick_selected(&mut self) -> Option<u32> {
+        match &mut self.kind {
+            Kind::Quick(q) => q.selected(),
+            _ => None,
+        }
+    }
+
+    /// Le menu rapide ouvert : nos effets passent-ils d'abord ?
+    pub fn quick_ours_first(&self) -> Option<bool> {
+        match &self.kind {
+            Kind::Quick(q) => Some(q.ours_first()),
+            _ => None,
+        }
+    }
+
     /// Ce que montre une liste a chercher ouverte (les essais) : les textes.
     pub fn finder_rows(&self) -> Vec<String> {
         match &self.kind {
@@ -637,7 +685,7 @@ impl Pop {
     /// popover, pas a REAPER).
     pub fn wants_text(&self) -> bool {
         match &self.kind {
-            Kind::Ask { .. } | Kind::Finder { .. } => true,
+            Kind::Ask { .. } | Kind::Finder { .. } | Kind::Quick(_) => true,
             Kind::Panel(st) => st.focus.is_some(),
             _ => false,
         }
@@ -668,6 +716,9 @@ impl Pop {
         let done = self.field_mut().map(|f| f.insert(one)).is_some();
         if done {
             self.stamp += 1;
+            if let Kind::Quick(q) = &mut self.kind {
+                q.pasted();
+            }
         }
     }
 
@@ -675,6 +726,7 @@ impl Pop {
     pub fn selected_text(&self) -> String {
         match &self.kind {
             Kind::Ask { field, .. } => field.selected().to_string(),
+            Kind::Quick(q) => q.field.selected().to_string(),
             Kind::Panel(st) => st
                 .focus
                 .and_then(|id| st.adds.get(&id))
@@ -687,6 +739,7 @@ impl Pop {
     fn field_mut(&mut self) -> Option<&mut TextField> {
         match &mut self.kind {
             Kind::Ask { field, .. } | Kind::Finder { field, .. } => Some(field),
+            Kind::Quick(q) => Some(&mut q.field),
             Kind::Panel(st) => {
                 let id = st.focus?;
                 Some(st.adds.entry(id).or_default())
@@ -797,6 +850,10 @@ impl Pop {
                         .push((R::new(x + pad, yy, bw - 2.0 * pad, row), Hit::Found(k)));
                     yy += row;
                 }
+            }
+            Kind::Quick(q) => {
+                q.layout(th, text, w, h, self.at);
+                self.bodies.push(q.card);
             }
             Kind::Swatches { colors, cols, .. } => {
                 let (cell, gap, pad, head) = (th.s(22.0), th.s(4.0), th.s(10.0), th.s(24.0));
@@ -1007,6 +1064,20 @@ impl Pop {
     /// tous ; `Some` : ce que l'appelant doit appliquer (un [`Out`] qui
     /// `closes()` : il le retire).
     pub fn event(&mut self, ev: &Ev) -> Option<Out> {
+        // Le menu rapide tient ses propres gestes.
+        if let Kind::Quick(q) = &mut self.kind {
+            // La souris parle de la geometrie : pas avant la mise en page.
+            // Le clavier, lui, compte des l'ouverture.
+            let mouse = !matches!(ev, Ev::Key { .. } | Ev::Char(_));
+            if mouse && !self.laid {
+                return None;
+            }
+            let (out, changed) = q.event(ev);
+            if changed {
+                self.stamp += 1;
+            }
+            return out;
+        }
         match ev {
             Ev::Move { x, y, .. } => self.mouse_move(*x, *y),
             Ev::Down { x, y, b, .. } => self.mouse_down(*x, *y, *b),
@@ -1242,7 +1313,7 @@ impl Pop {
                 Hit::Cancel => Some(Out::Closed),
                 _ => None,
             },
-            Kind::Panel(_) | Kind::Swatches { .. } | Kind::Finder { .. } => None,
+            Kind::Panel(_) | Kind::Swatches { .. } | Kind::Finder { .. } | Kind::Quick(_) => None,
         }
     }
 
@@ -1333,7 +1404,7 @@ impl Pop {
                 None
             }
             Kind::Confirm { .. } => (k == vk::RETURN).then_some(Out::Yes),
-            Kind::Swatches { .. } => None,
+            Kind::Swatches { .. } | Kind::Quick(_) => None,
             Kind::Finder { field, items, hot } => {
                 let n = find_shown(items, &field.text).len();
                 match k {
@@ -1387,6 +1458,11 @@ impl Pop {
             return;
         }
         let p = Pal::of(th);
+        // Le menu rapide pose son voile sous son ombre.
+        if let Kind::Quick(q) = &self.kind {
+            q.draw(cv, &p, th, text, icons);
+            return;
+        }
         for b in &self.bodies {
             shadow(cv, &p, *b);
         }
@@ -1448,6 +1524,7 @@ impl Pop {
                 self.buttons(cv, text, &p, ok, *danger);
             }
             Kind::Panel(st) => self.draw_panel(cv, text, icons, &p, st),
+            Kind::Quick(_) => {}
             Kind::Finder { field, items, hot } => {
                 let r = self.bodies[0];
                 body(cv, &p, r);

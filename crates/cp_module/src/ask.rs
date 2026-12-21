@@ -19,17 +19,6 @@ use std::collections::VecDeque;
 use cp_sys::ui::MenuEntry;
 use cp_ui::pop::Out;
 
-/// Les lignes d'une liste a chercher, vues par le rejeu comme un menu (le
-/// meme numero, le meme texte : le meme choix).
-pub(crate) fn finder_entries(items: &[cp_ui::pop::FindItem]) -> Vec<MenuEntry> {
-    let mut seen = std::collections::HashSet::new();
-    items
-        .iter()
-        .filter(|it| seen.insert(it.id))
-        .map(|it| MenuEntry::item(it.id, it.text.clone()))
-        .collect()
-}
-
 /// Une reponse deja donnee.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Answer {
@@ -166,6 +155,11 @@ impl<A: Clone> Asker<A> {
     /// Le popover a rendu : le geste a rejouer (ses reponses sont pretes),
     /// ou rien (ferme, ou rien n'attendait).
     pub fn answer(&mut self, out: &Out) -> Option<A> {
+        // Ce qui ne repond pas (un reglage rendu par un popover qui reste
+        // ouvert : une etoile du menu rapide) laisse la question en place.
+        if !matches!(out, Out::Pick(_) | Out::Text(_) | Out::Yes) {
+            return None;
+        }
         let p = self.pending.take()?;
         let ans = match out {
             Out::Pick(id) => Answer::Pick(*id, MenuEntry::text_of(&p.entries, *id)?),
@@ -198,6 +192,9 @@ impl<A: Clone> Asker<A> {
 pub(crate) struct PopHost<A> {
     pub pop: Option<cp_ui::pop::Pop>,
     pub ask: Asker<A>,
+    /// Ce que le menu rapide a rendu sans se fermer (une etoile, l'ordre) :
+    /// l'appelant le garde ([`crate::App::fx_quick_keep`]).
+    pub kept: Vec<cp_ui::pop::QuickOut>,
     /// Ouvert a la derniere image (sa fermeture se repeint en entier).
     was_open: bool,
 }
@@ -207,6 +204,7 @@ impl<A> Default for PopHost<A> {
         PopHost {
             pop: None,
             ask: Asker::default(),
+            kept: Vec::new(),
             was_open: false,
         }
     }
@@ -271,14 +269,14 @@ impl<A: Clone> PopHost<A> {
         }
     }
 
-    /// Une liste a chercher : le choix du rejeu (le numero de la ligne), ou
-    /// l'ouvrir (0).
-    pub fn finder(&mut self, x: f32, y: f32, items: &[cp_ui::pop::FindItem]) -> u32 {
-        let entries = finder_entries(items);
+    /// Le menu rapide d'ajout d'effet : le choix du rejeu (le numero de la
+    /// ligne), ou l'ouvrir (0).
+    pub fn quick(&mut self, x: f32, y: f32, d: cp_ui::pop::QuickData) -> u32 {
+        let entries = crate::fxquick::quick_entries(&d);
         match self.ask.pick(&entries) {
             Ask::Ready(id) => id,
             Ask::Open => {
-                self.pop = Some(cp_ui::pop::Pop::finder(0, items.to_vec(), x, y));
+                self.pop = Some(cp_ui::pop::Pop::quick(0, d, x, y));
                 0
             }
             Ask::Skip => 0,
@@ -304,6 +302,10 @@ impl<A: Clone> PopHost<A> {
         let Some(out) = p.event(ev) else {
             return Some(None);
         };
+        if let Out::Quick(q) = out {
+            self.kept.push(q);
+            return Some(None);
+        }
         if out.closes() {
             self.pop = None;
         }

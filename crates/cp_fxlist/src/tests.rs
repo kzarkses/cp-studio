@@ -409,6 +409,11 @@ fn le_fichier_se_relit() {
         bypass: true,
         mods: 0.35,
     };
+    // Le menu rapide : l'ordre, le rangement des tiers, sa taille.
+    st.set.quick_ours_first = false;
+    st.set.quick_by_vendor = true;
+    st.set.quick_w = 820.0;
+    st.set.quick_h = 512.0;
     let back = Store::decode(&st.encode()).unwrap();
     assert_eq!(back, st);
     for p in [
@@ -440,4 +445,100 @@ fn les_sources_ont_une_cle() {
     ] {
         assert_eq!(Src::from_key(&s.key()), Some(s));
     }
+}
+
+#[test]
+fn nos_trente_deux_effets_ont_chacun_leur_famille() {
+    use house::{Family, HOUSE};
+    assert_eq!(HOUSE.len(), 32);
+    // Un fichier, un nom : jamais deux fois.
+    for (i, a) in HOUSE.iter().enumerate() {
+        for b in &HOUSE[i + 1..] {
+            assert_ne!(a.file, b.file);
+            assert_ne!(a.name, b.name);
+        }
+        assert!(a.file.starts_with("CP_FC_"), "{}", a.file);
+        assert!(!a.name.contains("CP"), "jamais CP a l'ecran : {}", a.name);
+    }
+    // Chaque famille a ses effets, rangees dans l'ordre de la maquette.
+    let n: Vec<usize> = Family::ALL
+        .iter()
+        .map(|f| HOUSE.iter().filter(|h| h.family == *f).count())
+        .collect();
+    assert_eq!(n, [4, 2, 5, 2, 5, 3, 4, 3, 4]);
+    for (k, f) in Family::ALL.iter().enumerate() {
+        assert_eq!(f.index(), k);
+    }
+    let fam: Vec<usize> = HOUSE.iter().map(|h| h.family.index()).collect();
+    assert!(fam.windows(2).all(|w| w[0] <= w[1]), "famille par famille");
+}
+
+#[test]
+fn un_des_notres_se_reconnait_par_tous_ses_noms() {
+    use house::{HOUSE, find, shown};
+    let k = |n: &str| find(n).map(|k| HOUSE[k].name);
+    assert_eq!(
+        k("JS: CP - Compressor (FX Constellation)"),
+        Some("Compressor")
+    );
+    assert_eq!(k("CP - 3-Band EQ (FX Constellation)"), Some("3-Band EQ"));
+    assert_eq!(
+        k("CP FX Constellation/CP_FC_FreqShift.jsfx"),
+        Some("Frequency Shifter")
+    );
+    assert_eq!(
+        k("JS:CP FX Constellation/CP_FC_TranceGate.jsfx"),
+        Some("Trance Gate")
+    );
+    assert_eq!(k("cp fx constellation/cp_fc_lofi"), Some("Lo-Fi"));
+    assert_eq!(k("JS: CP - Nothing (FX Constellation)"), None);
+    assert_eq!(k("CP_FC_View.jsfx-inc"), None);
+    assert_eq!(k("VST: ReaComp (Cockos)"), None);
+    assert_eq!(k("JS: FX Constellation - Keys"), None);
+    assert_eq!(shown("JS: CP - Ring Mod (FX Constellation)"), "Ring Mod");
+    assert_eq!(shown("ReaEQ"), "ReaEQ");
+    for h in &HOUSE {
+        assert_eq!(find(&h.desc()).map(|k| HOUSE[k].file), Some(h.file));
+        assert_eq!(find(&h.add_name()).map(|k| HOUSE[k].file), Some(h.file));
+    }
+}
+
+#[test]
+fn nos_effets_se_montrent_sans_cp_et_tous_les_trente_deux() {
+    let mut inst = installed();
+    inst.push((
+        "JS: CP - Compressor (FX Constellation)".into(),
+        "CP FX Constellation/CP_FC_Compressor.jsfx".into(),
+    ));
+    inst.push((
+        "JS: CP - Trance Gate (FX Constellation)".into(),
+        String::new(),
+    ));
+    let mut c = Catalog::build(&inst, &IniTexts::default(), &[]);
+    let comp = idx(&c, "JS: CP - Compressor (FX Constellation)");
+    assert_eq!(c.plugins[comp].label, "Compressor");
+    assert_eq!(c.plugins[comp].house, Some(0));
+    assert!(
+        matches(&c.plugins[comp], "dynamics"),
+        "sa famille se cherche"
+    );
+    let tg = idx(&c, "JS: CP - Trance Gate (FX Constellation)");
+    assert_eq!(c.plugins[tg].label, "Trance Gate");
+    assert_eq!(c.plugins[idx(&c, "VST: ReaEQ (Cockos)")].house, None);
+    // Ceux que REAPER n'a pas encore vus se posent par leur fichier.
+    let n0 = c.plugins.len();
+    assert_eq!(c.add_missing_house(), 30);
+    assert_eq!(c.plugins.len(), n0 + 30);
+    assert_eq!(c.add_missing_house(), 0, "une seule fois");
+    let g = idx(&c, "JS:CP FX Constellation/CP_FC_Granular.jsfx");
+    assert_eq!(c.plugins[g].label, "Granular");
+    assert_eq!(c.plugins[g].kind, Kind::Js);
+    let mut seen = [false; 32];
+    for p in &c.plugins {
+        if let Some(k) = p.house {
+            assert!(!seen[k as usize], "un seul exemplaire");
+            seen[k as usize] = true;
+        }
+    }
+    assert!(seen.iter().all(|s| *s));
 }

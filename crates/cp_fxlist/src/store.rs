@@ -115,6 +115,13 @@ pub struct Settings {
     pub open_groups: [bool; 4],
     /// Apres un ajout : ce que FX Constellation en fait.
     pub post: PostInsert,
+    /// Le menu rapide d'ajout : nos effets avant les tiers.
+    pub quick_ours_first: bool,
+    /// Le menu rapide : les tiers par editeur (sinon par sorte).
+    pub quick_by_vendor: bool,
+    /// La taille du menu rapide (px a 100 % ; 0 : celle de la maquette).
+    pub quick_w: f32,
+    pub quick_h: f32,
 }
 
 impl Default for Settings {
@@ -132,6 +139,10 @@ impl Default for Settings {
             src: "all".into(),
             open_groups: [true, false, false, false],
             post: PostInsert::default(),
+            quick_ours_first: true,
+            quick_by_vendor: false,
+            quick_w: 0.0,
+            quick_h: 0.0,
         }
     }
 }
@@ -263,6 +274,9 @@ impl Store {
         set("post_invert", b(p.invert).into());
         set("post_bypass", b(p.bypass).into());
         set("post_mods", format!("{:.2}", p.mods));
+        set("quick_ours_first", b(s.quick_ours_first).into());
+        set("quick_by_vendor", b(s.quick_by_vendor).into());
+        set("quick_size", format!("{:.0} {:.0}", s.quick_w, s.quick_h));
         for n in &self.fav_add {
             o.push_str(&format!("fav+ {n}\n"));
         }
@@ -328,6 +342,13 @@ impl Store {
                         "post_bypass" => s.post.bypass = on,
                         "post_mods" => {
                             s.post.mods = val.parse::<f64>().unwrap_or(0.0).clamp(0.0, 1.0)
+                        }
+                        "quick_ours_first" => s.quick_ours_first = on,
+                        "quick_by_vendor" => s.quick_by_vendor = on,
+                        "quick_size" => {
+                            let mut it = val.split(' ').map(|v| v.parse::<f32>().unwrap_or(0.0));
+                            s.quick_w = it.next().unwrap_or(0.0).clamp(0.0, 4000.0);
+                            s.quick_h = it.next().unwrap_or(0.0).clamp(0.0, 4000.0);
                         }
                         _ => {}
                     }

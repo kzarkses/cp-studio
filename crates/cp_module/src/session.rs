@@ -1088,6 +1088,10 @@ impl App {
                 self.ses_region_out(out);
             } else if ctx == POP_SEND {
                 self.ses_send_out(out);
+            } else if let cp_ui::pop::Out::Quick(q) = &out {
+                // Une etoile, l'ordre, la taille du menu rapide : il reste
+                // ouvert.
+                self.fx_quick_keep(q);
             } else if out == cp_ui::pop::Out::Closed {
                 self.ses.ask.cancel();
             } else if let Some(g) = self.ses.ask.answer(&out) {
@@ -1440,13 +1444,13 @@ impl App {
             }
             Act::AddFx(col) => {
                 if let Some(g) = self.ses_guid(col) {
-                    let items = self.fx_quick_items();
-                    let entries = crate::ask::finder_entries(&items);
+                    let d = self.fx_quick_data();
+                    let entries = crate::fxquick::quick_entries(&d);
                     let id = match self.ses.ask.pick(&entries) {
                         Ask::Ready(id) => id,
                         Ask::Open => {
                             let (x, y) = self.ses.view.mouse;
-                            self.ses.view.open_pop(Pop::finder(0, items, x, y));
+                            self.ses.view.open_pop(Pop::quick(0, d, x, y));
                             self.ses_kick();
                             0
                         }

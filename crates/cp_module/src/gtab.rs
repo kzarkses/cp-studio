@@ -3166,9 +3166,9 @@ impl App {
     /// piste audio (celui de REAPER s'il est rendu a REAPER).
     /// Ajouter un effet a une guitare : le menu rapide, a la souris.
     fn gtab_fx_add(&mut self, guid: &str) {
-        let items = self.fx_quick_items();
+        let d = self.fx_quick_data();
         let (x, y) = self.gt.arr.mouse_at();
-        let id = self.gt.ph.finder(x, y, &items);
+        let id = self.gt.ph.quick(x, y, d);
         if self.gt.ph.pop.is_some() {
             self.gt.arr.mark();
             self.gtab_kick();
@@ -4333,6 +4333,10 @@ impl App {
     pub(crate) fn gtab_feed(&mut self, ev: Ev) {
         // Un popover ouvert prend tout ; sa reponse rejoue le geste.
         if let Some(replay) = self.gt.ph.feed(&ev) {
+            // Une etoile, l'ordre, la taille du menu rapide : gardes.
+            for q in std::mem::take(&mut self.gt.ph.kept) {
+                self.fx_quick_keep(&q);
+            }
             if let Some(a) = replay {
                 self.gtab_act(a);
             }
