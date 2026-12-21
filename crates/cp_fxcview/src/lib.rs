@@ -1880,14 +1880,21 @@ impl View {
         if b != Button::Left {
             return None;
         }
-        let look = self.look_of(&c).cloned();
+        // L'element sous la souris : son aspect et sa place (un meme
+        // controle peut etre pose deux fois, le montant d'un lien dans le
+        // popover d'un bouton et dans le panneau de sa source).
+        let (hit_r, look) = match self.item_at(x, y) {
+            Some(i) if i.ctl == c => (Some(i.r), Some(i.look.clone())),
+            _ => (None, self.look_of(&c).cloned()),
+        };
         match (&c, look) {
             (Ctl::None, _) => None,
             // Le popover : sa carte et le plateau des puces gardent la
             // souris ; un montant, RANGE.
             (Ctl::ModPopBody | Ctl::ModTray, _) => None,
             (_, Some(Look::Amount { .. } | Look::ModRange(_))) => {
-                self.modpop_down(&c, x, dbl, mods.shift).flatten()
+                let r = hit_r.or_else(|| self.rect_of(&c))?;
+                self.modpop_down(&c, r, x, dbl, mods.shift).flatten()
             }
             (Ctl::PanelTab(i), _) => {
                 self.drag = Some(Drag::PanelTab {
@@ -2020,7 +2027,7 @@ impl View {
                     v, enabled: true, ..
                 }),
             ) => {
-                let r = self.rect_of(&c)?;
+                let r = hit_r.or_else(|| self.rect_of(&c))?;
                 if dbl {
                     return Some(Act::Reset(c));
                 }
@@ -2638,11 +2645,17 @@ impl View {
 
     fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, mods: Mods) -> Option<Act> {
         let c = self.hit(x, y);
+        // L'aspect de l'element sous la souris (un controle pose deux fois
+        // : voir `down`).
+        let under = self
+            .item_at(x, y)
+            .filter(|i| i.ctl == c)
+            .map(|i| i.look.clone());
         // Le popover d'un bouton module : un montant tourne d'un cran, rien
         // ne defile dessous.
         if let Some(Look::Amount {
             v, enabled: true, ..
-        }) = self.look_of(&c).cloned()
+        }) = under.clone()
         {
             let k: f64 = if mods.shift || mods.ctrl { 0.01 } else { 0.04 };
             let a = (((v + dy as f64 * k).clamp(-1.0, 1.0)) * 100.0).round() / 100.0;
@@ -2710,7 +2723,7 @@ impl View {
         // Un curseur horizontal : un cran aussi.
         if let Some(Look::Fader {
             v, enabled: true, ..
-        }) = self.look_of(&c).cloned()
+        }) = under.or_else(|| self.look_of(&c).cloned())
         {
             let k: f64 = if mods.shift || mods.ctrl { 0.005 } else { 0.02 };
             return Some(Act::Value(c, (v + dy as f64 * k).clamp(0.0, 1.0)));

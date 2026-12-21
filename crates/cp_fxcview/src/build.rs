@@ -3353,7 +3353,7 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 title: t.name.clone(),
                 color: col,
                 on,
-                count: d.t.dest_count(slot),
+                count: d.t.use_count(slot),
                 pts: crate::shapes::mini(d, Some(slot), 0),
                 glyph: crate::shapes::glyph_of(d, Some(slot), 0),
                 phase: crate::shapes::head(d, slot),
@@ -3543,38 +3543,94 @@ pub(crate) fn targets(b: &mut B, d: &Data, slot: i32, col: Color, r: R, y0: f32)
         tk.s(92.0)
     };
     let vw = tk.s(36.0);
+    let fx = r.x + lw + tk.sp.x6;
+    let fw = (r.right() - vw - tk.sp.x6 - fx).max(tk.s(20.0));
     for (k, ps) in d.t.params.iter().filter(|(_, p)| p.sel) {
-        let Some(i) = ps.index_of(slot) else {
+        let direct = ps.index_of(slot);
+        // Les montants que cette source module (la maquette ModPopup :
+        // « Shape 1 · Cutoff » sous un coude).
+        let nested = ps.srcs.iter().enumerate().flat_map(|(i, s)| {
+            s.dmods
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.slot == slot)
+                .map(move |(j, m)| (i, j, s.slot, m.depth))
+        });
+        if direct.is_none() && nested.clone().next().is_none() {
             continue;
-        };
+        }
         // Un reglage qu'aucune rangee ne nomme (la Source sans ses noms) :
         // celui de sa table.
         let name = names
             .get(k.as_str())
             .map_or_else(|| crate::patch::param_name(d, k), |n| n.to_string());
-        b.text(R::new(r.x, y, lw, bh), &name, F::Label, c.text, Align::Left);
-        let dep = ps.span(i, 1.0);
-        let fx = r.x + lw + tk.sp.x6;
-        let fw = (r.right() - vw - tk.sp.x6 - fx).max(tk.s(20.0));
-        b.push(
-            R::new(fx, y, fw, bh),
-            Ctl::LinkDepth(k.clone(), i),
-            Look::Fader {
-                v: (dep + 1.0) / 2.0,
-                label: String::new(),
-                enabled: true,
-                bi: Some(col),
-            },
-            "Depth (double-click: zero)",
-        );
-        b.text(
-            R::new(r.right() - vw, y, vw, bh),
-            &format!("{:+.0} %", dep * 100.0),
-            F::Label,
-            c.dim,
-            Align::Right,
-        );
-        y += bh;
+        let row = |b: &mut B, y: f32, label: &str, ctl: Ctl, dep: f64, tip: &str, elbow: bool| {
+            let mut lx = r.x;
+            if elbow {
+                let ew = tk.s(10.0);
+                b.push(
+                    R::new(lx, y + ((bh - tk.s(14.0)) / 2.0).round(), ew, tk.s(14.0)),
+                    Ctl::None,
+                    Look::Elbow { arrow: false },
+                    "",
+                );
+                lx += ew + tk.sp.x3;
+            }
+            b.push(
+                R::new(lx, y, r.x + lw - lx, bh),
+                Ctl::None,
+                Look::Text {
+                    s: label.to_string(),
+                    font: F::Label,
+                    color: c.text,
+                    align: Align::Left,
+                },
+                tip,
+            );
+            b.push(
+                R::new(fx, y, fw, bh),
+                ctl,
+                Look::Fader {
+                    v: (dep + 1.0) / 2.0,
+                    label: String::new(),
+                    enabled: true,
+                    bi: Some(col),
+                },
+                "Depth (double-click: zero)",
+            );
+            b.text(
+                R::new(r.right() - vw, y, vw, bh),
+                &format!("{:+.0} %", dep * 100.0),
+                F::Label,
+                c.dim,
+                Align::Right,
+            );
+        };
+        if let Some(i) = direct {
+            row(
+                b,
+                y,
+                &name,
+                Ctl::LinkDepth(k.clone(), i),
+                ps.span(i, 1.0),
+                "",
+                false,
+            );
+            y += bh;
+        }
+        for (i, j, parent, dep) in nested {
+            let pn = label_of(d, parent);
+            row(
+                b,
+                y,
+                &format!("{pn} · {name}"),
+                Ctl::DmodDepth(k.clone(), i, j),
+                dep,
+                &format!("The amount of {pn} on {name}"),
+                true,
+            );
+            y += bh;
+        }
     }
     if y == y0 {
         b.text(

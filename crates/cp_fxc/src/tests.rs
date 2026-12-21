@@ -622,6 +622,9 @@ fn a_dropped_source_modulates_the_depth_of_that_link() {
     assert_eq!((s.dmods.len(), s.dmods[0].slot), (1, 3));
     assert_eq!(s.dmods[0].depth, DMOD_DEPTH);
     assert!(t.params[&k].srcs[0].dmods.is_empty());
+    // La tuile de l'LFO 3 compte ce montant ; celle de l'LFO 2, son lien.
+    assert_eq!((t.use_count(3), t.dest_count(3)), (1, 0));
+    assert_eq!(t.use_count(2), 1);
     // Le plan : une voie de profondeur qui lit l'LFO 3 et vise l'entree 2
     // du bus du parametre.
     let p = plan(&t, &chain_mix(), &Ctx::default());

@@ -834,6 +834,8 @@ fn the_modpop_boards() {
         guids: guids(),
         ..data(&w, &p)
     };
+    // Shape 2 choisie : son panneau dit le montant qu'elle module.
+    v.sel_slot = 302;
     b.shot(&mut v, &d, "modpop_c");
     let r = rect(&v, &Ctl::Js(SRC, CUT));
     click_at(&mut v, r.cx(), r.cy());
@@ -885,4 +887,93 @@ fn the_modpop_boards() {
     let r = rect(&v, &k);
     click_at(&mut v, r.cx(), r.cy());
     b.shot(&mut v, &d, "modpop_fx");
+}
+
+/// Le modulateur qui module un montant le dit dans son panneau (la
+/// maquette : « Shape 1 · Cutoff » sous un coude), son montant reglable.
+#[test]
+fn the_modulator_lists_the_amounts_it_modulates() {
+    let (mut w, src) = mock();
+    w.t.param_mut(&cut_key()).srcs[0]
+        .dmods
+        .push(cp_fxc::model::Src::new(302, 0.5));
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        source: Some(&src),
+        guids: guids(),
+        ..data(&w, &p)
+    };
+    let th = Theme::dark(1.0);
+    let mut v = fx_view();
+    v.show_panel("mods");
+    v.sel_slot = 302;
+    v.layout(&d, &th, W, H);
+    let f = v
+        .items()
+        .iter()
+        .find(|i| i.ctl == Ctl::DmodDepth(cut_key(), 0, 0))
+        .expect("son montant");
+    assert!(matches!(f.look, Look::Fader { v, .. } if (v - 0.75).abs() < 1e-9));
+    let named = v.items().iter().any(|i| {
+        matches!(&i.look, Look::Text { s, .. } if s.starts_with("Shape 1 · "))
+            && (i.r.cy() - f.r.cy()).abs() < 1.0
+    });
+    assert!(named, "nomme sur sa rangee");
+    assert!(
+        v.items()
+            .iter()
+            .any(|i| i.look == Look::Elbow { arrow: false } && (i.r.cy() - f.r.cy()).abs() < 1.0)
+    );
+    // Sa tuile les compte : son lien sur Param 3, et ce montant.
+    let n = v.items().iter().find_map(|i| match &i.look {
+        Look::Tile { count, .. } if i.ctl == Ctl::Tile(302) => Some(*count),
+        _ => None,
+    });
+    assert_eq!(n, Some(2));
+}
+
+/// Le montant d'un lien pose deux fois (dans le popover et dans le panneau
+/// de sa source) : chacun repond la ou on le presse, avec son geste.
+#[test]
+fn a_link_shown_twice_answers_where_it_is_pressed() {
+    let (w, src) = mock();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        source: Some(&src),
+        guids: guids(),
+        ..data(&w, &p)
+    };
+    let th = Theme::dark(1.0);
+    let (fw, fh) = (1100.0, 660.0);
+    let mut v = View::new();
+    v.src_open = 0xff;
+    v.show_panel("mods");
+    v.show_panel("source");
+    v.sel_slot = 301;
+    v.layout(&d, &th, fw, fh);
+    let r = rect(&v, &Ctl::Js(SRC, CUT));
+    click_at(&mut v, r.cx(), r.cy());
+    v.layout(&d, &th, fw, fh);
+    let c = Ctl::LinkDepth(cut_key(), 0);
+    let twice: Vec<(R, bool)> = v
+        .items()
+        .iter()
+        .filter(|i| i.ctl == c)
+        .map(|i| (i.r, matches!(i.look, Look::Fader { .. })))
+        .collect();
+    assert_eq!(twice.len(), 2, "{twice:?}");
+    let (f, _) = *twice.iter().find(|t| t.1).expect("le curseur du panneau");
+    // Le curseur du panneau : son geste relatif (rien au clic), a sa
+    // largeur ; le popover se ferme (un clic ailleurs).
+    assert_eq!(v.event(&down(f.cx(), f.cy(), Button::Left, none())), None);
+    assert!(v.mod_pop().is_none());
+    let a = v.event(&mv(f.cx() + f.w * 0.1, f.cy(), none()));
+    assert!(
+        matches!(a, Some(Act::Value(ref k, x)) if *k == c && (x - 0.775).abs() < 1e-6),
+        "{a:?}"
+    );
+    assert_eq!(
+        v.event(&up(f.cx() + f.w * 0.1, f.cy(), Button::Left, none())),
+        Some(Act::End(c.clone()))
+    );
 }

@@ -391,10 +391,9 @@ impl View {
         // Le mode Map lie d'un clic : rien ne s'ouvre au survol.
         let quiet = busy || self.map;
         let (mx, my) = self.mouse;
-        let hover = self.hover.clone();
         if let Some(mp) = self.modpop.as_mut() {
             if !mp.pinned {
-                let inside = hover == mp.ctl || mp.card.has(mx, my);
+                let inside = self.hover == mp.ctl || mp.card.has(mx, my);
                 if inside || busy {
                     mp.close_at = None;
                 } else {
@@ -412,20 +411,21 @@ impl View {
         if quiet {
             return;
         }
-        let Some((c, t0)) = self.dwell.clone() else {
+        let Some((c, t0)) = &self.dwell else {
             return;
         };
-        if now.saturating_duration_since(t0) < DWELL || self.hover != c {
+        if now.saturating_duration_since(*t0) < DWELL || self.hover != *c {
             return;
         }
         let open = match &self.modpop {
             None => true,
-            Some(mp) => !mp.pinned && mp.ctl != c,
+            Some(mp) => !mp.pinned && mp.ctl != *c,
         };
-        self.dwell = None;
-        if open {
-            self.modpop = Some(ModPop::new(c, false));
-            self.mark();
+        if let Some((c, _)) = self.dwell.take() {
+            if open {
+                self.modpop = Some(ModPop::new(c, false));
+                self.mark();
+            }
         }
     }
 
@@ -566,15 +566,19 @@ impl View {
     pub(crate) fn modpop_down(
         &mut self,
         c: &Ctl,
+        r: R,
         x: f32,
         dbl: bool,
         shift: bool,
     ) -> Option<Option<Act>> {
-        let it =
-            self.items().iter().rev().find(|i| {
-                &i.ctl == c && matches!(i.look, Look::Amount { .. } | Look::ModRange(_))
-            })?;
-        let (r, look) = (it.r, it.look.clone());
+        // L'element presse (sa place) : un meme controle peut etre pose deux
+        // fois (le montant d'un lien, ici et dans le panneau de sa source).
+        let look = self
+            .items()
+            .iter()
+            .rev()
+            .find(|i| &i.ctl == c && i.r == r)
+            .map(|i| i.look.clone())?;
         match (&look, c) {
             (Look::Amount { v, enabled, .. }, _) => {
                 if !*enabled {

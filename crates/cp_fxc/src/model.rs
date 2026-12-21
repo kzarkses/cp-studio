@@ -421,6 +421,25 @@ impl Track {
             .sum()
     }
 
+    /// Les liens d'une source, les montants qu'elle module compris (le
+    /// compte d'une tuile, la maquette ModPopup).
+    pub fn use_count(&self, slot: i32) -> usize {
+        fn on(s: &Src, slot: i32) -> usize {
+            s.dmods
+                .iter()
+                .map(|d| usize::from(d.slot == slot) + on(d, slot))
+                .sum()
+        }
+        let nested: usize = self
+            .params
+            .values()
+            .filter(|p| p.sel)
+            .flat_map(|p| p.srcs.iter())
+            .map(|s| on(s, slot))
+            .sum();
+        self.dest_count(slot) + nested
+    }
+
     /// Les parametres menes par une source (pour les tuiles du rack).
     pub fn dest_count(&self, slot: i32) -> usize {
         let mut n = self
