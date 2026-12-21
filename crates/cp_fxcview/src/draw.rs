@@ -874,6 +874,66 @@ impl View {
             }
             Look::ShapeArea(a) => crate::big::draw_area(cv, text, tk, r, a),
             Look::AmpWell(a) => crate::amp::draw_well(cv, text, tk, r, a),
+            Look::Device { look, off, small } => {
+                crate::devdisp::draw(cv, text, tk, r, look, *off, *small)
+            }
+            Look::Grip => {
+                // Six points (la maquette : 6 x 14, des traits ronds de 2).
+                let col = if hov { c.text } else { c.faint };
+                let (cx, cy) = (r.cx(), r.cy());
+                for (dx, dy) in [
+                    (-1.5, -5.0),
+                    (1.5, -5.0),
+                    (-1.5, 0.0),
+                    (1.5, 0.0),
+                    (-1.5, 5.0),
+                    (1.5, 5.0),
+                ] {
+                    cv.fill_circle(cx + dx * s, cy + dy * s, s, col);
+                }
+            }
+            Look::Sign { path, color } => {
+                let mut p = Path::new();
+                let k = r.w.min(r.h) / 12.0;
+                cp_ui::svg::path_data(
+                    path,
+                    cp_ui::svg::Xf {
+                        k,
+                        ox: r.x,
+                        oy: r.y,
+                    },
+                    &mut p,
+                );
+                cv.stroke_path(&p, 1.4 * s, *color);
+            }
+            Look::Slider { v, enabled } => {
+                // La maquette : une piste de 6 px, l'accent jusqu'a la
+                // valeur, un pouce de 6 x 14.
+                let th6 = tk.s(6.0).min(r.h);
+                let ty = (r.cy() - th6 / 2.0).round();
+                rrect(cv, r.x, ty, r.w, th6, th6 / 2.0, c.field);
+                let fw = (r.w * *v as f32).clamp(0.0, r.w);
+                if fw >= 1.0 {
+                    let fill = if !*enabled {
+                        c.disabled
+                    } else if hov {
+                        c.accent_hover
+                    } else {
+                        c.accent
+                    };
+                    rrect(cv, r.x, ty, fw, th6, th6 / 2.0, fill);
+                }
+                let (tw, thh) = (tk.s(6.0), tk.s(14.0).min(r.h));
+                rrect(
+                    cv,
+                    (r.x + fw - tw / 2.0).round(),
+                    (r.cy() - thh / 2.0).round(),
+                    tw,
+                    thh,
+                    tk.r.cell,
+                    c.text_hi,
+                );
+            }
             Look::AmpPreset { label, drawn } => {
                 crate::amp::draw_preset(cv, text, icons, tk, r, hov, label, *drawn)
             }
@@ -942,10 +1002,17 @@ impl View {
                 // petit), un corps #4a4a4a, une aiguille claire ; dessous, son
                 // nom (sa valeur au survol et au geste). Le petit bouton sans
                 // nom montre sa valeur en bulle (un element a part).
+                // Une taille plus petite que la case est posee (un device) ;
+                // celle de la case s'arrete a 32 px.
+                let cap = if *size < r.w.min(r.h) - 0.5 {
+                    *size
+                } else {
+                    tk.s(32.0)
+                };
                 let ks = if label.is_empty() {
                     size.min(r.w).min(r.h)
                 } else {
-                    size.min(r.w).min(r.h - tk.s(16.0)).min(tk.s(32.0))
+                    size.min(r.w).min(r.h - tk.s(16.0)).min(cap)
                 }
                 .max(tk.s(12.0));
                 let cx = r.cx();

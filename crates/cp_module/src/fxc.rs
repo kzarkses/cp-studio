@@ -129,6 +129,10 @@ pub(crate) struct CPart {
     /// pas). Gardee d'une piste a l'autre (la cle porte le GUID de l'effet) :
     /// revenir sur une piste ne la remplace pas par un reglage tourne depuis.
     pub(crate) scan: BTreeMap<String, f64>,
+    /// Le compteur « Alive » des vu-metres d'un effet maison (par GUID) et
+    /// quand il a bouge : un DSP qui ne tourne plus (contourne, transport
+    /// arrete) remet ses vu-metres au repos.
+    pub(crate) alive: BTreeMap<String, (f64, Instant)>,
     /// Les curseurs des JSFX de la chaine (par `fx_ident`), lus une fois : le
     /// defaut d'un de leurs boutons.
     pub(crate) js_sliders: BTreeMap<String, Vec<cp_fxc::jsfx::Slider>>,
@@ -306,6 +310,7 @@ impl CPart {
             ticks: 0,
             eng_cache: Vec::new(),
             scan: BTreeMap::new(),
+            alive: BTreeMap::new(),
             js_sliders: BTreeMap::new(),
             names: BTreeMap::new(),
             kb_note: None,

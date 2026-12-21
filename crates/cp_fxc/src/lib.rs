@@ -22,11 +22,14 @@
 //!   plan (les formes qui courent dans CP Source, a l'echantillon) ;
 //! - [`srcamp`] : l'ampli de CP Source en forme (la bande AMP : la forme qui
 //!   joue, ses boutons en raccourcis, ses presets, les formes qui le
-//!   suivent).
+//!   suivent) ;
+//! - [`house`] : les effets maison (le catalogue, leurs curseurs lus dans
+//!   leur texte, le device de chacun : ses boutons, sa queue, son affichage).
 
 pub mod adopt;
 pub mod chain;
 pub mod convert;
+pub mod house;
 pub mod jsfx;
 pub mod links;
 pub mod migrate;

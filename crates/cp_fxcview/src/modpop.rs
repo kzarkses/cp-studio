@@ -533,6 +533,8 @@ impl View {
     pub(crate) fn drop_ctl(&self, c: Ctl) -> Option<Ctl> {
         match c {
             Ctl::None | Ctl::ModTray | Ctl::ModPopBody => None,
+            // Une case de la queue d'un device : son parametre.
+            Ctl::FxSet(k, _) => Some(Ctl::Knob(k)),
             Ctl::PatchHandle(id) => match self.patch.graph.cable(&id).map(|cb| &cb.kind) {
                 Some(crate::patch::CKind::Mod { key, index, .. }) => {
                     Some(Ctl::DmodDrop(key.clone(), *index))

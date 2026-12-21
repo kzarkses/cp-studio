@@ -17,6 +17,7 @@ use crate::panels::SRC;
 
 mod amp;
 mod big;
+mod device;
 mod modpop;
 mod patch;
 
@@ -102,6 +103,7 @@ fn world() -> World {
             hidden: if g == "{A}" { 2080 } else { 0 },
             house: false,
             format: "VST3".into(),
+            meters: Vec::new(),
         });
     }
     t.params.insert(
