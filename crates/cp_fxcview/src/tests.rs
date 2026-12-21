@@ -51,6 +51,8 @@ struct World {
     seq: Js,
     roll: Settings,
     src: BTreeMap<i32, f64>,
+    /// Les modulateurs de la piste (et les globaux).
+    mods: Vec<ModRow>,
 }
 
 fn world() -> World {
@@ -150,6 +152,14 @@ fn world() -> World {
         seq,
         roll: Settings::default(),
         src: BTreeMap::new(),
+        mods: [1, 2, 3, 201, 202, 231, 233]
+            .map(|s| ModRow {
+                id: 0,
+                name: cp_fxc::mods::default_name(s),
+                color: (s.clamp(1, 8) - 1) as u8,
+                slot: Some(s),
+            })
+            .to_vec(),
     }
 }
 
@@ -203,7 +213,7 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
         kb_note: None,
         guids: Guids::default(),
         capture: 2,
-        mods: &[],
+        mods: &w.mods,
     }
 }
 
@@ -965,47 +975,238 @@ fn shift_in_the_middle_of_a_gesture_does_not_jump() {
     assert!((e - c).abs() < 1e-9);
 }
 
-#[test]
-fn the_project_modulators_come_first() {
-    let w = world();
-    let p = plan(&w.t, &chain(), &Ctx::default());
-    let rows = vec![
-        crate::ModRow {
-            id: 7,
-            name: "Wobble".into(),
-            color: 2,
-            slot: Some(1),
-        },
-        crate::ModRow {
-            id: 9,
-            name: "Drift".into(),
-            color: 3,
-            slot: None,
-        },
-    ];
-    let mut d = data(&w, &p);
-    d.mods = &rows;
-    let th = Theme::dark(1.0);
-    let mut v = fx_view();
-    let mut b = Bench::new(1500, 820);
-    b.shot(&mut v, &d, "modulators");
-    v.layout(&d, &th, 1500.0, 820.0);
-    // La copie d'ici : un slot, nomme par son modulateur.
-    let tile1 = v
+/// Un modulateur de la piste (ou un global, `id` non nul) pour les tests.
+fn row(id: u32, name: &str, slot: Option<i32>) -> crate::ModRow {
+    crate::ModRow {
+        id,
+        name: name.into(),
+        color: slot.map_or(2, |s| (s.clamp(1, 8) - 1) as u8),
+        slot,
+    }
+}
+
+/// Les titres des categories, de haut en bas.
+fn cat_heads(v: &View) -> Vec<String> {
+    let titles: Vec<&str> = cp_fxc::mods::Cat::ALL.iter().map(|c| c.title()).collect();
+    let mut h: Vec<(f32, String)> = v
         .items()
         .iter()
-        .find(|i| i.ctl == Ctl::Tile(1))
-        .expect("tile 1");
-    assert!(matches!(&tile1.look, Look::Tile { title, .. } if title == "Wobble"));
-    // Sans copie ici : un clic l'y pose.
+        .filter_map(|i| match &i.look {
+            Look::Text { s, font, .. }
+                if *font == crate::build::F::Band && titles.contains(&s.as_str()) =>
+            {
+                Some((i.r.y, s.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    h.sort_by(|a, b| a.0.total_cmp(&b.0));
+    h.into_iter().map(|x| x.1).collect()
+}
+
+/// Ce que l'utilisateur peut lire : les textes et les infobulles.
+fn readable(v: &View) -> Vec<String> {
+    v.items()
+        .iter()
+        .flat_map(|i| {
+            let s = match &i.look {
+                Look::Text { s, .. } => s.clone(),
+                Look::Tile { title, .. } => title.clone(),
+                Look::Button { label, .. } => label.clone(),
+                _ => String::new(),
+            };
+            [s, i.tip.clone()]
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+#[test]
+fn the_modulators_sit_in_their_categories() {
+    // La maquette : LFO 1, LFO 2, Steps 3 ; ENV 1 ; SEQ A / B ; NOTE, RAND ;
+    // Wobble, un global copie ici, et Drift, un global pas encore ici.
+    let mut w = world();
+    w.bank.slots[3].on = true;
+    w.bank.slots[3].shape = 0;
+    w.mods = vec![
+        row(0, "LFO 1", Some(1)),
+        row(0, "LFO 2", Some(2)),
+        row(0, "Steps 3", Some(3)),
+        row(0, "ENV 1", Some(201)),
+        row(0, "NOTE", Some(231)),
+        row(0, "RAND", Some(233)),
+        row(7, "Wobble", Some(4)),
+        row(9, "Drift", None),
+    ];
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let th = his_theme();
+    let mut b = Bench::new(1500, 820);
+    b.th = th.clone();
+    let mut v = fx_view();
+    v.show_panel("mods");
+    b.shot(&mut v, &d, "mods_cats");
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert_eq!(
+        cat_heads(&v),
+        ["LFO", "ENVELOPES", "SEQUENCER", "NOTES", "GLOBAL"]
+    );
+    // Un « + » par categorie ou l'on cree ; aucun pour SEQUENCER, et plus
+    // de « + » en haut a droite.
+    let adds: Vec<Ctl> = v
+        .items()
+        .iter()
+        .filter(|i| matches!(i.ctl, Ctl::ModAdd(_)))
+        .map(|i| i.ctl.clone())
+        .collect();
+    assert_eq!(
+        adds,
+        vec![
+            Ctl::ModAdd(0),
+            Ctl::ModAdd(1),
+            Ctl::ModAdd(3),
+            Ctl::ModAdd(4)
+        ]
+    );
+    let r = rect(&v, &Ctl::ModAdd(3));
+    assert!(r.w <= 18.5 && r.h <= 16.5, "{r:?}");
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    assert!(matches!(
+        v.event(&up(r.cx(), r.cy(), Button::Left, none())),
+        Some(Act::Click(Ctl::ModAdd(3), _))
+    ));
+    // Le global copie ici est dans GLOBAL, sous NOTES, nomme par lui.
+    let at = |v: &View, c: Ctl| v.items().iter().find(|i| i.ctl == c).cloned().unwrap();
+    let wob = at(&v, Ctl::Tile(4));
+    assert!(matches!(&wob.look, Look::Tile { title, .. } if title == "Wobble"));
+    assert!(wob.r.y > at(&v, Ctl::Tile(231)).r.y);
+    assert!(at(&v, Ctl::Tile(222)).r.y < at(&v, Ctl::Tile(231)).r.y);
+    // Un global pas encore ici : un clic l'y pose.
     let r = rect(&v, &Ctl::ModTile(9));
     v.event(&down(r.cx(), r.cy(), Button::Left, none()));
     assert!(matches!(
         v.event(&up(r.cx(), r.cy(), Button::Left, none())),
         Some(Act::Click(Ctl::ModTile(9), _))
     ));
-    // Le « + ».
-    assert!(v.items().iter().any(|i| i.ctl == Ctl::ModAdd));
+    // Quatre tuiles de front.
+    let (t1, t2) = (at(&v, Ctl::Tile(1)), at(&v, Ctl::Tile(2)));
+    assert!((t1.r.y - t2.r.y).abs() < 0.5 && t2.r.x > t1.r.x);
+    // Quatre enveloppes : plus de « + » ; les quatre notes : non plus.
+    let mut w2 = world();
+    w2.mods = (201..=204)
+        .chain(231..=234)
+        .map(|s| row(0, &cp_fxc::mods::default_name(s), Some(s)))
+        .collect();
+    let d2 = data(&w2, &p);
+    v.layout(&d2, &th, 1500.0, 820.0);
+    let has = |v: &View, c: Ctl| v.items().iter().any(|i| i.ctl == c);
+    assert!(!has(&v, Ctl::ModAdd(1)) && !has(&v, Ctl::ModAdd(3)));
+    assert!(has(&v, Ctl::ModAdd(0)) && has(&v, Ctl::ModAdd(4)));
+    b.shot(&mut v, &d2, "mods_full");
+}
+
+#[test]
+fn a_fresh_track_has_a_blank_workstation() {
+    let mut w = world();
+    w.mods.clear();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        seq: None,
+        ..data(&w, &p)
+    };
+    let th = his_theme();
+    let mut b = Bench::new(1500, 820);
+    b.th = th.clone();
+    let mut v = fx_view();
+    v.show_panel("mods");
+    b.shot(&mut v, &d, "mods_fresh");
+    v.layout(&d, &th, 1500.0, 820.0);
+    // Aucune tuile, aucun editeur (rien n'est choisi par defaut), meme si
+    // la banque a des slots allumes que personne ne tient encore.
+    assert_eq!(v.sel_slot, 0);
+    assert!(!v.items().iter().any(|i| matches!(
+        i.ctl,
+        Ctl::Tile(_) | Ctl::TileDot(_) | Ctl::ModTile(_) | Ctl::SlotOn | Ctl::ModGlobal
+    )));
+    // Les tetes ou l'on cree, sans compte ; pas de SEQUENCER sans
+    // sequenceur ; plus de ligne « aucun modulateur ».
+    assert_eq!(cat_heads(&v), ["LFO", "ENVELOPES", "NOTES", "GLOBAL"]);
+    assert!(!readable(&v).iter().any(|s| s.contains("No modulator")));
+    // Un slot choisi sans modulateur (l'ancien « CP LFO 3 ») : pas
+    // d'editeur fantome.
+    v.sel_slot = 3;
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert!(!v.items().iter().any(|i| i.ctl == Ctl::SlotOn));
+    v.sel_slot = 202;
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert!(!v.items().iter().any(|i| i.ctl == Ctl::SlotOn));
+}
+
+#[test]
+fn the_editor_shows_the_chosen_modulator_by_its_name() {
+    let mut w = world();
+    w.mods.push(row(7, "Wobble", Some(4)));
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let th = his_theme();
+    let mut b = Bench::new(1500, 820);
+    b.th = th.clone();
+    let mut v = fx_view();
+    v.show_panel("mods");
+    let button = |v: &View, c: Ctl| {
+        v.items()
+            .iter()
+            .find(|i| i.ctl == c)
+            .map(|i| match &i.look {
+                Look::Button { on, enabled, .. } => (*on, *enabled),
+                l => panic!("{l:?}"),
+            })
+    };
+    let strong = |v: &View| -> Vec<String> {
+        v.items()
+            .iter()
+            .filter_map(|i| match &i.look {
+                Look::Text { s, font, .. } if *font == crate::build::F::Strong => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    // Un LFO de la piste : son nom, le globe pour le rendre global.
+    v.sel_slot = 1;
+    b.shot(&mut v, &d, "mods_editor_lfo");
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert!(strong(&v).iter().any(|s| s == "LFO 1"), "{:?}", strong(&v));
+    assert_eq!(button(&v, Ctl::ModGlobal), Some((false, true)));
+    assert_eq!(button(&v, Ctl::SlotOn), Some((true, true)));
+    // Un global : le globe allume.
+    v.sel_slot = 4;
+    b.shot(&mut v, &d, "mods_editor_global");
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert!(strong(&v).iter().any(|s| s == "Wobble"));
+    assert_eq!(button(&v, Ctl::ModGlobal), Some((true, true)));
+    // Une enveloppe suit les notes de sa piste : jamais globale.
+    v.sel_slot = 201;
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert_eq!(button(&v, Ctl::ModGlobal), Some((false, false)));
+    // Une source de note : sa tete et ce qu'elle mene (rien encore).
+    v.sel_slot = 231;
+    b.shot(&mut v, &d, "mods_editor_note");
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert!(strong(&v).iter().any(|s| s == "NOTE"));
+    assert_eq!(button(&v, Ctl::SlotOn), Some((true, false)));
+    // L'ecran ne dit jamais « CP ».
+    for sel in [0, 1, 4, 201, 231, 221] {
+        v.sel_slot = sel;
+        for tab in ["fx", "source", "seq"] {
+            v.show_panel(tab);
+            v.layout(&d, &th, 1500.0, 820.0);
+            let cp: Vec<String> = readable(&v)
+                .into_iter()
+                .filter(|s| s.contains("CP ") || s.starts_with("CP"))
+                .collect();
+            assert!(cp.is_empty(), "{sel} {tab}: {cp:?}");
+        }
+    }
 }
 
 #[test]
@@ -1799,14 +2000,16 @@ fn the_envelopes_live_in_the_notes_jsfx() {
     v.show_panel("mods");
     let d = data(&w, &p_);
     v.layout(&d, &th, 1500.0, 820.0);
-    // Les tuiles : allumees sans Sound Gen ni JSFX des notes.
-    for s in 201..=204 {
+    // Les tuiles des enveloppes de la piste (ENV 1, ENV 2) : allumees sans
+    // Sound Gen ni JSFX des notes ; ENV 3 n'existe pas sur cette piste.
+    for s in 201..=202 {
         let lit = v
             .items()
             .iter()
             .any(|i| i.ctl == Ctl::Tile(s) && matches!(i.look, Look::Tile { on: true, .. }));
         assert!(lit, "ENV {}", s - 200);
     }
+    assert!(!v.items().iter().any(|i| i.ctl == Ctl::Tile(203)));
     // L'editeur d'ENV 2 sans le JSFX : ses defauts, ses gestes sur NOTES.
     v.sel_slot = 202;
     v.layout(&d, &th, 1500.0, 820.0);
@@ -1854,8 +2057,8 @@ fn the_envelopes_live_in_the_notes_jsfx() {
     assert!(crate::self_source(&a2, 202, 0) && !crate::self_source(&a2, 203, 0));
     assert!(!v.linkable(&Ctl::Js(panels::NOTES, env_p(1, E_SYNC))));
     assert!(!v.linkable(&Ctl::Js(panels::NOTES, cp_fxc::slots::notes::ENV_OUT[1])));
-    // ENV 1 avec CP Source : « follows AMP », ses boutons sont ceux de l'AMP,
-    // « AMP » ouvre la bande de la Source.
+    // ENV 1 avec la Source : ses boutons sont ceux de l'AMP, « AMP » ouvre
+    // la bande de la Source.
     let src = Js {
         raw: PARAMS.iter().map(|(_, v)| *v).collect(),
         norm: PARAMS.iter().map(|(_, v)| *v).collect(),
@@ -1869,11 +2072,7 @@ fn the_envelopes_live_in_the_notes_jsfx() {
     v.sel_slot = 201;
     v.layout(&d3, &th, 1500.0, 820.0);
     b.shot(&mut v, &d3, "env1_amp");
-    assert!(
-        v.items()
-            .iter()
-            .any(|i| matches!(&i.look, Look::Text { s, .. } if s == "follows AMP"))
-    );
+    assert!(has(&v, Ctl::SourceOpen(crate::band::AMP)));
     for k in &AMP_ENV[..6] {
         assert!(has(&v, Ctl::Js(SRC, *k)), "{k}");
     }

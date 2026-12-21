@@ -172,47 +172,46 @@ pub(crate) fn env_curve(t: [f64; 6]) -> Vec<(f32, f32)> {
     pts.into_iter().map(|(a, b)| (a * k, b)).collect()
 }
 
-/// L'editeur d'une enveloppe (ENV 1..4) dans le rack : sa courbe, ses six
-/// boutons, sa division. Les enveloppes vivent dans le JSFX des notes ;
-/// ENV 1 suit l'AMP de CP Source : CP Source posee, ses boutons sont ceux de
-/// l'AMP (ce qu'on y tourne, ENV 1 le suit) et « AMP » ouvre la bande. Rend
-/// le bas.
-pub(crate) fn env_editor(b: &mut B, d: &Data, n: u8, r: R) -> f32 {
+/// L'editeur d'une enveloppe (ENV 1..4) dans le rack : sa tete (son nom,
+/// le globe eteint : elle suit les notes de sa piste, son interrupteur), sa
+/// courbe, ses six boutons, sa division. Les enveloppes vivent dans le JSFX
+/// des notes ; ENV 1 suit l'AMP de la Source : la Source posee, ses boutons
+/// sont ceux de l'AMP (ce qu'on y tourne, ENV 1 le suit) et « AMP » ouvre
+/// la bande. Rend le bas.
+pub(crate) fn env_editor(b: &mut B, d: &Data, n: u8, title: &str, r: R) -> f32 {
     use cp_source::{AMP_ENV, AMP_SYNC_NAMES, dh_s, env_steps, time_s};
     let th = b.th;
     let tk = b.tk;
     let e = (n.clamp(1, 4) - 1) as usize;
     let mut y = r.y;
-    let col = src_color(th, 200 + n as i32);
-    let title = format!("ENV {n}");
-    let tw0 = tk.text_w(F::Strong, &title).ceil() + 2.0;
-    b.text(
-        R::new(r.x, y, tw0, tk.h.sm),
-        &title,
-        F::Strong,
-        col,
-        Align::Left,
-    );
-    // ENV 1 avec CP Source : ses reglages sont ceux de l'AMP.
+    let slot = 200 + n as i32;
+    let col = src_color(th, slot);
+    // ENV 1 avec la Source : ses reglages sont ceux de l'AMP.
     let amp = d.source.filter(|_| e == 0);
+    let aw = if amp.is_some() {
+        b.chip_w("AMP", F::Seg) + tk.sp.x6
+    } else {
+        0.0
+    };
+    let ax = crate::build::mod_head(
+        b,
+        R::new(r.x, y, r.w, tk.h.sm),
+        col,
+        title,
+        !cp_fxc::mods::muted(d.t, slot),
+        cp_fxc::mods::used_sources(d.t).contains(&slot),
+        crate::build::Glob::Fixed(crate::build::NOT_GLOBAL_NOTES),
+        aw,
+    );
     if amp.is_some() {
-        let nx = r.x + tw0 + tk.sp.x6;
-        let aw = b.chip_w("AMP", F::Seg);
-        b.text(
-            R::new(nx, y, (r.right() - nx - aw - tk.sp.x4).max(0.0), tk.h.sm),
-            "follows AMP",
-            F::Label,
-            tk.c.dim,
-            Align::Left,
-        );
         b.chip_k(
-            R::new(r.right() - aw, y, aw, tk.h.sm),
+            R::new(ax, y, aw - tk.sp.x6, tk.h.sm),
             Ctl::SourceOpen(crate::band::AMP),
             "AMP",
             false,
             true,
             Chip::Caps,
-            "Open the AMP band of the Source: ENV 1 follows it",
+            "ENV 1 follows the AMP of the Source · click: open it",
         );
     }
     y += tk.h.sm + tk.sp.x5;

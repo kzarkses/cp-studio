@@ -7,6 +7,7 @@
 
 use cp_fxc::links::mod_window;
 use cp_fxc::model::{FIGURES, Nav, PState, WALK_SYNCS};
+use cp_fxc::mods::{self, Cat};
 use cp_fxc::roll::AXES;
 use cp_fxc::slots::{Band, band_of, bank, color, long_label, short_label, source_center};
 use cp_gfx::text::Align;
@@ -91,9 +92,12 @@ pub enum Tone {
     Accent,
     Amber,
     Danger,
-    /// Un interrupteur trace (l'alimentation d'un slot) : allume, un bord et
+    /// Un interrupteur trace (le globe d'un modulateur) : allume, un bord et
     /// une icone d'accent sur un fond transparent.
     Outline,
+    /// L'alimentation d'un modulateur (la maquette) : allumee, l'accent
+    /// plein ; eteinte, tracee comme [`Tone::Outline`].
+    Power,
     /// Une case de la barre du haut (le fond des groupes) ; `on` : rouge.
     Bar,
     /// Une icone discrete sans fond (retirer, eteindre) : le texte estompe,
@@ -673,14 +677,17 @@ pub(crate) fn src_color_tk(tk: &Tokens, slot: i32) -> Color {
     col(color(slot, (a.r, a.g, a.b)))
 }
 
-/// Le nom d'une source : celui de son modulateur si c'est une copie d'un
-/// modulateur du projet (un slot de la piste), sinon son nom de slot.
+/// Le nom d'une source : celui de son modulateur (de la piste, ou la copie
+/// d'un global), sinon le nom de sa source (« SEQ A », « Macro 2 »).
 fn label_of(d: &Data, slot: i32) -> String {
     d.mods
         .iter()
-        .find(|m| m.slot.map(i32::from) == Some(slot))
+        .find(|m| m.slot == Some(slot))
         .map(|m| m.name.clone())
-        .unwrap_or_else(|| long_label(slot))
+        .unwrap_or_else(|| match Cat::of(slot) {
+            Some(_) => mods::default_name(slot),
+            None => long_label(slot),
+        })
 }
 
 /// Les panneaux de la WorkStation : (nom, titre, icone). Leur rang est celui
@@ -2795,8 +2802,8 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         return 0.0;
     }
     // La maquette : 6 px dedans ; Mods / Links, un choix de 22 px a sa
-    // taille (11 / 600, 12 px de chaque cote) ; a droite, un modulateur
-    // neuf, le mode Map, replier.
+    // taille (11 / 600, 12 px de chaque cote) ; a droite, le mode Map,
+    // replier. Les « + » sont dans les tetes des categories.
     let pad = tk.inset.panel;
     let bh = tk.h.md;
     let row = R::new(r.x + pad, r.y + pad, r.w - 2.0 * pad, bh);
@@ -2805,8 +2812,8 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             &["Mods", "Global", "Links"],
             v.rack_tab as usize,
             &[
-                "The modulators of the project, and the sources of this track",
-                "The old global bank (a hidden CP MOD track)",
+                "The modulators of this track",
+                "The old global bank (a hidden track)",
                 "Every link of this track",
             ],
         )
@@ -2814,10 +2821,7 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         (
             &["Mods", "Links"],
             if v.rack_tab == 2 { 1 } else { 0 },
-            &[
-                "The modulators of the project, and the sources of this track",
-                "Every link of this track",
-            ],
+            &["The modulators of this track", "Every link of this track"],
         )
     };
     let ws = b.seg_widths(labels, F::LabelSemi, 12.0);
@@ -2857,13 +2861,6 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         v.map,
         "Map: dragging any knob sets the selected source's depth (Esc leaves)",
     );
-    b.icon_btn(
-        R::new(row.right() - 3.0 * bh - 2.0 * ig, row.y, bh, bh),
-        Ctl::ModAdd,
-        Icon::Plus,
-        false,
-        "A new modulator (no limit in the project, 8 at once on a track)",
-    );
     let top = pad + bh + tk.sp.x6;
     let body = R::new(r.x, r.y + top, r.w, (r.h - top).max(0.0));
     b.push(body, Ctl::None, Look::Clip(1), "");
@@ -2879,8 +2876,7 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     h
 }
 
-/// Un slot eteint, quand sa banque n'est pas encore posee (les tuiles sont
-/// la quand meme : le premier usage pose la banque).
+/// Un slot eteint, quand sa banque n'est pas encore posee.
 fn idle_slot() -> crate::Slot {
     crate::Slot {
         rate_hz: 1.0,
@@ -2890,10 +2886,144 @@ fn idle_slot() -> crate::Slot {
     }
 }
 
+/// L'etat du globe d'un editeur de modulateur.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Glob {
+    /// Un global du projet : un clic le rend a cette piste.
+    Global,
+    /// Un LFO de la piste : un clic le rend global.
+    Local,
+    /// Il reste a sa piste (il suit ses notes, il vient du sequenceur, il
+    /// est de l'ancienne banque) : l'aide dit pourquoi.
+    Fixed(&'static str),
+}
+
+/// Un modulateur qui suit les notes de sa piste.
+pub(crate) const NOT_GLOBAL_NOTES: &str = "It follows this track's notes: it stays on this track";
+
+/// La tete d'un editeur de modulateur (la maquette) : le point de sa
+/// couleur, son nom, le globe, l'interrupteur (22 x 20, 6 px entre eux).
+/// `reserve` : la place a laisser a gauche du globe (la puce AMP d'ENV 1).
+/// Rend le bord gauche de cette place.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mod_head(
+    b: &mut B,
+    r: R,
+    col: Color,
+    title: &str,
+    on: bool,
+    power: bool,
+    glob: Glob,
+    reserve: f32,
+) -> f32 {
+    let tk = b.tk;
+    let c = tk.c;
+    let bh = tk.h.sm;
+    let pw = tk.h.md;
+    let g = tk.sp.x6;
+    let ds = tk.s(7.0);
+    b.push(
+        R::new(r.x, r.y + (bh - ds) / 2.0, ds, ds),
+        Ctl::None,
+        Look::Dot {
+            color: col,
+            hollow: !on,
+        },
+        "",
+    );
+    let px = r.right() - pw;
+    b.button_ex(
+        R::new(px, r.y, pw, bh),
+        Ctl::SlotOn,
+        "",
+        Some(Icon::Power),
+        on,
+        power,
+        Tone::Power,
+        if power {
+            "Turn this modulator on or off"
+        } else {
+            "Nothing to turn off: it drives nothing yet"
+        },
+    );
+    let gx = px - g - pw;
+    let (gon, gok, gtip) = match glob {
+        Glob::Global => (
+            true,
+            true,
+            "Global: every track sees it · click: give it back to this track",
+        ),
+        Glob::Local => (false, true, "Make it global: every track will see it"),
+        Glob::Fixed(t) => (false, false, t),
+    };
+    b.button_ex(
+        R::new(gx, r.y, pw, bh),
+        Ctl::ModGlobal,
+        "",
+        Some(Icon::Globe),
+        gon,
+        gok,
+        Tone::Outline,
+        gtip,
+    );
+    let rx = gx - g - reserve;
+    let tx = r.x + ds + g;
+    b.text(
+        R::new(tx, r.y, (rx - g - tx).max(0.0), bh),
+        title,
+        F::Strong,
+        c.bright,
+        Align::Left,
+    );
+    rx
+}
+
+/// La tete d'une categorie (la maquette : 14 px, 10 / 700 espace, le
+/// compte en 10 / 400 estompe, le « + » de 18 x 16 a droite).
+fn cat_head(b: &mut B, r: R, cat: Cat, n: usize, add: Option<&str>) {
+    let tk = b.tk;
+    let c = tk.c;
+    let g = tk.sp.x5;
+    let mut x = r.x;
+    if cat == Cat::Global {
+        let isz = tk.icon.sm as f32;
+        b.glyph(R::new(x, r.y, isz, r.h), Icon::Globe, c.dim);
+        x += isz + g;
+    }
+    let t = cat.title();
+    let tw = (tk.text_w(F::Band, t) + 1.0).ceil();
+    b.text(R::new(x, r.y, tw, r.h), t, F::Band, c.dim, Align::Left);
+    x += tw + g;
+    if n > 0 {
+        let s = n.to_string();
+        let nw = (tk.text_w(F::Small, &s) + 2.0).ceil();
+        b.text(R::new(x, r.y, nw, r.h), &s, F::Small, c.faint, Align::Left);
+    }
+    if let Some(tip) = add {
+        let (bw, bh) = (tk.s(18.0), tk.s(16.0));
+        b.icon_btn(
+            R::new(r.right() - bw, r.y + (r.h - bh) / 2.0, bw, bh),
+            Ctl::ModAdd(cat.index()),
+            Icon::Plus,
+            false,
+            tip,
+        );
+    }
+}
+
+/// Une tuile a montrer.
+struct TileOf {
+    /// La source sur cette piste (aucune : un global sans copie ici).
+    slot: Option<i32>,
+    id: u32,
+    name: String,
+    /// La couleur d'un global sans copie (son rang).
+    color: u8,
+}
+
 fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
     // Les tuiles de la maquette : quatre de front, 3 px entre elles, 36 px.
     let tk = b.tk;
-    let c = tk.c;
     let mut y = r.y;
     let (ix, iw) = (r.x, r.w);
     let tg = tk.sp.x3;
@@ -2901,23 +3031,46 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
     let tw0 = ((iw - tg * (cols - 1) as f32) / cols as f32).floor();
     let th0 = tk.h.tile;
     let ds = tk.s(6.0);
-    let tile = |b: &mut B,
-                i: usize,
-                y0: f32,
-                slot: i32,
-                title: String,
-                on: bool,
-                shape: Option<(u8, f64)>,
-                phase: Option<f64>,
-                tip: &str| {
+    let idle = idle_slot();
+    let tile = |b: &mut B, i: usize, y0: f32, t: &TileOf| {
         let x = ix + (tw0 + tg) * (i % cols) as f32;
         let yy = y0 + (th0 + tg) * (i / cols) as f32;
+        let Some(slot) = t.slot else {
+            // Un global qui n'est pas encore ici (un LFO, eteint) : un clic
+            // l'y pose.
+            b.push(
+                R::new(x, yy, tw0, th0),
+                Ctl::ModTile(t.id),
+                Look::Tile {
+                    title: t.name.clone(),
+                    color: src_color(b.th, t.color as i32 % 8 + 1),
+                    on: false,
+                    count: 0,
+                    shape: Some((0, 0.0)),
+                    phase: None,
+                    sel: false,
+                    hl: v.hover == Ctl::ModTile(t.id),
+                },
+                "Not on this track yet · click: use it here",
+            );
+            return;
+        };
         let col = src_color(b.th, slot);
+        let (on, shape, phase) = match band_of(slot) {
+            Some(Band::Lfo(n)) | Some(Band::Global(n)) => {
+                let bank = if slot > 100 { d.gbank } else { d.bank };
+                let st = bank
+                    .and_then(|bk| bk.slots.get(n as usize - 1))
+                    .unwrap_or(&idle);
+                (st.on, Some((st.shape, st.curve)), st.on.then_some(st.pho))
+            }
+            _ => (!mods::muted(d.t, slot), None, None),
+        };
         b.push(
             R::new(x, yy, tw0, th0),
             Ctl::Tile(slot),
             Look::Tile {
-                title,
+                title: t.name.clone(),
                 color: col,
                 on,
                 count: d.t.dest_count(slot),
@@ -2926,7 +3079,11 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
                 sel: v.sel_slot == slot,
                 hl: v.hover == Ctl::Tile(slot) || v.hover == Ctl::TileDot(slot),
             },
-            tip,
+            if slot > 100 && slot < 200 {
+                "Click: edit · drag the dot onto a knob"
+            } else {
+                "Click: edit · drag the dot onto a knob · right-click: more"
+            },
         );
         b.push(
             R::new(
@@ -2943,183 +3100,250 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R, global: bool) -> f32 {
             "Drag onto a knob to modulate it",
         );
     };
-    let mut i = 0;
-    let idle = idle_slot();
-    if !global {
-        // LES MODULATEURS DU PROJET : une copie sur cette piste se regle et
-        // se tire comme un slot ; sans copie, un clic l'y pose.
-        for m in d.mods {
-            match m.slot {
-                Some(s) => {
-                    let st = d
-                        .bank
-                        .and_then(|bk| bk.slots.get(s as usize - 1))
-                        .unwrap_or(&idle);
-                    tile(
-                        b,
-                        i,
-                        y,
-                        s as i32,
-                        m.name.clone(),
-                        st.on,
-                        Some((st.shape, st.curve)),
-                        st.on.then_some(st.pho),
-                        "Click: edit · drag the dot onto a knob · right-click: rename, remove",
-                    );
+    let grid = |n: usize| (th0 + tg) * n.div_ceil(cols) as f32 - tg;
+    if global {
+        // La banque globale d'avant : ses huit slots.
+        let tiles: Vec<TileOf> = (0..8usize)
+            .map(|k| {
+                let s = d.gbank.and_then(|bk| bk.slots.get(k)).unwrap_or(&idle);
+                TileOf {
+                    slot: Some(100 + k as i32 + 1),
+                    id: 0,
+                    name: format!("{} {}", slot_type_name(s.shape), k + 1),
+                    color: 0,
                 }
-                None => {
-                    let x = ix + (tw0 + tg) * (i % cols) as f32;
-                    let yy = y + (th0 + tg) * (i / cols) as f32;
-                    let col = src_color(b.th, m.color as i32 % 8 + 1);
-                    b.push(
-                        R::new(x, yy, tw0, th0),
-                        Ctl::ModTile(m.id),
-                        Look::Tile {
-                            title: m.name.clone(),
-                            color: col,
-                            on: false,
-                            count: 0,
-                            shape: None,
-                            phase: None,
-                            sel: false,
-                            hl: v.hover == Ctl::ModTile(m.id),
-                        },
-                        "Not on this track yet · click: bring it here",
-                    );
-                }
-            }
-            i += 1;
+            })
+            .collect();
+        for (i, t) in tiles.iter().enumerate() {
+            tile(b, i, y, t);
         }
-        // Un slot allume de la piste qui n'est a aucun modulateur (avant sa
-        // reprise) : montre comme avant.
-        for k in 0..8usize {
-            let slot = k as i32 + 1;
-            let s = d.bank.and_then(|bk| bk.slots.get(k)).unwrap_or(&idle);
-            if !s.on || d.mods.iter().any(|m| m.slot == Some(slot as u8)) {
+        y += grid(tiles.len());
+    } else {
+        // LES CATEGORIES, dans l'ordre de la maquette. Une categorie ou l'on
+        // cree (LFO, ENVELOPES, NOTES, GLOBAL) montre toujours sa tete et
+        // son « + » ; SEQUENCER n'a ni « + » ni tete sans sequenceur.
+        let hh = tk.s(14.0);
+        let mut first = true;
+        for cat in Cat::ALL {
+            let mut tiles: Vec<TileOf> = d
+                .mods
+                .iter()
+                .filter(|m| {
+                    if cat == Cat::Global {
+                        m.global()
+                    } else {
+                        !m.global() && m.slot.and_then(Cat::of) == Some(cat)
+                    }
+                })
+                .map(|m| TileOf {
+                    slot: m.slot,
+                    id: m.id,
+                    name: m.name.clone(),
+                    color: m.color,
+                })
+                .collect();
+            if cat == Cat::Seq && d.seq.is_some() {
+                tiles.extend([221, 222].map(|s| TileOf {
+                    slot: Some(s),
+                    id: 0,
+                    name: mods::default_name(s),
+                    color: 0,
+                }));
+            }
+            let add = match cat {
+                Cat::Lfo => Some("A new LFO on this track"),
+                Cat::Env => (tiles.len() < 4).then_some("A new envelope (4 at most)"),
+                Cat::Note => {
+                    let has = |s: i32| tiles.iter().any(|t| t.slot == Some(s));
+                    (231..=234)
+                        .any(|s| !has(s))
+                        .then_some("A source taken from the notes")
+                }
+                Cat::Global => Some("A new global LFO: every track sees it"),
+                Cat::Seq => None,
+            };
+            if cat == Cat::Seq && tiles.is_empty() {
                 continue;
             }
-            tile(
-                b,
-                i,
-                y,
-                slot,
-                format!("{} {}", slot_type_name(s.shape), k + 1),
-                true,
-                Some((s.shape, s.curve)),
-                Some(s.pho),
-                "Click: edit · drag the dot onto a knob",
-            );
-            i += 1;
-        }
-        // Les sources de la piste : enveloppes, sequenceur, notes. Les
-        // enveloppes sont celles des notes : toujours la, quel que soit
-        // l'instrument.
-        for n in 1..=4 {
-            tile(
-                b,
-                i,
-                y,
-                200 + n,
-                format!("ENV {n}"),
-                true,
-                None,
-                None,
-                if n == 1 {
-                    "A note envelope that follows CP Source's AMP · click: edit · drag the dot onto a knob"
-                } else {
-                    "A note envelope · click: edit · drag the dot onto a knob"
-                },
-            );
-            i += 1;
-        }
-        for n in 1..=2 {
-            tile(
-                b,
-                i,
-                y,
-                220 + n,
-                if n == 1 {
-                    "SEQ A".into()
-                } else {
-                    "SEQ B".into()
-                },
-                d.seq.is_some(),
-                None,
-                None,
-                if d.seq.is_some() {
-                    "A sequencer modulation lane · drag the dot onto a knob"
-                } else {
-                    "No sequencer on this track"
-                },
-            );
-            i += 1;
-        }
-        for (n, name) in ["NOTE", "VEL", "RAND", "OCT"].iter().enumerate() {
-            tile(
-                b,
-                i,
-                y,
-                231 + n as i32,
-                name.to_string(),
-                true,
-                None,
-                None,
-                "A note source: held from one note to the next",
-            );
-            i += 1;
+            if !first {
+                y += tk.sp.x6;
+            }
+            first = false;
+            cat_head(b, R::new(ix, y, iw, hh), cat, tiles.len(), add);
+            y += hh;
+            if tiles.is_empty() {
+                continue;
+            }
+            y += tk.sp.x3;
+            for (i, t) in tiles.iter().enumerate() {
+                tile(b, i, y, t);
+            }
+            y += grid(tiles.len());
         }
     }
-    let bank = if global { d.gbank } else { d.bank };
-    let base = if global { 100 } else { 0 };
-    // La banque globale d'avant : ses huit slots.
-    if global {
-        for k in 0..8usize {
-            let s = bank.and_then(|bk| bk.slots.get(k)).unwrap_or(&idle);
-            let slot = base + k as i32 + 1;
-            let ty = slot_type_name(s.shape);
-            tile(
-                b,
-                i,
-                y,
-                slot,
-                format!("{ty} {}", k + 1),
-                s.on,
-                Some((s.shape, s.curve)),
-                s.on.then_some(s.pho),
-                if s.on {
-                    "Click: edit · drag the dot onto a knob"
-                } else {
-                    "Off · click: edit · drag the dot onto a knob to start it"
-                },
-            );
-            i += 1;
-        }
-    }
-    y += (th0 + tg) * i.div_ceil(cols) as f32 - tg;
-    // L'editeur sous les tuiles (la maquette) : un trait, 6 px, l'editeur.
+    // L'editeur sous les tuiles (la maquette) : un trait, 6 px, l'editeur ;
+    // seulement pour un modulateur qui existe et qui est choisi.
     let editor = |b: &mut B, y: f32| {
         b.panel(R::new(r.x, y + tk.sp.x6, r.w, 1.0), Shade::Rule);
         y + tk.sp.x6 + 1.0 + tk.sp.x6
     };
-    // L'enveloppe choisie (ENV 1..4) : son editeur.
-    if !global {
-        if let Some(Band::Env(n)) = band_of(v.sel_slot) {
+    let sel = v.sel_slot;
+    if global {
+        let k = sel - 100;
+        if (1..=8).contains(&k) {
+            let s = d
+                .gbank
+                .and_then(|bk| bk.slots.get(k as usize - 1))
+                .unwrap_or(&idle);
+            let ext = d.gbank.is_none_or(|bk| bk.ext);
             y = editor(b, y);
-            y = crate::panels::env_editor(b, d, n, R::new(ix, y, iw, 0.0));
+            y = slot_editor(
+                b,
+                v,
+                d,
+                s,
+                ext,
+                R::new(ix, y, iw, 0.0),
+                sel,
+                &long_label(sel),
+                Glob::Fixed("The old global bank of a hidden track"),
+            );
         }
+        return y - r.y;
     }
-    // Le slot choisi.
-    let sel = v.sel_slot - base;
-    if (1..=8).contains(&sel) {
-        let s = bank
-            .and_then(|bk| bk.slots.get(sel as usize - 1))
-            .unwrap_or(&idle);
-        let ext = bank.is_none_or(|bk| bk.ext);
-        y = editor(b, y);
-        y = slot_editor(b, v, d, s, ext, R::new(ix, y, iw, 0.0), base + sel);
+    let row = d.mods.iter().find(|m| m.slot == Some(sel));
+    let seq = matches!(band_of(sel), Some(Band::Seq(_))) && d.seq.is_some();
+    if row.is_none() && !seq {
+        return y - r.y;
     }
-    let _ = c;
+    let title = row.map_or_else(|| mods::default_name(sel), |m| m.name.clone());
+    y = editor(b, y);
+    let er = R::new(ix, y, iw, 0.0);
+    y = match band_of(sel) {
+        Some(Band::Lfo(n)) => {
+            let s = d
+                .bank
+                .and_then(|bk| bk.slots.get(n as usize - 1))
+                .unwrap_or(&idle);
+            let ext = d.bank.is_none_or(|bk| bk.ext);
+            let glob = if row.is_some_and(|m| m.global()) {
+                Glob::Global
+            } else {
+                Glob::Local
+            };
+            slot_editor(b, v, d, s, ext, er, sel, &title, glob)
+        }
+        Some(Band::Env(n)) => crate::panels::env_editor(b, d, n, &title, er),
+        _ => src_editor(b, d, sel, &title, er),
+    };
     y - r.y
+}
+
+/// L'editeur d'une source de note ou d'une voie du sequenceur : sa tete, ce
+/// qu'elle mene. Rend le bas.
+fn src_editor(b: &mut B, d: &Data, slot: i32, title: &str, r: R) -> f32 {
+    let tk = b.tk;
+    let col = src_color(b.th, slot);
+    let live = mods::used_sources(d.t).contains(&slot);
+    let glob = Glob::Fixed(if matches!(band_of(slot), Some(Band::Seq(_))) {
+        "It comes with the sequencer: it stays on this track"
+    } else {
+        NOT_GLOBAL_NOTES
+    });
+    mod_head(
+        b,
+        R::new(r.x, r.y, r.w, tk.h.sm),
+        col,
+        title,
+        !mods::muted(d.t, slot),
+        live,
+        glob,
+        0.0,
+    );
+    let mut y = r.y + tk.h.sm + tk.sp.x5;
+    // Son dessin en grand (44 px, celui de sa tuile).
+    let pts: Vec<(f32, f32)> = match band_of(slot) {
+        Some(Band::Seq(n)) => crate::draw::seq_heights(n)
+            .iter()
+            .enumerate()
+            .flat_map(|(i, h)| [(i as f32 / 8.0, *h), ((i + 1) as f32 / 8.0, *h)])
+            .collect(),
+        _ => crate::draw::note_pts(slot).to_vec(),
+    };
+    let wh = tk.s(44.0);
+    let on = !mods::muted(d.t, slot);
+    b.push(
+        R::new(r.x, y, r.w, wh),
+        Ctl::None,
+        Look::Wave {
+            pts,
+            color: if on { col } else { tk.c.disabled.fade(0.6) },
+            phase: None,
+        },
+        "",
+    );
+    y += wh + tk.sp.x5;
+    targets(b, d, slot, col, r, y)
+}
+
+/// Ce que la source `slot` mene, et de combien (la maquette : le nom, une
+/// barre de 10 px remplie depuis le milieu, la valeur dans 36 px a droite) ;
+/// rien : une ligne estompee. Rend le bas.
+fn targets(b: &mut B, d: &Data, slot: i32, col: Color, r: R, y0: f32) -> f32 {
+    let tk = b.tk;
+    let c = tk.c;
+    let bh = tk.h.sm;
+    let mut y = y0;
+    let names: std::collections::BTreeMap<&str, &str> = d
+        .named_rows()
+        .flat_map(|f| f.params.iter().map(|p| (p.key.as_str(), p.name.as_str())))
+        .collect();
+    let lw = if r.w >= tk.s(300.0) {
+        tk.s(120.0)
+    } else {
+        tk.s(92.0)
+    };
+    let vw = tk.s(36.0);
+    for (k, ps) in d.t.params.iter().filter(|(_, p)| p.sel) {
+        let Some(i) = ps.index_of(slot) else {
+            continue;
+        };
+        let name = names.get(k.as_str()).copied().unwrap_or("?");
+        b.text(R::new(r.x, y, lw, bh), name, F::Label, c.text, Align::Left);
+        let dep = ps.span(i, 1.0);
+        let fx = r.x + lw + tk.sp.x6;
+        let fw = (r.right() - vw - tk.sp.x6 - fx).max(tk.s(20.0));
+        b.push(
+            R::new(fx, y, fw, bh),
+            Ctl::LinkDepth(k.clone(), i),
+            Look::Fader {
+                v: (dep + 1.0) / 2.0,
+                label: String::new(),
+                enabled: true,
+                bi: Some(col),
+            },
+            "Depth (double-click: zero)",
+        );
+        b.text(
+            R::new(r.right() - vw, y, vw, bh),
+            &format!("{:+.0} %", dep * 100.0),
+            F::Label,
+            c.dim,
+            Align::Right,
+        );
+        y += bh;
+    }
+    if y == y0 {
+        b.text(
+            R::new(r.x, y, r.w, bh),
+            "Drag the dot onto a knob",
+            F::Label,
+            c.dim,
+            Align::Left,
+        );
+        y += bh;
+    }
+    y
 }
 
 /// Le nom d'un slot d'apres sa forme.
@@ -3145,46 +3369,37 @@ pub fn shape_icon(k: u8) -> Icon {
     }
 }
 
-fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, slot: i32) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn slot_editor(
+    b: &mut B,
+    v: &View,
+    d: &Data,
+    s: &crate::Slot,
+    ext: bool,
+    r: R,
+    slot: i32,
+    title: &str,
+    glob: Glob,
+) -> f32 {
     // L'editeur de la maquette : des rangees de 20 px, 5 px entre elles ;
-    // l'en-tete (le point, le nom, l'alimentation tracee), la forme en grand
-    // (44 px), les formes en un seul choix, la polarite et le tempo, les
-    // quatre boutons (54 px, 2 entre), ce que le slot mene.
+    // l'en-tete (le point, le nom, le globe, l'alimentation tracee), la
+    // forme en grand (44 px), les formes en un seul choix, la polarite et le
+    // tempo, les quatre boutons (54 px, 2 entre), ce que le slot mene.
     let th = b.th;
     let tk = b.tk;
-    let c = tk.c;
     let bh = tk.h.sm;
     let gap = tk.sp.x5;
     let col = src_color(th, slot);
     let mut y = r.y;
-    // L'en-tete : la couleur, le nom, l'interrupteur.
-    let ds = tk.s(7.0);
-    b.push(
-        R::new(r.x, y + (bh - ds) / 2.0, ds, ds),
-        Ctl::None,
-        Look::Dot {
-            color: col,
-            hollow: !s.on,
-        },
-        "",
-    );
-    let pw = tk.h.md;
-    b.text(
-        R::new(r.x + ds + tk.sp.x6, y, r.w - ds - pw - 2.0 * tk.sp.x6, bh),
-        &label_of(d, slot),
-        F::Strong,
-        c.bright,
-        Align::Left,
-    );
-    b.button_ex(
-        R::new(r.right() - pw, y, pw, bh),
-        Ctl::SlotOn,
-        "",
-        Some(Icon::Power),
+    mod_head(
+        b,
+        R::new(r.x, y, r.w, bh),
+        col,
+        title,
         s.on,
         true,
-        Tone::Outline,
-        "Turn the slot on or off",
+        glob,
+        0.0,
     );
     y += bh + gap;
     // La forme en grand, et ou elle en est.
@@ -3213,7 +3428,7 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
         Ctl::None,
         Look::Wave {
             pts,
-            color: col,
+            color: if s.on { col } else { tk.c.disabled.fade(0.6) },
             phase,
         },
         "",
@@ -3290,7 +3505,7 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
         Ctl::SlotRnd,
         Icon::Dices,
         false,
-        "Random settings for this slot",
+        "Random settings",
     );
     b.button_ex(
         R::new(rx - ib - tk.sp.x2, y, ib, bh),
@@ -3403,47 +3618,7 @@ fn slot_editor(b: &mut B, v: &View, d: &Data, s: &crate::Slot, ext: bool, r: R, 
         );
     }
     y += kh + gap;
-    // Ce que ce slot mene, et de combien (la maquette : le nom, une barre de
-    // 10 px remplie depuis le milieu, la valeur dans 36 px a droite).
-    let names: std::collections::BTreeMap<&str, &str> = d
-        .named_rows()
-        .flat_map(|f| f.params.iter().map(|p| (p.key.as_str(), p.name.as_str())))
-        .collect();
-    let lw = if r.w >= tk.s(300.0) {
-        tk.s(120.0)
-    } else {
-        tk.s(92.0)
-    };
-    let vw = tk.s(36.0);
-    for (k, ps) in d.t.params.iter().filter(|(_, p)| p.sel) {
-        let Some(i) = ps.index_of(slot) else {
-            continue;
-        };
-        let name = names.get(k.as_str()).copied().unwrap_or("?");
-        b.text(R::new(r.x, y, lw, bh), name, F::Label, c.text, Align::Left);
-        let dep = ps.span(i, 1.0);
-        let fx = r.x + lw + tk.sp.x6;
-        let fw = (r.right() - vw - tk.sp.x6 - fx).max(tk.s(20.0));
-        b.push(
-            R::new(fx, y, fw, bh),
-            Ctl::LinkDepth(k.clone(), i),
-            Look::Fader {
-                v: (dep + 1.0) / 2.0,
-                label: String::new(),
-                enabled: true,
-                bi: Some(col),
-            },
-            "Depth (double-click: zero)",
-        );
-        b.text(
-            R::new(r.right() - vw, y, vw, bh),
-            &format!("{:+.0} %", dep * 100.0),
-            F::Label,
-            c.dim,
-            Align::Right,
-        );
-        y += bh;
-    }
+    // Ce que ce slot mene, et de combien.
     let _ = v;
-    y
+    targets(b, d, slot, col, r, y)
 }

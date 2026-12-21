@@ -1110,6 +1110,12 @@ impl App {
             return Some(i);
         }
         let i = self.fxc_insert(bank::LFO_ADD, None)?;
+        // Le JSFX allume son LFO 1 par defaut : une banque posee n'a aucun
+        // slot allume (un slot allume deviendrait un modulateur de la piste,
+        // le « LFO » fantome). Celui qui la pose allume ce qu'il lui faut.
+        if let Some(t) = self.fxc_tk() {
+            self.r.xc_set_raw(t, i, bank::on(1), 0.0);
+        }
         self.fxc_count("bank");
         self.fxc_read_values(true);
         Some(i)
@@ -1349,6 +1355,12 @@ impl App {
         if let Some(b) = &self.fxc.gbank {
             ctx.guni = std::array::from_fn(|i| b.slots[i].uni);
         }
+        // Les enveloppes et les sources de note de la piste gardent le JSFX
+        // Notes (et le posent), meme sans lien.
+        ctx.keep_notes = self
+            .fxc
+            .own
+            .wants_notes(chain.find(FxKind::SoundGen).is_some());
         // Les bus deja tenus (relus des liens).
         if let Some(m) = chain.find(FxKind::Mix) {
             for k in self.fxc.t.params.keys() {

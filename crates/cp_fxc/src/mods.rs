@@ -467,6 +467,22 @@ impl TrackMods {
         name
     }
 
+    /// Un LFO qui garde son nom (un global rendu a sa piste) ; un nom deja
+    /// pris sur la piste devient « LFO n ». Faux si le slot est deja a elle.
+    pub fn add_named(&mut self, slot: u8, name: &str) -> bool {
+        if !(1..=8).contains(&slot) || self.has(slot as i32) {
+            return false;
+        }
+        let name = clean(name);
+        let name = if name.is_empty() || self.list.iter().any(|m| m.name == name) {
+            self.next_name("LFO")
+        } else {
+            name
+        };
+        self.push(slot as i32, name);
+        true
+    }
+
     /// La premiere enveloppe que la piste n'a pas (aucune : elle a les 4).
     pub fn add_env(&mut self) -> Option<i32> {
         let s = (201..=204).find(|s| !self.has(*s))?;
@@ -700,27 +716,50 @@ fn shape_name(name: &str) -> bool {
     bank::SHAPES.contains(&base)
 }
 
+/// Ce qu'une piste migree demande encore a REAPER.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Migrated {
+    /// Sa table ou ses modulateurs ont change (a ecrire).
+    pub changed: bool,
+    /// Les slots a eteindre : la reprise d'avant y avait fait un modulateur
+    /// de rien (un slot allume par defaut, nomme d'apres sa forme, qui ne
+    /// mene rien) ; allumes, ils seraient repris.
+    pub off: Vec<u8>,
+}
+
 /// LA MIGRATION D'UNE PISTE : chaque modulateur du projet (`list`) qui a
 /// une copie ici et n'est pas global (`globals`) devient un LFO de la piste,
 /// dans le MEME slot (ses liens lisent le slot : ils ne bougent pas), avec
 /// son nom (un nom de forme devient « LFO n ») et la couleur de son slot.
-/// Sa paire quitte la table. Une paire perimee (un modulateur disparu)
-/// s'oublie ; le slot, s'il est allume, sera repris. Idempotente. Rend vrai
-/// si quelque chose change.
-pub fn migrate_track(list: &Mods, globals: &[u32], own: &mut TrackMods, map: &mut SlotMap) -> bool {
+/// Sa paire quitte la table. Un modulateur que la reprise d'avant avait
+/// nomme d'apres sa forme et qui ne mene rien ici (`used` : les sources que
+/// la piste lit) etait un slot allume par defaut : il disparait et son slot
+/// s'eteint. Une paire perimee (un modulateur disparu) s'oublie ; le slot,
+/// s'il est allume, sera repris. Idempotente.
+pub fn migrate_track(
+    list: &Mods,
+    globals: &[u32],
+    own: &mut TrackMods,
+    map: &mut SlotMap,
+    used: &[i32],
+) -> Migrated {
     let mut pairs = map.pairs.clone();
     pairs.sort_by_key(|p| p.1);
-    let mut changed = false;
+    let mut out = Migrated::default();
     for (id, slot) in pairs {
         if globals.contains(&id) && list.get(id).is_some() {
             continue;
         }
         map.forget(id);
-        changed = true;
+        out.changed = true;
         let Some(m) = list.get(id) else {
             continue;
         };
         if own.has(slot as i32) {
+            continue;
+        }
+        if shape_name(&m.name) && !used.contains(&(slot as i32)) {
+            out.off.push(slot);
             continue;
         }
         let name = if shape_name(&m.name) || own.list.iter().any(|o| o.name == m.name) {
@@ -730,7 +769,7 @@ pub fn migrate_track(list: &Mods, globals: &[u32], own: &mut TrackMods, map: &mu
         };
         own.push(slot as i32, name);
     }
-    changed
+    out
 }
 
 /// LA MIGRATION DU PROJET (apres celle de chaque piste) : la liste ne garde
@@ -823,6 +862,11 @@ mod tests {
         assert!(!t.add_note(240));
         assert_eq!(t.get(232).unwrap().name, "VEL");
         assert_eq!(t.missing_notes(), vec![231, 233, 234]);
+        // Un global rendu a la piste garde son nom, sauf s'il est pris.
+        let mut g = t.clone();
+        assert!(g.add_named(6, "Wobble") && g.get(6).unwrap().name == "Wobble");
+        assert!(g.add_named(7, "Wobble") && g.get(7).unwrap().name == "LFO 3");
+        assert!(!g.add_named(6, "Other"));
         // Renommer.
         assert!(t.rename(1, "Wob|ble"));
         assert!(!t.rename(1, "  "));
@@ -932,16 +976,26 @@ mod tests {
         let glob = list.add("Saw Up");
         let lost = list.add("Nobody");
         let globals = [glob];
-        // Piste A : Wobble au slot 4, la reprise d'avant (« Sine 2 ») au 1,
-        // le global au 2, une paire perimee au 6.
+        // Piste A : Wobble au slot 4, la reprise d'avant (« Sine 2 », qui
+        // mene un parametre) au 1, le global au 2, une paire perimee au 6.
         let mut own_a = TrackMods::default();
         let mut map_a = SlotMap::from_text(&format!("{wob}:4,{sine}:1,{glob}:2,99:6"));
-        // Piste B : Wobble au slot 7, et deja un LFO a elle (slot 1).
+        // Piste B : Wobble au slot 7, et deja un LFO a elle (slot 1) ; la
+        // reprise d'avant au 3, qui ne mene rien : un slot allume par defaut.
         let mut own_b = TrackMods::default();
         own_b.add_lfo(1);
-        let mut map_b = SlotMap::from_text(&format!("{wob}:7"));
-        assert!(migrate_track(&list, &globals, &mut own_a, &mut map_a));
-        assert!(migrate_track(&list, &globals, &mut own_b, &mut map_b));
+        let mut map_b = SlotMap::from_text(&format!("{wob}:7,{sine}:3"));
+        let ma = migrate_track(&list, &globals, &mut own_a, &mut map_a, &[1, 4]);
+        let mb = migrate_track(&list, &globals, &mut own_b, &mut map_b, &[7]);
+        assert!(ma.changed && ma.off.is_empty());
+        assert_eq!(
+            mb,
+            Migrated {
+                changed: true,
+                off: vec![3]
+            }
+        );
+        assert!(!own_b.has(3));
         // A : les memes slots (les liens les lisent), la forme devient LFO n.
         assert_eq!(own_a.get(1).unwrap().name, "LFO 1");
         assert_eq!(own_a.get(4).unwrap().name, "Wobble");
@@ -959,8 +1013,14 @@ mod tests {
         assert!(list.get(lost).is_none());
         // Idempotente : une deuxieme passe ne change rien.
         let (a, ma, b, mb) = (own_a.clone(), map_a.clone(), own_b.clone(), map_b.clone());
-        assert!(!migrate_track(&list, &globals, &mut own_a, &mut map_a));
-        assert!(!migrate_track(&list, &globals, &mut own_b, &mut map_b));
+        assert_eq!(
+            migrate_track(&list, &globals, &mut own_a, &mut map_a, &[1, 4]),
+            Migrated::default()
+        );
+        assert_eq!(
+            migrate_track(&list, &globals, &mut own_b, &mut map_b, &[7]),
+            Migrated::default()
+        );
         assert!(!migrate_project(&mut list, &globals));
         assert_eq!((own_a, map_a, own_b, map_b), (a, ma, b, mb));
         // Sans banque CP MOD reprise : plus aucun global.
