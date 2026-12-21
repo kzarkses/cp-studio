@@ -562,12 +562,21 @@ fn play_band(j: &Js) -> Band {
             sub: "drone",
             layer: None,
             disp: play_disp(j, true),
-            knobs: vec![
-                kn(p::DRONE_NOTE, "Note"),
-                kn(p::GATE_RATE, "Rate"),
-                kn(p::GATE_DUTY, "Duty"),
-                kn(p::GLIDE, "Glide"),
-            ],
+            // En Keys, la hauteur vient des notes jouees : pas de bouton Note.
+            knobs: if keys {
+                vec![
+                    kn(p::GATE_RATE, "Rate"),
+                    kn(p::GATE_DUTY, "Duty"),
+                    kn(p::GLIDE, "Glide"),
+                ]
+            } else {
+                vec![
+                    kn(p::DRONE_NOTE, "Note"),
+                    kn(p::GATE_RATE, "Rate"),
+                    kn(p::GATE_DUTY, "Duty"),
+                    kn(p::GLIDE, "Glide"),
+                ]
+            },
             rows: vec![
                 vec![
                     seg,
@@ -588,14 +597,18 @@ fn play_band(j: &Js) -> Band {
                         ctl: Ctl::JsSet(SRC, p::DRONE_PITCH, if keys { 0 } else { 1 }),
                         label: "KEYS",
                         on: keys,
-                        tip: "The drone takes the pitch of the notes played",
+                        tip: "Keys: silent until you play; the notes played are held, a chord gives a chord",
                     },
                     aa,
                 ],
             ],
             values: format!(
                 "{} · {} · {}",
-                val(j, p::DRONE_NOTE),
+                if keys {
+                    "keys".to_string()
+                } else {
+                    val(j, p::DRONE_NOTE)
+                },
                 if gs > 0 {
                     GATE_SYNC_NAMES[gs].to_string()
                 } else {
