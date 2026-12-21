@@ -2717,13 +2717,16 @@ impl App {
             self.r.xc_set_raw(t, fx, 1, 0.0);
             // CP Source joue la sequence : Trigger = Notes (Poly ne bouge
             // pas).
+            // Ecrit toujours : un reglage de plugin CLAP ecrit a l'instant
+            // (le bourdon choisi juste avant) se relit encore a son ancienne
+            // valeur ; se fier a la lecture laissait le bourdon gagner.
             if let Some(sfx) = self.fxc_source_fx() {
                 use cp_source::{enum_index, enum_value, p as sp};
                 let trig = enum_index(sp::TRIGGER, self.r.xc_get(t, sfx, sp::TRIGGER));
+                if let Some(v) = enum_value(sp::TRIGGER, 0) {
+                    self.r.xc_set(t, sfx, sp::TRIGGER, v);
+                }
                 if trig != Some(0) {
-                    if let Some(v) = enum_value(sp::TRIGGER, 0) {
-                        self.r.xc_set(t, sfx, sp::TRIGGER, v);
-                    }
                     self.fxc_say("Source set to Notes so it plays the sequence");
                 }
             }

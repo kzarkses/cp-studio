@@ -493,15 +493,39 @@ impl App {
             return "keys src=0".into();
         };
         use cp_source::{enum_index, enum_value, p as sp};
+        // Un reglage de plugin CLAP ecrit se relit apres que le plugin l'a
+        // recu (son bloc suivant) : on attend la relecture, au plus 0,5 s.
+        let wait_trig = |want: usize| {
+            for _ in 0..50 {
+                let s = self.fxc.chain.find(FxKind::Source);
+                if s.and_then(|s| enum_index(sp::TRIGGER, r.xc_get(t, s, sp::TRIGGER)))
+                    == Some(want)
+                {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
         // En bourdon : ajouter le sequenceur la repasse en Notes.
         if let Some(v) = enum_value(sp::TRIGGER, 1) {
             r.xc_set(t, sfx, sp::TRIGGER, v);
         }
+        wait_trig(1);
         self.fxc_act(Act::Drop(231, Ctl::Js(panels::SRC, sp::RESO)));
         self.fxc_sync_tick(false);
         self.fxc_sync_tick(false);
         self.fxc_act(Act::Click(Ctl::SeqAdd, Mods::default()));
         self.fxc_sync_tick(false);
+        let wait_notes = |app: &Self| {
+            for _ in 0..50 {
+                let s = app.fxc.chain.find(FxKind::Source);
+                if s.and_then(|s| enum_index(sp::TRIGGER, r.xc_get(t, s, sp::TRIGGER))) == Some(0) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        wait_notes(self);
         let trig = self
             .fxc_source_fx()
             .and_then(|s| enum_index(sp::TRIGGER, r.xc_get(t, s, sp::TRIGGER)));
