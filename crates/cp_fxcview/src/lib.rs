@@ -498,6 +498,9 @@ pub enum Ctl {
     RollGear,
     RollScope,
     RollHist(u8),
+    /// Le petit carre d'un bouton (le bouton qu'il marque) : ROLL le prend
+    /// ou le laisse.
+    RollPick(Box<Ctl>),
     RollMenu(u8),
     RollPop(u16),
     RollCard(bool),

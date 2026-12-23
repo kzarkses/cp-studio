@@ -532,6 +532,24 @@ impl View {
             return Some(Some(Act::Changed));
         }
         match c {
+            // Le petit carre : un clic bascule ; le clic droit est celui de
+            // son bouton (son menu).
+            Ctl::RollPick(k) if b == Button::Left => {
+                let key = roll_key(k, self.sel_slot)?;
+                let look = self.items.iter().rev().find(|i| &i.ctl == c)?;
+                let Look::Roll(l) = &look.look else {
+                    return Some(None);
+                };
+                let RLook::Pick { on, natural, .. } = **l else {
+                    return Some(None);
+                };
+                Some(Some(Act::Roll(Op::Pick { key, on, natural })))
+            }
+            Ctl::RollPick(k) if b == Button::Right => {
+                let k = (**k).clone();
+                self.roll_down(&k, x, y, b)
+                    .or(Some(Some(Act::Menu(k, x, y))))
+            }
             Ctl::RollCard(_) => Some(None),
             Ctl::RollMenu(i) if b == Button::Left => Some(self.menu_press(*i, x)),
             Ctl::RollMenu(_) => Some(None),
@@ -742,20 +760,25 @@ pub enum SliderKind {
 /// L'aspect des elements de ROLL (`Look::Roll`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum RLook {
-    /// Les marques posees sur un bouton (la meme case) : le de, le
-    /// cadenas, l'arc de la portee (`rings` : les anneaux de modulation
-    /// qu'il contourne).
+    /// L'arc de la portee d'un bouton (la meme case que lui ; `rings` : les
+    /// anneaux de modulation qu'il contourne).
     Mark {
         size: f32,
         mini: bool,
-        /// Les marques dans le coin de gauche (celui de droite porte la
-        /// pastille d'une macro).
-        left: bool,
-        dice: Option<Color>,
-        lock: bool,
-        range: Option<(f64, f64)>,
+        range: (f64, f64),
         edit: bool,
         rings: usize,
+    },
+    /// LE PETIT CARRE d'un bouton, a lui seul un controle (`Ctl::RollPick`)
+    /// : plein, le prochain tirage le prend ; vide, il le laisse ; un
+    /// cadenas, jamais. Un clic bascule. `quiet` : un petit bouton sans nom
+    /// (une rangee, une voie) ne montre son carre vide qu'au survol.
+    Pick {
+        on: bool,
+        lock: bool,
+        natural: bool,
+        mini: bool,
+        quiet: bool,
     },
     /// La carte d'un popover : sa bande de titre, son pied, le bec a gauche
     /// (`caret` : sa hauteur dans la carte).
@@ -897,13 +920,40 @@ pub(crate) fn draw(
     let c = &tk.c;
     let s = tk.scale;
     match l {
+        RLook::Pick {
+            on,
+            lock: lk,
+            mini,
+            quiet,
+            ..
+        } => {
+            let sz = if *mini { tk.s(8.0) } else { tk.s(9.0) };
+            let (x, y) = (r.cx() - sz / 2.0, r.cy() - sz / 2.0);
+            let fill = mini.then_some(c.panel);
+            if hov {
+                rrect(
+                    cv,
+                    x - tk.s(3.0),
+                    y - tk.s(3.0),
+                    sz + tk.s(6.0),
+                    sz + tk.s(6.0),
+                    tk.r.cell,
+                    c.raised,
+                );
+            }
+            if *lk {
+                lock(cv, x, y, sz, c.text, fill);
+            } else if *on {
+                dice(cv, x, y, sz, if hov { c.bright } else { c.accent }, fill);
+            } else if hov || !*quiet {
+                let col = if hov { c.text } else { c.tick.fade(0.75) };
+                rline(cv, x + 0.5, y + 0.5, sz - 1.0, sz - 1.0, 1.5 * s, 1.0, col);
+            }
+        }
         RLook::Mark {
             size,
             mini,
-            left,
-            dice: dc,
-            lock: lk,
-            range,
+            range: (lo, hi),
             edit,
             rings,
         } => {
@@ -921,33 +971,14 @@ pub(crate) fn draw(
                 r.y + tk.s(2.0) + ks / 2.0 + tk.s(5.0)
             };
             let rt = ks / 2.0 - tk.s(2.0);
-            if let Some((lo, hi)) = range {
-                let ra = rt + tk.s(4.0) + *rings as f32 * 3.0 * s;
-                let w = if *edit { 2.5 * s } else { 1.6 * s };
-                let col = if *edit { c.warn } else { c.warn.fade(0.8) };
-                arc(cv, cx, cy, ra, *lo, *hi, w, col);
-                for v in [*lo, *hi] {
-                    let (x0, y0) = knob_pt(cx, cy, ra - 2.5 * s, v);
-                    let (x1, y1) = knob_pt(cx, cy, ra + 2.5 * s, v);
-                    cv.line(x0, y0, x1, y1, 1.5 * s, c.warn);
-                }
-            }
-            let (sz, x, y, fill) = if *mini {
-                (
-                    tk.s(8.0),
-                    r.right() - tk.s(5.0),
-                    r.y - tk.s(3.0),
-                    Some(c.panel),
-                )
-            } else if *left {
-                (tk.s(9.0), r.x + tk.s(3.0), r.y + tk.s(1.0), None)
-            } else {
-                (tk.s(9.0), r.right() - tk.s(12.0), r.y + tk.s(1.0), None)
-            };
-            if *lk {
-                lock(cv, x, y, sz, c.text, fill);
-            } else if let Some(col) = dc {
-                dice(cv, x, y, sz, *col, fill);
+            let ra = rt + tk.s(4.0) + *rings as f32 * 3.0 * s;
+            let w = if *edit { 2.5 * s } else { 1.6 * s };
+            let col = if *edit { c.warn } else { c.warn.fade(0.8) };
+            arc(cv, cx, cy, ra, *lo, *hi, w, col);
+            for v in [*lo, *hi] {
+                let (x0, y0) = knob_pt(cx, cy, ra - 2.5 * s, v);
+                let (x1, y1) = knob_pt(cx, cy, ra + 2.5 * s, v);
+                cv.line(x0, y0, x1, y1, 1.5 * s, c.warn);
             }
         }
         RLook::Card { head, foot, caret } => {
@@ -1418,80 +1449,93 @@ pub(crate) fn draw(
 // Les marques des boutons
 // ---------------------------------------------------------------------------
 
-/// Pose les marques de ROLL apres chaque bouton qui en a une (dans sa zone,
-/// dessinee juste apres lui).
+/// Pose les marques de ROLL apres chaque bouton que ROLL peut tirer (dans sa
+/// zone, dessinees juste apres lui) : l'arc de sa portee, son petit carre.
 pub(crate) fn marks(items: &mut Vec<Item>, v: &View, d: &Data, tk: &Tokens) {
-    let mut out: Vec<Item> = Vec::with_capacity(items.len() + 32);
+    let mut out: Vec<Item> = Vec::with_capacity(items.len() + 64);
     for it in items.drain(..) {
-        let mark = match (&it.look, roll_key(&it.ctl, v.sel_slot)) {
-            (
-                Look::Knob {
-                    size,
-                    label,
-                    rings,
-                    enabled: true,
-                    ..
-                },
-                Some(k),
-            ) => mark_of(v, d, tk, &k, *size, label.is_empty(), rings.len()),
+        let key = roll_key(&it.ctl, v.sel_slot);
+        let knob = match &it.look {
+            Look::Knob {
+                size,
+                label,
+                rings,
+                enabled: true,
+                ..
+            } => Some((*size, label.is_empty(), rings.len())),
             _ => None,
         };
-        let (r, clip) = (it.r, it.clip);
+        let (Some(k), Some((size, mini, rings))) = (key, knob) else {
+            out.push(it);
+            continue;
+        };
+        // Un effet hors de ROLL (DETACHED) : rien a montrer.
+        let place = rollall::place(&k).filter(|_| !row_of(d.fx, &k).is_some_and(|r| r.detached));
+        let Some((area, sub)) = place else {
+            out.push(it);
+            continue;
+        };
+        let (r, clip, ctl) = (it.r, it.clip, it.ctl.clone());
         out.push(it);
-        if let Some(m) = mark {
+        let kn = d.t.knob(&k);
+        let edit = v
+            .roll
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.key == k && m.range_open);
+        if kn.narrowed() || edit {
             out.push(Item {
                 r,
                 ctl: Ctl::None,
-                look: Look::Roll(Box::new(m)),
+                look: Look::Roll(Box::new(RLook::Mark {
+                    size,
+                    mini,
+                    range: (kn.lo, kn.hi),
+                    edit,
+                    rings,
+                })),
                 tip: String::new(),
                 clip,
             });
         }
+        let (scope, def) = (d.roll.scope_on(area, sub), default_in(d, &k));
+        let on = kn.taken(scope, def);
+        let left = matches!(key::parse(&k), Some(key::Key::Mac(_)));
+        let pick = Ctl::RollPick(Box::new(ctl.clone()));
+        out.push(Item {
+            r: pick_rect(tk, r, mini, left),
+            look: Look::Roll(Box::new(RLook::Pick {
+                on,
+                lock: kn.lock,
+                natural: scope && def,
+                mini,
+                quiet: mini && v.hover != ctl,
+            })),
+            tip: match (kn.lock, on) {
+                (true, _) => "Locked: ROLL never touches it · click: unlock".into(),
+                (_, true) => "ROLL takes this knob · click: leave it out".into(),
+                _ => "ROLL leaves this knob alone · click: take it".to_string(),
+            },
+            ctl: pick,
+            clip,
+        });
     }
     *items = out;
 }
 
-fn mark_of(
-    v: &View,
-    d: &Data,
-    tk: &Tokens,
-    k: &str,
-    size: f32,
-    mini: bool,
-    rings: usize,
-) -> Option<RLook> {
-    // Un effet hors de ROLL (DETACHED) : rien a montrer.
-    if row_of(d.fx, k).is_some_and(|r| r.detached) {
-        return None;
-    }
-    let (area, sub) = rollall::place(k)?;
-    let kn = d.t.knob(k);
-    let edit = v
-        .roll
-        .menu
-        .as_ref()
-        .is_some_and(|m| m.key == k && m.range_open);
-    let range = (kn.narrowed() || edit).then_some((kn.lo, kn.hi));
-    let dice = kn.rolls(default_in(d, k)).then(|| {
-        if d.roll.scope_on(area, sub) {
-            tk.c.accent
-        } else {
-            tk.c.tick
-        }
-    });
-    if dice.is_none() && !kn.lock && range.is_none() {
-        return None;
-    }
-    Some(RLook::Mark {
-        size,
-        mini,
-        left: matches!(key::parse(k), Some(key::Key::Mac(_))),
-        dice,
-        lock: kn.lock,
-        range,
-        edit,
-        rings,
-    })
+/// Le petit carre d'un bouton pose dans `r` et sa cible (3 px autour) : son
+/// coin du haut a droite (a gauche pour une macro, sa pastille est a
+/// droite) ; a cheval sur le coin d'un petit bouton sans nom.
+fn pick_rect(tk: &Tokens, r: R, mini: bool, left: bool) -> R {
+    let (sz, x, y) = if mini {
+        (tk.s(8.0), r.right() - tk.s(5.0), r.y - tk.s(3.0))
+    } else if left {
+        (tk.s(9.0), r.x + tk.s(3.0), r.y + tk.s(1.0))
+    } else {
+        (tk.s(9.0), r.right() - tk.s(12.0), r.y + tk.s(1.0))
+    };
+    let m = tk.s(3.0);
+    R::new(x - m, y - m, sz + 2.0 * m, sz + 2.0 * m)
 }
 
 // ---------------------------------------------------------------------------

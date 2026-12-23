@@ -254,51 +254,92 @@ fn knobs_show_their_dice_their_lock_and_their_range() {
     };
     let mut v = fx_view();
     v.src_open = 0xff;
-    let mark_of = |v: &View, c: &Ctl| -> Option<RLook> {
+    // Le petit carre d'un bouton : (pris, verrouille).
+    let pick = |v: &View, c: &Ctl| -> Option<(bool, bool)> {
+        let k = Ctl::RollPick(Box::new(c.clone()));
+        let i = v.items().iter().find(|i| i.ctl == k)?;
+        match &i.look {
+            Look::Roll(l) => match **l {
+                RLook::Pick { on, lock, .. } => Some((on, lock)),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let range_of = |v: &View, c: &Ctl| -> Option<(f64, f64)> {
         let i = v.items().iter().position(|i| &i.ctl == c)?;
         match &v.items().get(i + 1)?.look {
-            Look::Roll(l) => Some((**l).clone()),
+            Look::Roll(l) => match **l {
+                RLook::Mark { range, .. } => Some(range),
+                _ => None,
+            },
             _ => None,
         }
     };
     v.show_panel("source");
     v.layout(&d, &th, 1500.0, 820.0);
-    let tk = cp_ui::Tokens::of(&th);
     let filter = |p: usize| Ctl::Js(SRC, p);
-    match mark_of(&v, &filter(sp::CUTOFF)) {
-        Some(RLook::Mark { lock, .. }) => assert!(lock),
-        m => panic!("{m:?}"),
-    }
-    match mark_of(&v, &filter(sp::RESO)) {
-        Some(RLook::Mark {
-            dice, range, lock, ..
-        }) => {
-            assert_eq!(dice, Some(tk.c.accent), "dans la portee : l'accent");
-            assert_eq!(range, Some((0.38, 0.8)));
-            assert!(!lock);
-        }
-        m => panic!("{m:?}"),
-    }
+    assert_eq!(pick(&v, &filter(sp::CUTOFF)), Some((false, true)));
+    assert_eq!(pick(&v, &filter(sp::RESO)), Some((true, false)));
+    assert_eq!(range_of(&v, &filter(sp::RESO)), Some((0.38, 0.8)));
+    assert_eq!(range_of(&v, &filter(sp::CUTOFF)), None);
     Bench::new(1500, 820).shot(&mut v, &d, "roll_marks_source");
-    // Les macros : hors de la portee, un de gris ; sortie de ROLL : rien.
+    // Les macros : hors de la portee, un carre vide, comme sortie de ROLL.
     v.show_panel("macros");
     v.layout(&d, &th, 1500.0, 820.0);
-    match mark_of(&v, &Ctl::Macro(1)) {
-        Some(RLook::Mark { dice, .. }) => assert_eq!(dice, Some(tk.c.tick)),
-        m => panic!("{m:?}"),
-    }
-    assert_eq!(mark_of(&v, &Ctl::Macro(3)), None);
-    // Un effet : le parametre suivi a son de, le libre rien.
+    assert_eq!(pick(&v, &Ctl::Macro(1)), Some((false, false)));
+    assert_eq!(pick(&v, &Ctl::Macro(3)), Some((false, false)));
+    // Un effet : le parametre suivi est pris, le libre a son carre vide.
     v.show_panel("fx");
     v.layout(&d, &th, 1500.0, 820.0);
-    assert!(matches!(
-        mark_of(&v, &Ctl::Knob(pkey("{A}", 1))),
-        Some(RLook::Mark { dice: Some(_), .. })
-    ));
-    assert_eq!(mark_of(&v, &Ctl::Knob(pkey("{A}", 2))), None);
+    assert_eq!(pick(&v, &Ctl::Knob(pkey("{A}", 1))), Some((true, false)));
+    assert_eq!(pick(&v, &Ctl::Knob(pkey("{A}", 2))), Some((false, false)));
     // Le geste d'un bouton n'est pas gene par sa marque.
     let r = rect(&v, &Ctl::Knob(pkey("{A}", 1)));
     assert_eq!(v.hit(r.cx(), r.cy()), Ctl::Knob(pkey("{A}", 1)));
+}
+
+#[test]
+fn the_little_square_of_a_knob_takes_it_or_leaves_it() {
+    let (mut w, src, guids) = full();
+    let th = Theme::dark(1.0);
+    let mut v = fx_view();
+    v.show_panel("macros");
+    // Une macro, sa zone hors de la portee : le carre la prend quand meme,
+    // puis la rend a son defaut ; un cadenas saute au clic.
+    let c = Ctl::Macro(1);
+    let k = key::mac(1);
+    for (lock, want) in [(false, true), (false, false), (true, true)] {
+        w.t.knob_mut(&k).lock = lock;
+        let p = plan(&w.t, &chain(), &Ctx::default());
+        let d = Data {
+            source: Some(&src),
+            guids: guids.clone(),
+            ..data(&w, &p)
+        };
+        v.layout(&d, &th, 1500.0, 820.0);
+        let r = rect(&v, &Ctl::RollPick(Box::new(c.clone())));
+        assert_eq!(v.hit(r.cx(), r.cy()), Ctl::RollPick(Box::new(c.clone())));
+        let Some(Act::Roll(op)) = click(&mut v, r.cx(), r.cy()) else {
+            panic!("le carre bascule");
+        };
+        let mut s = w.roll.clone();
+        rollall::apply(&op, &mut w.t, &mut s);
+        let kn = w.t.knob(&k);
+        assert!(!kn.lock);
+        assert_eq!(kn.taken(false, true), want, "{op:?}");
+    }
+    // Le clic droit du carre : le menu de son bouton.
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        source: Some(&src),
+        guids,
+        ..data(&w, &p)
+    };
+    v.layout(&d, &th, 1500.0, 820.0);
+    let r = rect(&v, &Ctl::RollPick(Box::new(c)));
+    right_click(&mut v, r.cx(), r.cy());
+    assert_eq!(v.roll_menu_key(), Some(k.as_str()));
 }
 
 /// Une histoire de cinq tirages (des valeurs qui bougent).

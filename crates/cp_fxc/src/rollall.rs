@@ -475,6 +475,17 @@ impl Knob {
         self.include.unwrap_or(default_in)
     }
 
+    /// Tire par ce tirage : jamais verrouille ; choisi a la main (son petit
+    /// carre, « Roll this »), il l'est meme si sa zone est hors de la portee
+    /// (`scope`) ; sinon il suit la portee et le defaut de sa sorte.
+    pub fn taken(&self, scope: bool, default_in: bool) -> bool {
+        !self.lock
+            && match self.include {
+                Some(x) => x,
+                None => scope && default_in,
+            }
+    }
+
     /// Tire par ROLL (s'il est dans la portee) : inclus et pas verrouille.
     pub fn rolls(&self, default_in: bool) -> bool {
         !self.lock && self.included(default_in)
@@ -1026,7 +1037,8 @@ impl Cand {
 
 /// Le bouton est-il tire par ce tirage (la portee, son menu) ?
 pub fn eligible(c: &Cand, t: &Track, s: &Settings) -> bool {
-    s.scope_on(c.area, c.sub) && t.knob(&c.key).rolls(c.default_in)
+    t.knob(&c.key)
+        .taken(s.scope_on(c.area, c.sub), c.default_in)
 }
 
 /// La portee d'un bouton : la sienne, dans sa borne de plus.
@@ -1274,7 +1286,7 @@ fn roll_pad(p: &Pad, t: &Track, s: &Settings, ctx: &Ctx, rng: &mut Rng) -> Optio
             ..Cand::new(key::pad(k), v, Law::Cont)
         };
         let kn = t.knob(&c.key);
-        if !kn.rolls(true) {
+        if !kn.taken(s.scope_on(Area::Pad, None), true) {
             continue;
         }
         let nv = roll_value(&c, &kn, s, ctx, rng);
@@ -1326,10 +1338,8 @@ pub fn plan(w: &World, t: &Track, s: &Settings, ctx: &Ctx, rng: &mut Rng, fx_onl
     if s.scope_on(Area::Seq, Some(Sub::Steps)) {
         out.steps = roll_steps(&w.lanes, s, rng);
     }
-    if s.scope_on(Area::Pad, None) {
-        if let Some(p) = &w.pad {
-            out.pad = roll_pad(p, t, s, ctx, rng);
-        }
+    if let Some(p) = &w.pad {
+        out.pad = roll_pad(p, t, s, ctx, rng);
     }
     out
 }
@@ -1356,9 +1366,13 @@ impl Count {
 
 pub fn count(w: &World, t: &Track, s: &Settings) -> Count {
     let mut c = Count::default();
+    // Les boutons choisis a la main dans une zone eteinte : tires aussi.
+    let mut chosen = 0;
     for k in &w.knobs {
-        if k.sub.is_none_or(|x| s.sub_on(x)) && t.knob(&k.key).rolls(k.default_in) {
+        let kn = t.knob(&k.key);
+        if kn.taken(k.sub.is_none_or(|x| s.sub_on(x)), k.default_in) {
             c.per_area[k.area.index()] += 1;
+            chosen += usize::from(!s.area_on(k.area) && kn.include == Some(true));
         }
     }
     if s.sub_on(Sub::Steps) {
@@ -1393,7 +1407,8 @@ pub fn count(w: &World, t: &Track, s: &Settings) -> Count {
         .iter()
         .filter(|a| s.area_on(**a))
         .map(|a| c.per_area[a.index()])
-        .sum();
+        .sum::<usize>()
+        + chosen;
     c
 }
 
@@ -1408,6 +1423,14 @@ pub enum Op {
     Include {
         key: String,
         default_in: bool,
+    },
+    /// Le petit carre d'un bouton : pris ou laisse. `on` : ce tirage le
+    /// prend-il (avant le clic) ; `natural` : le prendrait-il sans que rien
+    /// n'ait ete dit (sa zone, le defaut de sa sorte). Le cadenas saute.
+    Pick {
+        key: String,
+        on: bool,
+        natural: bool,
     },
     Lock(String),
     Range {
@@ -1444,6 +1467,14 @@ pub fn apply(op: &Op, t: &mut Track, s: &mut Settings) -> Changed {
         Op::Include { key, default_in } => {
             let on = t.knob(key).included(*default_in);
             t.knob_mut(key).include = (!on != *default_in).then_some(!on);
+            t.tidy_knob(key);
+            Changed::Track
+        }
+        Op::Pick { key, on, natural } => {
+            let want = !on;
+            let k = t.knob_mut(key);
+            k.lock = false;
+            k.include = (want != *natural).then_some(want);
             t.tidy_knob(key);
             Changed::Track
         }
