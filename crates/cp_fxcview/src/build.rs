@@ -2405,18 +2405,22 @@ pub(crate) fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, li
     let ic = tk.h.sm;
     let vg = tk.sp.x4;
     let name_min = b.s(90.0);
-    let fits = |n: f32| r.w - (x - r.x) - n * (ic + vg) - b.s(12.0) >= name_min + b.s(60.0);
-    let verbs: &[u8] = if fits(6.0) {
+    let badge = format!("{tracked} / {}", f.params.len());
+    let bw = (tk.text_w(F::Small, &badge) + 2.0 * tk.s(5.0) + 2.0).ceil();
+    // Etroite, la carte garde le de et la punaise tant que le nom se lit.
+    let left = |n: f32| r.w - (x - r.x) - n * (ic + vg) - b.s(12.0);
+    let short = tk.text_w(F::Strong, &f.name).min(b.s(48.0)) + bw + 2.0 * g5;
+    let verbs: &[u8] = if left(6.0) >= name_min + b.s(60.0) {
         &[0, 7, 8, 1, 5, 6]
-    } else if fits(4.0) {
+    } else if left(4.0) >= short {
         &[7, 8, 1, 5]
+    } else if left(3.0) >= short {
+        &[7, 1, 5]
     } else {
         &[1, 5]
     };
     let verbs_w = verbs.len() as f32 * (ic + vg);
     let avail = (r.w - (x - r.x) - verbs_w - b.s(8.0)).max(b.s(40.0));
-    let badge = format!("{tracked} / {}", f.params.len());
-    let bw = (tk.text_w(F::Small, &badge) + 2.0 * tk.s(5.0) + 2.0).ceil();
     let hid = if f.hidden > 0 && avail > name_min + bw + b.s(70.0) {
         tk.sp.x8 + tk.icon.md as f32 + tk.sp.x4 + tk.text_w(F::Small, &f.hidden.to_string())
     } else {

@@ -464,6 +464,25 @@ fn the_grip_moves_a_device_in_the_chain() {
 
 /// L'en-tete d'un effet, un device ou une carte : le tirer le deplace, Ctrl
 /// en pose une copie, Alt+clic le retire, Maj+clic le contourne.
+/// Dans une colonne etroite (la sienne), une carte garde son de et sa
+/// punaise, et rien n'y deborde.
+#[test]
+fn a_narrow_card_keeps_its_dice_and_its_pin() {
+    let w = mock_world();
+    let p = plan(&w.t, &mock_chain(&w), &Ctx::default());
+    let d = data(&w, &p);
+    let mut v = fx_only();
+    let mut b = Bench::new(290, 620);
+    b.shot(&mut v, &d, "fx_290");
+    let card = rect(&v, &Ctl::FxHead("{PQ3}".into()));
+    let mut last = card.x;
+    for k in [7u8, 8, 1, 5] {
+        let r = rect(&v, &Ctl::FxVerb("{PQ3}".into(), k));
+        assert!(r.x >= last && r.right() <= 290.0, "{k} {r:?}");
+        last = r.right();
+    }
+}
+
 #[test]
 fn an_effect_header_has_the_same_modifiers_everywhere() {
     let th = Theme::dark(1.0);
