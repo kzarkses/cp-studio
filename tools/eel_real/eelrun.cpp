@@ -34,6 +34,13 @@
 //                    ligne « sent T A B C » par message (T absolu), puis
 //                    l'oublie
 //   run N            joue N frames
+//   input FICHIER C  l'entree audio : des doubles entrelaces sur C canaux,
+//                    rejoues en boucle (la trame F lit la trame F modulo sa
+//                    longueur) ; `input -` la rend au silence. Repond
+//                    « input N » (ses trames) : un banc qui ne le lit pas
+//                    parle a un eelrun d'avant
+//   init             rejoue @init et @slider (ce que REAPER fait au depart du
+//                    transport d'un effet sans `ext_noinit`)
 //   print N...       ecrit les curseurs demandes
 //   dump FICHIER C   ecrit dans FICHIER les canaux 0..C-1 joues depuis le
 //                    debut (doubles entrelaces), a la fin
@@ -318,7 +325,10 @@ int main(int argc, char **argv) {
   int inited = 0;
   long frame = 0;
   int nch_dump = 0; char dump_path[1024] = "";
-  std::vector<double> out;   // 16 canaux par frame
+  std::vector<double> out;   // `stride` canaux par frame
+  int stride = 0;            // 16, ou ceux de `dump` s'il est deja demande
+  std::vector<double> in;    // l'entree audio, rejouee en boucle
+  long in_ch = 0, in_frames = 0;
   char *line = scen;
   while (line && *line) {
     char *e = strchr(line, '\n');
@@ -395,6 +405,24 @@ int main(int argc, char **argv) {
           else printf("sent %ld buf\n", e.t);
         }
       }
+      else if (!strcmp(cmd, "init")) {
+        if (inited) { run_sec(h, 0); run_sec(h, 1); }
+      }
+      else if (!strcmp(cmd, "input")) {
+        sscanf(line, "%*s %1023s %ld", arg, &a);
+        in.clear(); in_frames = 0; in_ch = a < 1 ? 1 : a > 16 ? 16 : a;
+        if (strcmp(arg, "-")) {
+          FILE *af = fopen(arg, "rb");
+          if (!af) printf("ERREUR input %s\n", arg);
+          else {
+            double buf[4096]; size_t got;
+            while ((got = fread(buf, sizeof(double), 4096, af)) > 0) in.insert(in.end(), buf, buf + got);
+            fclose(af);
+            in_frames = (long)(in.size() / (size_t)in_ch);
+          }
+        }
+        printf("input %ld\n", in_frames);
+      }
       else if (!strcmp(cmd, "dump")) { sscanf(line, "%*s %1023s %d", dump_path, &nch_dump); }
       else if (!strcmp(cmd, "gmem") || !strcmp(cmd, "gprint")) {
         int put = !strcmp(cmd, "gmem");
@@ -453,10 +481,15 @@ int main(int argc, char **argv) {
           while (k < evq.size() && evq[k].t < frame + n) { blockq.push_back(evq[k]); k++; }
           evq.erase(evq.begin(), evq.begin() + k);
           run_sec(h, 2);
+          if (!stride) stride = nch_dump > 0 ? nch_dump : 16;
           for (long s = 0; s < n; s++) {
             for (int ch = 0; ch < 16; ch++) *splv[ch] = 0;
+            if (in_frames) {
+              const double *x = &in[(size_t)(((frame + s) % in_frames) * in_ch)];
+              for (long ch = 0; ch < in_ch; ch++) *splv[ch] = x[ch];
+            }
             run_sec(h, 3);
-            for (int ch = 0; ch < 16; ch++) out.push_back((double)*splv[ch]);
+            for (int ch = 0; ch < stride; ch++) out.push_back((double)*splv[ch]);
           }
           frame += n;
           if (!trace.empty()) {
@@ -470,12 +503,12 @@ int main(int argc, char **argv) {
     }
     line = e ? e + 1 : NULL;
   }
-  if (dump_path[0] && nch_dump > 0) {
+  if (dump_path[0] && nch_dump > 0 && stride > 0) {
     FILE *df = fopen(dump_path, "wb");
     if (df) {
-      size_t frames = out.size() / 16;
+      size_t frames = out.size() / (size_t)stride;
       for (size_t f = 0; f < frames; f++)
-        fwrite(&out[f * 16], sizeof(double), (size_t)nch_dump, df);
+        fwrite(&out[f * stride], sizeof(double), (size_t)(nch_dump < stride ? nch_dump : stride), df);
       fclose(df);
     }
   }
