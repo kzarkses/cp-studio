@@ -5,6 +5,7 @@
 //!   version) et la carte des curseurs des JSFX internes ;
 //! - [`model`] : une piste (ses parametres suivis, son pad, ses macros) ;
 //! - [`links`] : les liens natifs voulus pour une piste (le plan) ;
+//! - [`order`] : dans quel ordre ecrire ce plan pendant que le son tourne ;
 //! - [`adopt`] : le modele refait depuis les liens d'un projet ;
 //! - [`store`] : l'etat d'une piste en texte ;
 //! - [`roll`] : ROLL, le randomiseur ;
@@ -45,6 +46,7 @@ pub mod migrate;
 pub mod model;
 pub mod mods;
 pub mod mods_old;
+pub mod order;
 pub mod pad;
 pub mod preset;
 pub mod roll;

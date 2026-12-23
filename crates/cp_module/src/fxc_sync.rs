@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use cp_fxc::adopt::{ReadLink, adopt};
 use cp_fxc::jsfx::Slider;
-use cp_fxc::links::{Chain, ChainFx, Ctx, LSrc, Link, plan};
+use cp_fxc::links::{Chain, ChainFx, Ctx, LSrc, Link, Raw, plan};
 use cp_fxc::model::{Nav, pkey, split_pkey};
+use cp_fxc::order::{Held, MixWrites, Put, bus_now, link_puts, mix_writes};
 use cp_fxc::slots::{
     FxKind, bank, bridge, fx_kind, kbd, keys, mix, notes, seq, sg, shapes, short_fx_name,
     source_modulable,
@@ -1631,32 +1632,42 @@ impl App {
     // Les liens
     // -----------------------------------------------------------------------
 
-    fn fxc_write_link(&self, t: Tk, l: &Link) {
+    /// Mene le lien `c` (ce que REAPER tient) a `l` : ce qui differe, dans
+    /// l'ordre ou aucun etat du milieu ne s'entend (`cp_fxc::order`).
+    fn fxc_write_link(&self, t: Tk, l: &Link, c: &Cur, same_src: bool) {
         let r = self.r;
-        let k = |s: &str| format!("param.{}.{s}", l.param);
-        match l.src {
-            LSrc::Fx { fx, param } => {
-                r.xc_set_cfg(t, l.fx, &k("plink.effect"), &fx.to_string());
-                r.xc_set_cfg(t, l.fx, &k("plink.param"), &param.to_string());
-            }
-            LSrc::Midi { cc } => {
-                r.xc_set_cfg(t, l.fx, &k("plink.effect"), "-100");
-                r.xc_set_cfg(t, l.fx, &k("plink.midi_bus"), "0");
-                r.xc_set_cfg(t, l.fx, &k("plink.midi_chan"), "1");
-                r.xc_set_cfg(t, l.fx, &k("plink.midi_msg"), "176");
-                r.xc_set_cfg(
-                    t,
-                    l.fx,
-                    &k("plink.midi_msg2"),
-                    &(128 + cc as i32).to_string(),
-                );
+        let set = |s: &str, v: &str| {
+            r.xc_set_cfg(t, l.fx, &format!("param.{}.{s}", l.param), v);
+        };
+        let held = c.active.then(|| Held {
+            src: if same_src { l.src } else { Self::cur_src(c) },
+            offset: c.offset,
+            scale: c.scale,
+            baseline: c.baseline,
+            on: c.mod_active,
+        });
+        for put in link_puts(held.as_ref(), l) {
+            match put {
+                Put::Src(LSrc::Fx { fx, param }) => {
+                    set("plink.effect", &fx.to_string());
+                    set("plink.param", &param.to_string());
+                }
+                Put::Src(LSrc::Midi { cc }) => {
+                    set("plink.effect", "-100");
+                    set("plink.midi_bus", "0");
+                    set("plink.midi_chan", "1");
+                    set("plink.midi_msg", "176");
+                    set("plink.midi_msg2", &(128 + cc as i32).to_string());
+                }
+                Put::Offset(v) => set("plink.offset", &format!("{v:.9}")),
+                Put::Scale(v) => set("plink.scale", &format!("{v:.9}")),
+                Put::Baseline(v) => set("mod.baseline", &format!("{v:.9}")),
+                Put::On => {
+                    set("mod.active", "1");
+                    set("plink.active", "1");
+                }
             }
         }
-        r.xc_set_cfg(t, l.fx, &k("plink.offset"), &format!("{:.9}", l.offset));
-        r.xc_set_cfg(t, l.fx, &k("plink.scale"), &format!("{:.9}", l.scale));
-        r.xc_set_cfg(t, l.fx, &k("mod.baseline"), &format!("{:.9}", l.baseline));
-        r.xc_set_cfg(t, l.fx, &k("mod.active"), "1");
-        r.xc_set_cfg(t, l.fx, &k("plink.active"), "1");
     }
 
     /// Relache un lien a nous : la valeur revient a sa base.
@@ -1692,6 +1703,78 @@ impl App {
         )
     }
 
+    /// Le lien `c` lit-il deja la source de `l` ?
+    fn holds(c: &Cur, l: &Link) -> bool {
+        c.active
+            && match l.src {
+                LSrc::Fx { fx, param } => c.effect == fx as i32 && c.param == param as i32,
+                LSrc::Midi { cc } => {
+                    c.effect == -100 && (c.msg2 == 128 + cc as i32 || c.msg2 == cc as i32)
+                }
+            }
+    }
+
+    /// Ecrit un lien du plan s'il differe ; reprend la base que quelqu'un
+    /// d'autre a changee.
+    fn fxc_put_link(&mut self, t: Tk, chain: &Chain, l: &mut Link) {
+        let r = self.r;
+        let gk = chain.fx.get(l.fx).map(|f| pkey(&f.guid, l.param));
+        if let Some(k) = &gk {
+            self.fxc.linked.insert(k.clone());
+        }
+        let c = self.fxc_cur(t, l.fx, l.param);
+        let same_src = Self::holds(&c, l);
+        // La base d'un parametre, changee hors de FX Constellation (sa
+        // fenetre, un autre script) depuis notre derniere ecriture, et
+        // pas par le modele : le lien a raison, le modele la reprend.
+        // Le lien porte-t-il la base du parametre (pas une entree de bus,
+        // une voie, un axe du pad) ?
+        let base_key = gk.as_ref().filter(|k| {
+            self.fxc
+                .t
+                .params
+                .get(*k)
+                .is_some_and(|ps| (ps.base - l.baseline).abs() < 1e-9)
+        });
+        if let (Some(k), true) = (base_key, same_src && c.mod_active) {
+            if let Some(&seen) = self.fxc.seen_base.get(k) {
+                if (c.baseline - seen).abs() > 1e-6 && (l.baseline - seen).abs() < 1e-9 {
+                    self.fxc.t.param_mut(k).base = c.baseline.clamp(0.0, 1.0);
+                    l.baseline = c.baseline;
+                    self.fxc.dirty_at = Some(std::time::Instant::now());
+                }
+            }
+        }
+        let same = same_src
+            && c.mod_active
+            && (c.offset - l.offset).abs() < 1e-6
+            && (c.scale - l.scale).abs() < 1e-6
+            && (c.baseline - l.baseline).abs() < 1e-6;
+        if !same {
+            self.fxc_write_link(t, l, &c, same_src);
+            self.fxc_count("link_write");
+            // REAPER refuse un lien sur certains reglages : relu, et un
+            // refus rend le parametre « non modulable » (plus suivi).
+            if !self.fxc_cur(t, l.fx, l.param).active {
+                if let Some(k) = gk.as_ref().filter(|k| self.fxc.t.params.contains_key(*k)) {
+                    self.fxc.unlinkable.insert(k.clone());
+                    if let Some(ps) = self.fxc.t.params.get_mut(k) {
+                        ps.sel = false;
+                        ps.srcs.clear();
+                    }
+                    let name = r.xc_param_name(t, l.fx, l.param);
+                    self.fxc_say(format!("{name}: REAPER refuses to modulate it"));
+                    self.fxc.links_dirty = true;
+                    self.fxc.dirty_at = Some(std::time::Instant::now());
+                }
+            }
+        }
+        // La base telle que le lien la porte maintenant (ecrite ou vue).
+        if let Some(k) = base_key {
+            self.fxc.seen_base.insert(k.clone(), l.baseline);
+        }
+    }
+
     /// Calcule le plan et l'ecrit (seulement ce qui differe).
     pub(crate) fn fxc_apply(&mut self) {
         let Some(t) = self.fxc_tk() else { return };
@@ -1725,76 +1808,57 @@ impl App {
             }
         }
         let p = plan(&self.fxc.t, &chain, &ctx);
-        let _ = r;
         if p.wants_global {
             self.fxc_ensure_global_send();
         }
-        let mut wanted = std::collections::BTreeSet::new();
         let mut p = p;
+        let wanted: std::collections::BTreeSet<(usize, usize)> =
+            p.links.iter().map(|l| (l.fx, l.param)).collect();
+        // Le Mod Mix d'abord (ses profondeurs, ses entrees), puis les liens
+        // qui le lisent : un reglage ne se branche jamais sur un bus a moitie
+        // regle, et n'en quitte un qu'avant qu'il s'eteigne.
+        let mix_fx = chain.find(FxKind::Mix);
+        let moved = p
+            .links
+            .iter()
+            .filter(|l| Some(l.fx) == mix_fx)
+            .filter(|l| {
+                let c = self.fxc_cur(t, l.fx, l.param);
+                !(Self::holds(&c, l) && c.mod_active)
+            })
+            .map(|l| l.param)
+            .collect();
+        let writes = mix_fx.map_or_else(MixWrites::default, |m| {
+            mix_writes(&p, m, &moved, |k| r.xc_get_raw(t, m, k).0)
+        });
+        let put = |raws: &[Raw]| {
+            for w in raws {
+                r.xc_set_raw(t, w.fx, w.param, w.value);
+            }
+        };
+        put(&writes.mute);
+        put(&writes.set);
         let mut links = std::mem::take(&mut p.links);
-        for l in links.iter_mut() {
-            wanted.insert((l.fx, l.param));
-            let gk = chain.fx.get(l.fx).map(|f| pkey(&f.guid, l.param));
-            if let Some(k) = &gk {
-                self.fxc.linked.insert(k.clone());
+        for l in links.iter_mut().filter(|l| Some(l.fx) == mix_fx) {
+            self.fxc_put_link(t, &chain, l);
+        }
+        put(&writes.open);
+        p.links = links;
+        // Un bus qu'un reglage prend a l'instant : sa sortie dit deja la
+        // somme, avant que le Mod Mix ait tourne.
+        let taken = |k: &String, b: &usize| ctx.prev_bus.get(k) != Some(b);
+        for (_, &b) in p.bus_of.iter().filter(|(k, b)| taken(k, b)) {
+            if let Some(m) = mix_fx {
+                let v = bus_now(&p, m, b, |s| match *s {
+                    LSrc::Fx { fx, param } => Some(r.xc_get_raw(t, fx, param).0),
+                    LSrc::Midi { .. } => None,
+                });
+                r.xc_set_raw(t, m, mix::out(b), v);
             }
-            let c = self.fxc_cur(t, l.fx, l.param);
-            let same_src = c.active
-                && match l.src {
-                    LSrc::Fx { fx, param } => c.effect == fx as i32 && c.param == param as i32,
-                    LSrc::Midi { cc } => {
-                        c.effect == -100 && (c.msg2 == 128 + cc as i32 || c.msg2 == cc as i32)
-                    }
-                };
-            // La base d'un parametre, changee hors de FX Constellation (sa
-            // fenetre, un autre script) depuis notre derniere ecriture, et
-            // pas par le modele : le lien a raison, le modele la reprend.
-            // Le lien porte-t-il la base du parametre (pas une entree de bus,
-            // une voie, un axe du pad) ?
-            let base_key = gk.as_ref().filter(|k| {
-                self.fxc
-                    .t
-                    .params
-                    .get(*k)
-                    .is_some_and(|ps| (ps.base - l.baseline).abs() < 1e-9)
-            });
-            if let (Some(k), true) = (base_key, same_src && c.mod_active) {
-                if let Some(&seen) = self.fxc.seen_base.get(k) {
-                    if (c.baseline - seen).abs() > 1e-6 && (l.baseline - seen).abs() < 1e-9 {
-                        self.fxc.t.param_mut(k).base = c.baseline.clamp(0.0, 1.0);
-                        l.baseline = c.baseline;
-                        self.fxc.dirty_at = Some(std::time::Instant::now());
-                    }
-                }
-            }
-            let same = same_src
-                && c.mod_active
-                && (c.offset - l.offset).abs() < 1e-6
-                && (c.scale - l.scale).abs() < 1e-6
-                && (c.baseline - l.baseline).abs() < 1e-6;
-            if !same {
-                self.fxc_write_link(t, l);
-                self.fxc_count("link_write");
-                // REAPER refuse un lien sur certains reglages : relu, et un
-                // refus rend le parametre « non modulable » (plus suivi).
-                if !self.fxc_cur(t, l.fx, l.param).active {
-                    if let Some(k) = gk.as_ref().filter(|k| self.fxc.t.params.contains_key(*k)) {
-                        self.fxc.unlinkable.insert(k.clone());
-                        if let Some(ps) = self.fxc.t.params.get_mut(k) {
-                            ps.sel = false;
-                            ps.srcs.clear();
-                        }
-                        let name = r.xc_param_name(t, l.fx, l.param);
-                        self.fxc_say(format!("{name}: REAPER refuses to modulate it"));
-                        self.fxc.links_dirty = true;
-                        self.fxc.dirty_at = Some(std::time::Instant::now());
-                    }
-                }
-            }
-            // La base telle que le lien la porte maintenant (ecrite ou vue).
-            if let Some(k) = base_key {
-                self.fxc.seen_base.insert(k.clone(), l.baseline);
-            }
+        }
+        let mut links = std::mem::take(&mut p.links);
+        for l in links.iter_mut().filter(|l| Some(l.fx) != mix_fx) {
+            self.fxc_put_link(t, &chain, l);
         }
         p.links = links;
         // Ce qui n'est plus voulu : les parametres du modele, et tout lien
@@ -1822,7 +1886,8 @@ impl App {
             self.fxc.linked.remove(k);
             self.fxc.seen_base.remove(k);
         }
-        if let Some(m) = chain.find(FxKind::Mix) {
+        put(&writes.free);
+        if let Some(m) = mix_fx {
             for pi in (16..80).chain(mix::dm_in(1)..=mix::dm_in(mix::VOICES)) {
                 if wanted.contains(&(m, pi)) {
                     continue;
@@ -1846,12 +1911,6 @@ impl App {
                 }
             }
         }
-        for w in &p.raws {
-            let cur = r.xc_get_raw(t, w.fx, w.param).0;
-            if (cur - w.value).abs() > 6e-5 {
-                r.xc_set_raw(t, w.fx, w.param, w.value);
-            }
-        }
         // Le lissage du bridge.
         if let Some(b) = chain.find(FxKind::Bridge) {
             let want = (self.fxc.t.pad.link_slew / 2.0).clamp(0.0, 1.0);
@@ -1868,6 +1927,10 @@ impl App {
     pub(crate) fn fxc_restructure(&mut self) -> bool {
         let p = self.fxc.plan.clone();
         let guid = self.fxc.guid.clone();
+        // Ce qui manque se pose tout de suite ; ce qui ne sert plus se tait
+        // deja, et ne part qu'a l'arret : retirer un effet refait la chaine
+        // de la piste, et peut s'entendre.
+        let still = self.r.xc_play_state() & 5 == 0;
         if p.mix_missing && !self.fxc.refused.contains_key(&format!("{guid}|mix")) {
             let chain = &self.fxc.chain;
             if let Some(i) = chain.find(FxKind::Mix) {
@@ -1882,7 +1945,7 @@ impl App {
             self.fxc_count("mix");
             return true;
         }
-        if p.mix_unused && !self.fxc.refused.contains_key(&format!("{guid}|mix_unused")) {
+        if p.mix_unused && still && !self.fxc.refused.contains_key(&format!("{guid}|mix_unused")) {
             if let Some(i) = self.fxc.chain.find(FxKind::Mix) {
                 if let Err(e) = self.fxc_retire(i) {
                     self.fxc.refused.insert(format!("{guid}|mix_unused"), e);
@@ -1916,6 +1979,7 @@ impl App {
             return self.fxc_rebuild_notes();
         }
         if p.notes_unused
+            && still
             && !self
                 .fxc
                 .refused
