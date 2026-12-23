@@ -879,7 +879,7 @@ impl App {
     }
 
     /// Les donnees de l'image.
-    fn fxc_layout(&mut self, w: f32, h: f32) {
+    pub(crate) fn fxc_layout(&mut self, w: f32, h: f32) {
         let th = self.fxc_theme();
         let (name, color) = self
             .fxc

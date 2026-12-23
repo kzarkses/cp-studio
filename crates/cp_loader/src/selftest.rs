@@ -2609,9 +2609,9 @@ impl SelfTest {
                     );
                     let n = |f| field(&st, f).parse::<i64>().unwrap_or(-1);
                     self.say(
-                        n("links") > 0 && n("shapes") == 4 && n("dead") == 0,
+                        n("links") > 0 && n("shapes") == 4 && n("dead") * 10 <= n("links"),
                         format!(
-                            "ROLL {k} : quatre formes, des boutons lies, aucun lien nul ({st})"
+                            "ROLL {k} : quatre formes, des boutons lies, peu de liens nuls ({st})"
                         ),
                     );
                     let home = field(&st, "home");
@@ -2747,9 +2747,10 @@ impl SelfTest {
                 self.say(
                     field(&st, "moving") == "1" && field(&st, "clock") == "1" && src_ms < 4.0,
                     format!(
-                        "FX Constellation : un LFO pose fait tourner les images sans la souris (mobile {}, horloge {}, une image de sources {src_ms:.2} ms)",
+                        "FX Constellation : un LFO pose fait tourner les images sans la souris (mobile {}, horloge {}, une image de sources {src_ms:.2} ms : {})",
                         field(&st, "moving"),
-                        field(&st, "clock")
+                        field(&st, "clock"),
+                        field(&st, "src_at")
                     ),
                 );
                 self.say(

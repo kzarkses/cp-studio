@@ -53,6 +53,18 @@ fn selftest_tone() -> Vec<u8> {
     b
 }
 
+/// Attend qu'une lecture arrive (CP Source rend ses valeurs un bloc plus
+/// tard) : une demi-seconde au plus.
+fn selftest_wait(ready: impl Fn() -> bool) -> bool {
+    for _ in 0..25 {
+        if ready() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    ready()
+}
+
 impl App {
     pub(crate) fn fxc_selftest(&mut self) {
         let r = self.r;
@@ -116,7 +128,8 @@ impl App {
                 let (moving, clock, src_ms) = self.fxc_selftest_live();
                 let carry = self.fxc_selftest_carry();
                 format!(
-                    "snap hwnd={h} full_ms={full:.2} pad_ms={part:.2} pad_fulls={fulls} pop={pop} carry={carry} moving={moving} clock={clock} src_ms={src_ms:.2}"
+                    "snap hwnd={h} full_ms={full:.2} pad_ms={part:.2} pad_fulls={fulls} pop={pop} carry={carry} moving={moving} clock={clock} src_ms={src_ms:.2} src_at={}",
+                    self.fxc_selftest_cost()
                 )
             }
             // CP Source (le plugin CLAP) : posee, puis un WAV par la boite aux
@@ -245,6 +258,53 @@ impl App {
             worst = worst.max(t0.elapsed().as_secs_f64() * 1000.0);
         }
         (moving, clock, worst)
+    }
+
+    /// Ou passe le temps d'une image de sources, en ms (lire les sources,
+    /// les valeurs jouees, disposer, l'image entiere ; la mediane et la
+    /// pire de quinze), et ce qu'elle a a montrer.
+    fn fxc_selftest_cost(&mut self) -> String {
+        let mut cols: [Vec<f64>; 4] = Default::default();
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
+        for k in 0..15 {
+            let t0 = std::time::Instant::now();
+            self.fxc_frame_sources();
+            cols[0].push(ms(t0));
+            for (s, v) in self.fxc.src.iter_mut() {
+                *v = (0.1 + 0.06 * k as f64 + 0.01 * f64::from(*s % 7)).fract();
+            }
+            let t1 = std::time::Instant::now();
+            self.fxc_relive();
+            self.fxc_relive_inner();
+            cols[1].push(ms(t1));
+            self.fxc.view.mark();
+            let rc = self
+                .fxc
+                .win
+                .as_ref()
+                .map(|w| cp_sys::ui::client_rect(w.hwnd));
+            let (w, h) = rc.map_or((0, 0), |r| (r.right - r.left, r.bottom - r.top));
+            let t2 = std::time::Instant::now();
+            self.fxc_layout(w as f32, h as f32);
+            cols[2].push(ms(t2));
+            self.fxc.view.mark();
+            let t3 = std::time::Instant::now();
+            self.fxc_render(false);
+            cols[3].push(ms(t3));
+        }
+        let c = cols.map(|mut c| {
+            c.sort_by(f64::total_cmp);
+            format!("{:.2}/{:.2}", c[c.len() / 2], c[c.len() - 1])
+        });
+        format!(
+            "read:{},relive:{},layout:{},render:{},links:{},fx:{}",
+            c[0],
+            c[1],
+            c[2],
+            c[3],
+            self.fxc.plan.links.len(),
+            self.fxc.rows.len()
+        )
     }
 
     /// Le glisser commun : ReaEQ lache au bas de la liste de la vraie fenetre
@@ -966,6 +1026,7 @@ impl App {
         // L'attaque change : la source la suit.
         if let Some(s) = sfx {
             r.xc_set(t, s, p::ATTACK, 0.6);
+            selftest_wait(|| (r.xc_get(t, s, p::ATTACK) - 0.6).abs() < 1e-3);
         }
         self.fxc_follow_amp(true);
         out.push((
@@ -1766,8 +1827,10 @@ impl App {
         let routes = r.xc_format(t, sfx, modu::MAILBOX);
         let routed = !routes.is_empty() && !routes.starts_with("0 routes");
         let atk = cp_fxc::srcamp::preset("Swell").map_or(-1.0, |p| p.v[1]);
-        let src = Mode::of(r.xc_get(t, sfx, layer_param(0, g::MODE))) == Mode::Sample
-            && (r.xc_get(t, sfx, sp::ATTACK) - atk).abs() < 1e-3;
+        let src = selftest_wait(|| {
+            Mode::of(r.xc_get(t, sfx, layer_param(0, g::MODE))) == Mode::Sample
+                && (r.xc_get(t, sfx, sp::ATTACK) - atk).abs() < 1e-3
+        });
         let seq_ok = self.fxc.chain.find(FxKind::Seq).is_some_and(|q| {
             r.xc_get_raw(t, q, SEQ_LEN).0 == 8.0
                 && r.xc_get_raw(t, q, SEQ_PITCH).0 == 5.0
@@ -1822,8 +1885,10 @@ impl App {
         let Some(fx) = self.fxc.chain.find(FxKind::Shapes) else {
             return "slive ok=0 shapes=0".into();
         };
-        let code = shapes::code(1);
-        let out = |r: &cp_sys::reaper::Reaper| r.xc_get_raw(t, fx, shapes::p(1, Field::Out)).0;
+        // La premiere forme de la piste (la place 1 attend peut-etre l'ampli).
+        let n = self.fxc.own.shape_slots().into_iter().min().unwrap_or(1) as usize;
+        let code = shapes::code(n);
+        let out = |r: &cp_sys::reaper::Reaper| r.xc_get_raw(t, fx, shapes::p(n, Field::Out)).0;
         let flat = |y: f64| {
             [
                 Point::new(0.0, y, Seg::Curve(0.0)),
@@ -1847,7 +1912,7 @@ impl App {
                     s.set_points(&flat(0.1));
                     true
                 });
-                r.xc_set_raw(t, fx, shapes::p(1, Field::On), 1.0);
+                r.xc_set_raw(t, fx, shapes::p(n, Field::On), 1.0);
                 r.xc_undo_end("CPC test: flat shape");
                 format!("slive a sel={}", self.sel_shape().is_some() as u8)
             }
@@ -2108,7 +2173,8 @@ impl App {
             h.map_or(0, |h| h.entries.len()),
             player.now.seq.is_some() as u8,
             self.fxc.plan.internal.len() + self.fxc.plan.links.len(),
-            w.shapes.len(),
+            // La place de l'AMP compte : ROLL la laisse a l'ampli.
+            w.shapes.len() + self.mods_amp().is_some_and(|a| !a.1) as usize,
         )
     }
 
