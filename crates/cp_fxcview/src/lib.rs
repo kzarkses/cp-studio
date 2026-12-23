@@ -904,16 +904,23 @@ enum Drag {
         v0: f64,
         fine: bool,
     },
-    /// Le bas ou le haut de l'etendue « Range » (0 bas, 1 haut, 2 les deux).
+    /// Le bas ou le haut de l'etendue « Range » (0 bas, 1 haut, 2 les deux) ;
+    /// Shift : dix fois plus fin, sans saut.
     Range {
         r: R,
         which: u8,
         x0: f32,
         lo0: f64,
         hi0: f64,
+        fine: bool,
     },
+    /// Le pad : le point du depart et la souris qui l'a pris ; Shift : dix
+    /// fois plus fin, sans saut.
     Pad {
         r: R,
+        p0: (f64, f64),
+        at: (f32, f32),
+        fine: bool,
     },
     Zone {
         r: R,
@@ -947,6 +954,9 @@ enum Drag {
         fine: Option<(f32, f64)>,
         /// La valeur posee au dernier pas (brute).
         pen: f64,
+        /// Alt : la gomme. Une valeur revient a son defaut, un interrupteur
+        /// s'eteint.
+        erase: bool,
     },
     /// Un clic qui attend son relachement (boutons).
     Press {
@@ -2212,7 +2222,7 @@ impl View {
                 self.mark();
                 return Some(Act::Changed);
             }
-            if let Some(a) = self.patch_down(x, y, dbl, &c) {
+            if let Some(a) = self.patch_down(x, y, dbl, mods, &c) {
                 return a;
             }
         }
@@ -2323,11 +2333,26 @@ impl View {
                 self.mark();
                 Some(Act::Changed)
             }
-            (Ctl::Pad, _) => {
+            (Ctl::Pad, look) => {
                 let r = self.rect_of(&Ctl::Pad)?;
-                self.drag = Some(Drag::Pad { r });
-                let (px, py) = pad_point(r, x, y);
-                Some(Act::PadPress(px, py))
+                let mut p0 = pad_point(r, x, y);
+                if let Some(Look::Pad(l)) = look {
+                    // Alt enleve la zone, comme tout ce qu'on a pose.
+                    if mods.alt && l.zone.is_some() {
+                        return Some(Act::Click(Ctl::ZoneClear, Mods::default()));
+                    }
+                    // Shift part d'ou en est le point.
+                    if mods.shift {
+                        p0 = (l.x, l.y);
+                    }
+                }
+                self.drag = Some(Drag::Pad {
+                    r,
+                    p0,
+                    at: (x, y),
+                    fine: mods.shift,
+                });
+                Some(Act::PadPress(p0.0, p0.1))
             }
             (c @ (Ctl::TileDot(_) | Ctl::HeadDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_)), _) => {
                 let slot = match c {
@@ -2343,7 +2368,7 @@ impl View {
                     moved: false,
                     tap: match c {
                         Ctl::TileDot(s) | Ctl::HeadDot(s)
-                            if dbl && cp_fxc::slots::shapes::slot(*s).is_some() =>
+                            if dbl && !mods.alt && cp_fxc::slots::shapes::slot(*s).is_some() =>
                         {
                             Tap::Expand
                         }
@@ -2440,26 +2465,35 @@ impl View {
                 } else {
                     1
                 };
+                // Un bout vient sous la souris ; avec Shift il part d'ou il
+                // est.
+                let (lo0, hi0) = match which {
+                    0 if !mods.shift => (v.min(hi), hi),
+                    1 if !mods.shift => (lo, v.max(lo)),
+                    _ => (lo, hi),
+                };
                 self.drag = Some(Drag::Range {
                     r,
                     which,
                     x0: x,
-                    lo0: lo,
-                    hi0: hi,
+                    lo0,
+                    hi0,
+                    fine: mods.shift,
                 });
                 None
             }
             // Une voie ouverte : sa regle (une rangee par degre, l'aimant),
-            // Shift fin ; le double-clic remet le pas a son defaut.
+            // Shift fin ; le double-clic remet le pas a son defaut, Alt
+            // gomme.
             (Ctl::SeqLane(l), Some(Look::SeqLane(lk))) => {
                 let r = self.rect_of(&c)?;
                 let n = lk.vals.len().max(1) as u8;
                 let k = step_at(r, n, x);
-                if dbl && !lk.bools {
+                if dbl && !lk.bools && !mods.alt {
                     return Some(step_reset(*l, k));
                 }
                 let cur = lk.vals.get(k as usize).copied().unwrap_or(0.0);
-                let fill = lk.bools.then_some(if cur > 0.5 { 0.0 } else { 1.0 });
+                let fill = paint_fill(lk.bools, cur, mods.alt);
                 self.drag = Some(Drag::Paint {
                     ctl: c.clone(),
                     r,
@@ -2470,22 +2504,18 @@ impl View {
                     snap: self.seq_snap,
                     fine: mods.shift.then_some((y, cur)),
                     pen: cur,
+                    erase: mods.alt && !lk.bools,
                 });
                 self.paint(x, y, mods.shift)
             }
             (Ctl::SeqLane(_), Some(Look::Steps { n, vals, bools, .. })) => {
                 let r = self.rect_of(&c)?;
                 let k = step_at(r, n, x);
-                if let (Ctl::SeqLane(l), true, false) = (&c, dbl, bools) {
+                if let (Ctl::SeqLane(l), true, false) = (&c, dbl && !mods.alt, bools) {
                     return Some(step_reset(*l, k));
                 }
-                let fill = bools.then(|| {
-                    if vals.get(k as usize).copied().unwrap_or(0.0) > 0.5 {
-                        0.0
-                    } else {
-                        1.0
-                    }
-                });
+                let cur = vals.get(k as usize).copied().unwrap_or(0.0);
+                let fill = paint_fill(bools, cur, mods.alt);
                 self.drag = Some(Drag::Paint {
                     ctl: c.clone(),
                     r,
@@ -2496,6 +2526,7 @@ impl View {
                     snap: false,
                     fine: None,
                     pen: 0.0,
+                    erase: mods.alt && !bools,
                 });
                 self.paint(x, y, mods.shift)
             }
@@ -2553,6 +2584,7 @@ impl View {
             snap,
             fine,
             pen,
+            erase,
         }) = self.drag.clone()
         else {
             return None;
@@ -2587,6 +2619,10 @@ impl View {
                 (v, v, None)
             }
         };
+        let put = |j: u8, v: f64| match ctl {
+            Ctl::SeqLane(l) if erase => step_reset(l, j),
+            _ => Act::Step(ctl.clone(), j, v),
+        };
         let same = last == Some((k, v));
         // Une souris rapide saute des pas : ceux d'entre deux prennent la
         // valeur de la droite qui relie les deux points (calee comme le
@@ -2599,11 +2635,12 @@ impl View {
                     Some(ru) => ru.norm(ru.quant(pen + (raw - pen) * t, snap && fine.is_none())),
                     None => v0 + (v - v0) * t,
                 };
-                self.pending.push(Act::Step(ctl.clone(), j, vj));
+                self.pending.push(put(j, vj));
             }
         }
+        let act = (!same).then(|| put(k, v));
         self.drag = Some(Drag::Paint {
-            ctl: ctl.clone(),
+            ctl,
             r,
             n,
             last: Some((k, v)),
@@ -2612,8 +2649,9 @@ impl View {
             snap,
             fine,
             pen: raw,
+            erase,
         });
-        (!same).then_some(Act::Step(ctl, k, v))
+        act
     }
 
     /// Le pas d'une voie du sequenceur sous l'abscisse `x` (le controle
@@ -2722,22 +2760,43 @@ impl View {
                 x0,
                 lo0,
                 hi0,
+                fine,
             } => {
-                let v = fader_value(r, x);
+                let k = if fine { 0.1 } else { 1.0 };
+                let dv = ((x - x0) / r.w.max(1.0)) as f64 * k;
                 let (lo, hi) = match which {
-                    0 => (v.min(hi0), hi0),
-                    1 => (lo0, v.max(lo0)),
+                    0 => ((lo0 + dv).clamp(0.0, hi0), hi0),
+                    1 => (lo0, (hi0 + dv).clamp(lo0, 1.0)),
                     _ => {
-                        let dv = ((x - x0) / r.w.max(1.0)) as f64;
                         let span = hi0 - lo0;
                         let lo = (lo0 + dv).clamp(0.0, 1.0 - span);
                         (lo, lo + span)
                     }
                 };
+                if mods.shift != fine {
+                    self.drag = Some(Drag::Range {
+                        r,
+                        which,
+                        x0: x,
+                        lo0: lo,
+                        hi0: hi,
+                        fine: mods.shift,
+                    });
+                }
                 Some(Act::Range(lo, hi))
             }
-            Drag::Pad { r } => {
-                let (px, py) = pad_point(r, x, y);
+            Drag::Pad { r, p0, at, fine } => {
+                let k = if fine { 0.1 } else { 1.0 };
+                let px = (p0.0 + ((x - at.0) / r.w.max(1.0)) as f64 * k).clamp(0.0, 1.0);
+                let py = (p0.1 - ((y - at.1) / r.h.max(1.0)) as f64 * k).clamp(0.0, 1.0);
+                if mods.shift != fine {
+                    self.drag = Some(Drag::Pad {
+                        r,
+                        p0: (px, py),
+                        at: (x, y),
+                        fine: mods.shift,
+                    });
+                }
                 Some(Act::PadDrag(px, py))
             }
             Drag::Zone { r, x0, y0, .. } => {
@@ -3277,6 +3336,17 @@ fn step_reset(l: u8, k: u8) -> Act {
         panels::SEQ,
         panels::lane_base(l as usize) + k as usize,
     ))
+}
+
+/// Ce que pose une voie a interrupteurs : l'inverse du premier pas touche,
+/// eteint avec Alt. Une voie a valeurs suit la souris (Alt : son defaut,
+/// quelle que soit la hauteur).
+fn paint_fill(bools: bool, cur: f64, alt: bool) -> Option<f64> {
+    match (bools, alt) {
+        (_, true) => Some(0.0),
+        (true, _) => Some(if cur > 0.5 { 0.0 } else { 1.0 }),
+        _ => None,
+    }
 }
 
 /// Le pas sous l'abscisse.

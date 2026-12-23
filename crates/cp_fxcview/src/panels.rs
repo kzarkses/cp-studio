@@ -1082,7 +1082,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                     kind: Chip::Cell,
                 },
                 if def {
-                    "Click: play this pattern · drag onto the Session: a MIDI clip · right-click: copy, clear, send to Session"
+                    "Click: play this pattern · Alt+click: clear · drag onto the Session: a MIDI clip · right-click: copy, send to Session"
                 } else {
                     "An empty pattern: born a copy of the current one"
                 },
@@ -1355,11 +1355,13 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             let hot =
                 (v.hover == ctl || v.gesture_on(&ctl)).then(|| crate::step_at(lr, 16, v.mouse.0));
             let tip = match l {
-                _ if lane.bools => "Paint the steps",
+                _ if lane.bools => "Paint the steps · Alt: erase",
                 PITCH if !arp => {
-                    "Paint: one row per degree of the scale · Shift: fine · wheel: one degree · double-click: default"
+                    "Paint: one row per degree of the scale · Shift: fine · Alt: erase · wheel: one degree · double-click: default"
                 }
-                _ => "Paint the steps · Shift: fine · wheel: one unit · double-click: default",
+                _ => {
+                    "Paint the steps · Shift: fine · Alt: erase · wheel: one unit · double-click: default"
+                }
             };
             b.push(
                 lr,
@@ -1399,9 +1401,9 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                     bools: lane.bools,
                 },
                 if lane.bools {
-                    "Paint the steps"
+                    "Paint the steps · Alt: erase"
                 } else {
-                    "Paint the steps · double-click: default"
+                    "Paint the steps · Alt: erase · double-click: default"
                 },
             );
         }

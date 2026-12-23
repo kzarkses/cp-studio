@@ -2101,7 +2101,8 @@ impl View {
         c: &Ctl,
     ) -> Option<Option<Act>> {
         if !self.big.is_open() {
-            if let (Ctl::Tile(s), Button::Left, true) = (c, b, dbl) {
+            // Deux Alt + clic de suite enlevent deux tuiles.
+            if let (Ctl::Tile(s), Button::Left, true) = (c, b, dbl && !mods.alt) {
                 if matches!(band_of(*s), Some(Band::Shape(_))) {
                     let s = *s;
                     self.open_big(s);

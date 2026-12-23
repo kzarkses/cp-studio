@@ -1933,9 +1933,54 @@ impl View {
         Some(a)
     }
 
+    /// Alt + clic enleve : un cable, l'effet ou le modulateur d'un noeud ;
+    /// l'entree d'un parametre lache ses sources, comme son bouton. Le reste
+    /// (les noeuds du systeme) ne bouge pas : `None`, pas un objet de PATCH.
+    fn patch_erase(&mut self, c: &Ctl) -> Option<Option<Act>> {
+        let g = &self.patch.graph;
+        let plain = Mods::default();
+        let alt = Mods { alt: true, ..plain };
+        let a = match c {
+            Ctl::PatchCable(id) | Ctl::PatchHandle(id) => {
+                let c = g.cable(id).and_then(|cb| cb.kind.remove_ctl());
+                if c.is_some() {
+                    self.patch.sel = None;
+                }
+                c.map(|c| Act::Click(c, plain))
+            }
+            Ctl::PatchPort(id, p) => match g.node(id)?.ports.get(*p as usize)? {
+                port if port.kind == PortKind::Param => {
+                    Some(Act::Click(Ctl::Knob(port.key.clone()), alt))
+                }
+                _ => return None,
+            },
+            Ctl::PatchNode(id) => match &g.node(id)?.kind {
+                Kind::Fx { guid, .. } => Some(Act::Click(Ctl::FxVerb(guid.clone(), 6), plain)),
+                Kind::Mod { slot: Some(s), .. } => Some(Act::Click(Ctl::Tile(*s), alt)),
+                Kind::Mod { slot: None, id } => Some(Act::Click(Ctl::ModTile(*id), alt)),
+                _ => None,
+            },
+            _ => return None,
+        };
+        self.mark();
+        Some(a)
+    }
+
     /// Un bouton presse dans PATCH (le gauche) : un geste commence, ou
     /// `None` si ce n'est pas un controle de PATCH.
-    pub(crate) fn patch_down(&mut self, x: f32, y: f32, dbl: bool, c: &Ctl) -> Option<Option<Act>> {
+    pub(crate) fn patch_down(
+        &mut self,
+        x: f32,
+        y: f32,
+        dbl: bool,
+        mods: Mods,
+        c: &Ctl,
+    ) -> Option<Option<Act>> {
+        if mods.alt {
+            if let Some(a) = self.patch_erase(c) {
+                return Some(a);
+            }
+        }
         match c {
             Ctl::PatchNode(id) => {
                 if dbl {
@@ -1985,7 +2030,7 @@ impl View {
                     y0: y,
                     d0: cb.depth,
                     moved: false,
-                    fine: false,
+                    fine: mods.shift,
                 });
                 Some(None)
             }

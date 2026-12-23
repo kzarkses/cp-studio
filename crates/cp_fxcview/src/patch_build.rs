@@ -663,7 +663,7 @@ fn field(b: &mut B, v: &View, d: &Data) {
                 alpha,
             },
             &format!(
-                "{}{}\nClick: choose · Delete: remove · right-click: the param menu",
+                "{}{}\nClick: choose · Alt+click: remove · right-click: the param menu",
                 crate::patch::cable_name(g, c),
                 if c.kind.has_depth() {
                     format!("  {}", pct(c.depth))
@@ -793,7 +793,7 @@ fn field(b: &mut B, v: &View, d: &Data) {
                 alpha,
             },
             &format!(
-                "Depth {}  {txt}\nDrag: the depth (Shift: fine) · click: choose the cable · double-click: zero",
+                "Depth {}  {txt}\nDrag: the depth (Shift: fine) · Alt+click: remove · double-click: zero",
                 crate::patch::cable_name(g, c)
             ),
         );
@@ -1393,17 +1393,17 @@ fn node_tip(n: &Node) -> String {
         Kind::Notes => "Sources taken from the notes played".into(),
         Kind::Source => "The Source · double-click: open it in PANELS".into(),
         Kind::Fx { house: Some(_), .. } => format!(
-            "{} · ours: its own view in the node\nDouble-click: its window · right-click: its menu",
+            "{} · ours: its own view in the node\nDouble-click: its window · Alt+click: remove · right-click: its menu",
             n.title
         ),
         Kind::Fx { .. } => format!(
-            "{} · third-party: only the modulated, pad-tracked or rolled params have a port\nDouble-click: its window · right-click: its menu",
+            "{} · third-party: only the modulated, pad-tracked or rolled params have a port\nDouble-click: its window · Alt+click: remove · right-click: its menu",
             n.title
         ),
         Kind::Out => "The output of the track".into(),
         Kind::Mod { slot: None, .. } => format!("{} · global, not on this track yet", n.title),
         Kind::Mod { .. } => format!(
-            "{}\nDrag its output onto a param · right-click: its menu",
+            "{}\nDrag its output onto a param · Alt+click: remove · right-click: its menu",
             n.title
         ),
         Kind::Pad => "The Constellation pad: X and Y follow params".into(),
@@ -1622,7 +1622,7 @@ fn insp_head(v: &View, d: &Data, accent: Color) -> (Color, String, String, Strin
                 Ctl::PatchRemove,
                 "Remove",
                 Icon::Trash,
-                "Remove this cable (Delete)",
+                "Remove this cable (Delete, Alt+click)",
             )]
         } else {
             Vec::new()
