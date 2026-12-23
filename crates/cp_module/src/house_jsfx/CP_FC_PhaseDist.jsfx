@@ -1,19 +1,21 @@
 desc: CP - Phase Distortion (FX Constellation)
 author: CP Studio
-version: 1.0
+version: 2.0
 tags: distortion phase fm
 about:
   Distortion without clipping: the signal modulates its own delay, so it bends
   its own phase -- a self-FM that adds harmonics without raising the level.
-  Tone filters what drives the modulation, Bias makes it asymmetric, Stereo
-  lets each channel push the other.
+  Tone filters what drives the modulation, Normalize keeps it as deep on a
+  quiet sound as on a loud one, Bias bends one half of the wave more than the
+  other, Stereo turns the modulation of the right channel around.
   Built to be randomized and modulated by FX Constellation.
 
 slider1:drive=30<0,100,0.1>Drive (%)
-slider2:tone=2000<100,10000,1:log>Tone (Hz)
+slider2:tone=800<100,10000,1:log>Tone (Hz)
 slider3:bias=0<-100,100,0.1>Bias (%)
 slider4:spread=0<0,100,0.1>Stereo (%)
 slider5:mix=100<0,100,0.1>Mix (%)
+slider6:norm=60<0,100,0.1>Normalize (%)
 
 in_pin:left input
 in_pin:right input
@@ -23,10 +25,21 @@ out_pin:right output
 // ============================================================================
 // Un retard que le signal lui-meme fait varier
 // ============================================================================
-// retard = 2,5 ms + Drive x 2 ms x (passe-bas(x) + Bias / 2), borne. La
-// lecture est cubique : la modulation de phase EST la distorsion, une
+// retard = 4,5 ms + profondeur x m, m = le passe-bas du signal (Tone), borne.
+// La lecture est cubique : la modulation de phase EST la distorsion, une
 // interpolation grossiere y ajouterait la sienne. Le niveau ne monte pas : on
 // deplace l'onde dans le temps, on ne la tord pas en amplitude.
+// ⚠ LA PROFONDEUR SUIVAIT LE NIVEAU D'ENTREE (jusqu'a la version 1) : a -27 dB
+// il ne restait rien de l'effet. Normalize divise le modulateur par la crete du
+// son, suivie en 2 ms a la montee et 150 ms a la descente.
+// ⚠ LIRE UNE ONDE JUSQU'A QUINZE FOIS PLUS VITE LA REPLIAIT : Tone a deux poles
+// (12 dB par octave), et la tete de lecture passe QUATRE fois par echantillon ;
+// un filtre de 32 points redescend a la cadence.
+// ⚠ STEREO ANNULAIT L'EFFET A 50 % sur un son mono (m - 2 x 0,5 x m) : la voie
+// droite tourne maintenant par la quadrature (un passe-tout), sans passer par
+// zero ; la gauche garde la sienne.
+// ⚠ BIAS N'ETAIT QU'UN RETARD CONSTANT, inaudible : il plie une moitie de
+// l'onde plus que l'autre, et fait naitre l'octave.
 // ⚠ A FOND, LA TETE RECULE PAR ENDROITS : quand le retard varie de plus d'un
 // echantillon par echantillon, la lecture repasse sur elle-meme -- c'est ce qui
 // rend le haut de la course agressif, et ce qui y coute un ou deux dB.
@@ -34,10 +47,23 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
-N = ceil(0.008 * srate) + 8;
+N = ceil(0.011 * srate) + 8;
 bl = 0; br = N;
 memset(0, 0, 2 * N);
-wp = 0; ml = mr = 0;
+wp = 0; ml = mr = m1 = m2 = 0; dl1 = dr1 = 0;
+WL = 2 * N; WR = WL + 64; FC = WR + 64; memset(WL, 0, 128); wq = 0;
+FC[0] = 0.2054527010; FC[1] = 0.1734480377; FC[2] = 0.1195633875; FC[3] = 0.0598666596;
+FC[4] = 0.0100248783; FC[5] = -0.0202487276; FC[6] = -0.0296062203; FC[7] = -0.0237120762;
+FC[8] = -0.0113507386; FC[9] = -0.0002090010; FC[10] = 0.0057230858; FC[11] = 0.0063819903;
+FC[12] = 0.0040642136; FC[13] = 0.0013632007; FC[14] = -0.0002207345; FC[15] = -0.0005406562;
+env = 0; gn = ng = 1; gni = 0; gtk = 0; apx = apy = 0;
+apc = (tan($pi * 300 / srate) - 1) / (tan($pi * 300 / srate) + 1);
+
+// le modulateur, borne en douceur juste au-dessus de sa crete
+function lim(x) (
+  x *= 0.8;
+  1.25 * (x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x));
+);
 
 function rd(buf, d) local(p, i, f, i0, i1, i2, a, b, c, e) (
   p = wp - d; p < 0 ? p += N;
@@ -55,40 +81,68 @@ t_ltone = log(tone);
 t_bias = bias / 100;
 t_spread = spread / 100;
 t_mix = mix / 100;
+t_norm = norm / 100;
 
 @block
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
-snap ? ( s_drive = u_drive = t_drive; s_ltone = u_ltone = t_ltone; s_bias = u_bias = t_bias; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; );
+snap ? ( s_drive = u_drive = t_drive; s_ltone = u_ltone = t_ltone; s_bias = u_bias = t_bias; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; s_norm = u_norm = t_norm; );
 u_drive += (t_drive - u_drive) * sk; s_drive += (u_drive - s_drive) * sk;
 u_ltone += (t_ltone - u_ltone) * sk; s_ltone += (u_ltone - s_ltone) * sk;
 u_bias += (t_bias - u_bias) * sk; s_bias += (u_bias - s_bias) * sk;
 u_spread += (t_spread - u_spread) * sk; s_spread += (u_spread - s_spread) * sk;
 u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
+u_norm += (t_norm - u_norm) * sk; s_norm += (u_norm - s_norm) * sk;
 na = 1 - exp(-2 * $pi * min(exp(s_ltone), 0.45 * srate) / srate);
-base = 0.0025 * srate;
-ndev = s_drive * 0.002 * srate;
-snap ? ( ta = na; dev = ndev; b = s_bias * 0.5; spr = s_spread; mx = s_mix;
-         tai = devi = bi = spri = mxi = 0; ) : (
+base = 0.0045 * srate;
+ndev = s_drive * (0.5 + 0.5 * s_drive) * 0.004 * srate;
+nct = cos(s_spread * $pi); nst = sin(s_spread * $pi);
+ea = 1 - exp(-1 / (0.002 * srate)); er = 1 - exp(-1 / (0.150 * srate));
+snap ? ( ta = na; dev = ndev; b = s_bias; ct = nct; st = nst; mx = s_mix;
+         tai = devi = bi = cti = sti = mxi = 0; ) : (
   isb = 1 / samplesblock;
-  tai = (na - ta) * isb; devi = (ndev - dev) * isb; bi = (s_bias * 0.5 - b) * isb;
-  spri = (s_spread - spr) * isb; mxi = (s_mix - mx) * isb;
+  tai = (na - ta) * isb; devi = (ndev - dev) * isb; bi = (s_bias - b) * isb;
+  cti = (nct - ct) * isb; sti = (nst - st) * isb; mxi = (s_mix - mx) * isb;
 );
 snap = 0;
+abs(m1) < 0.00000000000000000001 ? m1 = 0; abs(m2) < 0.00000000000000000001 ? m2 = 0;
 abs(ml) < 0.00000000000000000001 ? ml = 0; abs(mr) < 0.00000000000000000001 ? mr = 0;
+env < 0.00000000000000000001 ? env = 0; abs(apy) < 0.00000000000000000001 ? ( apx = apy = 0; );
 
 @sample
-ta += tai; dev += devi; b += bi; spr += spri; mx += mxi;
+ta += tai; dev += devi; b += bi; ct += cti; st += sti; mx += mxi;
 dry0 = spl0; dry1 = spl1;
 bl[wp] = abs(dry0) < 0.0000000000000000000000001 ? 0 : dry0;
 br[wp] = abs(dry1) < 0.0000000000000000000000001 ? 0 : dry1;
-ml += ta * (dry0 - ml);
-mr += ta * (dry1 - mr);
-qa = ml + spr * (-mr - ml);
-qb = mr + spr * (-ml - mr);
-dl = max(3, min(N - 6, base + dev * (qa + b)));
-dr = max(3, min(N - 6, base + dev * (qb + b)));
-yl = rd(bl, dl);
-yr = rd(br, dr);
+m1 += ta * (dry0 - m1); ml += ta * (m1 - ml);
+m2 += ta * (dry1 - m2); mr += ta * (m2 - mr);
+// la crete du son, et le gain qui la ramene vers 1 (tous les 16)
+e = max(abs(dry0), abs(dry1));
+env += (e - env) * (e > env ? ea : er);
+gtk <= 0 ? ( ng = exp(-s_norm * log(max(env, 0.002))); gni = (ng - gn) / 16; gtk = 16; );
+gtk -= 1; gn += gni;
+qa = lim(ml * gn);
+q = lim(mr * gn);
+apy = apc * q + apx - apc * apy; apx = q;
+qb = ct * q + st * apy;
+bn = 1 / (1 + 0.5 * abs(b));
+dl = max(3, min(N - 6, base + dev * (qa + b * abs(qa)) * bn));
+dr = max(3, min(N - 6, base + dev * (qb + b * abs(qb)) * bn));
+dl1 ? 0 : ( dl1 = dl; dr1 = dr; );
+kq = 0.25;
+loop(4,
+  wq = (wq + 1) & 63;
+  WL[wq] = rd(bl, 1 - kq + dl1 + (dl - dl1) * kq);
+  WR[wq] = rd(br, 1 - kq + dr1 + (dr - dr1) * kq);
+  kq += 0.25;
+);
+dl1 = dl; dr1 = dr;
+yl = yr = 0; i = 0;
+loop(16,
+  ia = (wq - 15 + i) & 63; ib = (wq - 16 - i) & 63;
+  yl += FC[i] * (WL[ia] + WL[ib]);
+  yr += FC[i] * (WR[ia] + WR[ib]);
+  i += 1;
+);
 wp += 1; wp >= N ? wp = 0;
 spl0 = dry0 + mx * (yl - dry0);
 spl1 = dry1 + mx * (yr - dry1);

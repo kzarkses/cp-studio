@@ -39,6 +39,13 @@ fn an_axis_is_set_on_its_own_button() {
             )
         };
     }
+    // Armes et a zero, R et MO se voient (un contour, le zero en orange).
+    let kept = s.clone();
+    s.set_dial(Axis::Ranges, 0.0, 0.0);
+    s.arm(Axis::Mods, true);
+    s.set_dial(Axis::Mods, 0.0, 0.0);
+    shot!("axis_idle");
+    s = kept;
     shot!("axis_chips");
     // Un clic arme (au lacher).
     let mo = rect(&v, &chip_of(Axis::Mods));

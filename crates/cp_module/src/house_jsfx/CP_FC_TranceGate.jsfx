@@ -1,6 +1,6 @@
 desc: CP - Trance Gate (FX Constellation)
 author: CP Studio
-version: 1.0
+version: 1.1
 tags: modulation gate rhythm tempo
 about:
   Rhythmic volume gate locked to the tempo. The pattern is generated: Density
@@ -36,6 +36,8 @@ out_pin:right output
 // par l'attaque et le relachement : aucun reglage ne coupe un son net.
 // ⚠ ET UN SECOND PASSE-BAS (0,7 ms, 2026-12-23) arrondit le depart de chaque
 // bord, que l'attaque prend d'un coup a sa pente la plus raide.
+// ⚠ DEPTH SE COMPTE A L'OREILLE (2026-12-23) : le creux vaut (1 - Depth) au
+// carre. En ligne droite, 50 % ne baissait que de 6 dB : un gate timide.
 // ⚠ EN LECTURE, LE PAS SE LIT DANS `beat_position` ; a l'arret, l'horloge
 // avance au tempo, et le gate continue de battre.
 
@@ -87,7 +89,7 @@ idx != last ? (
   last = idx;
   on = s_dens > 0 && (idx == 0 || hash(idx) < s_dens);
 );
-tg = (on && fr < s_gate) ? 1 : 1 - s_depth;
+tg = (on && fr < s_gate) ? 1 : (1 - s_depth) * (1 - s_depth);
 g += (tg - g) * (tg > g ? aa : ar);
 gs += (g - gs) * ak;
 pos += pinc;

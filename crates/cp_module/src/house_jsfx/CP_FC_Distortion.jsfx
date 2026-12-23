@@ -1,6 +1,6 @@
 desc: CP - Distortion (FX Constellation)
 author: CP Studio
-version: 2.0
+version: 2.1
 tags: distortion saturation waveshaper fold
 about:
   A waveshaper whose curve morphs continuously from soft saturation to hard
@@ -31,6 +31,13 @@ out_pin:right output
 // saute d'une courbe a l'autre, et un saut de courbe claque (0,195 mesure sur un
 // sinus a 0,5). Les quatre courbes se calculent a chaque echantillon ; leurs
 // poids suivent le curseur.
+// ⚠ LES COURBES SE JOUENT PAR LEUR PRIMITIVE (2026-12-23). Un coude dur fait des
+// harmoniques sans fin, qui revenaient repliees dans l'audible (-20 dB sous le
+// son en FOLD a 2,8 kHz). On rend la MOYENNE exacte de la courbe entre deux
+// echantillons, (F(x) - F(x1)) / (x - x1) : ce qui depasse Nyquist s'efface
+// avant de se replier. ET LA COURBE TOURNE A DEUX FOIS LA CADENCE : un demi-bande
+// de 31 points a l'aller, le meme au retour. Le son traite sort 15 echantillons
+// plus tard ; le son sec l'attend, Mix ne creuse rien.
 // ⚠ LE BIAS DECALE L'ENTREE ET SE RETRANCHE A LA SORTIE : un silence reste un
 // silence, et le filtre de DC ne garde que ce que la dynamique fabrique.
 
@@ -39,6 +46,8 @@ ext_noinit = 1;
 snap = 1;
 dcxl = dcyl = dcxr = dcyr = 0;
 tl = tr = 0;
+HX = 0; H0 = 64; H1 = 128; memset(0, 0, 192); hp = 0;   // par voie : 32 cases
+FS0 = 4 / 3 * log(3); FS3 = 0.5 + 4 / 3 * log(12) - 3;
 
 function sat(x) (
   x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
@@ -52,6 +61,50 @@ function curve(x) local(u, y) (
     y += w3 * (1 - 4 * abs(u - 0.5));
   );
   y;
+);
+// La primitive de sat, nulle en 0.
+function fsat(x) local(a) (
+  a = abs(x);
+  (a > 3 ? a + FS3 : x * x / 18 + 1.3333333333333333 * log(x * x + 3)) - FS0;
+);
+// La primitive du melange (memes poids que curve) : fermee, continue.
+function prim(x) local(u, y, a) (
+  a = abs(x);
+  y = w1 * (a > 1 ? a - 0.5 : 0.5 * x * x);
+  w0 || (w2 && x >= 0) ? y += (x >= 0 ? w0 + w2 : w0) * fsat(x);
+  w2 && x < 0 ? y += w2 * 1.69 * fsat(x * 0.7692307692307693);
+  w3 ? (
+    u = (x + 1) * 0.25; u -= floor(u);
+    y += w3 * (u < 0.5 ? 8 * u * u - 4 * u : 12 * u - 8 * u * u - 4);
+  );
+  y;
+);
+// Le melange des quatre courbes entre l'echantillon d'avant et celui-ci.
+function shaped(x, x1) (
+  abs(x - x1) < 0.00001 ? curve(0.5 * (x + x1)) : (prim(x) - prim(x1)) / (x - x1);
+);
+
+// Le demi-bande : la valeur a mi-chemin entre les cases hp - 8 et hp - 7.
+function mid(b) (
+  0.6300876306 * (b[(hp - 7) & 31] + b[(hp - 8) & 31])
+  - 0.1926645360 * (b[(hp - 6) & 31] + b[(hp - 9) & 31])
+  + 0.0969012269 * (b[(hp - 5) & 31] + b[(hp - 10) & 31])
+  - 0.0525635230 * (b[(hp - 4) & 31] + b[(hp - 11) & 31])
+  + 0.0276828986 * (b[(hp - 3) & 31] + b[(hp - 12) & 31])
+  - 0.0132781206 * (b[(hp - 2) & 31] + b[(hp - 13) & 31])
+  + 0.0053659732 * (b[(hp - 1) & 31] + b[(hp - 14) & 31])
+  - 0.0015315497 * (b[(hp - 0) & 31] + b[(hp - 15) & 31])
+);
+// Une voie : le son sec entre, monte a deux fois la cadence, passe par la
+// courbe et redescend. `o` : 0 ou 32 ; `x1` : le dernier point passe.
+function drive2(o, in, x1) instance(x) local(xa, xb) (
+  HX[o + hp] = in;
+  xa = HX[o + ((hp - 8) & 31)] * dg + b;
+  xb = mid(HX + o) * dg + b;
+  H0[o + hp] = shaped(xa, x1) - cb;
+  H1[o + hp] = shaped(xb, xa) - cb;
+  x = xb;
+  0.5 * (H0[o + ((hp - 7) & 31)] + mid(H1 + o));
 );
 
 @slider
@@ -107,16 +160,17 @@ dg += dgi; b += bi; og += ogi; ta += tai; mx += mxi;
 // la courbe au repos du bias, retranchee : zero entre, zero sort
 cb = curve(b);
 
-dry0 = spl0; dry1 = spl1;
-y = curve(spl0 * dg + b) - cb;
+hp = (hp + 1) & 31;
+y = vl.drive2(0, spl0, vl.x);
 dcyl = y - dcxl + dcr * dcyl; dcxl = y;
 tl += ta * (dcyl - tl);
 y0 = tl * og;
 
-y = curve(spl1 * dg + b) - cb;
+y = vr.drive2(32, spl1, vr.x);
 dcyr = y - dcxr + dcr * dcyr; dcxr = y;
 tr += ta * (dcyr - tr);
 y1 = tr * og;
 
+dry0 = HX[(hp - 15) & 31]; dry1 = HX[32 + ((hp - 15) & 31)];
 spl0 = dry0 + mx * (y0 - dry0);
 spl1 = dry1 + mx * (y1 - dry1);

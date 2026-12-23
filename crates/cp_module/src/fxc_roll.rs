@@ -221,7 +221,10 @@ impl App {
         // sont dans la portee. A 0 (son defaut), il ne lie rien, et le dit.
         if on(Axis::Mods) && s.mod_prob <= 0.0 {
             self.fxc_say("MO is at 0 %: drag its button");
-        } else if on(Axis::Mods) && rollmod::wants_shape(&self.fxc_roll_world(), &s) {
+        } else if s.idle(Axis::Ranges) && on(Axis::Ranges) {
+            self.fxc_say("R is at 0: linked knobs will not move");
+        }
+        if on(Axis::Mods) && s.mod_prob > 0.0 && rollmod::wants_shape(&self.fxc_roll_world(), &s) {
             self.fxc_roll_wake(&s);
         }
         // LES QUATRE PLACES DE SHAPES se tirent aussi : celles qui attendent

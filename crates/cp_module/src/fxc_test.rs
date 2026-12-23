@@ -1911,12 +1911,10 @@ impl App {
         }
         let mut s = cp_fxc::roll::Settings::default();
         Preset::Everything.apply(&mut s);
-        // Les modulations aussi, depuis des reglages casses (R a 0-0) tels
-        // qu'un vieux projet les rend : la reparation les remet debout.
+        // Les modulations aussi, et des profondeurs qui s'entendent.
         s.arm(cp_fxc::roll::Axis::Mods, true);
         s.mod_prob = 0.7;
-        (s.range_min, s.range_max) = (0.0, 0.0);
-        s.repair();
+        (s.range_min, s.range_max) = (0.2, 1.0);
         if k >= 4 {
             s.mode = Mode::Variation;
             s.intensity = 0.3;

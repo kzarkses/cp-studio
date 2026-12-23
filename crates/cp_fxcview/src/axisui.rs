@@ -230,12 +230,28 @@ pub(crate) fn chip(b: &mut B, v: &View, d: &Data, r: R, i: usize) {
             dial: d.roll.dial(a),
             on: d.roll.armed[i],
             lit: v.roll.axis.is_some_and(|c| c.axis as usize == i),
+            idle: d.roll.idle(a),
         },
-        &format!("{}\nClick: arm{what} · right-click: settings", a.tip()),
+        &format!(
+            "{}{}\nClick: arm{what} · right-click: settings",
+            a.tip(),
+            idle_tip(d, a)
+        ),
     );
 }
 
-/// Dessine une pastille.
+/// Un axe arme, a zero : ce que ROLL n'en fera pas.
+fn idle_tip(d: &Data, a: Axis) -> &'static str {
+    match a {
+        _ if !d.roll.idle(a) => "",
+        Axis::Ranges => "\nAt 0: linked knobs will not move",
+        Axis::Mods => "\nAt 0: nothing gets linked",
+        _ => "\nAt 0: nothing gets bypassed",
+    }
+}
+
+/// Dessine une pastille. `idle` : armee mais a zero, un contour et son zero
+/// en orange au lieu du plein (elle ne fera rien).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_chip(
     cv: &mut Canvas<'_>,
@@ -248,10 +264,14 @@ pub(crate) fn draw_chip(
     dial: Option<Dial>,
     on: bool,
     lit: bool,
+    idle: bool,
 ) {
     let c = &tk.c;
     let rr = tk.r.chip;
-    let (bg, fg, dim) = if on {
+    let (bg, fg, dim) = if idle {
+        let bg = if hov { tk.hover(c.raised) } else { c.raised };
+        (bg, c.accent, c.warn)
+    } else if on {
         let bg = if hov { c.accent_hover } else { c.accent };
         (bg, c.on_accent, c.on_accent.fade(0.8))
     } else {
@@ -259,7 +279,11 @@ pub(crate) fn draw_chip(
         (bg, if hov { c.bright } else { c.text }, c.dim)
     };
     rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
-    let line = if lit { c.bright } else { c.seam };
+    let line = match (lit, idle) {
+        (true, _) => c.bright,
+        (_, true) => c.accent,
+        _ => c.seam,
+    };
     rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, line);
     let bar = tk.s(2.0).round().max(1.0);
     let foot = if dial.is_some() { bar } else { 0.0 };
@@ -301,7 +325,9 @@ pub(crate) fn draw_chip(
     };
     let (x0, w) = (r.x + tk.s(4.0), r.w - 2.0 * tk.s(4.0));
     let y = (r.bottom() - bar - tk.s(2.0)).round();
-    let (rail, fill) = if on {
+    let (rail, fill) = if idle {
+        (c.warn.fade(0.45), c.warn)
+    } else if on {
         (c.on_accent.fade(0.22), c.on_accent.fade(0.85))
     } else {
         (c.seam, c.tick)

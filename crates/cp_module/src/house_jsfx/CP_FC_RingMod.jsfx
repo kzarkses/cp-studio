@@ -1,10 +1,12 @@
 desc: CP - Ring Mod (FX Constellation)
 author: CP Studio
-version: 2.0
+version: 2.1
 tags: modulation ringmod am
 about:
   Ring modulator with a pure sine carrier that can be pushed toward a square,
-  and a Bias that morphs from ring modulation to amplitude modulation.
+  and a Bias that morphs from ring modulation to amplitude modulation. Rectify
+  folds the carrier onto its positive or its negative half: the input comes
+  back, with sidebands an octave up.
   Stereo detunes the right carrier by up to a semitone.
   Built to be randomized and modulated by FX Constellation.
 
@@ -13,6 +15,7 @@ slider2:shape=0<0,100,0.1>Shape (%)
 slider3:bias=0<0,100,0.1>Bias (%)
 slider4:spread=0<0,100,0.1>Stereo (%)
 slider5:mix=100<0,100,0.1>Mix (%)
+slider6:rect=0<-100,100,0.1>Rectify (%)
 
 in_pin:left input
 in_pin:right input
@@ -55,15 +58,17 @@ t_shape = shape / 100;
 t_bias = bias / 100;
 t_spread = spread / 100;
 t_mix = mix / 100;
+t_rect = rect / 100;
 
 @block
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
-snap ? ( s_lf = u_lf = t_lf; s_shape = u_shape = t_shape; s_bias = u_bias = t_bias; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; );
+snap ? ( s_lf = u_lf = t_lf; s_shape = u_shape = t_shape; s_bias = u_bias = t_bias; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; s_rect = u_rect = t_rect; );
 u_lf += (t_lf - u_lf) * sk; s_lf += (u_lf - s_lf) * sk;
 u_shape += (t_shape - u_shape) * sk; s_shape += (u_shape - s_shape) * sk;
 u_bias += (t_bias - u_bias) * sk; s_bias += (u_bias - s_bias) * sk;
 u_spread += (t_spread - u_spread) * sk; s_spread += (u_spread - s_spread) * sk;
 u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
+u_rect += (t_rect - u_rect) * sk; s_rect += (u_rect - s_rect) * sk;
 fl = min(exp(s_lf), 0.45 * srate);
 fr = min(fl * exp(s_spread * 0.05776226504666211), 0.45 * srate);   // +1 demi-ton
 nwl = 2 * $pi * fl / srate;
@@ -77,23 +82,27 @@ nr = 1 / sqrt(cr * cr + srr * srr); cr *= nr; srr *= nr;
 nk = 1 + 7 * s_shape;
 nn = 1 / sat(nk);
 snap ? (
-  k = nk; kn = nn; b = s_bias; mx = s_mix; sh = s_shape;
-  ki = kni = bi = mxi = shi = 0;
+  k = nk; kn = nn; b = s_bias; mx = s_mix; sh = s_shape; rc = s_rect;
+  ki = kni = bi = mxi = shi = rci = 0;
 ) : (
   isb = 1 / samplesblock;
   ki = (nk - k) * isb; kni = (nn - kn) * isb;
   bi = (s_bias - b) * isb; mxi = (s_mix - mx) * isb; shi = (s_shape - sh) * isb;
+  rci = (s_rect - rc) * isb;
 );
 snap = 0;
 
 @sample
-k += ki; kn += kni; b += bi; mx += mxi; sh += shi;
+k += ki; kn += kni; b += bi; mx += mxi; sh += shi; rc += rci;
 wmv ? ( wtk <= 0 ? ( wl += wli; wr += wri; rot(); wtk = 16; ); wtk -= 1; );
 t = cl * cwl - sl * swl; sl = sl * cwl + cl * swl; cl = t;
 t = cr * cwr - srr * swr; srr = srr * cwr + cr * swr; cr = t;
 // forme 0 = le sinus EXACT ; la saturation ne s'y melange qu'avec la forme
 yl = sl + sh * (sat(k * sl) * kn - sl);
 yr = srr + sh * (sat(k * srr) * kn - srr);
+// Rectify : la porteuse se replie sur une de ses moities
+yl += rc >= 0 ? rc * (abs(yl) - yl) : rc * (abs(yl) + yl);
+yr += rc >= 0 ? rc * (abs(yr) - yr) : rc * (abs(yr) + yr);
 ml = yl + b * ((1 + yl) * 0.5 - yl);
 mr = yr + b * ((1 + yr) * 0.5 - yr);
 dry0 = spl0; dry1 = spl1;

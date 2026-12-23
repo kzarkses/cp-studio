@@ -1,6 +1,6 @@
 desc: CP - Comb Filter (FX Constellation)
 author: CP Studio
-version: 1.0
+version: 1.1
 tags: filter comb resonator
 about:
   Feedback comb filter tuned in hertz. Positive feedback rings on every
@@ -29,6 +29,10 @@ out_pin:right output
 // transpose tout ce que la boucle tient de huit octaves : elle le repliait, a
 // 35 dB au-dessus du regime etabli. Au-dela d'un demi-octave, une SECONDE
 // tete s'ouvre au nouveau retard et l'on croise les deux en 40 ms.
+// ⚠ SANS RETOUR, IL NE FAISAIT RIEN (jusqu'au 2026-12-23) : le son traite etait
+// l'entree meme. Le retard s'AJOUTE maintenant a la sortie de ce que le retour
+// lui laisse, (1 - |fb|) : a 0 % c'est le peigne a creux nets d'un delai court,
+// a 99 % la boucle seule, comme avant. Son signe suit celui du retour.
 // ⚠ L'ENTREE EST ATTENUEE de (1 - |fb|) / 2 + 0,5 : a 99 %, la resonance d'un
 // peigne vaut cent fois l'entree. La saturation de la boucle borne le reste.
 // ⚠ STEREO DESACCORDE LA VOIE DROITE (un demi-ton au plus) : deux peignes qui
@@ -80,8 +84,9 @@ ndr = max(3, min(N - 8, srate / (f0 * exp(s_spread * 0.05776226504666211))));
 // l'amortissement : un passe-bas dans la boucle, de transparent a sombre
 nlp = 1 - 0.95 * s_damp;
 nin = 1 - abs(s_fb) * 0.5;
+nff = (1 - abs(s_fb)) * (s_fb >= 0 ? 1 : max(-1, 1 + 8 * s_fb));
 snap ? (
-  dl = ndl; dr = ndr; fb = s_fb; lp = nlp; gin = nin; mx = s_mix;
+  dl = ndl; dr = ndr; fb = s_fb; lp = nlp; gin = nin; mx = s_mix; ff = nff; ffi = 0;
   dli = dri = fbi = lpi = gini = mxi = 0;
 ) : (
   isb = 1 / samplesblock;
@@ -92,13 +97,14 @@ snap ? (
   );
   fbi = (s_fb - fb) * isb;
   lpi = (nlp - lp) * isb; gini = (nin - gin) * isb; mxi = (s_mix - mx) * isb;
+  ffi = (nff - ff) * isb;
 );
 snap = 0;
 xfi = 1 / (0.040 * srate);
 abs(ll) < 0.00000000000000000001 ? ll = 0; abs(lr) < 0.00000000000000000001 ? lr = 0;
 
 @sample
-dl += dli; dr += dri; fb += fbi; lp += lpi; gin += gini; mx += mxi;
+dl += dli; dr += dri; fb += fbi; lp += lpi; gin += gini; mx += mxi; ff += ffi;
 dry0 = spl0; dry1 = spl1;
 rl = rd(bl, dl); rr = rd(br, dr);
 crossing ? (
@@ -115,5 +121,5 @@ yr = dry1 * gin + sat(fb * lr);
 bl[wp] = abs(yl) < 0.0000000000000000000000001 ? 0 : yl;
 br[wp] = abs(yr) < 0.0000000000000000000000001 ? 0 : yr;
 wp += 1; wp >= N ? wp = 0;
-spl0 = dry0 + mx * (yl - dry0);
-spl1 = dry1 + mx * (yr - dry1);
+spl0 = dry0 + mx * (yl + ff * ll - dry0);
+spl1 = dry1 + mx * (yr + ff * lr - dry1);

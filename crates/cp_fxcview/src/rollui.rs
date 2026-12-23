@@ -973,6 +973,8 @@ pub enum RLook {
         dial: Option<cp_fxc::roll::Dial>,
         on: bool,
         lit: bool,
+        /// Arme, a zero : ROLL n'en fera rien.
+        idle: bool,
     },
     /// Le de d'un effet (`Ctl::FxVerb(_, 7)`) : le petit carre de ses
     /// boutons, pour tout l'effet.
@@ -1411,8 +1413,9 @@ pub(crate) fn draw(
             dial,
             on,
             lit,
+            idle,
         } => {
-            crate::axisui::draw_chip(cv, text, tk, r, hov, label, value, *dial, *on, *lit);
+            crate::axisui::draw_chip(cv, text, tk, r, hov, label, value, *dial, *on, *lit, *idle);
         }
         RLook::TextBtn(label) => {
             if hov {

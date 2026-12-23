@@ -1,6 +1,6 @@
 desc: CP - Resonator (FX Constellation)
 author: CP Studio
-version: 1.0
+version: 1.1
 tags: resonator comb chord pitch
 about:
   Four tuned combs that make any input ring as a chord. Chord morphs
@@ -38,9 +38,11 @@ out_pin:right output
 // l'on croise en 40 ms (les gains de boucle suivent) ; une petite montee
 // glisse, comme avant. Et la place stereo des voix et l'amortissement suivent
 // une rampe : ils montaient en escalier, un cran par bloc.
-// ⚠ L'ENTREE EST ATTENUEE DE (1 - g) : la resonance d'un peigne vaut 1 / (1 - g),
-// et a 10 s elle depasserait 2000. La boucle sature, la sortie passe par un
-// limiteur doux.
+// ⚠ L'ENTREE EST ATTENUEE DE (1 - g) PUISSANCE 0,7 : la resonance d'un peigne
+// vaut 1 / (1 - g), et a 10 s elle depasserait 2000. A la puissance 1 (jusqu'au
+// 2026-12-23) seule la note juste gardait son niveau et tout le reste tombait :
+// 11 dB sous le son sec. A 0,5 un bruit garderait le sien et la note juste
+// criait. La boucle sature, la sortie passe par un limiteur doux.
 
 @init
 ext_noinit = 1;
@@ -110,7 +112,7 @@ loop(4,
   f = 440 * exp((s_note + semi - 69) * 0.05776226504666211);
   d = max(3, min(NB - 8, srate / f));
   gfb = exp(-6.907755278982137 * d / (t60 * srate));
-  gi = 1 - gfb;
+  gi = exp(0.7 * log(1 - gfb));
   o = VD + v * 8;
   jump ? o[7] = d;
   snap ? ( o[0] = d; o[1] = 0; o[2] = gfb; o[3] = 0; o[4] = gi; o[5] = 0; ) : (

@@ -731,12 +731,13 @@ fn limiter(i: &In) -> Vec<Pane> {
 
 fn transient(i: &In) -> Vec<Pane> {
     let v = &i.v;
-    let (aa, ss, speed, out, mx) = (
+    let (aa, ss, speed, out, mx, pump) = (
         v[0] / 100.0,
         v[1] / 100.0,
         v[2] / 100.0,
         amp(v[3]),
         v[4] / 100.0,
+        v[5] / 100.0,
     );
     // Deux coups de batterie (une attaque nette, une queue de 80 ms), passes
     // par les trois enveloppes du JSFX, a 8 kHz.
@@ -746,6 +747,8 @@ fn transient(i: &In) -> Vec<Pane> {
     let (afa, fre) = (c(0.5), c(20.0));
     let asl = c(10.0 + 40.0 * (1.0 - speed));
     let lre = c(100.0 + 400.0 * (1.0 - speed));
+    let (pea, per) = (c(2.0), c(60.0 + 240.0 * (1.0 - speed)));
+    let mut pe = 0.0f64;
     let n = (0.4 * SRS) as usize;
     let (mut ef, mut es, mut el) = (0.0f64, 0.0f64, 0.0f64);
     let mut inp = Vec::with_capacity(COLS);
@@ -774,16 +777,18 @@ fn transient(i: &In) -> Vec<Pane> {
             0.0
         };
         let ga = if aa >= 0.0 {
-            1.0 + 3.0 * aa * tr
+            1.0 + 7.0 * aa * tr
         } else {
             1.0 + aa * tr
         };
         let gs = if ss >= 0.0 {
-            1.0 + 3.0 * ss * su
+            1.0 + 7.0 * ss * su
         } else {
             1.0 + ss * su
         };
-        let g = (ga * gs * out).min(4.0);
+        pe += (tr - pe) * if tr > pe { pea } else { per };
+        let gp = 1.0 - pump * (pe - tr).max(0.0);
+        let g = (ga * gs * gp * out).min((2.0 / (ef + 1e-6).sqrt()).clamp(4.0, 8.0));
         let o = a * ((1.0 - mx) + mx * g);
         if s % every.max(1) == 0 {
             let x = s as f32 / n as f32;
@@ -1002,34 +1007,39 @@ fn bitcrusher(i: &In) -> Vec<Pane> {
 
 fn phasedist(i: &In) -> Vec<Pane> {
     let v = &i.v;
-    let (drive, tone, bias, spr, mx) = (
-        v[0] / 100.0,
-        v[1],
-        v[2] / 100.0 * 0.5,
-        v[3] / 100.0,
-        v[4] / 100.0,
-    );
+    let c = |k: usize| v[k] / 100.0;
+    let (drive, tone, bias, spr, mx, norm) = (c(0), v[1], c(2), c(3), c(4), c(5));
     // Un sinus de 220 Hz : le retard que le signal lui-meme fait varier,
-    // y(t) = x(t - d(t)) (le retard de base retranche).
+    // y(t) = x(t - d(t)) (le retard de base retranche). Stereo tourne la voie
+    // droite par un passe-tout ; elle est dessinee derriere.
     let f = 220.0;
     let ta = pole(tone);
-    let dev = drive * 0.002;
+    let dev = drive * (0.5 + 0.5 * drive) * 0.004 / (1.0 + 0.5 * bias.abs());
+    let gn = 0.9f64.powf(-norm);
+    let (st, ct) = (spr * PI).sin_cos();
+    let tn = (PI * 300.0 / SR).tan();
+    let ap = (tn - 1.0) / (tn + 1.0);
     let per = (SR / f) as usize;
-    let mut ml = 0.0f64;
+    let (mut m1, mut ml, mut ax, mut ay) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     let mut inp = Vec::with_capacity(COLS + 1);
-    let mut outp = Vec::with_capacity(COLS + 1);
+    let mut outs = [Vec::with_capacity(COLS + 1), Vec::with_capacity(COLS + 1)];
     for s in 0..4 * per {
         let t = s as f64 / SR;
         let x = 0.9 * (2.0 * PI * f * t).sin();
-        ml += ta * (x - ml);
-        let qa = ml * (1.0 - 2.0 * spr);
-        let d = (dev * (qa + bias)).clamp(-0.0024, 0.0055);
-        let y = 0.9 * (2.0 * PI * f * (t - d)).sin();
-        let o = x + mx * (y - x);
-        if s >= 2 * per && (s - 2 * per) % (2 * per / COLS).max(1) == 0 {
-            let u = (s - 2 * per) as f32 / (2 * per) as f32;
-            inp.push((u, (0.5 - x * 0.45) as f32));
-            outp.push((u, (0.5 - o * 0.45) as f32));
+        m1 += ta * (x - m1);
+        ml += ta * (m1 - ml);
+        let q = 1.25 * sat(0.8 * ml * gn);
+        ay = ap * q + ax - ap * ay;
+        ax = q;
+        if s < 2 * per || (s - 2 * per) % (2 * per / COLS).max(1) != 0 {
+            continue;
+        }
+        let u = (s - 2 * per) as f32 / (2 * per) as f32;
+        inp.push((u, (0.5 - x * 0.45) as f32));
+        for (q, out) in [q, ct * q + st * ay].into_iter().zip(&mut outs) {
+            let d = (dev * (q + bias * q.abs())).clamp(-0.0044, 0.0064);
+            let y = 0.9 * (2.0 * PI * f * (t - d)).sin();
+            out.push((u, (0.5 - (x + mx * (y - x)) * 0.45) as f32));
         }
     }
     let mut p = Pane::flex();
@@ -1038,7 +1048,11 @@ fn phasedist(i: &In) -> Vec<Pane> {
         p.vline(x);
     }
     p.refs.push(inp);
-    p.lines.push(outp);
+    let [left, right] = outs;
+    if spr > 0.005 {
+        p.dims.push(right);
+    }
+    p.lines.push(left);
     vec![p]
 }
 
@@ -1506,12 +1520,14 @@ fn tremolo(i: &In) -> Vec<Pane> {
 fn ringmod(i: &In) -> Vec<Pane> {
     let v = &i.v;
     let (f, sh, b, spr, mx) = (v[0], v[1] / 100.0, v[2] / 100.0, v[3] / 100.0, v[4] / 100.0);
+    let rc = v[5] / 100.0;
     let kk = 1.0 + 7.0 * sh;
     let kn = 1.0 / sat(kk);
     // Le gain que la porteuse donne a l'entree : 1 + Mix (m - 1).
     let car = |ph: f64| {
         let s = (2.0 * PI * ph).sin();
         let y = s + sh * (sat(kk * s) * kn - s);
+        let y = y + rc.abs() * (y.abs() * rc.signum() - y);
         let m = y + b * ((1.0 + y) * 0.5 - y);
         1.0 + mx * (m - 1.0)
     };
@@ -1615,9 +1631,19 @@ fn comb(i: &In) -> Vec<Pane> {
     let (f0, fb, damp, spr, mx) = (v[0], v[1] / 100.0, v[2] / 100.0, v[3] / 100.0, v[4] / 100.0);
     let lp = 1.0 - 0.95 * damp;
     let gin = 1.0 - fb.abs() * 0.5;
+    // Le retard s'ajoute a la sortie de ce que le retour lui laisse.
+    let ff = (1.0 - fb.abs())
+        * if fb >= 0.0 {
+            1.0
+        } else {
+            (1.0 + 8.0 * fb).max(-1.0)
+        };
     let resp = |f0: f64, hz: f64| {
         let d = (SR / f0).max(3.0);
-        let y = comb_voice(d, fb, lp, gin, omega(hz));
+        let w = omega(hz);
+        let y = comb_voice(d, fb, lp, gin, w);
+        let late = y.mul(C::ejw(w * d)).mul(onepole(lp, w));
+        let y = y.add(late.k(ff));
         to_db(C(1.0 - mx, 0.0).add(y.k(mx)).abs())
     };
     let (top, bot) = (36.0, -30.0);
@@ -1671,7 +1697,7 @@ fn resonator(i: &In) -> Vec<Pane> {
         let mut y = C(0.0, 0.0);
         for (k, (_, d, g)) in voices.iter().enumerate() {
             let pan = if (k % 2 == 1) ^ right { p2 } else { p1 };
-            y = y.add(comb_voice(*d, *g, lpk, 1.0 - g, w).k(pan));
+            y = y.add(comb_voice(*d, *g, lpk, (1.0 - g).powf(0.7), w).k(pan));
         }
         to_db(C(1.0 - mx, 0.0).add(y.k(2.0 * mx)).abs())
     };
@@ -1779,7 +1805,7 @@ fn trancegate(i: &In) -> Vec<Pane> {
         1.0 - (-col_ms / att.max(0.01)).exp(),
         1.0 - (-col_ms / rel.max(0.01)).exp(),
     );
-    let floor = 1.0 - depth;
+    let floor = (1.0 - depth) * (1.0 - depth);
     let mut g = 1.0f64;
     let mut pts = Vec::with_capacity(cols + 1);
     for c in 0..2 * cols {
@@ -2010,7 +2036,8 @@ fn stereo(i: &In) -> Vec<Pane> {
     // milieu.
     let mut wp = Pane::px(64.0);
     wp.vline(0.5);
-    let half = (0.225 * gs / mid.max(1e-6)).min(0.48) as f32;
+    let made = v[5] / 100.0 * width * side;
+    let half = (0.225 * (gs + made) / mid.max(1e-6)).min(0.48) as f32;
     let cx = (0.5 + bal * 0.25) as f32;
     wp.bars.push(rect(cx - half, 0.42, 2.0 * half, 0.16));
     wp.lab("L", 0.0, true, At::Left, Tone::Dim);

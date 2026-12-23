@@ -48,7 +48,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::{MAX_SOURCES, PState, Src, Track, split_pkey};
-use crate::roll::{RANGE_LEAST, Rng, Settings};
+use crate::roll::{Rng, Settings};
 use crate::rollall::{Area, Cand, Ctx, Knob, Law, Mode, World, eligible, key};
 use crate::slots::{Pol, mix, shapes, source_center};
 
@@ -258,8 +258,7 @@ fn source_guid(w: &World) -> Option<String> {
 /// (`Pad::gesture_range`), ce qui joue est la profondeur fois `g`.
 pub fn depth(k: &Knob, s: &Settings, semis: Option<f64>, g: f64, ctx: &Ctx, rng: &mut Rng) -> f64 {
     let (lo, hi) = (s.range_min.min(s.range_max), s.range_min.max(s.range_max));
-    // Un lien tire s'entend : jamais une profondeur a peine au-dessus de rien.
-    let u = (lo + rng.f() * (hi - lo)).max(hi.min(RANGE_LEAST));
+    let u = lo + rng.f() * (hi - lo);
     let cap = (k.hi - k.lo).abs() * k.amount.clamp(0.0, 1.0);
     match semis {
         Some(st) if s.mode == Mode::Musical && st > 0.0 => {

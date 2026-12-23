@@ -254,13 +254,8 @@ impl Settings {
         match a {
             Axis::Params => (self.random_min, self.random_max) = (n(lo), n(hi)),
             Axis::Bases => (self.base_min, self.base_max) = (c(lo), c(hi)),
-            // R A ZERO N'EST PAS UN REGLAGE : ROLL relierait des boutons au pad
-            // et aux formes sans que rien ne bouge (vu en vrai). Il garde
-            // toujours une profondeur ; MO allume, une part. Les eteindre :
-            // un clic.
-            Axis::Ranges => (self.range_min, self.range_max) = (c(lo), c(hi).max(RANGE_LEAST)),
+            Axis::Ranges => (self.range_min, self.range_max) = (c(lo), c(hi)),
             Axis::Bypass => self.bypass_pct = c(hi),
-            Axis::Mods if self.is_armed(a) => self.mod_prob = c(hi).max(MODS_LEAST),
             Axis::Mods => self.mod_prob = c(hi),
             Axis::Xy | Axis::Invert | Axis::Order => {}
         }
@@ -291,15 +286,16 @@ impl Settings {
         }
     }
 
-    /// Des reglages gardes d'avant ces planchers : une profondeur nulle, ou MO
-    /// allume a 0 %, reviennent comme au premier jour (ils ne liaient rien).
-    pub fn repair(&mut self) {
-        if self.range_max < RANGE_LEAST {
-            self.reset_dial(Axis::Ranges);
-        }
-        if self.is_armed(Axis::Mods) && self.mod_prob < MODS_LEAST {
-            self.reset_dial(Axis::Mods);
-        }
+    /// L'axe est arme et son reglage est a zero : ROLL n'en fera rien (R : des
+    /// liens sans profondeur ; MO : aucun lien ; BY : aucun effet coupe). C'est
+    /// permis, et la pastille le MONTRE : arme et a zero se ressemblaient trop.
+    pub fn idle(&self, a: Axis) -> bool {
+        let hi = match (a, self.dial(a)) {
+            (Axis::Ranges, Some(Dial::Span(_, hi))) => hi,
+            (_, Some(Dial::Part(v))) => v,
+            _ => return false,
+        };
+        self.is_armed(a) && hi <= 0.0
     }
 
     /// Arme ou desarme un axe. MO arme a 0 % ne lierait rien : il prend sa
@@ -316,10 +312,6 @@ impl Settings {
 
 /// P tire de 1 a 40 parametres.
 pub const TRACK_MAX: usize = 40;
-/// La borne haute de R, au moins : un lien a toujours une profondeur.
-pub const RANGE_LEAST: f64 = 0.1;
-/// La part de MO allume, au moins.
-pub const MODS_LEAST: f64 = 0.05;
 /// La part que MO prend quand on l'arme sans l'avoir reglee.
 pub const MODS_FIRST: f64 = 0.25;
 
@@ -453,7 +445,7 @@ pub fn ranges(t: &mut Track, pool: &[String], s: &Settings, rng: &mut Rng) {
     let (lo, hi) = (s.range_min.min(s.range_max), s.range_min.max(s.range_max));
     let keys: Vec<String> = tracked(t, pool).cloned().collect();
     for k in keys {
-        t.param_mut(&k).range = (lo + rng.f() * (hi - lo)).max(hi.min(RANGE_LEAST));
+        t.param_mut(&k).range = lo + rng.f() * (hi - lo);
     }
 }
 

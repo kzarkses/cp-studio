@@ -933,11 +933,11 @@ fn a_hand_gesture_on_links_is_seen_a_base_is_not() {
     assert_eq!(mod_changed(&b5, &t.params), vec![mc]);
 }
 
-/// Vu en vrai : R a 0-0 (sa pastille tiree tout a gauche),
-/// tout allume. ROLL reliait des boutons au pad et aux formes, d'une
-/// profondeur nulle : rien ne bougeait. Repares, chaque bouton relie bouge.
+/// R a 0-0 (sa pastille tiree tout a gauche) relie sans rien faire bouger :
+/// c'est permis, et la pastille le dit (`Settings::idle`). Au-dessus, chaque
+/// bouton relie bouge.
 #[test]
-fn a_linked_knob_always_moves() {
+fn a_zero_range_links_nothing_that_moves_and_says_so() {
     let mut s = all();
     s.mode = Mode::Fresh;
     s.armed = [true; 8];
@@ -955,27 +955,28 @@ fn a_linked_knob_always_moves() {
         let led = on.iter().filter(|p| !p.srcs.is_empty());
         (pad.count(), led.count(), on)
     };
-    // La panne : des liens, tous nuls.
+    // Des liens, tous nuls : c'est ce que R a 0 demande.
     let (pad, led, on) = run(&s, 3);
     assert!(pad > 0 && led > 0);
     assert!(on.iter().all(|p| p.range == 0.0));
-    // Reparee.
-    s.repair();
-    assert_eq!((s.range_min, s.range_max, s.mod_prob), (0.0, 1.0, 0.71));
+    use crate::roll::Axis;
+    assert!(s.idle(Axis::Ranges) && !s.idle(Axis::Mods) && !s.idle(Axis::Bases));
+    s.set_dial(Axis::Ranges, 0.2, 1.0);
+    assert!(!s.idle(Axis::Ranges));
     let (mut pads, mut leds) = (0, 0);
     for seed in 0..60 {
         let (pad, led, on) = run(&s, seed);
         (pads, leds) = (pads + pad, leds + led);
         for p in &on {
-            assert!(p.range >= 0.09, "{}", p.range);
+            assert!(p.range > 0.0, "{}", p.range);
         }
     }
     assert!(pads > 60 && leds > 60, "{pads} {leds}");
-    // Et sa pastille ne redescend plus a rien ; MO allume non plus.
-    s.set_dial(crate::roll::Axis::Ranges, 0.0, 0.0);
-    s.set_dial(crate::roll::Axis::Mods, 0.0, 0.0);
-    assert_eq!((s.range_max, s.mod_prob), (0.1, 0.05));
-    (s.range_max, s.mod_prob) = (0.0, 0.0);
-    s.repair();
-    assert_eq!((s.range_max, s.mod_prob), (1.0, crate::roll::MODS_FIRST));
+    // Les pastilles descendent jusqu'a zero ; eteintes, rien a signaler.
+    s.set_dial(Axis::Ranges, 0.0, 0.0);
+    s.set_dial(Axis::Mods, 0.0, 0.0);
+    assert_eq!((s.range_max, s.mod_prob), (0.0, 0.0));
+    assert!(s.idle(Axis::Ranges) && s.idle(Axis::Mods));
+    s.arm(Axis::Ranges, false);
+    assert!(!s.idle(Axis::Ranges));
 }

@@ -67,7 +67,7 @@ pub(crate) fn decode_roll(t: &str) -> Option<Settings> {
             armed[i] = c == '1';
         }
     }
-    let mut s = Settings {
+    Some(Settings {
         armed,
         random_min: f("min", 3.0).clamp(1.0, 300.0) as usize,
         random_max: f("max", 8.0).clamp(1.0, 300.0) as usize,
@@ -100,9 +100,7 @@ pub(crate) fn decode_roll(t: &str) -> Option<Settings> {
             .and_then(|v| cp_fxc::rollall::Mode::from_key(v))
             .unwrap_or(d.mode),
         lock_touched: b("lt", d.lock_touched),
-    };
-    s.repair();
-    Some(s)
+    })
 }
 
 pub(crate) fn encode_view(v: &View) -> String {

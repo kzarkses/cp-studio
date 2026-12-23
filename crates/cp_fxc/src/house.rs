@@ -631,6 +631,7 @@ pub const SPECS: [Spec; 32] = [
             k(1, "Tone"),
             kb(2, "Bias"),
             k(3, "Width"),
+            k(5, "Norm"),
             k(4, "Mix"),
         ],
         tail: &[],
@@ -722,6 +723,7 @@ pub const SPECS: [Spec; 32] = [
             k(0, "Freq"),
             k(1, "Shape"),
             k(2, "Bias"),
+            kb(5, "Rectify"),
             k(3, "Width"),
             k(4, "Mix"),
         ],
@@ -746,6 +748,7 @@ pub const SPECS: [Spec; 32] = [
         show: Show::Width,
         knobs: &[
             kb(0, "Width"),
+            k(5, "Spread"),
             k(1, "Mid"),
             k(2, "Side"),
             kb(3, "Balance"),
@@ -836,6 +839,7 @@ pub const SPECS: [Spec; 32] = [
         knobs: &[
             kb(0, "Attack"),
             kb(1, "Sustain"),
+            k(5, "Pump"),
             k(2, "Speed"),
             k(3, "Output"),
             k(4, "Mix"),
