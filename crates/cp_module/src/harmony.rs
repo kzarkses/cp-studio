@@ -1329,6 +1329,18 @@ impl App {
                 st.mel_changed();
                 true
             }
+            Act::MuteNote(i) => {
+                let st = &self.hmy.st;
+                let k = (0..st.mel.len()).filter(|&k| st.mel[k].0.is_some()).nth(i);
+                let Some(k) = k else {
+                    return false;
+                };
+                self.hmy_snap();
+                let st = &mut self.hmy.st;
+                st.mel[k].0 = None;
+                st.mel_changed();
+                true
+            }
             Act::BackNote => {
                 if self.hmy.st.mel.is_empty() {
                     return false;

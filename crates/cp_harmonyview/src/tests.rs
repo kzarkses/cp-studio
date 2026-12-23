@@ -986,3 +986,64 @@ fn les_onglets_du_docker() {
     assert_eq!(a, vec![Act::PlacePick(4)]);
     assert!(v.pop.is_none());
 }
+
+/// Alt + clic enleve ce qu'il vise (un accord, une idee, une section, une
+/// note de la melodie), deux coups de suite compris ; un double-clic sur le
+/// bord d'un accord lui rend sa mesure.
+#[test]
+fn alt_clic_enleve() {
+    let mut w = world();
+    let mut b = Bench::new(1440, 900);
+    let th = b.th.clone();
+    let mut v = View::new();
+    let alt = Mods { alt: true, ..M };
+    let down = |v: &mut View, d: &Data, t: T, mods: Mods, dbl: bool| {
+        let (x, y) = mid(v.rect_of(t).unwrap_or_else(|| panic!("{t:?}")));
+        let b = Button::Left;
+        v.event(d, &th, &Ev::Move { x, y, mods });
+        let mut a = v.event(d, &th, &Ev::Down { x, y, b, dbl, mods });
+        a.extend(v.event(d, &th, &Ev::Up { x, y, b, mods }));
+        a
+    };
+    {
+        let d = w.data();
+        b.draw(&mut v, &d);
+        let (u, i) = (w.board.played[7].id, w.board.ideas[0].id);
+        let s1 = w.board.ideas[0].steps[1].id;
+        let step = vec![Act::RemoveSteps {
+            idea: i,
+            ids: vec![s1],
+        }];
+        for dbl in [false, true] {
+            assert_eq!(
+                down(&mut v, &d, T::Played(u), alt, dbl),
+                vec![Act::RemovePlayed(vec![u])]
+            );
+            assert_eq!(down(&mut v, &d, T::Step(i, s1), alt, dbl), step);
+            assert_eq!(
+                down(&mut v, &d, T::IdeaName(i), alt, dbl),
+                vec![Act::DeleteIdea(i)]
+            );
+            assert_eq!(
+                down(&mut v, &d, T::Section(1), alt, dbl),
+                vec![Act::RemoveSection(1)]
+            );
+        }
+        assert!(v.pop.is_none() && v.drag.is_none());
+        assert_eq!(
+            down(&mut v, &d, T::StepEdge(i, s1), M, true),
+            vec![Act::SetBeats {
+                idea: i,
+                ids: vec![s1],
+                beats: 4
+            }]
+        );
+    }
+    w.mode = Mode::Melody;
+    let d = w.data();
+    b.draw(&mut v, &d);
+    assert_eq!(
+        down(&mut v, &d, T::Note(3), alt, false),
+        vec![Act::MuteNote(3)]
+    );
+}

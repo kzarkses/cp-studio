@@ -251,6 +251,9 @@ pub enum Act {
     // Melody
     AddNote(u8),
     Rest,
+    /// La note `i` de la melodie devient un silence : les autres restent a
+    /// leur place.
+    MuteNote(usize),
     BackNote,
     ClearMelody,
     Example,
@@ -913,8 +916,36 @@ impl View {
         if b != Button::Left {
             return Vec::new();
         }
+        // Alt + clic enleve ce qu'il vise, avant le double-clic (deux de
+        // suite) ; ailleurs, il ne fait rien de plus qu'un clic.
+        if mods.alt {
+            let gone = match t {
+                T::Played(u) => Some(Act::RemovePlayed(vec![u])),
+                T::Step(idea, s) | T::StepEdge(idea, s) => {
+                    let ids = vec![s];
+                    Some(Act::RemoveSteps { idea, ids })
+                }
+                T::IdeaHead(i) | T::IdeaName(i) => Some(Act::DeleteIdea(i)),
+                T::Section(i) => Some(Act::RemoveSection(i)),
+                T::Note(i) => Some(Act::MuteNote(i)),
+                _ => None,
+            };
+            if let Some(a) = gone {
+                self.forget_selection();
+                return vec![a];
+            }
+        }
         if dbl {
             match t {
+                // Une mesure : la duree d'un accord neuf.
+                T::StepEdge(idea, s) => {
+                    let ids = vec![s];
+                    return vec![Act::SetBeats {
+                        idea,
+                        ids,
+                        beats: 4,
+                    }];
+                }
                 T::Played(u) => {
                     if let Some(p) = d.board.played.iter().find(|p| p.id == u) {
                         return vec![Act::Explore(Box::new(Step::of_played(p, 4)))];
@@ -1438,6 +1469,7 @@ impl View {
         let lines: &[(&str, &str)] = if d.mode == Mode::Melody {
             &[
                 ("Keys below", "add a note (MIDI keyboard too)"),
+                ("Alt+click", "a note: make it a rest"),
                 ("Moods", "each one a route of chords under the melody"),
                 ("Chord on the map", "use it at that bar; the route adapts"),
                 (
@@ -1455,6 +1487,7 @@ impl View {
                 ("Reading", "hear the chord as another degree"),
                 ("Played", "everything you play; K keeps the selection"),
                 ("Drag", "into an idea, onto a chord, out to remove"),
+                ("Alt+click", "remove a chord, an idea, a section"),
                 ("Idea title", "drag it into the song; Ctrl+drag copies"),
                 ("Right-drag", "select; right-click: menu; Ctrl+Z: undo"),
             ]
@@ -1690,7 +1723,7 @@ impl View {
             T::Played(u) => {
                 let p = d.board.played.iter().find(|p| p.id == u)?;
                 format!(
-                    "{} · {} in {}\nDrag into an idea · double-click: explore from here",
+                    "{} · {} in {}\nDrag into an idea · double-click: explore from here · Alt+click: remove",
                     p.chord.name(),
                     p.label,
                     p.ctx.name()
@@ -1699,7 +1732,7 @@ impl View {
             T::Keep => {
                 "Keep the selected chords as a new idea (K)\nNothing selected: the last four".into()
             }
-            T::IdeaHead(_) => "Drag into the song · right-click: more".into(),
+            T::IdeaHead(_) => "Drag into the song · Alt+click: delete · right-click: more".into(),
             T::IdeaName(_) => "Double-click to rename".into(),
             T::IdeaPlay(_) => "Play".into(),
             T::IdeaSend(_) | T::SendSong => "Write to Guitar Tab, at the edit cursor".into(),
@@ -1708,15 +1741,15 @@ impl View {
             T::Step(i, s) => {
                 let st = d.board.idea(i)?.steps.iter().find(|x| x.id == s)?;
                 format!(
-                    "{} · {}\nDrag to move, out to remove · its right edge: length",
+                    "{} · {}\nDrag to move · Alt+click: remove · its right edge: length",
                     st.chord.name(),
                     beats_text(st.beats)
                 )
             }
-            T::StepEdge(..) => "Drag to change the length".into(),
+            T::StepEdge(..) => "Drag to change the length · double-click: 1 bar".into(),
             T::NewIdea => "Drop chords here to start a new idea".into(),
             T::Section(_) => {
-                "Click: play from here · drag to move, Ctrl+drag to copy, out to remove".into()
+                "Click: play from here · drag to move, Ctrl+drag to copy · Alt+click: remove".into()
             }
             T::PlaySong => "Play the song".into(),
             T::ClearAll => "Clear everything".into(),

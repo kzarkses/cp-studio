@@ -644,7 +644,7 @@ impl Transport {
                 "Grid: {}\nClick: division \u{00b7} right-click: grid settings",
                 self.st.grid.as_deref().unwrap_or("?")
             ),
-            Hit::Rate => "Play rate: drag or wheel, double-click for 1.00".into(),
+            Hit::Rate => "Play rate: drag or wheel (Shift: fine), double-click for 1.00".into(),
             Hit::Add => "Add an action to CP Transport".into(),
             Hit::Tuner => {
                 "Tuner: listens to the armed track's input (right-click: where it lives)".into()
