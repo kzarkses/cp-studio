@@ -230,6 +230,26 @@ slider227:seq_ptok=0<0,16777215,1>-Pattern Token (internal)
 slider228:seq_arpm=0<0,5,1{Up,Down,Up/Down,Down/Up,As Played,Random}>Arp Order
 slider229:seq_arpo=1<1,4,1>Arp Octaves
 slider230:seq_arpl=0<0,1,1{Off,On}>Arp Latch
+slider231:seq_chon=1<0,1,1{Off,On}>-Chords
+slider232:seq_chlaw=0<0,2,1{Key,Tones,Shift}>-Chords Follow
+slider233:seq_chn=0<0,16,1>-Chords Count
+slider234:seq_ch1=0<0,262143,1>-Chord 1
+slider235:seq_ch2=0<0,262143,1>-Chord 2
+slider236:seq_ch3=0<0,262143,1>-Chord 3
+slider237:seq_ch4=0<0,262143,1>-Chord 4
+slider238:seq_ch5=0<0,262143,1>-Chord 5
+slider239:seq_ch6=0<0,262143,1>-Chord 6
+slider240:seq_ch7=0<0,262143,1>-Chord 7
+slider241:seq_ch8=0<0,262143,1>-Chord 8
+slider242:seq_ch9=0<0,262143,1>-Chord 9
+slider243:seq_ch10=0<0,262143,1>-Chord 10
+slider244:seq_ch11=0<0,262143,1>-Chord 11
+slider245:seq_ch12=0<0,262143,1>-Chord 12
+slider246:seq_ch13=0<0,262143,1>-Chord 13
+slider247:seq_ch14=0<0,262143,1>-Chord 14
+slider248:seq_ch15=0<0,262143,1>-Chord 15
+slider249:seq_ch16=0<0,262143,1>-Chord 16
+slider250:seq_chp=-1<-1,2047,1>-Chord Position
 options:no_meter gmem=CP_FXC_FAST
 
 @init
@@ -268,6 +288,37 @@ ARK   = 8768;  // 128 : les touches baissees (le loquet compte les doigts)
 ARQ   = 8896;  // 256 x 4 : les notes recues du bloc, pour l'arpege
 OVK   = 9920;  // 128 : les touches tenues qui passent devant (Override)
 OVC   = 10048; // 256 x 3 : leurs changements du bloc (date, tenues apres, depart)
+CHD   = 10880; // 16 x 4 : la suite d'accords (degre, alteration, qualite, duree)
+PSC   = 10944; // 7 : les sept degres ou se prennent les accords
+CHT   = 10952; // 7 x 2 : les notes d'un accord (demi-tons, degre de la lettre)
+QTB   = 11008; // 29 x 16 : les qualites (compte, puis demi-tons et lettre)
+QTB[32] = 3; QTB[33] = 0; QTB[34] = 0; QTB[35] = 4; QTB[36] = 2; QTB[37] = 7; QTB[38] = 4;
+QTB[48] = 3; QTB[49] = 0; QTB[50] = 0; QTB[51] = 3; QTB[52] = 2; QTB[53] = 7; QTB[54] = 4;
+QTB[64] = 3; QTB[65] = 0; QTB[66] = 0; QTB[67] = 3; QTB[68] = 2; QTB[69] = 6; QTB[70] = 4;
+QTB[80] = 3; QTB[81] = 0; QTB[82] = 0; QTB[83] = 4; QTB[84] = 2; QTB[85] = 8; QTB[86] = 4;
+QTB[96] = 4; QTB[97] = 0; QTB[98] = 0; QTB[99] = 4; QTB[100] = 2; QTB[101] = 7; QTB[102] = 4; QTB[103] = 10; QTB[104] = 6;
+QTB[112] = 4; QTB[113] = 0; QTB[114] = 0; QTB[115] = 4; QTB[116] = 2; QTB[117] = 7; QTB[118] = 4; QTB[119] = 11; QTB[120] = 6;
+QTB[128] = 4; QTB[129] = 0; QTB[130] = 0; QTB[131] = 3; QTB[132] = 2; QTB[133] = 7; QTB[134] = 4; QTB[135] = 10; QTB[136] = 6;
+QTB[144] = 4; QTB[145] = 0; QTB[146] = 0; QTB[147] = 3; QTB[148] = 2; QTB[149] = 6; QTB[150] = 4; QTB[151] = 10; QTB[152] = 6;
+QTB[160] = 4; QTB[161] = 0; QTB[162] = 0; QTB[163] = 3; QTB[164] = 2; QTB[165] = 6; QTB[166] = 4; QTB[167] = 9; QTB[168] = 6;
+QTB[176] = 4; QTB[177] = 0; QTB[178] = 0; QTB[179] = 3; QTB[180] = 2; QTB[181] = 7; QTB[182] = 4; QTB[183] = 11; QTB[184] = 6;
+QTB[192] = 3; QTB[193] = 0; QTB[194] = 0; QTB[195] = 5; QTB[196] = 3; QTB[197] = 7; QTB[198] = 4;
+QTB[208] = 3; QTB[209] = 0; QTB[210] = 0; QTB[211] = 2; QTB[212] = 1; QTB[213] = 7; QTB[214] = 4;
+QTB[224] = 5; QTB[225] = 0; QTB[226] = 0; QTB[227] = 5; QTB[228] = 3; QTB[229] = 7; QTB[230] = 4; QTB[231] = 10; QTB[232] = 6; QTB[233] = 2; QTB[234] = 1;
+QTB[240] = 5; QTB[241] = 0; QTB[242] = 0; QTB[243] = 4; QTB[244] = 2; QTB[245] = 7; QTB[246] = 4; QTB[247] = 10; QTB[248] = 6; QTB[249] = 2; QTB[250] = 1;
+QTB[256] = 5; QTB[257] = 0; QTB[258] = 0; QTB[259] = 4; QTB[260] = 2; QTB[261] = 7; QTB[262] = 4; QTB[263] = 11; QTB[264] = 6; QTB[265] = 2; QTB[266] = 1;
+QTB[272] = 5; QTB[273] = 0; QTB[274] = 0; QTB[275] = 3; QTB[276] = 2; QTB[277] = 7; QTB[278] = 4; QTB[279] = 10; QTB[280] = 6; QTB[281] = 2; QTB[282] = 1;
+QTB[288] = 4; QTB[289] = 0; QTB[290] = 0; QTB[291] = 4; QTB[292] = 2; QTB[293] = 7; QTB[294] = 4; QTB[295] = 2; QTB[296] = 1;
+QTB[304] = 4; QTB[305] = 0; QTB[306] = 0; QTB[307] = 4; QTB[308] = 2; QTB[309] = 7; QTB[310] = 4; QTB[311] = 9; QTB[312] = 5;
+QTB[320] = 4; QTB[321] = 0; QTB[322] = 0; QTB[323] = 3; QTB[324] = 2; QTB[325] = 7; QTB[326] = 4; QTB[327] = 9; QTB[328] = 5;
+QTB[336] = 5; QTB[337] = 0; QTB[338] = 0; QTB[339] = 4; QTB[340] = 2; QTB[341] = 7; QTB[342] = 4; QTB[343] = 9; QTB[344] = 5; QTB[345] = 2; QTB[346] = 1;
+QTB[352] = 5; QTB[353] = 0; QTB[354] = 0; QTB[355] = 4; QTB[356] = 2; QTB[357] = 7; QTB[358] = 4; QTB[359] = 11; QTB[360] = 6; QTB[361] = 6; QTB[362] = 3;
+QTB[368] = 6; QTB[369] = 0; QTB[370] = 0; QTB[371] = 3; QTB[372] = 2; QTB[373] = 7; QTB[374] = 4; QTB[375] = 10; QTB[376] = 6; QTB[377] = 2; QTB[378] = 1; QTB[379] = 5; QTB[380] = 3;
+QTB[384] = 6; QTB[385] = 0; QTB[386] = 0; QTB[387] = 4; QTB[388] = 2; QTB[389] = 7; QTB[390] = 4; QTB[391] = 10; QTB[392] = 6; QTB[393] = 2; QTB[394] = 1; QTB[395] = 9; QTB[396] = 5;
+QTB[400] = 5; QTB[401] = 0; QTB[402] = 0; QTB[403] = 4; QTB[404] = 2; QTB[405] = 7; QTB[406] = 4; QTB[407] = 10; QTB[408] = 6; QTB[409] = 1; QTB[410] = 1;
+QTB[416] = 5; QTB[417] = 0; QTB[418] = 0; QTB[419] = 4; QTB[420] = 2; QTB[421] = 7; QTB[422] = 4; QTB[423] = 10; QTB[424] = 6; QTB[425] = 6; QTB[426] = 3;
+QTB[432] = 5; QTB[433] = 0; QTB[434] = 0; QTB[435] = 4; QTB[436] = 2; QTB[437] = 10; QTB[438] = 6; QTB[439] = 1; QTB[440] = 1; QTB[441] = 8; QTB[442] = 5;
+QTB[448] = 4; QTB[449] = 0; QTB[450] = 0; QTB[451] = 5; QTB[452] = 3; QTB[453] = 7; QTB[454] = 4; QTB[455] = 10; QTB[456] = 6;
 LMIN[0] = 0; LMAX[0] = 1; LINT[0] = 1; LBOOL[0] = 1;
 LMIN[1] = -7; LMAX[1] = 14; LINT[1] = 1; LBOOL[1] = 0;
 LMIN[2] = -2; LMAX[2] = 2; LINT[2] = 1; LBOOL[2] = 0;
@@ -286,7 +337,7 @@ SPDT[5] = 1.5; RATEB[5] = 0.66666666666666663;
 SPDT[6] = 2; RATEB[6] = 1;
 SPDT[7] = 3; RATEB[7] = 2;
 SPDT[8] = 4; RATEB[8] = 4;
-NPV = 207; PATG = 2097152; PGS = 8192; PIN = 4096; PHD = 16;
+NPV = 226; PATG = 2097152; PGS = 8192; PIN = 4096; PHD = 16;
 PATP[0] = 4; PDEF[0] = 2;
 PATP[1] = 5; PDEF[1] = 0;
 PATP[2] = 6; PDEF[2] = 0;
@@ -494,6 +545,25 @@ PATP[203] = 217; PDEF[203] = 0;
 PATP[204] = 218; PDEF[204] = 1;
 PATP[205] = 228; PDEF[205] = 0;
 PATP[206] = 229; PDEF[206] = 1;
+PATP[207] = 231; PDEF[207] = 1;
+PATP[208] = 232; PDEF[208] = 0;
+PATP[209] = 233; PDEF[209] = 0;
+PATP[210] = 234; PDEF[210] = 0;
+PATP[211] = 235; PDEF[211] = 0;
+PATP[212] = 236; PDEF[212] = 0;
+PATP[213] = 237; PDEF[213] = 0;
+PATP[214] = 238; PDEF[214] = 0;
+PATP[215] = 239; PDEF[215] = 0;
+PATP[216] = 240; PDEF[216] = 0;
+PATP[217] = 241; PDEF[217] = 0;
+PATP[218] = 242; PDEF[218] = 0;
+PATP[219] = 243; PDEF[219] = 0;
+PATP[220] = 244; PDEF[220] = 0;
+PATP[221] = 245; PDEF[221] = 0;
+PATP[222] = 246; PDEF[222] = 0;
+PATP[223] = 247; PDEF[223] = 0;
+PATP[224] = 248; PDEF[224] = 0;
+PATP[225] = 249; PDEF[225] = 0;
 function seq_mask(sc) (
   sc < 0.5 ? 4095 :
   sc < 1.5 ? 2741 :
@@ -555,6 +625,113 @@ function deg_semi(d) local(oc i) (
   oc = floor(d / NDEG);
   i = d - oc * NDEG;
   oc * 12 + DEG[i];
+);
+
+// ---------------------------------------------------------------------------
+// LES ACCORDS (la ligne CHORDS) : la suite tourne depuis le temps 0, comme les
+// voies ; la boucle ne repart pas a un accord, chaque note se lit sous celui de
+// sa date. Miroir de `cp_fxc::chords`, dans le meme ordre.
+// ---------------------------------------------------------------------------
+function ch_near(x) ( x = x - floor(x / 12) * 12; x > 6 ? x - 12 : x; );
+
+// Les sept degres des accords : la gamme quand elle en a sept, sinon celle qui
+// la porte (mineure : une tierce mineure sans la majeure ; sinon majeure).
+function ch_scale() local(k mi) (
+  NDEG == 7 ? ( k = 0; loop(7, PSC[k] = DEG[k]; k += 1;); ) : (
+    k = 0; mi = 0;
+    loop(NDEG, DEG[k] == 3 ? ( mi |= 1; ); DEG[k] == 4 ? ( mi |= 2; ); k += 1;);
+    PSC[0] = 0; PSC[1] = 2; PSC[2] = mi == 1 ? 3 : 4; PSC[3] = 5; PSC[4] = 7;
+    PSC[5] = mi == 1 ? 8 : 9; PSC[6] = mi == 1 ? 10 : 11;
+  );
+);
+
+function ch_semi(d) local(oc) ( oc = floor(d / 7); oc * 12 + PSC[d - oc * 7]; );
+
+// La suite, relue dans ses curseurs. `ch_len` : sa duree en seiziemes (0 : rien
+// a suivre).
+function ch_read() local(i v e n) (
+  ch_law = floor(seq_chlaw + 0.5);
+  n = floor(seq_chn + 0.5);
+  n < 0 ? ( n = 0; );
+  n > 16 ? ( n = 16; );
+  ch_n = n; ch_len = 0; i = 0;
+  loop(n,
+    v = floor(slider(234 + i) + 0.5) | 0;
+    e = CHD + i * 4;
+    e[0] = min(v & 7, 6);
+    e[1] = ((v >> 3) & 7) - 3;
+    e[2] = min((v >> 6) & 31, 28);
+    e[3] = max(1, min(64, (v >> 11) & 127));
+    ch_len += e[3];
+    i += 1;
+  );
+  ch_i = -1;
+);
+
+// Les notes de l'accord i dans CHT, leur compte rendu.
+function ch_tones(i) local(e d q k n b v) (
+  e = CHD + i * 4; d = e[0]; q = e[2];
+  q < 2 ? (
+    n = 3 + q; k = 0;
+    loop(n,
+      b = ch_semi(d + 2 * k) + e[1];
+      CHT[k * 2] = b - floor(b / 12) * 12;
+      CHT[k * 2 + 1] = (d + 2 * k) % 7;
+      k += 1;
+    );
+  ) : (
+    b = QTB + q * 16; n = b[0]; k = 0;
+    loop(n,
+      v = PSC[d] + e[1] + b[1 + 2 * k];
+      CHT[k * 2] = v - floor(v / 12) * 12;
+      CHT[k * 2 + 1] = (d + b[2 + 2 * k]) % 7;
+      k += 1;
+    );
+  );
+  n;
+);
+
+// La place dans la suite a la date t (en noires), en seiziemes ; -1 : aucune.
+function ch_pos(t) local(p) (
+  (seq_chon > 0.5 && ch_len > 0) ? (
+    p = floor(t * 4 + 0.000001);
+    p - floor(p / ch_len) * ch_len;
+  ) : -1;
+);
+
+// CE QUE DEVIENT UNE NOTE a w demi-tons de la tonique, a la date t.
+function ch_under(w, t) local(p i a d k x b o pc di j r) (
+  p = ch_pos(t);
+  p < 0 ? w : (
+    i = 0; a = CHD[3];
+    while (i < ch_n - 1 && p >= a) ( i += 1; a += CHD[i * 4 + 3]; );
+    i != ch_i ? ( ch_i = i; ch_tn = ch_tones(i); );
+    d = CHD[i * 4];
+    ch_law == 2 ? (
+      w + ch_near(PSC[d] + CHD[i * 4 + 1]);
+    ) : ch_law == 1 ? (
+      b = 99; k = 0;
+      loop(ch_tn,
+        x = ch_near(CHT[k * 2] - w);
+        (abs(x) < abs(b) || (abs(x) == abs(b) && x < b)) ? ( b = x; );
+        k += 1;
+      );
+      w + (b == 99 ? 0 : b);
+    ) : (
+      o = floor(w / 12); pc = w - 12 * o;
+      di = 6;
+      while (di > 0 && PSC[di] > pc) ( di -= 1; );
+      a = pc - PSC[di];
+      j = di + 7 * o + (d > 3 ? d - 7 : d);
+      r = ch_semi(j);
+      a != 0 ? ( r + a; ) : (
+        j = j - floor(j / 7) * 7;
+        k = 0;
+        while (k < ch_tn && CHT[k * 2 + 1] != j) ( k += 1; );
+        k < ch_tn ? r + ch_near(CHT[k * 2] - PSC[j]) : r;
+      );
+    );
+  );
 );
 
 // La valeur du slider (ligne L, decalage j).
@@ -869,7 +1046,8 @@ function blk_params() local(L n si) (
   stepT = stepB / SPDF[0];
   swd = seq_swing * 0.005 * stepT;
   sc = floor(seq_scale + 0.5);
-  sc != last_sc ? ( seq_degs(sc); last_sc = sc; );
+  sc != last_sc ? ( seq_degs(sc); ch_scale(); last_sc = sc; );
+  ch_read();
   tonic = 12 * (floor(seq_oct + 0.5) + 1) + floor(seq_root + 0.5);
   transp = floor(seq_transp + 0.5);
 );
@@ -1003,7 +1181,7 @@ function fire(k, o) local(tT on pr nt vl sl gt dist L) (
       nt = ar_note(floor(sp(1, POS[1]) + 0.5)) + 12 * floor(sp(2, POS[2]) + 0.5) + transp;
       ar_i += 1;
     ) : (
-      nt = tonic + deg_semi(sp(1, POS[1])) + 12 * floor(sp(2, POS[2]) + 0.5) + transp + in_tr;
+      nt = tonic + ch_under(deg_semi(sp(1, POS[1])), tT) + 12 * floor(sp(2, POS[2]) + 0.5) + transp + in_tr;
     );
     nt = floor(nt + 0.5);
     nt < 0 ? ( nt = 0; );
@@ -1264,6 +1442,8 @@ seq_state = (src != 0) + (src == 1) * 2 + (snd >= 0) * 4;
 seq_moda = seq_on > 0.5 ? sp(7, POS[7]) : 0.5;
 seq_modb = seq_on > 0.5 ? sp(8, POS[8]) : 0.5;
 seq_note = note_last;
+// La tete de la ligne CHORDS (en seiziemes dans la suite ; -1 : rien).
+seq_chp = src != 0 ? ch_pos(b0) : -1;
 seq_pat = pt_cur;
 seq_pmask = pt_mask;
 seq_pnext = pt_pend;

@@ -450,6 +450,17 @@ pub type Pin = (usize, usize, Chord);
 /// Harmonise une melodie (hauteur ou silence, duree en temps), une case
 /// d'accord tous les `rhythm` temps. `None` sans aucune note.
 pub fn harmonize(mel: &[(Option<u8>, f64)], rhythm: f64, pins: &[Pin]) -> Option<Harmony> {
+    harmonize_in(mel, rhythm, pins, None)
+}
+
+/// [`harmonize`] dans une tonalite connue (le sequenceur a la sienne) ;
+/// `None` : celle qu'on entend.
+pub fn harmonize_in(
+    mel: &[(Option<u8>, f64)],
+    rhythm: f64,
+    pins: &[Pin],
+    home: Option<Key>,
+) -> Option<Harmony> {
     let rhythm = if rhythm > 0.0 { rhythm } else { 4.0 };
     let mut notes = Vec::new();
     let mut t = 0.0;
@@ -483,7 +494,7 @@ pub fn harmonize(mel: &[(Option<u8>, f64)], rhythm: f64, pins: &[Pin]) -> Option
         slots.push(Slot { s, e, ns });
         s += rhythm;
     }
-    let det = mel_key(&notes);
+    let det = home.unwrap_or_else(|| mel_key(&notes));
     let ref_t = if det.minor { (det.t + 3) % 12 } else { det.t };
     let mut sc = Scorer {
         memo: HashMap::new(),

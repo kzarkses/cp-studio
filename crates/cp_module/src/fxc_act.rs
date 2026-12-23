@@ -3,11 +3,13 @@
 
 use std::collections::BTreeMap;
 
+use cp_fxc::chords::Prog;
 use cp_fxc::model::{MAX_SOURCES, Nav, PState, Pad, Track, pkey, split_pkey};
 use cp_fxc::preset::{Preset, Snapshot, file_name, next_snapshot_name};
 use cp_fxc::roll::{self, AXES, Settings};
 use cp_fxc::rollall;
 use cp_fxc::slots::{Band, FxKind, band_of, bank, bridge, keys, sg};
+use cp_fxcview::chordui::{self, C};
 use cp_fxcview::panels::{
     self, ARP_ORDERS, DIRS, KEYS, LANES, PAT_WHEN, RATES, ROOTS, SCALES, SEQ, SPEEDS,
 };
@@ -602,6 +604,7 @@ impl App {
                 self.fxc_changed();
             }
             Act::Step(c, k, v) => self.fxc_step(c, k, v),
+            Act::Chords(p) => self.fxc_chords_put(&p),
             Act::Note(n, on) => self.fxc_key_gesture(n, on),
             Act::ReorderFx(g, before) => self.fxc_reorder(&g, before.as_deref()),
             Act::CopyFx(g, before) => self.fxc_copy_fx(&g, before.as_deref()),
@@ -1155,6 +1158,8 @@ impl App {
             Ctl::SeqPattern(k) => self.fxc_seq_request(1, k as u32),
             Ctl::SeqRoll(l) => self.fxc_seq_roll(1 << l),
             Ctl::SeqRollAll => self.fxc_seq_roll(511),
+            Ctl::Chord(C::Roll) => self.fxc_chords_roll(),
+            Ctl::Chord(C::OpenHarmony) => self.fxc_chords_open(),
             Ctl::KbFold => {
                 self.fxc.view.kb_open = !self.fxc.view.kb_open;
                 self.fxc.prefs_dirty = true;
@@ -2882,6 +2887,7 @@ impl App {
                             .map(|(i, rt)| MenuEntry::check(100 + i as u32, *rt, root == i as i64))
                             .collect(),
                     ));
+                    let was = self.fxc.seq.as_ref().map(chordui::key_of);
                     match self.fxc_popup(x, y, &e) {
                         i @ 1..=16 => {
                             self.r.xc_set_raw(t, fx, p, (i - 1) as f64);
@@ -2892,6 +2898,9 @@ impl App {
                         _ => {}
                     };
                     self.fxc_read_values(true);
+                    if let Some(was) = was {
+                        self.fxc_chords_rekey(&was);
+                    }
                     return;
                 }
                 8 => (0..=8).map(|i| (i, format!("Oct {i}"))).collect(),
@@ -3107,6 +3116,62 @@ impl App {
             Err(e) => self.fxc_say(format!("the sequencer stays: {e}")),
         }
         self.fxc_read_values(true);
+    }
+
+    /// La suite d'accords du pattern courant (la ligne CHORDS) : ce qui
+    /// change s'ecrit, REAPER en fait un pas d'annulation.
+    fn fxc_chords_put(&mut self, p: &Prog) {
+        use cp_fxc::seqclip::{Pattern, at};
+        let Some((t, fx)) = self.fxc_js(SEQ) else {
+            return;
+        };
+        let r = self.r;
+        let Some(j) = self.fxc.seq.as_mut().filter(|j| chordui::has_chords(j)) else {
+            return;
+        };
+        for (i, v) in p.values().into_iter().enumerate() {
+            let s = Pattern::param_of(at::CHORDS + i);
+            if (j.raw[s] - v).abs() > 0.5 {
+                r.xc_set_raw(t, fx, s, v);
+                j.raw[s] = v;
+            }
+        }
+        self.fxc.view.mark();
+    }
+
+    /// Le de de la ligne : d'autres accords de la gamme, leurs durees
+    /// restent.
+    fn fxc_chords_roll(&mut self) {
+        let Some(j) = self.fxc.seq.as_ref() else {
+            return;
+        };
+        let (key, mut p) = (chordui::key_of(j), chordui::prog_of(j));
+        let rng = &mut self.fxc.rng;
+        p.list = cp_fxc::chords::rolled(&key, &p.list, || rng.f());
+        p.on = true;
+        self.fxc_chords_put(&p);
+        self.fxc_count("seq_chords_roll");
+    }
+
+    /// La tonique ou la gamme vient de changer : un accord altere garde son
+    /// ecart a la tonique.
+    fn fxc_chords_rekey(&mut self, was: &cp_fxc::chords::Key) {
+        let Some(j) = self.fxc.seq.as_ref() else {
+            return;
+        };
+        let (now, mut p) = (chordui::key_of(j), chordui::prog_of(j));
+        if now != *was {
+            p.list = cp_fxc::chords::rekey(&p.list, was, &now);
+            self.fxc_chords_put(&p);
+        }
+    }
+
+    /// La boucle, telle qu'elle est ecrite, dans CP Harmony.
+    fn fxc_chords_open(&mut self) {
+        if let Some(j) = self.fxc.seq.as_ref() {
+            let mel = cp_fxc::seqclip::melody(&chordui::pattern_of(j));
+            self.hmy_take_melody(mel);
+        }
     }
 
     /// Une requete de pattern : `nonce·4096 + op·256 + arg`.

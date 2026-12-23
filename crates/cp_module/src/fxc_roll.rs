@@ -891,7 +891,10 @@ impl App {
             .filter(|&n| map.id_of(n as u8).is_some())
             .map(|n| n as u8)
             .collect();
-        let idle = cp_fxc::mods::idle_slots(&own, &copies);
+        // (La place de l'AMP reste a l'ampli de CP Source.)
+        let amp = self.mods_amp().filter(|a| !a.1).map(|a| a.0);
+        let mut idle = cp_fxc::mods::idle_slots(&own, &copies);
+        idle.retain(|&n| Some(n) != amp);
         if idle.is_empty() || self.fxc_ensure_shapes().is_none() {
             return 0;
         }

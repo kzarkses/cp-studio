@@ -55,6 +55,7 @@ name = "cp_fxc"
 version = "0.1.0"
 dependencies = [
  "cp_fxlist",
+ "cp_harmony",
  "cp_shape",
  "cp_source",
 ]

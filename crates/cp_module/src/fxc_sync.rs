@@ -69,7 +69,19 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// ses sources 201..204) et dans le sequenceur (le pas, les sorties) : relu
 /// a chaque image, le reste au battement.
 const SG_OUTS: [usize; 5] = [31, 52, 63, 68, 73];
-const SEQ_OUTS: [usize; 10] = [12, 13, 14, 15, 16, 17, 18, 219, 220, 221];
+const SEQ_OUTS: [usize; 11] = [
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    219,
+    220,
+    221,
+    cp_fxc::slots::seq::CHORD_AT,
+];
 
 /// Ecrit les JSFX dans `Effects` s'ils manquent ou different (une fois par
 /// session). REAPER les compile au chargement d'un projet.
@@ -2437,8 +2449,8 @@ mod tests {
         // Le sequenceur : les unites de son curseur (le swing 0..100, la
         // transposition -24..24).
         let mut s = Js {
-            raw: vec![0.0; 230],
-            norm: vec![0.0; 230],
+            raw: vec![0.0; 250],
+            norm: vec![0.0; 250],
             enabled: true,
         };
         assert!(put_live(FxKind::Seq, &mut s, 4, 0.25));

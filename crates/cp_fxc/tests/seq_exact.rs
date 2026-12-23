@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use cp_fxc::chords::{Chord, Follow, Prog, QUALS};
 use cp_fxc::seqclip::{
     self, CHANCE, GATE, NPV, OCT, PITCH, Pattern, SLIDE, SLIDE_OVERLAP, TRIG, VEL, at,
 };
@@ -509,4 +510,86 @@ fn the_bank_round_trips_through_serialize() {
         seqclip::render(bank.pats[5].as_ref().unwrap(), 2),
         seqclip::render(&b, 2)
     );
+}
+
+/// Une suite au hasard, d'un tour qui reste court.
+fn random_prog(g: &mut Lcg) -> Prog {
+    let n = g.int(1, 6);
+    Prog {
+        on: true,
+        follow: Follow::ALL[g.int(0, 2) as usize],
+        list: (0..n)
+            .map(|_| Chord {
+                d: g.int(0, 6) as u8,
+                alt: if g.chance(60) { 0 } else { g.int(-3, 4) as i8 },
+                q: g.int(0, QUALS.len() as i64 - 1) as u8,
+                n: [2, 3, 4, 6, 8, 16][g.int(0, 5) as usize],
+            })
+            .collect(),
+    }
+}
+
+/// LA LIGNE CHORDS : chaque qualite, chaque degre altere, chaque gamme et
+/// chaque loi, contre le JSFX. Puis des suites et des patterns au hasard
+/// (durees impaires, une boucle qui ne tombe pas juste).
+#[test]
+fn the_chords_move_the_loop_as_the_jsfx_does() {
+    let Some(exe) = eelrun() else {
+        eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
+        return;
+    };
+    let mut n = 0;
+    let mut g = Lcg(0xc0de_ca11);
+    for scale in 0..16 {
+        for follow in Follow::ALL {
+            for half in 0..2u8 {
+                let mut p = Pattern::defaults();
+                p.set(at::SCALE, f64::from(scale));
+                p.set(at::ROOT, g.int(0, 11) as f64);
+                for j in 0..16 {
+                    p.set(at::step(PITCH, j), g.int(-7, 14) as f64);
+                    p.set(at::step(GATE, j), 50.0);
+                }
+                p.set(at::len(PITCH), 13.0);
+                p.set_prog(&Prog {
+                    on: true,
+                    follow,
+                    list: (0..16u8)
+                        .map(|i| Chord {
+                            d: g.int(0, 6) as u8,
+                            alt: if g.chance(50) { 0 } else { g.int(-3, 4) as i8 },
+                            q: (i + 13 * half).min(QUALS.len() as u8 - 1),
+                            n: 4,
+                        })
+                        .collect(),
+                });
+                n += check(
+                    &exe,
+                    &Run {
+                        name: format!("accords_{scale}_{follow:?}_{half}"),
+                        p,
+                        chan: 0,
+                        srate: 12000.0,
+                        block: 128,
+                    },
+                );
+            }
+        }
+    }
+    for k in 0..40 {
+        let mut p = random_pattern(&mut g);
+        p.set_prog(&random_prog(&mut g));
+        n += check(
+            &exe,
+            &Run {
+                name: format!("suite_{k}"),
+                p,
+                chan: 0,
+                srate: 6000.0,
+                block: [32, 64, 97, 128][k % 4],
+            },
+        );
+    }
+    eprintln!("seq_exact : {n} notes sous des accords comparees au rendu");
+    assert!(n > 10_000, "{n}");
 }

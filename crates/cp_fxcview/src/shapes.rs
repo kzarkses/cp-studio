@@ -23,6 +23,31 @@ pub fn shape_of<'a>(d: &'a Data, slot: i32) -> Option<&'a Shape> {
     row_of(d, slot).and_then(|m| m.shape.as_ref())
 }
 
+/// LA SOURCE AMP de la piste montree (`mods::amp_place`) : (son numero, elle
+/// existe). Rien sans CP Source.
+pub fn amp_source(d: &Data) -> Option<(i32, bool)> {
+    use cp_fxc::slots::shapes;
+    d.source?;
+    let (mut own, mut copies) = (Vec::new(), Vec::new());
+    for m in d.mods {
+        match m.slot.and_then(shapes::slot) {
+            Some(n) if m.global() => copies.push(n as u8),
+            Some(n) => own.push((n as u8, m.follow_amp == Some(true))),
+            None => {}
+        }
+    }
+    let (n, lives) = cp_fxc::mods::amp_place(&own, &copies)?;
+    Some((shapes::code(n as usize), lives))
+}
+
+/// L'ampli de CP Source, en forme (ce que la source AMP jouera).
+pub fn amp_shape(d: &Data) -> Shape {
+    let t = d.amp.tempo;
+    d.source.map_or_else(Shape::default, |j| {
+        cp_fxc::srcamp::follow(&j.norm, d.amp.drawn, t.bar, t.bpm)
+    })
+}
+
 /// Le dessin d'une forme : une ligne brisee de 0 a 1 (y vers le haut), au
 /// plus pres de ses segments (une marche : son palier puis sa contremarche ;
 /// une courbe, un arc : des points en nombre selon sa largeur). Une forme au

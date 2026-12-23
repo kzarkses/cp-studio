@@ -223,7 +223,9 @@ impl App {
     pub(crate) fn mods_add(&mut self, cat: Cat) {
         match cat {
             Cat::Shape => {
-                if let Some(n) = self.mods_free_slot(false) {
+                // La place de l'AMP reste a l'ampli, tant qu'il y en a d'autres.
+                let amp = self.mods_amp().filter(|a| !a.1).map(|a| a.0);
+                if let Some(n) = self.mods_free_slot(false, amp) {
                     self.mods_new_shape(n);
                 }
             }
@@ -255,8 +257,8 @@ impl App {
 
     /// Un slot libre pour une forme de la piste montree, ou pour la copie d'un
     /// global (`mods::free_slot`). Rien n'est pose : sans JSFX Shapes, aucun
-    /// n'est allume.
-    fn mods_free_slot(&mut self, global: bool) -> Option<u8> {
+    /// n'est allume. `last` : une place a ne prendre qu'en dernier.
+    fn mods_free_slot(&mut self, global: bool, last: Option<u8>) -> Option<u8> {
         let t = self.fxc.tk?;
         let map = self.mods_map(t);
         let lit = self
@@ -265,7 +267,9 @@ impl App {
             .unwrap_or_default();
         let linked = mods::used_sources(&self.fxc.t);
         self.own_load();
-        let s = mods::free_slot(&self.fxc.own, &map, &lit, &linked, global);
+        let free = |lit: &[u8]| mods::free_slot(&self.fxc.own, &map, lit, &linked, global);
+        let kept: Vec<u8> = lit.iter().copied().chain(last).collect();
+        let s = free(&kept).or_else(|| free(&lit));
         if s.is_none() {
             self.fxc_say("Sixteen shapes already on this track");
         }
@@ -276,6 +280,23 @@ impl App {
     /// en montre toujours (`mods::idle_slots`) ; rien ne vit sur la piste.
     pub(crate) fn mods_idle(&self, slot: i32) -> bool {
         self.fxc.tk.is_some() && shapes::slot(slot).is_some() && !self.mods_here(slot)
+    }
+
+    /// LA SOURCE AMP de la piste montree (`mods::amp_place`) : (sa place,
+    /// elle existe). Rien sans CP Source.
+    pub(crate) fn mods_amp(&self) -> Option<(u8, bool)> {
+        let t = self.fxc.tk?;
+        self.fxc.chain.find(FxKind::Source)?;
+        let map = self.mods_map(t);
+        let (mut own, mut copies) = (Vec::new(), Vec::new());
+        for n in 1..=shapes::SLOTS as u8 {
+            if map.id_of(n).is_some() {
+                copies.push(n);
+            } else if let Some(m) = self.fxc.own.get(shapes::code(n as usize)) {
+                own.push((n, m.follow_amp));
+            }
+        }
+        mods::amp_place(&own, &copies)
     }
 
     /// Une forme neuve dans la place `n`, choisie : son editeur s'ouvre. Un
@@ -289,11 +310,23 @@ impl App {
     }
 
     /// La forme de la place `n` (1..16) nait : un sinus en boucle, « Shape
-    /// n », allumee, le JSFX Shapes pose s'il manque. Faux : elle n'a pas pu.
+    /// n », allumee, le JSFX Shapes pose s'il manque. La place de l'AMP :
+    /// l'ampli de CP Source, qu'elle suit. Faux : elle n'a pas pu.
     pub(crate) fn mods_wake(&mut self, n: u8) -> bool {
         let (Some(t), Some(fx)) = (self.fxc.tk, self.fxc_ensure_shapes()) else {
             return false;
         };
+        if self.mods_amp() == Some((n, false)) {
+            if let Some(shape) = self.amp_target(t, true) {
+                self.shape_put(t, fx, n as usize, &shape, true, Some(true));
+                self.own_load();
+                self.fxc.own.add_amp(n, shape);
+                self.own_save();
+                self.fxc_count("mod_amp");
+                self.mods_changed();
+                return true;
+            }
+        }
         let mut shape = Preset::Sine.shape();
         // Une graine a elle : deux formes au hasard ne tirent pas pareil.
         shape.seed = self.fxc.rng.int(1, cp_shape::model::SEED_MAX as i64) as u32;
@@ -357,7 +390,7 @@ impl App {
         if let Some(s) = map.slot_of(id) {
             return Some(s);
         }
-        let slot = self.mods_free_slot(true)?;
+        let slot = self.mods_free_slot(true, None)?;
         let fx = self.fxc_ensure_shapes()?;
         map.pairs.push((id, slot));
         self.shape_put(t, fx, slot as usize, &shape, true, Some(true));

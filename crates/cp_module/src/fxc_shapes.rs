@@ -770,11 +770,7 @@ impl App {
     /// l'utilisateur ne les redessine pas. Rien ne s'ecrit si rien ne change.
     /// `now` : sans attendre la lecture du battement.
     pub(crate) fn fxc_follow_amp(&mut self, now: bool) {
-        let (Some(t), Some(sfx), Some(fx)) = (
-            self.fxc.tk,
-            self.fxc.chain.find(FxKind::Source),
-            self.fxc.chain.find(FxKind::Shapes),
-        ) else {
+        let (Some(t), Some(fx)) = (self.fxc.tk, self.fxc.chain.find(FxKind::Shapes)) else {
             return;
         };
         let followers: Vec<(i32, Shape)> = self
@@ -788,6 +784,40 @@ impl App {
         if followers.is_empty() {
             return;
         }
+        let Some(target) = self.amp_target(t, now) else {
+            return;
+        };
+        let mut wrote = false;
+        for (code, cur) in followers {
+            let Some(n) = shapes::slot(code) else {
+                continue;
+            };
+            let mut s = self.shape_get(t, fx, n, &cur);
+            s.set_points(target.points());
+            s.sus = target.sus;
+            s.mode = target.mode;
+            s.ms = target.ms;
+            s.sync = target.sync;
+            s.validate();
+            if s == cur {
+                continue;
+            }
+            let points = s.points() != cur.points() || s.sus != cur.sus;
+            self.shape_put(t, fx, n, &s, points, None);
+            self.fxc.own.set_shape(code, s, false);
+            wrote = true;
+        }
+        if wrote {
+            self.own_save();
+            self.mods_refresh_rows();
+            self.fxc_count("amp_follow");
+        }
+    }
+
+    /// L'ampli de CP Source en forme (`srcamp::follow`), un reglage qu'une
+    /// source mene a sa base. `now` : relu, sans attendre le battement.
+    pub(crate) fn amp_target(&self, t: Tk, now: bool) -> Option<Shape> {
+        let sfx = self.fxc.chain.find(FxKind::Source)?;
         let r = self.r;
         let mut src: Vec<f64> = match (&self.fxc.source, now) {
             (Some(j), false) => j.norm.clone(),
@@ -814,32 +844,7 @@ impl App {
         // L'ampli dessine de CP Source, ses reglages en raccourcis ; sinon la
         // forme generee (la loi de l'ampli).
         let drawn = self.srcmod_amp(t);
-        let target = cp_fxc::srcamp::follow(&src, drawn.as_ref(), bar, tempo);
-        let mut wrote = false;
-        for (code, cur) in followers {
-            let Some(n) = shapes::slot(code) else {
-                continue;
-            };
-            let mut s = self.shape_get(t, fx, n, &cur);
-            s.set_points(target.points());
-            s.sus = target.sus;
-            s.mode = target.mode;
-            s.ms = target.ms;
-            s.sync = target.sync;
-            s.validate();
-            if s == cur {
-                continue;
-            }
-            let points = s.points() != cur.points() || s.sus != cur.sus;
-            self.shape_put(t, fx, n, &s, points, None);
-            self.fxc.own.set_shape(code, s, false);
-            wrote = true;
-        }
-        if wrote {
-            self.own_save();
-            self.mods_refresh_rows();
-            self.fxc_count("amp_follow");
-        }
+        Some(cp_fxc::srcamp::follow(&src, drawn.as_ref(), bar, tempo))
     }
 
     // -----------------------------------------------------------------------

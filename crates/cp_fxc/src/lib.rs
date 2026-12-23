@@ -37,6 +37,7 @@
 
 pub mod adopt;
 pub mod chain;
+pub mod chords;
 pub mod convert;
 pub mod house;
 pub mod init;

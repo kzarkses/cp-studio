@@ -1224,7 +1224,7 @@ impl App {
                     // La recherche a le clavier : le caractere va a la
                     // fenetre (WM_CHAR).
                     msg::CHAR | msg::SYSCHAR => {
-                        let typing = self.fxc.view.search_focus
+                        let typing = self.fxc.view.typing()
                             || self.fxc.view.pop.as_ref().is_some_and(|p| p.wants_text());
                         if typing { -1 } else { 0 }
                     }
@@ -1275,9 +1275,11 @@ impl App {
                     Ctl::ShapeArea => self.fxc.view.big_pointer(md),
                     Ctl::AmpWell => self.fxc.view.amp_pointer(md),
                     Ctl::OscArea(_) => cp_ui::Pointer::ResizeWE,
-                    Ctl::TileDot(_) | Ctl::HeadDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_) => {
-                        cp_ui::Pointer::HandScroll
-                    }
+                    Ctl::TileDot(_)
+                    | Ctl::HeadDot(_)
+                    | Ctl::AmpDot(_)
+                    | Ctl::MacroDot(_)
+                    | Ctl::AxisDot(_) => cp_ui::Pointer::HandScroll,
                     _ => return None,
                 };
                 ui::set_pointer(p);

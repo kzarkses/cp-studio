@@ -1158,9 +1158,14 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
     let cy = hr.y + (hr.h - 1.0) / 2.0;
     let mut x = hr.x + tk.s(12.0);
     let ds = tk.s(8.0);
-    // Le point d'une forme se tire sur un bouton (`big_away`) ; l'ampli n'est
-    // pas une source.
-    if amp {
+    // Le point d'une forme se tire sur un bouton (`big_away`) ; celui de
+    // l'ampli, sa source AMP.
+    let source = crate::shapes::amp_source(d).filter(|_| amp);
+    if let Some((s, lives)) = source {
+        let at = (x + ds / 2.0, cy);
+        let c = crate::build::src_color(b.th, s);
+        b.grip(at, ds, tk.s(24.0), Ctl::AmpDot(s), c, !lives);
+    } else if amp {
         b.push(
             R::new(x, cy - ds / 2.0, ds, ds),
             Ctl::None,

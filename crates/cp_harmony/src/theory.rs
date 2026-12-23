@@ -376,6 +376,32 @@ pub struct Tint {
     pub h: f64,
 }
 
+impl Tint {
+    /// En sRGB (hors du gamut : borne).
+    pub fn rgb8(self) -> (u8, u8, u8) {
+        let hr = self.h.to_radians();
+        let (a, b) = (self.c * hr.cos(), self.c * hr.sin());
+        let l = self.l + 0.396_337_777_4 * a + 0.215_803_757_3 * b;
+        let m = self.l - 0.105_561_345_8 * a - 0.063_854_172_8 * b;
+        let s = self.l - 0.089_484_177_5 * a - 1.291_485_548 * b;
+        let (l, m, s) = (l * l * l, m * m * m, s * s * s);
+        let gam = |x: f64| {
+            let x = x.clamp(0.0, 1.0);
+            let v = if x <= 0.003_130_8 {
+                12.92 * x
+            } else {
+                1.055 * x.powf(1.0 / 2.4) - 0.055
+            };
+            (v * 255.0).round().clamp(0.0, 255.0) as u8
+        };
+        (
+            gam(4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s),
+            gam(-1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s),
+            gam(-0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701 * s),
+        )
+    }
+}
+
 /// La couleur d'une place du cercle : la teinte est la tonalite ; dans une
 /// tonalite, les sous-dominantes penchent cote bemols, les dominantes cote
 /// dieses ; la tension donne la clarte et le chroma.

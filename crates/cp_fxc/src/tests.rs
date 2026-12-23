@@ -41,7 +41,7 @@ fn chain_mix() -> Chain {
 fn chain_ws() -> Chain {
     Chain {
         fx: vec![
-            fx("{Q}", "JS: FX Constellation - Sequencer", 230),
+            fx("{Q}", "JS: FX Constellation - Sequencer", 250),
             fx("{N}", "JS: FX Constellation - Notes", 46),
             fx("{S}", "CLAPi: CP Source (CP Studio)", 59),
             fx("{A}", "VST3: Pro-Q 3 (FabFilter)", 50),

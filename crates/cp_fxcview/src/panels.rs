@@ -6,12 +6,13 @@
 //! conversion du Sound Gen.
 
 use cp_fxc::slots::notes::env_p;
-use cp_gfx::text::Align;
+use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color};
 use cp_ui::Tokens;
 use cp_ui::paint::{Corners, rline, rrect, rrect_c};
 
 use crate::build::{B, Chip, F, Look, Shade, note_name, src_color};
+use crate::draw::put;
 use crate::{Ctl, Data, Js, R, View};
 
 /// L'ancien Sound Gen (le module seul s'en sert encore).
@@ -357,6 +358,16 @@ impl Tonal {
         d.div_euclid(n) * 12 + self.degs[d.rem_euclid(n) as usize]
     }
 
+    /// La place d'une note a `w` demi-tons de la tonique, en degres (entre
+    /// deux rangees hors de la gamme).
+    pub fn place(&self, w: i32) -> f64 {
+        let (o, pc) = (w.div_euclid(12), w.rem_euclid(12));
+        let i = self.degs.iter().rposition(|d| *d <= pc).unwrap_or(0);
+        let next = self.degs.get(i + 1).copied().unwrap_or(12);
+        let part = f64::from(pc - self.degs[i]) / f64::from((next - self.degs[i]).max(1));
+        f64::from(o * self.n()) + i as f64 + part
+    }
+
     /// La note jouee (OCT a 0), bornee comme le JSFX.
     pub fn note(&self, d: f64) -> i32 {
         (self.tonic + self.semis(d) + self.transp).clamp(0, 127)
@@ -675,6 +686,17 @@ pub struct LaneLook {
     pub color: Color,
     /// La bulle de chaque pas.
     pub texts: Vec<String>,
+    /// Sous un accord (la voie PITCH) : ce que chaque pas joue vraiment.
+    pub under: Option<Under>,
+}
+
+/// L'accord montre dans la voie PITCH : son nom, sa couleur, le y (relatif)
+/// des notes qu'il deplace.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Under {
+    pub name: String,
+    pub color: Color,
+    pub ys: Vec<Option<f32>>,
 }
 
 impl LaneLook {
@@ -733,7 +755,13 @@ pub fn open_cell(r: R, k: usize, n: usize, s: f32) -> R {
 /// colonnes des pas (plus claires a chaque temps), les guides, puis chaque
 /// pas en court bloc a sa valeur sur sa tige, l'accent ; estompe quand TRIG
 /// l'eteint ou hors de la longueur ; le pas vise eclaire et cerne.
-pub(crate) fn draw_lane(cv: &mut Canvas<'_>, tk: &Tokens, r: R, lk: &LaneLook) {
+pub(crate) fn draw_lane(
+    cv: &mut Canvas<'_>,
+    text: &mut TextCache,
+    tk: &Tokens,
+    r: R,
+    lk: &LaneLook,
+) {
     let c = tk.c;
     let s = tk.scale;
     rrect(cv, r.x, r.y, r.w, r.h, tk.r.chip, c.field);
@@ -842,6 +870,20 @@ pub(crate) fn draw_lane(cv: &mut Canvas<'_>, tk: &Tokens, r: R, lk: &LaneLook) {
         let col = if hot { hot_of(lk.color) } else { base };
         rrect(cv, x, by, w, bh, rr, col.fade(a));
     }
+    // Ce que l'accord en fait : une barre de sa couleur, la ou la note joue.
+    let Some(u) = &lk.under else { return };
+    let bh = tk.s(4.0);
+    for (k, y) in u.ys.iter().enumerate() {
+        let Some(y) = y else { continue };
+        let cell = open_cell(r, k, n, s);
+        let y = (r.y + y - bh / 2.0).round();
+        rrect(cv, cell.x.round(), y, cell.w.round(), bh, rr, u.color);
+    }
+    let f = tk.font(F::LabelBold);
+    let w = (text.measure_t(f.font, &u.name, f.track) + 2.0 * tk.s(6.0)).ceil();
+    let (x, y, h) = (r.right() - tk.s(5.0) - w, r.y + tk.s(4.0), tk.s(16.0));
+    rrect(cv, x, y, w, h, tk.r.chip, c.badge);
+    put(text, cv, f, x, y, w, h, &u.name, u.color, Align::Center);
 }
 
 pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
@@ -1155,6 +1197,11 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         );
         y = fl.bottom() + row_gap;
     }
+    // La ligne CHORDS (la maquette `SeqChords`).
+    let ch = crate::chordui::row(b, v, j, R::new(r.x, y, r.w, 0.0));
+    if ch > 0.0 {
+        y += ch + row_gap;
+    }
     // Les neuf voies (la maquette `SeqLanes`) : le nom (62 px, son chevron),
     // 6, la gouttiere des etiquettes (34 px), 6, les pas, 6, quatre petits
     // boutons de 28 px (leur nom une fois en tete de colonne, la valeur en
@@ -1177,6 +1224,8 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let dx = kx0 + 4.0 * kk + cg;
     let arp = j.r(10).round() as i64 == 2;
     let tonal = Tonal::of(j);
+    let shown = v.chord_shown(j);
+    let pitch_span = crate::chordui::widen(v, j, &tonal, pitch_range(j, tonal.n()));
     let focus = v
         .focused_lane()
         .map(|l| l as usize)
@@ -1214,7 +1263,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         let max = tk.s(170.0);
         let min = match focus {
             Some(PITCH) => {
-                let (lo, hi) = pitch_range(j, tonal.n());
+                let (lo, hi) = pitch_span;
                 (hi - lo) as f32 * tk.s(10.0) + tk.s(22.0)
             }
             _ => 0.0,
@@ -1343,7 +1392,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         let ctl = Ctl::SeqLane(l as u8);
         if open {
             let (lo, hi) = if l == PITCH {
-                pitch_range(j, tonal.n())
+                pitch_span
             } else {
                 (lane.min, lane.max)
             };
@@ -1351,6 +1400,31 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             let ruler = Ruler::open(l, lo, hi, lane_h - tk.s(10.0), tk.s(12.0));
             let vals: Vec<f64> = (0..16).map(|k| j.r(base + k)).collect();
             let gl = guides(l, &ruler, &tonal);
+            // Sous un accord : ce que chaque pas joue, s'il bouge.
+            let sh = shown.as_ref().filter(|_| l == PITCH);
+            let moved: Vec<Option<i32>> = (0..16)
+                .map(|k| {
+                    let w = sh?.semis(&tonal, vals[k]);
+                    (!trig_off[k] && w != tonal.semis(vals[k])).then_some(w)
+                })
+                .collect();
+            let bubble = |(k, x): (usize, &f64)| match moved[k] {
+                Some(w) => format!(
+                    "{} → {}",
+                    tonal.name(tonal.note(*x)),
+                    tonal.name((tonal.tonic + w + tonal.transp).clamp(0, 127))
+                ),
+                None => value_text(l, *x, &tonal),
+            };
+            let texts = vals.iter().enumerate().map(bubble).collect();
+            let under = sh.map(|s| Under {
+                name: s.name.clone(),
+                color: s.color,
+                ys: moved
+                    .iter()
+                    .map(|w| w.map(|w| ruler.y_of(tonal.place(w))))
+                    .collect(),
+            });
             gutter(b, R::new(gx, lr.y, gw, lane_h), &ruler, &gl);
             let hot =
                 (v.hover == ctl || v.gesture_on(&ctl)).then(|| crate::step_at(lr, 16, v.mouse.0));
@@ -1368,7 +1442,8 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 ctl,
                 Look::SeqLane(Box::new(LaneLook {
                     ruler,
-                    texts: vals.iter().map(|x| value_text(l, *x, &tonal)).collect(),
+                    texts,
+                    under,
                     vals,
                     len,
                     play: running.then(|| lane_pos(j, l)),

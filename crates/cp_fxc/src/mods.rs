@@ -398,6 +398,26 @@ pub fn idle_slots(own: &[u8], copies: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Le nom de la source AMP.
+pub const AMP_NAME: &str = "AMP";
+
+/// LA SOURCE AMP : l'ampli de CP Source, tire sur un bouton comme une forme.
+/// C'est la forme de la piste qui suit l'ampli (`follow_amp` : l'ENV 1 des
+/// reglages d'avant en est une), ou la place ou elle naitra : la premiere que
+/// SHAPES montre vide, sinon la premiere libre. `own` : (place, suit
+/// l'ampli). Rend (la place 1..16, elle existe) ; rien si tout est pris.
+pub fn amp_place(own: &[(u8, bool)], copies: &[u8]) -> Option<(u8, bool)> {
+    if let Some(n) = own.iter().filter(|o| o.1).map(|o| o.0).min() {
+        return Some((n, true));
+    }
+    let slots: Vec<u8> = own.iter().map(|o| o.0).collect();
+    idle_slots(&slots, copies)
+        .first()
+        .copied()
+        .or_else(|| (1..=shapes::SLOTS as u8).find(|n| !slots.contains(n) && !copies.contains(n)))
+        .map(|n| (n, false))
+}
+
 /// Le nom d'une forme qui nait dans la place `n` : « Shape n ». Un nom qu'une
 /// forme de la piste porte deja (`own` : ses places et leurs noms) : le
 /// premier numero que ni une forme ni une des quatre premieres places vides
@@ -616,6 +636,18 @@ impl TrackMods {
             follow_amp: false,
         });
         self.list.sort_by_key(|m| m.slot);
+    }
+
+    /// La source AMP nait dans la place `n` : `shape`, l'ampli du moment, et
+    /// elle le suit.
+    pub fn add_amp(&mut self, n: u8, shape: Shape) -> bool {
+        if !self.add_named(n, AMP_NAME, shape) {
+            return false;
+        }
+        if let Some(m) = self.get_mut(shapes::code(n as usize)) {
+            m.follow_amp = true;
+        }
+        true
     }
 
     /// Une forme redessinee ou reglee : la garde. Un dessin neuf (`drawn`)
@@ -1329,6 +1361,31 @@ mod tests {
         seen.sort_by(f64::total_cmp);
         seen.dedup_by(|x, y| (*x - *y).abs() < 1e-6);
         assert!(seen.len() > 20, "elle bouge : {}", seen.len());
+    }
+
+    #[test]
+    fn the_amp_has_its_place_among_the_shapes() {
+        // Une piste vide : la premiere place ; elle ne bouge pas en naissant.
+        assert_eq!(amp_place(&[], &[]), Some((1, false)));
+        let mut t = TrackMods::default();
+        assert!(t.add_amp(1, Shape::default()));
+        let m = t.get(301).unwrap();
+        assert!(m.follow_amp && m.name == "AMP");
+        assert_eq!(amp_place(&[(1, true)], &[]), Some((1, true)));
+        assert!(!t.add_amp(1, Shape::default()));
+        // L'ENV 1 d'avant en est une, ou qu'elle soit.
+        assert_eq!(amp_place(&[(1, false), (6, true)], &[2]), Some((6, true)));
+        // Les quatre places prises : la suivante ; seize : plus rien.
+        let own: Vec<_> = (1..=4).map(|n| (n, false)).collect();
+        assert_eq!(amp_place(&own, &[5]), Some((6, false)));
+        let own: Vec<_> = (1..=16).map(|n| (n, false)).collect();
+        assert_eq!(amp_place(&own, &[]), None);
+        // Redessinee, elle n'est plus l'ampli : une autre peut naitre, sous
+        // un autre nom.
+        t.set_shape(301, Preset::Saw.shape(), true);
+        assert!(!t.get(301).unwrap().follow_amp);
+        assert!(t.add_amp(2, Shape::default()));
+        assert_eq!(t.get(302).unwrap().name, "Shape 2");
     }
 
     #[test]

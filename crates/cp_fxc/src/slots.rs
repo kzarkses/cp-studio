@@ -660,6 +660,8 @@ pub mod seq {
     pub const PAT: usize = 219;
     pub const MASK: usize = 220;
     pub const REQ: usize = 222;
+    /// La place dans la suite d'accords (seiziemes ; -1 : rien ne la suit).
+    pub const CHORD_AT: usize = 249;
     /// La demande « tout effacer » : seize patterns a leurs defauts, un seul
     /// defini, le premier (`pt_resetall` du JSFX).
     pub const OP_RESET: u32 = 6;
@@ -667,8 +669,8 @@ pub mod seq {
     /// derniere note, la demande de des, le canal rapide, le pattern courant,
     /// son masque, le suivant, la demande, le canal et le jeton des
     /// patterns) : ni ranges quand le sequenceur part, ni remis par Init.
-    pub const INTERNAL: [usize; 15] = [
-        12, 13, 14, 15, 16, 17, 18, 19, 218, 219, 220, 221, 222, 225, 226,
+    pub const INTERNAL: [usize; 16] = [
+        12, 13, 14, 15, 16, 17, 18, 19, 218, 219, 220, 221, 222, 225, 226, CHORD_AT,
     ];
 }
 

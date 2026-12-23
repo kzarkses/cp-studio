@@ -17,8 +17,10 @@ use crate::panels::SRC;
 use cp_ui::Icon;
 
 mod amp;
+mod ampsrc;
 mod axis;
 mod big;
+mod chord;
 mod device;
 mod fxpopup;
 mod modpop;
@@ -140,11 +142,13 @@ fn world() -> World {
     t.pad.zone = [0.1, 0.9, 0.2, 0.8];
     t.macro_names[0] = "Cutoff".into();
     let mut seq = Js {
-        raw: vec![0.0; 230],
-        norm: vec![0.5; 230],
+        raw: vec![0.0; 250],
+        norm: vec![0.5; 250],
         enabled: true,
     };
     seq.raw[0] = 1.0;
+    seq.raw[230] = 1.0;
+    seq.raw[249] = -1.0;
     for l in 0..9 {
         let b = panels::lane_base(l);
         seq.raw[b + 16] = 16.0;
@@ -2667,7 +2671,7 @@ fn a_hover_repaints_the_value_bubble_whole() {
         None,
     ];
     for (k, at) in spots.into_iter().enumerate() {
-        let (x, y) = at.unwrap_or((500.0, 545.0));
+        let (x, y) = at.unwrap_or((-10.0, -10.0));
         v.event(&mv(x, y, none()));
         paint_frame(&mut b, &mut v, &d);
         let bubble = v
@@ -3560,7 +3564,7 @@ fn the_scales_and_the_law_are_those_of_the_jsfx() {
         "tonic = 12 * (floor(seq_oct + 0.5) + 1) + floor(seq_root + 0.5);",
         "transp = floor(seq_transp + 0.5);",
         "  d = floor(d + 0.5);\r\n  oc = floor(d / NDEG);\r\n  i = d - oc * NDEG;\r\n  oc * 12 + DEG[i];",
-        "nt = tonic + deg_semi(sp(1, POS[1])) + 12 * floor(sp(2, POS[2]) + 0.5) + transp + in_tr;",
+        "nt = tonic + ch_under(deg_semi(sp(1, POS[1])), tT) + 12 * floor(sp(2, POS[2]) + 0.5) + transp + in_tr;",
         "nt = floor(nt + 0.5);",
         "slider43:l1_s0=0<-7,14,1>Pitch 1",
     ] {

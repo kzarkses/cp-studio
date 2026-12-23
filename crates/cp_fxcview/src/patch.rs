@@ -1730,7 +1730,7 @@ impl View {
                 let Some(g) = d.guids.seq.as_deref() else {
                     return Vec::new();
                 };
-                (0..230)
+                (0..250)
                     .filter(|&p| crate::seq_modulable(p))
                     .map(|p| {
                         let k = cp_fxc::model::pkey(g, p);

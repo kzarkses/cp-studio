@@ -2716,6 +2716,10 @@ impl SelfTest {
                         format!("Piste sans WorkStation : {what}"),
                     );
                 }
+                // L'ampli tire comme une source, la ligne CHORDS.
+                act("ampsrc");
+                let st = out();
+                self.say(st.starts_with("ampsrc OK"), format!("AMP, CHORDS : {st}"));
                 self.keys_step = 4;
                 self.ui_at = Some(Instant::now());
                 false

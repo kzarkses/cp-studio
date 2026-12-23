@@ -1326,7 +1326,8 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             y += osc.total + gap;
         }
         if !is_open(bd) {
-            y += closed_line(b, bd, r, y) + gap;
+            let dot = crate::shapes::amp_source(d).filter(|_| is_amp(bd));
+            y += closed_line(b, bd, r, y, dot) + gap;
             continue;
         }
         if is_amp(bd) {
@@ -1441,7 +1442,15 @@ fn amp_geo(b: &B, m: &M, bd: &Band, w: f32, extra: f32) -> AmpGeo {
     }
 }
 
-/// La tete de l'AMP : (chevron) AMP, la puce du preset, le grand editeur,
+/// Le point de l'ampli : tire sur un bouton, l'ampli le module (la source
+/// AMP, `shapes::amp_source`) ; creux tant qu'elle n'existe pas.
+fn amp_dot(b: &mut B, at: (f32, f32), (slot, lives): (i32, bool)) {
+    let c = crate::build::src_color(b.th, slot);
+    b.grip(at, b.s(7.0), b.s(16.0), Ctl::AmpDot(slot), c, !lives);
+}
+
+/// La tete de l'AMP : (chevron) AMP, son point, la puce du preset, le grand
+/// editeur,
 /// le retour a l'ADSR (quand la forme est dessinee), l'aide. En colonne
 /// (la maquette) ou en ligne (etroite). `fold` : la ligne du nom ouvre ou
 /// ferme la bande (l'accordeon).
@@ -1487,6 +1496,14 @@ fn place_amp_head(b: &mut B, d: &Data, r: R, col: bool, fold: bool) {
         c.bright,
         Align::Left,
     );
+    let dot = crate::shapes::amp_source(d);
+    let mut head_w = name_w;
+    if let Some(s) = dot {
+        let ds = b.s(7.0);
+        let x = r.x + name_w + tk.sp.x5;
+        amp_dot(b, (x + ds / 2.0, ly + line / 2.0), s);
+        head_w += tk.sp.x5 + ds;
+    }
     let tip = if drawn {
         "Starting preset (the shape was redrawn by hand): ADSR, Pluck, Pad, Swell, Gate"
     } else {
@@ -1497,7 +1514,7 @@ fn place_amp_head(b: &mut B, d: &Data, r: R, col: bool, fold: bool) {
         let pr = R::new(r.x, ly + line + g6, pw, bh);
         (pr, r.x, pr.bottom() + g6)
     } else {
-        let pr = R::new(r.x + name_w + b.s(8.0), r.y, pw, bh);
+        let pr = R::new(r.x + head_w + b.s(8.0), r.y, pw, bh);
         (pr, pr.right() + g4, r.y)
     };
     b.push(
@@ -1664,7 +1681,8 @@ fn row_band(rows: Vec<Vec<Cell>>) -> Band {
 
 /// Une bande fermee de l'accordeon : une ligne (24 px) qui resume : le
 /// chevron, le nom, le sous-titre, un petit dessin, les valeurs a droite.
-fn closed_line(b: &mut B, bd: &Band, r: R, y: f32) -> f32 {
+/// `dot` : la source AMP (son point, au bout de la ligne de l'ampli).
+fn closed_line(b: &mut B, bd: &Band, r: R, y: f32, dot: Option<(i32, bool)>) -> f32 {
     let tk = b.tk;
     let lh = b.s(24.0);
     let lr = R::new(r.x, y, r.w, lh);
@@ -1680,6 +1698,12 @@ fn closed_line(b: &mut B, bd: &Band, r: R, y: f32) -> f32 {
         r.w - 2.0 * (1.0 + tk.sp.x6),
         lh - 2.0 * (1.0 + tk.sp.x2),
     );
+    let mut inner = inner;
+    if let Some(s) = dot {
+        let ds = b.s(7.0);
+        amp_dot(b, (inner.right() - ds / 2.0, inner.cy()), s);
+        inner.w -= ds + tk.sp.x6;
+    }
     let g4 = tk.sp.x4;
     // La tete en ligne (sans sa cible : la ligne entiere l'est).
     let head_w = b.s(10.0)

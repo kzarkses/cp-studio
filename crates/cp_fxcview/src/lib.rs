@@ -21,6 +21,7 @@ pub mod amp;
 pub mod axisui;
 pub mod big;
 mod build;
+pub mod chordui;
 mod damage;
 mod devdisp;
 pub mod device;
@@ -447,7 +448,7 @@ impl Ctl {
     /// son editeur) : le survoler allume les boutons qu'il mene.
     pub(crate) fn source(&self) -> Option<i32> {
         match self {
-            Ctl::Tile(s) | Ctl::TileDot(s) | Ctl::HeadDot(s) => Some(*s),
+            Ctl::Tile(s) | Ctl::TileDot(s) | Ctl::HeadDot(s) | Ctl::AmpDot(s) => Some(*s),
             _ => None,
         }
     }
@@ -566,6 +567,9 @@ pub enum Ctl {
     /// Le point de la tete d'un editeur de modulateur (le panneau, PATCH, le
     /// grand editeur) : il se tire sur un bouton comme celui de sa tuile.
     HeadDot(i32),
+    /// Le point de l'ampli de Source (la bande AMP, son grand editeur) : la
+    /// source AMP (`mods::amp_place`), qui nait au premier lacher.
+    AmpDot(i32),
     /// L'interrupteur du modulateur choisi (une forme : son curseur « On » ;
     /// une source sans slot : tous ses liens).
     SlotOn,
@@ -703,6 +707,8 @@ pub enum Ctl {
     SeqRail(u8),
     SeqRoll(u8),
     SeqRollAll,
+    /// La ligne CHORDS et ses fenetres (`chordui`).
+    Chord(chordui::C),
     KbFold,
     Key(u8),
     /// Un global du projet sans copie sur cette piste : un clic l'y pose.
@@ -863,6 +869,8 @@ pub enum Act {
     /// SUSTAIN (par `cp_shape::edit`) ; `true` : la fin d'un geste, le pas
     /// d'annulation (sinon une ecriture du geste en cours, que le son suit).
     ShapeDraw(i32, Box<cp_shape::Shape>, bool),
+    /// La suite d'accords du pattern courant devient celle-ci.
+    Chords(Box<cp_fxc::chords::Prog>),
 }
 
 /// Une touche : a nous, du texte, ou a REAPER.
@@ -1070,6 +1078,8 @@ enum Drag {
     },
     /// La pastille d'un axe de ROLL, tiree : son reglage.
     Axis(axisui::AxisDrag),
+    /// Un accord de la ligne CHORDS, ou son bord.
+    Chord(chordui::ChordDrag),
     /// Un effet tire dans la chaine par sa poignee ou son en-tete (`head` :
     /// sans bouger, c'est un clic) : lequel, d'ou, les bords de la liste.
     Grip {
@@ -1234,6 +1244,8 @@ pub struct View {
     pub amp: amp::AmpView,
     /// ROLL partout : le menu d'un bouton, le popover des reglages.
     pub(crate) roll: rollui::RollUi,
+    /// La ligne CHORDS du sequenceur.
+    pub chord: chordui::ChordUi,
     /// Les devices maison du panneau Effects (le choisi, la poignee tiree,
     /// leurs affichages).
     pub dev: device::Devs,
@@ -1318,6 +1330,7 @@ impl View {
             carry_hint: String::new(),
             amp: amp::AmpView::default(),
             roll: rollui::RollUi::default(),
+            chord: chordui::ChordUi::default(),
             dev: device::Devs::default(),
         }
     }
@@ -1412,6 +1425,7 @@ impl View {
         self.tray = None;
         self.roll.menu = None;
         self.roll.settings = false;
+        self.chord_close();
         self.carry = None;
         self.carry_hint.clear();
         self.zone_preview = None;
@@ -1507,6 +1521,9 @@ impl View {
             return;
         }
         let one = s.lines().next().unwrap_or("");
+        if self.chord_text(one) {
+            return;
+        }
         if self.patch.on && self.patch.find_focus {
             self.patch.find.insert(one);
             self.mark();
@@ -1631,6 +1648,7 @@ impl View {
                 self.close_big();
                 self.close_mod_pop();
                 self.roll_close();
+                self.chord_close();
                 self.patch.find_focus = false;
             }
         }
@@ -1641,6 +1659,7 @@ impl View {
         self.big_prepare(d, th, w, h);
         self.modpop_prepare(d);
         self.roll_prepare(d);
+        self.chord_prepare(d);
         let (items, content) = build::build(self, d, th, w, h);
         self.prev = std::mem::replace(&mut self.items, items);
         self.content_h = content;
@@ -1669,6 +1688,7 @@ impl View {
         // Le popover d'un bouton module : ferme si l'image ne l'a pas pose.
         self.modpop_after(d, th);
         self.roll_after();
+        self.chord_after();
         let ov = self.overlay();
         self.prev_overlay = std::mem::replace(&mut self.drawn_overlay, ov);
         self.prev_dock_hot = std::mem::replace(&mut self.drawn_dock_hot, self.dock.lit());
@@ -1825,7 +1845,14 @@ impl View {
                 KeyUse::NotMine
             };
         }
-        let typing = self.search_focus || (self.patch.on && self.patch.find_focus);
+        let typing = self.typing();
+        // Un accord ne prend pas d'espace : elle reste au transport.
+        if self.chord.typing && vk_code == vk::SPACE {
+            return KeyUse::NotMine;
+        }
+        if vk_code == vk::ESCAPE && self.chord.open.is_some() {
+            return KeyUse::Eat;
+        }
         // Echap ferme le popover d'un bouton module, le menu d'un bouton, les
         // reglages de ROLL.
         if !typing
@@ -1876,6 +1903,11 @@ impl View {
         }
     }
 
+    /// Un champ de la vue a le clavier.
+    pub fn typing(&self) -> bool {
+        self.search_focus || self.chord.typing || (self.patch.on && self.patch.find_focus)
+    }
+
     /// Un caractere tape : la recherche, si elle a le clavier.
     pub fn char(&mut self, c: char) -> Option<Act> {
         if self.pop.is_some() {
@@ -1884,6 +1916,9 @@ impl View {
         if self.patch.on && self.patch.find_focus && !c.is_control() {
             self.patch.find.char(c);
             self.mark();
+            return Some(Act::Changed);
+        }
+        if !c.is_control() && self.chord_text(c.encode_utf8(&mut [0; 4])) {
             return Some(Act::Changed);
         }
         if !self.search_focus || c.is_control() {
@@ -1925,7 +1960,10 @@ impl View {
             self.close_big();
             return Some(Act::Changed);
         }
-        let typing = self.search_focus || (self.patch.on && self.patch.find_focus);
+        if let Some(a) = self.chord_key(vk_code, m) {
+            return a;
+        }
+        let typing = self.typing();
         if !typing && vk_code == vk::ESCAPE && self.modpop.is_some() {
             self.close_mod_pop();
             return Some(Act::Changed);
@@ -2164,6 +2202,10 @@ impl View {
             self.cancel();
         }
         let c = self.hit(x, y);
+        // La fenetre d'un accord, ouverte : elle garde l'appui ou se ferme.
+        if let Some(a) = self.chord_veil(&c, b) {
+            return a;
+        }
         // ROLL partout : ses popovers prennent l'appui ; un clic droit sur un
         // bouton ouvre son menu.
         if let Some(a) = self.axis_press(&c, x, y, b, dbl, mods) {
@@ -2182,6 +2224,9 @@ impl View {
         if self.patch.find_focus && c != Ctl::PalFind {
             self.patch.find_focus = false;
             self.mark();
+        }
+        if let Some(a) = self.chord_press(&c, x, b, mods) {
+            return a;
         }
         // Le grand editeur : son dessin, son voile ; une tuile de forme
         // double-cliquee l'ouvre.
@@ -2256,7 +2301,9 @@ impl View {
                 Ctl::FxSet(k, _) => Some(Act::Menu(Ctl::Knob(k), x, y)),
                 // Le point d'une source, sur sa tuile ou dans la tete de son
                 // editeur : le menu de sa tuile.
-                Ctl::TileDot(s) | Ctl::HeadDot(s) => Some(Act::Menu(Ctl::Tile(s), x, y)),
+                Ctl::TileDot(s) | Ctl::HeadDot(s) | Ctl::AmpDot(s) => {
+                    Some(Act::Menu(Ctl::Tile(s), x, y))
+                }
                 c => Some(Act::Menu(c, x, y)),
             };
         }
@@ -2373,9 +2420,16 @@ impl View {
                 });
                 Some(Act::PadPress(p0.0, p0.1))
             }
-            (c @ (Ctl::TileDot(_) | Ctl::HeadDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_)), _) => {
+            (
+                c @ (Ctl::TileDot(_)
+                | Ctl::HeadDot(_)
+                | Ctl::AmpDot(_)
+                | Ctl::MacroDot(_)
+                | Ctl::AxisDot(_)),
+                _,
+            ) => {
                 let slot = match c {
-                    Ctl::TileDot(s) | Ctl::HeadDot(s) => *s,
+                    Ctl::TileDot(s) | Ctl::HeadDot(s) | Ctl::AmpDot(s) => *s,
                     Ctl::MacroDot(n) => 210 + *n as i32,
                     Ctl::AxisDot(0) => -1,
                     _ => -2,
@@ -2391,7 +2445,7 @@ impl View {
                         {
                             Tap::Expand
                         }
-                        Ctl::HeadDot(_) => Tap::Nothing,
+                        Ctl::HeadDot(_) | Ctl::AmpDot(_) => Tap::Nothing,
                         _ => Tap::Pick,
                     },
                 });
@@ -2972,6 +3026,7 @@ impl View {
             }
             Drag::RollSlide { what, r, fine } => self.roll_slide(what, r, x, fine),
             Drag::Axis(g) => self.axis_drag(g, x, y, mods),
+            Drag::Chord(g) => self.chord_drag(g, x, mods),
         }
     }
 
@@ -3111,6 +3166,7 @@ impl View {
             }
             Some(Drag::Key(n)) => Some(Act::Note(n, false)),
             Some(Drag::RollSlide { .. }) => Some(Act::Changed),
+            Some(Drag::Chord(g)) => self.chord_up(g),
             Some(Drag::Axis(g)) if g.moved => Some(Act::Changed),
             Some(Drag::Axis(g)) => Some(Act::Click(Ctl::RollAxis(g.axis), mods)),
             Some(Drag::Press { ctl, mods }) => {
@@ -3131,6 +3187,9 @@ impl View {
                     return a;
                 }
                 if let Some(a) = self.patch_click(&ctl, mods) {
+                    return a;
+                }
+                if let Some(a) = self.chord_click(&ctl) {
                     return a;
                 }
                 if self.source_click(&ctl) || self.seq_click(&ctl) {
@@ -3242,7 +3301,9 @@ impl View {
             return None;
         }
         // Les popovers de ROLL : rien ne defile dessous.
-        if matches!(c, Ctl::RollCard(_) | Ctl::RollMenu(_) | Ctl::RollPop(_)) {
+        if matches!(c, Ctl::RollCard(_) | Ctl::RollMenu(_) | Ctl::RollPop(_))
+            || matches!(c, Ctl::Chord(k) if k.floats())
+        {
             return None;
         }
         // Le grand editeur ouvert : seuls ses boutons tournent, rien ne

@@ -1511,6 +1511,22 @@ impl App {
     // La fenetre
     // -----------------------------------------------------------------------
 
+    /// Une autre vue envoie une melodie (la boucle du sequenceur) : elle
+    /// prend la place de celle qu'on harmonise (Ctrl+Z la rend), la fenetre
+    /// s'ouvre dessus.
+    pub(crate) fn hmy_take_melody(&mut self, mel: Vec<(Option<u8>, f64)>) {
+        if mel.iter().any(|n| n.0.is_some()) && mel != self.hmy.st.mel {
+            self.hmy_snap();
+            let st = &mut self.hmy.st;
+            st.mel = mel;
+            st.pins.clear();
+            st.slot = 0;
+            st.mel_changed();
+        }
+        self.hmy_act(vec![Act::Mode(Mode::Melody)]);
+        self.queue(WinOp::HmyOpen);
+    }
+
     pub(crate) fn hmy_toggle(&mut self) {
         if self.hmy.win.as_ref().is_some_and(|w| ui::is_shown(w.hwnd)) && !self.hmy_hidden_in_band()
         {

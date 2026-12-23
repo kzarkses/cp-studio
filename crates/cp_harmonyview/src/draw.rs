@@ -21,25 +21,8 @@ pub(crate) const INK: Color = rgb(17, 19, 22);
 
 /// OKLCH vers sRGB.
 pub(crate) fn tint_color(t: Tint) -> Color {
-    let hr = t.h.to_radians();
-    let (a, b) = (t.c * hr.cos(), t.c * hr.sin());
-    let l_ = t.l + 0.396_337_777_4 * a + 0.215_803_757_3 * b;
-    let m_ = t.l - 0.105_561_345_8 * a - 0.063_854_172_8 * b;
-    let s_ = t.l - 0.089_484_177_5 * a - 1.291_485_548 * b;
-    let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
-    let r = 4.076_741_662_1 * l3 - 3.307_711_591_3 * m3 + 0.230_969_929_2 * s3;
-    let g = -1.268_438_004_6 * l3 + 2.609_757_401_1 * m3 - 0.341_319_396_5 * s3;
-    let bb = -0.004_196_086_3 * l3 - 0.703_418_614_7 * m3 + 1.707_614_701 * s3;
-    let gam = |x: f64| {
-        let x = x.clamp(0.0, 1.0);
-        let v = if x <= 0.003_130_8 {
-            12.92 * x
-        } else {
-            1.055 * x.powf(1.0 / 2.4) - 0.055
-        };
-        (v * 255.0).round().clamp(0.0, 255.0) as u8
-    };
-    rgb(gam(r), gam(g), gam(bb))
+    let (r, g, b) = t.rgb8();
+    rgb(r, g, b)
 }
 
 /// La couleur d'un accord : la tonalite ou il mene, sa tension.

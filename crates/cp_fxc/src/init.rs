@@ -263,7 +263,7 @@ mod tests {
             fx: vec![
                 fx(FxKind::Mix, "{MIX}", crate::slots::mix::COUNT),
                 fx(FxKind::Keys, "{KEYS}", kbd::COUNT),
-                fx(FxKind::Seq, "{SEQ}", 230),
+                fx(FxKind::Seq, "{SEQ}", 250),
                 fx(FxKind::Notes, "{NOTES}", notes::COUNT),
                 fx(FxKind::Shapes, "{SHAPES}", crate::slots::shapes::COUNT),
                 fx(FxKind::Source, "{SRC}", cp_source::N_PARAMS),
@@ -347,16 +347,16 @@ mod tests {
     #[test]
     fn sliders_go_back_to_their_defaults_but_the_internal_ones() {
         let mut text = String::from("desc:t\n");
-        for n in 1..=230 {
+        for n in 1..=250 {
             text.push_str(&format!("slider{n}:s{n}={}<0,1000,1>S{n}\n", n % 7));
         }
         let sl = js(&text);
-        assert_eq!(sl.len(), 230);
+        assert_eq!(sl.len(), 250);
         let def = |p: usize| ((p + 1) % 7) as f64;
         assert!(seq_writes(&sl, &def).is_empty());
         let moved = |p: usize| def(p) + 3.0;
         let w = seq_writes(&sl, &moved);
-        assert_eq!(w.len(), 230 - seq::INTERNAL.len());
+        assert_eq!(w.len(), 250 - seq::INTERNAL.len());
         assert!(
             w.iter()
                 .all(|(p, v)| !seq::INTERNAL.contains(p) && *v == def(*p))

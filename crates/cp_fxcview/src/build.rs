@@ -541,6 +541,8 @@ pub enum Look {
     /// ROLL partout : les marques d'un bouton, le menu d'un bouton, les
     /// reglages, la zone ROLL du Pad (`rollui::RLook`).
     Roll(Box<crate::rollui::RLook>),
+    /// La ligne CHORDS et ses fenetres (`chordui::CLook`).
+    Chord(Box<crate::chordui::CLook>),
     /// Une puce ou lacher une pastille (un lien du bouton vise) : son point,
     /// « Shape 1 · 35 % ».
     DropChip {
@@ -967,6 +969,7 @@ pub(crate) fn label_of(d: &Data, slot: i32) -> String {
         .find(|m| m.slot == Some(slot))
         .map(|m| m.name.clone())
         .unwrap_or_else(|| match Cat::of(slot) {
+            Some(_) if crate::shapes::amp_source(d) == Some((slot, false)) => mods::AMP_NAME.into(),
             Some(_) => mods::default_name(slot),
             None => long_label(slot),
         })
@@ -1214,6 +1217,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
     crate::rollui::marks(&mut b.items, v, d, &tk);
     crate::modpop::overlay(&mut b, v, d, w, h);
     crate::rollui::overlay(&mut b, v, d, w, h);
+    crate::chordui::overlay(&mut b, v, w, h);
     toast(&mut b, d, h - foot);
     value_bubble(&mut b, v, d, w, h);
     (b.items, content)
@@ -3423,6 +3427,8 @@ struct TileOf {
     /// Une place vide de SHAPES (`mods::idle_slots`) : rien sur la piste ;
     /// un clic, ou sa pastille tiree sur un bouton, y fait naitre un sinus.
     idle: bool,
+    /// La source AMP, pas encore nee : son dessin est l'ampli de Source.
+    amp: bool,
 }
 
 /// Les places vides de SHAPES sur la piste montree : (la place 1..16, le nom
@@ -3493,13 +3499,15 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 color: col,
                 on,
                 count: d.t.use_count(slot),
-                pts: if t.idle {
+                pts: if t.amp {
+                    crate::shapes::wave_pts(&crate::shapes::amp_shape(d), 48)
+                } else if t.idle {
                     crate::shapes::wave_pts(&cp_shape::Shape::default(), 48)
                 } else {
                     crate::shapes::mini(d, Some(slot), 0)
                 },
                 glyph: if t.idle {
-                    Some(true)
+                    Some(!t.amp)
                 } else {
                     crate::shapes::glyph_of(d, Some(slot), 0)
                 },
@@ -3508,7 +3516,9 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 hl: v.hover.source() == Some(slot),
                 idle: t.idle,
             },
-            if t.idle {
+            if t.amp {
+                "The amp of Source · drag its dot onto a knob · click: add it"
+            } else if t.idle {
                 "Not used yet · click: add this shape · drag its dot onto a knob"
             } else {
                 "Click: edit · Alt+click: remove · drag the dot onto a knob · right-click: more"
@@ -3550,6 +3560,7 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 name: m.name.clone(),
                 color: m.color,
                 idle: false,
+                amp: false,
             })
             .collect();
         let fixed = |s: i32| TileOf {
@@ -3558,6 +3569,7 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             name: mods::default_name(s),
             color: 0,
             idle: false,
+            amp: false,
         };
         match cat {
             Cat::Shape => {
@@ -3566,6 +3578,20 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                     idle: true,
                     ..fixed(cp_fxc::slots::shapes::code(n as usize))
                 }));
+                // L'AMPLI DE SOURCE, toujours la : dans la premiere place
+                // vide, ou apres les formes s'il n'y en a plus.
+                if let Some((s, false)) = crate::shapes::amp_source(d) {
+                    let amp = TileOf {
+                        name: mods::AMP_NAME.into(),
+                        idle: true,
+                        amp: true,
+                        ..fixed(s)
+                    };
+                    match tiles.iter_mut().find(|t| t.slot == Some(s)) {
+                        Some(t) => *t = amp,
+                        None => tiles.push(amp),
+                    }
+                }
                 tiles.sort_by_key(|t| t.slot);
             }
             Cat::Seq if d.seq.is_some() => tiles.extend([221, 222].map(fixed)),

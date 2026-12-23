@@ -59,6 +59,7 @@ impl App {
         let step = r.ext_get(SECTION, "selftest_fxc_step").unwrap_or_default();
         let out = match step.as_str() {
             "blank" => self.fxc_selftest_blank(),
+            "ampsrc" => self.fxc_selftest_ampsrc(),
             "run" => self.fxc_selftest_run(),
             "state" => format!("state {}", self.fxc_state_line()),
             "clean" => self.fxc_selftest_clean(),
@@ -905,6 +906,133 @@ impl App {
             "blank {} {}",
             if ok { "OK" } else { "FAIL" },
             list.join(" ")
+        )
+    }
+
+    /// LA SOURCE AMP ET LA LIGNE CHORDS sur une piste neuve : le point de
+    /// l'ampli tire sur CUTOFF fait naitre la forme AMP et la lie, elle suit
+    /// l'attaque ; une suite d'accords s'ecrit dans le sequenceur et se
+    /// relit, la tonique changee la transpose.
+    fn fxc_selftest_ampsrc(&mut self) -> String {
+        use cp_fxc::chords::{Chord, Follow, Prog, SEV, TRI};
+        use cp_fxcview::chordui;
+        use cp_source::p;
+        let r = self.r;
+        let prev = (self.fxc.tk, self.fxc.guid.clone(), self.fxc.locked);
+        let Some(t) = r.xc_insert_track_end() else {
+            return "ampsrc FAIL no track".into();
+        };
+        r.xc_set_track_name(t, TRACK);
+        for o in (0..r.xc_track_count()).filter_map(|i| r.xc_track_index(i)) {
+            r.xc_set_track_value(o, "I_SELECTED", (o == t) as u8 as f64);
+        }
+        if self.fxc.win.is_none() {
+            self.fxc_open();
+        }
+        let patch = std::mem::replace(&mut self.fxc.view.patch.on, false);
+        self.fxc_arrive(Some(t), r.xc_guid(t).unwrap_or_default());
+        self.fxc.locked = true;
+        let click = |a: &mut App, c: Ctl| a.fxc_act(Act::Click(c, Mods::default()));
+        click(self, Ctl::StartSynth);
+        self.fxc.view.show_panel("source");
+        self.fxc_sync_tick(false);
+        let mut out = vec![("place", self.mods_amp() == Some((1, false)))];
+        // Le point de l'ampli sur CUTOFF.
+        let cut = Ctl::Js(panels::SRC, p::CUTOFF);
+        let mouse = self.fxc_selftest_drag(Ctl::AmpDot(301), cut);
+        let own = |a: &App| {
+            let m = a.fxc.own.get(301)?;
+            Some((m.name.clone(), m.follow_amp, m.shape.clone()?))
+        };
+        let born = own(self);
+        out.push((
+            "born",
+            born.as_ref().is_some_and(|b| b.0 == "AMP" && b.1)
+                && self.mods_amp() == Some((1, true)),
+        ));
+        let (sfx, shp) = (
+            self.fxc.chain.find(FxKind::Source),
+            self.fxc.chain.find(FxKind::Shapes),
+        );
+        let link = sfx.and_then(|s| self.fxc_test_link(t, s, p::CUTOFF));
+        out.push((
+            "link",
+            shp.is_some() && link == shp.map(|h| (h as i64, shapes::out(1) as i64)),
+        ));
+        out.push((
+            "lit",
+            shp.is_some_and(|h| r.xc_get_raw(t, h, shapes::p(1, shapes::Field::On)).0 > 0.5),
+        ));
+        // L'attaque change : la source la suit.
+        if let Some(s) = sfx {
+            r.xc_set(t, s, p::ATTACK, 0.6);
+        }
+        self.fxc_follow_amp(true);
+        out.push((
+            "follows",
+            born.is_some() && own(self).map(|o| o.2) != born.map(|o| o.2),
+        ));
+        // Le « + » laisse sa place a l'ampli et pose la forme 2.
+        self.mods_add(cp_fxc::mods::Cat::Shape);
+        out.push(("plus", self.fxc.own.has(302)));
+        // CHORDS : une suite, ecrite, relue ; puis la tonique change.
+        click(self, Ctl::SeqAdd);
+        self.fxc_sync_tick(false);
+        let fx = self.fxc.chain.find(FxKind::Seq);
+        out.push(("sliders", fx.is_some_and(|f| r.xc_param_count(t, f) >= 250)));
+        let prog = Prog {
+            on: true,
+            follow: Follow::Key,
+            list: vec![
+                Chord::new(0, TRI, 16),
+                Chord::new(5, SEV, 8),
+                Chord {
+                    alt: -1,
+                    ..Chord::new(6, TRI, 8)
+                },
+            ],
+        };
+        self.fxc_act(Act::Chords(Box::new(prog.clone())));
+        let read = |a: &App| {
+            let f = fx?;
+            let j = cp_fxcview::Js {
+                raw: (0..250).map(|i| r.xc_get_raw(t, f, i).0).collect(),
+                norm: vec![0.0; 250],
+                enabled: true,
+            };
+            let same = a.fxc.seq.as_ref().map(chordui::prog_of)?;
+            let p = chordui::prog_of(&j);
+            (p == same).then_some(p)
+        };
+        out.push(("chords", read(self).as_ref() == Some(&prog)));
+        click(self, Ctl::Chord(chordui::C::Roll));
+        let rolled = read(self);
+        out.push((
+            "dice",
+            rolled.is_some_and(|p| {
+                p != prog && p.list.iter().map(|c| c.n).eq(prog.list.iter().map(|c| c.n))
+            }),
+        ));
+        // La piste part, la suite du test retrouve la sienne.
+        self.fxc.dirty_at = None;
+        self.fxc.view.patch.on = patch;
+        self.fxc_arrive(prev.0, prev.1);
+        self.fxc.locked = prev.2;
+        for o in (0..r.xc_track_count()).filter_map(|i| r.xc_track_index(i)) {
+            r.xc_set_track_value(o, "I_SELECTED", (o == t) as u8 as f64);
+        }
+        r.main_on_command(40005);
+        self.fxc_sync_tick(false);
+        let ok = out.iter().all(|o| o.1);
+        let list: Vec<String> = out
+            .iter()
+            .map(|(k, v)| format!("{k}={}", *v as u8))
+            .collect();
+        format!(
+            "ampsrc {} {} mouse={}",
+            if ok { "OK" } else { "FAIL" },
+            list.join(" "),
+            mouse as u8
         )
     }
 
@@ -1877,7 +2005,7 @@ impl App {
         self.fxc_render(true);
         let v = &self.fxc.view;
         let (Some((x0, y0)), Some((x1, y1))) = (v.spot(&from), v.spot(&to)) else {
-            if let Ctl::TileDot(s) | Ctl::HeadDot(s) = from {
+            if let Ctl::TileDot(s) | Ctl::HeadDot(s) | Ctl::AmpDot(s) = from {
                 self.fxc_act(Act::Drop(s, to));
             }
             return false;

@@ -11,8 +11,8 @@
 //!   aller-retour), de `stepT = stepB / vitesse de TRIG` noires chacun.
 //!   Chaque voie lit son pas a la date du pas de TRIG, avec sa propre
 //!   longueur et sa propre vitesse (la polyrythmie).
-//! - La hauteur : `tonique + degre de la gamme (PITCH) + 12 x OCT +
-//!   transposition`, arrondie, bornee a 0..127 ; la velocite arrondie,
+//! - La hauteur : `tonique + degre de la gamme (PITCH), deplace par l'accord
+//!   de la ligne CHORDS (`chords`) + 12 x OCT + transposition`, arrondie, bornee a 0..127 ; la velocite arrondie,
 //!   bornee a 1..127 ; le swing retarde les pas impairs.
 //! - La duree : GATE % de l'ecart jusqu'au pas suivant (swing compris). Le
 //!   JSFX compte en echantillons : `floor(GATE x 0,01 x ecart) - 1`, au moins
@@ -37,8 +37,10 @@
 //!   (l'arpege suit des notes tenues) ; les notes entrantes ne transposent
 //!   rien.
 
+use crate::chords::{Key, Prog};
+
 /// Le nombre de valeurs d'un pattern (`NPV` du JSFX).
-pub const NPV: usize = 207;
+pub const NPV: usize = 226;
 
 /// Le recouvrement d'une note glissee sur la suivante (un tic a 960 par
 /// noire) : la note suivante part avant la fin de celle-ci.
@@ -91,6 +93,9 @@ pub mod at {
     }
     pub const ARP_ORDER: usize = 205;
     pub const ARP_OCT: usize = 206;
+    /// La ligne CHORDS : allumee, sa loi, le nombre d'accords, les accords
+    /// (`chords::Prog::values`).
+    pub const CHORDS: usize = 207;
 }
 
 /// `SPDT` : les vitesses d'une voie. Les tiers du JSFX
@@ -147,11 +152,12 @@ pub fn default_of(i: usize) -> f64 {
         }
         205 => 0.0,
         206 => 1.0,
+        207 => 1.0,
         _ => 0.0,
     }
 }
 
-/// Un pattern : ses 207 valeurs dans l'ordre du JSFX (PATP).
+/// Un pattern : ses 226 valeurs dans l'ordre du JSFX (PATP).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pattern(pub Vec<f64>);
 
@@ -163,7 +169,8 @@ impl Pattern {
             0..7 => 3 + i,
             7..205 => 20 + (i - 7),
             205 => 227,
-            _ => 228,
+            206 => 228,
+            _ => 230 + (i - at::CHORDS),
         }
     }
 
@@ -171,6 +178,17 @@ impl Pattern {
     /// parametre p.
     pub fn from_params(get: impl Fn(usize) -> f64) -> Pattern {
         Pattern((0..NPV).map(|i| get(Pattern::param_of(i))).collect())
+    }
+
+    /// Sa ligne CHORDS.
+    pub fn prog(&self) -> Prog {
+        Prog::of_values(|i| self.get(at::CHORDS + i))
+    }
+
+    pub fn set_prog(&mut self, p: &Prog) {
+        for (i, v) in p.values().into_iter().enumerate() {
+            self.set(at::CHORDS + i, v);
+        }
     }
 
     /// Les defauts (PDEF) : un pattern efface.
@@ -310,6 +328,8 @@ struct Law {
     degs: Vec<f64>,
     tonic: f64,
     transp: f64,
+    /// La ligne CHORDS, si la boucle la suit, et sa tonalite.
+    prog: Option<(Prog, Key)>,
 }
 
 impl Law {
@@ -342,6 +362,12 @@ impl Law {
         if degs.is_empty() {
             degs.push(0.0);
         }
+        let root = jround(p.get(at::ROOT));
+        let prog = p.prog();
+        let prog = prog.plays().then(|| {
+            let d: Vec<i32> = degs.iter().map(|x| *x as i32).collect();
+            (prog, Key::new(root as i32, &d, false))
+        });
         Law {
             dir,
             step_b,
@@ -350,8 +376,19 @@ impl Law {
             lena,
             spdf,
             degs,
-            tonic: 12.0 * (jround(p.get(at::OCT)) + 1.0) + jround(p.get(at::ROOT)),
+            tonic: 12.0 * (jround(p.get(at::OCT)) + 1.0) + root,
             transp: jround(p.get(at::TRANSP)),
+            prog,
+        }
+    }
+
+    /// `ch_under` : une note a `w` demi-tons de la tonique, sous l'accord de
+    /// la date `t`.
+    fn under(&self, w: f64, t: f64) -> f64 {
+        let Some((p, k)) = &self.prog else { return w };
+        match p.at_beat(t) {
+            Some(i) => f64::from(k.under(w as i32, &p.list[i], p.follow)),
+            None => w,
         }
     }
 
@@ -431,7 +468,8 @@ fn step_at(p: &Pattern, law: &Law, k: usize) -> Step {
             jround(pr).clamp(1.0, 99.0) as u8
         };
     }
-    let nt = law.tonic + law.deg_semi(sp(PITCH)) + 12.0 * jround(sp(OCT)) + law.transp;
+    let nt =
+        law.tonic + law.under(law.deg_semi(sp(PITCH)), t_t) + 12.0 * jround(sp(OCT)) + law.transp;
     let pitch = jround(nt).clamp(0.0, 127.0) as u8;
     let vel = jround(sp(VEL)).clamp(1.0, 127.0) as u8;
     let gate = (sp(GATE) * 0.01 * (law.tsw(kf + 1.0) - t)).max(SLIDE_OVERLAP);
@@ -446,11 +484,47 @@ fn step_at(p: &Pattern, law: &Law, k: usize) -> Step {
 }
 
 /// Les notes qu'un tour du pattern joue (transport depuis le temps 0, sans
-/// note entrante), en noires ; chan 0..15.
+/// note entrante), en noires ; chan 0..15. Sous des accords, le tour est
+/// celui de la suite ([`round`]).
 pub fn render(p: &Pattern, chan: u8) -> Rendered {
+    render_span(p, chan, 0, round(p))
+}
+
+/// Les pas de TRIG d'un tour. Sous des accords : assez de boucles pour que la
+/// boucle et la suite retombent ensemble sur leur debut ; au-dela de
+/// [`ROUND_BARS`] mesures, les boucles qui couvrent la suite une fois.
+pub fn round(p: &Pattern) -> usize {
     let law = Law::of(p);
     let per = law.per(law.lena[TRIG]) as usize;
-    render_span(p, chan, 0, per)
+    let Some((prog, _)) = &law.prog else {
+        return per;
+    };
+    let one = per as f64 * law.step_t;
+    let all = f64::from(prog.total()) / 4.0;
+    let most = ((ROUND_BARS * 4.0 / one).floor() as usize).max(1);
+    let meets = |m: &usize| {
+        let x = *m as f64 * one / all;
+        x > 0.5 && (x - x.round()).abs() < 1e-6
+    };
+    per * (1..=most)
+        .find(meets)
+        .unwrap_or_else(|| ((all / one - 1e-6).ceil() as usize).max(1))
+}
+
+/// Un tour sous des accords, au plus (en mesures de quatre noires).
+pub const ROUND_BARS: f64 = 64.0;
+
+/// Un tour de la boucle telle qu'elle est ecrite, sans ses accords : la
+/// hauteur de chaque pas (aucune : il est muet) et sa duree en noires.
+pub fn melody(p: &Pattern) -> Vec<(Option<u8>, f64)> {
+    let mut law = Law::of(p);
+    law.prog = None;
+    (0..law.per(law.lena[TRIG]) as usize)
+        .map(|k| {
+            let s = step_at(p, &law, k);
+            ((s.prob > 0).then_some(s.pitch), law.step_t)
+        })
+        .collect()
 }
 
 /// `steps` pas de TRIG a partir du pas absolu `from` (le transport parti du
