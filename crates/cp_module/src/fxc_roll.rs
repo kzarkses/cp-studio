@@ -364,8 +364,14 @@ impl App {
         }
     }
 
+    /// Les parametres que la piste mene.
+    fn fxc_roll_led(&self) -> impl Iterator<Item = &String> {
+        let all = self.fxc.t.params.iter();
+        all.filter(|(_, p)| p.sel).map(|(k, _)| k)
+    }
+
     /// L'instantane d'apres : relu, un effet range ce qu'on lui ecrit a ses
-    /// crans (`wrote` : les reglages ecrits).
+    /// crans (`wrote` : les reglages ecrits, ou que leur lien a quittes).
     fn fxc_roll_after(&mut self, wrote: &[String]) -> Snap {
         for k in wrote.iter().filter(|k| key::is_fx(k)) {
             if self.fxc.t.params.get(k).is_some_and(|p| p.sel) {
@@ -425,6 +431,10 @@ impl App {
         if !shapes.is_empty() {
             self.fxc_roll_shapes(t, &shapes);
         }
+        // Un effet que son lien quitte se relit aussi : il reprend sa base.
+        let freed = self.fxc_roll_led();
+        let freed = freed.filter(|k| !d.t.params.get(*k).is_some_and(|p| p.sel));
+        let wrote: Vec<String> = wrote.into_iter().chain(freed.cloned()).collect();
         self.fxc.t.params = d.t.params.clone();
         for slot in &d.mo.slots {
             self.fxc_arm(*slot);
@@ -586,8 +596,9 @@ impl App {
         let after = rollall::one_step(self, rollall::UNDO_ROLL, |app| {
             if tries == 3 {
                 let snap = app.fxc_roll_fx_of(&rw.before);
+                let led: Vec<String> = app.fxc_roll_led().cloned().collect();
                 app.fxc_roll_restore(t, &snap);
-                return app.fxc_roll_snap(None);
+                return app.fxc_roll_after(&led);
             }
             let was = app.fxc_roll_world();
             let plan = if again {
