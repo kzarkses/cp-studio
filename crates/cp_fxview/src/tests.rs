@@ -812,3 +812,55 @@ fn l_onglet_de_la_vue_ancree() {
         Some(Act::DockClose(0))
     );
 }
+
+/// La main (bouton du milieu) fait defiler la liste qu'elle touche, chaine
+/// comprise ; Alt + clic sur un effet le retire, deux coups de suite aussi.
+#[test]
+fn la_main_tient_la_liste_qu_elle_touche() {
+    let (mut b, mut v, cat, mut st, mut ch) = setup(760, 260);
+    let one = ch.fx[0].name.clone();
+    for _ in 0..30 {
+        ch.fx.push(ChainFx {
+            name: one.clone(),
+            on: true,
+            detached: false,
+        });
+    }
+    b.draw(&mut v, &cat, &st, &ch);
+    let c = v.layout(&b.th, &st, 760.0, 260.0).chain.unwrap();
+    let (x, y) = (c.x + 50.0, c.y + c.h - 10.0);
+    let (mid, mods) = (Button::Middle, none());
+    let list = v.scroll;
+    for ev in [
+        Ev::Down {
+            x,
+            y,
+            b: mid,
+            dbl: false,
+            mods,
+        },
+        Ev::Move {
+            x,
+            y: y - 40.0,
+            mods,
+        },
+        Ev::Up {
+            x,
+            y: y - 40.0,
+            b: mid,
+            mods,
+        },
+    ] {
+        b.ev(&mut v, &cat, &mut st, &ch, ev);
+    }
+    assert_eq!((v.chain_scroll, v.scroll), (40.0, list));
+    let alt = Mods {
+        alt: true,
+        ..none()
+    };
+    for dbl in [false, true] {
+        let [down, _] = click(x, y, alt, dbl);
+        let a = b.ev(&mut v, &cat, &mut st, &ch, down);
+        assert!(matches!(a, Some(Act::FxDelete(_))), "{a:?}");
+    }
+}

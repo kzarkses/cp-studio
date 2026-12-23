@@ -28,7 +28,7 @@ use cp_sys::win::{self, Hwnd, WinMsg};
 use cp_ui::{Button, Ev, Theme};
 
 use crate::gtab::{LOOK, selftest};
-use crate::modkey::mods_of;
+use crate::modkey::reaper_mods_of;
 use crate::{App, Place, SECTION, WinOp, hi16, lo16, msg};
 
 const TITLE: &str = "Editor";
@@ -1927,7 +1927,7 @@ impl App {
             return None;
         }
         let (x, y) = (lo16(m.lp), hi16(m.lp));
-        let md = mods_of(m);
+        let md = reaper_mods_of(m);
         match m.msg {
             WM_CP_FRAME => {
                 let r = self.r;

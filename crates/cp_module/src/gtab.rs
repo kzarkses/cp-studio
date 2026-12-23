@@ -55,7 +55,7 @@ use cp_tabview::{
 };
 use cp_ui::{Button, Ev, Theme};
 
-use crate::modkey::mods_of;
+use crate::modkey::reaper_mods_of;
 use crate::{App, Place, SECTION, WinOp, hi16, lo16, msg};
 
 const TITLE: &str = "Guitar Tab";
@@ -2817,6 +2817,13 @@ impl App {
                     r.undo_point("CP Guitar Tab: bypass");
                 }
             }
+            GAct::FxDelete { t, idx } => {
+                if let Some(h) = head(self, t) {
+                    r.undo_begin();
+                    r.track_fx_delete(&h.guid, idx as i32);
+                    r.undo_end("CP Guitar Tab: delete FX", -1);
+                }
+            }
             GAct::FxMenu { t, idx, x, y } => self.gtab_fx_menu(t, idx, x, y),
             GAct::FxBtnMenu { t, x, y } => self.gtab_fx_btn_menu(t, x, y),
             GAct::PageSetup { t } => {
@@ -3244,11 +3251,7 @@ impl App {
                 r.track_fx_enable(&h.guid, idx as i32, !on);
                 r.undo_point("CP Guitar Tab: bypass");
             }
-            3 => {
-                r.undo_begin();
-                r.track_fx_delete(&h.guid, idx as i32);
-                r.undo_end("CP Guitar Tab: delete FX", -1);
-            }
+            3 => self.gtab_act(GAct::FxDelete { t, idx }),
             4 => r.track_fx_chain(&h.guid),
             5 => self.gtab_fx_add(&h.guid),
             _ => {}
@@ -4358,7 +4361,7 @@ impl App {
             return None;
         }
         let (x, y) = (lo16(m.lp), hi16(m.lp));
-        let md = mods_of(m);
+        let md = reaper_mods_of(m);
         match m.msg {
             cp_sys::shell::WM_DROPFILES => {
                 let (files, dx, dy) = cp_sys::shell::take_drop(m.wp);

@@ -246,6 +246,14 @@ pub enum SideEntry {
     Item(Src, usize),
 }
 
+/// Une liste qui defile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pane {
+    List,
+    Side,
+    Chain,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Drag {
     /// Des rangees pressees : un glisser commence au-dela de 4 px.
@@ -301,8 +309,9 @@ pub struct View {
     pub hover: Hit,
     pub mouse: (f32, f32),
     drag: Option<Drag>,
-    /// La main (bouton du milieu) : d'ou, le defilement d'alors.
-    hand: Option<(f32, f32)>,
+    /// La main (bouton du milieu) : ce qu'elle fait defiler, d'ou, le
+    /// defilement d'alors.
+    hand: Option<(Pane, f32, f32)>,
     pub size: (f32, f32),
     pub scale: f32,
     pub ctrl: bool,
@@ -865,7 +874,14 @@ impl View {
                     self.mark();
                     return None;
                 }
-                self.hand = Some((y, self.scroll));
+                // Elle tient ce qu'elle touche, comme la molette.
+                self.hand = Some(if l.side.is_some_and(|r| r.has(x, y)) {
+                    (Pane::Side, y, self.side_scroll)
+                } else if l.chain.is_some_and(|r| r.has(x, y)) {
+                    (Pane::Chain, y, self.chain_scroll)
+                } else {
+                    (Pane::List, y, self.scroll)
+                });
                 return None;
             }
             Ev::Up {
@@ -875,8 +891,13 @@ impl View {
                 return None;
             }
             Ev::Move { y, .. } if self.hand.is_some() => {
-                if let Some((y0, s0)) = self.hand {
-                    self.scroll = s0 - (y - y0);
+                if let Some((pane, y0, s0)) = self.hand {
+                    let to = s0 - (y - y0);
+                    match pane {
+                        Pane::List => self.scroll = to,
+                        Pane::Side => self.side_scroll = to,
+                        Pane::Chain => self.chain_scroll = to,
+                    }
                     self.clamp_scrolls(&l);
                     self.mark();
                 }

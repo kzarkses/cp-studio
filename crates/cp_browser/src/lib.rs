@@ -244,6 +244,9 @@ struct Press {
     dragging: bool,
 }
 
+/// Le volume d'ecoute par defaut (-2 dB sur 1), celui d'un double-clic.
+const VOLUME: f32 = 0.794;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Grab {
     None,
@@ -288,6 +291,8 @@ pub struct Browser {
     pub looping: bool,
     /// Position du curseur de volume, 0..1 (le gain en est deduit).
     pub volume: f32,
+    /// Le volume tenu avec Maj : la souris et sa valeur alors.
+    vol_from: Option<(f32, f32)>,
     pub status: String,
     /// Ou sort l'apercu : la piste qui le recoit (rien : les sorties 1/2).
     pub out: Option<String>,
@@ -377,7 +382,8 @@ impl Browser {
             hover: None,
             wave: Wave::default(),
             looping: false,
-            volume: 0.794,
+            volume: VOLUME,
+            vol_from: None,
             status: String::new(),
             out: None,
             error: None,
@@ -1644,7 +1650,10 @@ impl Browser {
         }
         if x >= l.vol_x - 4.0 && x < l.vol_x + l.vol_w + 4.0 {
             return Some((
-                format!("Preview volume: {:.0} %", self.volume * 100.0),
+                format!(
+                    "Preview volume: {:.0} % (double-click: default)",
+                    self.volume * 100.0
+                ),
                 b(l.vol_x, l.vol_w),
             ));
         }
@@ -1665,8 +1674,20 @@ impl Browser {
         y < self.lay.bar_h && x >= bx && x < bx + w
     }
 
-    fn set_volume_x(&mut self, x: f32, h: &mut dyn Host) {
-        self.volume = ((x - self.lay.vol_x) / self.lay.vol_w).clamp(0.0, 1.0);
+    /// Maj (`fine`) : dix fois plus fin, depuis la valeur d'avant.
+    fn set_volume_x(&mut self, x: f32, fine: bool, h: &mut dyn Host) {
+        let v = if fine {
+            let (x0, v0) = *self.vol_from.get_or_insert((x, self.volume));
+            v0 + (x - x0) / self.lay.vol_w * 0.1
+        } else {
+            self.vol_from = None;
+            (x - self.lay.vol_x) / self.lay.vol_w
+        };
+        self.set_volume(v, h);
+    }
+
+    fn set_volume(&mut self, v: f32, h: &mut dyn Host) {
+        self.volume = v.clamp(0.0, 1.0);
         if self.voice != 0 {
             h.set_gain(self.voice, self.gain());
         }
@@ -1696,7 +1717,9 @@ impl Browser {
             }
             Ev::Wheel { x, y, dx, dy, mods } => {
                 if self.in_wave(y) && self.wave.has() {
-                    if mods.shift || dx != 0.0 {
+                    // Rien ne defile en hauteur ici : la molette zoome, seule
+                    // comme avec Maj ; Alt va dans le temps, comme partout.
+                    if mods.alt || dx != 0.0 {
                         let d = if dx != 0.0 { dx } else { -dy };
                         self.wave.pan_px(d * 60.0 * self.scale);
                     } else {
@@ -1709,7 +1732,7 @@ impl Browser {
                 }
                 self.dirty = true;
             }
-            Ev::Move { x, y, .. } => {
+            Ev::Move { x, y, mods } => {
                 let l = self.lay;
                 if self.grab == Grab::None && self.dock.track(l.w, l.h, self.scale, x, y) {
                     self.dirty = true;
@@ -1728,7 +1751,7 @@ impl Browser {
                         self.scroll
                             .drag(y - self.lay.list_y, track, 20.0 * self.scale);
                     }
-                    Grab::Volume => self.set_volume_x(x, h),
+                    Grab::Volume => self.set_volume_x(x, mods.shift, h),
                     Grab::Wave => self.wave.drag_select(x),
                     Grab::Split => {
                         let bottom = self.lay.status_y;
@@ -1820,8 +1843,14 @@ impl Browser {
             } else if self.btn_hit(x, y, self.lay.star_x) {
                 self.toggle_favorite(h);
             } else if x >= self.lay.vol_x - 4.0 && x < self.lay.vol_x + self.lay.vol_w + 4.0 {
+                if dbl {
+                    self.set_volume(VOLUME, h);
+                    h.save("volume", &format!("{:.4}", self.volume));
+                    return;
+                }
                 self.grab = Grab::Volume;
-                self.set_volume_x(x, h);
+                self.vol_from = None;
+                self.set_volume_x(x, mods.shift, h);
             }
             return;
         }
@@ -1843,6 +1872,8 @@ impl Browser {
                 return;
             }
             match b {
+                // Alt + clic : la section s'en va, la vue reste ou elle est.
+                Button::Left if mods.alt => self.wave.sel = None,
                 Button::Left if dbl => {
                     self.wave.sel = None;
                     self.wave.fit();
@@ -1929,7 +1960,6 @@ impl Browser {
                         self.stop(h);
                         self.select_file(h, false);
                     }
-                    let _ = mods;
                     self.press = Some(Press {
                         x,
                         y,

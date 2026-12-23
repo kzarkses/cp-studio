@@ -624,6 +624,20 @@ fn les_poignees_de_l_onde() {
         panic!("{a:?}")
     };
     assert!((f - (0.82 - 0.001)).abs() < 1e-9, "{f}");
+    // Shift en plein geste : dix fois plus fin, sans saut.
+    let at = |a: Vec<Act>| match a[..] {
+        [Act::Set { v, .. }] => v,
+        _ => panic!("{a:?}"),
+    };
+    let fine = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    let x = l.wave.x + l.wave.w * 0.25;
+    assert!((at(v.event(&d, &th, &mv(x, y, m))) - 0.25).abs() < 1e-3);
+    assert_eq!(v.event(&d, &th, &mv(x, y, fine)), vec![]);
+    let f = at(v.event(&d, &th, &mv(x + l.wave.w * 0.2, y, fine)));
+    assert!((f - 0.27).abs() < 1e-3, "{f}");
     assert!(matches!(
         v.event(&d, &th, &up(l.wave.right(), y))[..],
         [Act::Set {

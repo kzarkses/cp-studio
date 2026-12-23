@@ -4248,3 +4248,216 @@ fn banc_les_feuilles() {
         );
     }
 }
+
+/// Alt + clic efface ce qu'il vise, deux coups de suite compris : la prise
+/// (par son audio), un fondu, un effet, la plage de la regle.
+#[test]
+fn alt_clic_efface_dans_les_pistes() {
+    let mut b = Bench::new(1600, 760);
+    let mut v = arranger();
+    v.tracks[0].head.fx = vec![TrackFx {
+        name: "ReaVerbate".into(),
+        on: true,
+        idx: 3,
+    }];
+    v.mark();
+    b.draw(&mut v);
+    let alt = Mods {
+        alt: true,
+        ..Mods::default()
+    };
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    // L'effet : Alt l'enleve, Maj le coupe, sans l'ouvrir.
+    let (x, y) = center(v.rect_of(Hit::FxRow(0)).unwrap());
+    let del = Some(Act::FxDelete { t: 0, idx: 3 });
+    assert_eq!(pclick(&mut v, x, y, Button::Left, alt, false), del);
+    assert_eq!(pclick(&mut v, x, y, Button::Left, alt, true), del);
+    assert_eq!(
+        pclick(&mut v, x, y, Button::Left, shift, false),
+        Some(Act::FxEnable {
+            t: 0,
+            idx: 3,
+            on: false
+        })
+    );
+    // La prise ; rien ne se met a glisser.
+    let (q0, q1) = {
+        let it = &v.tracks[0].items[0];
+        (it.qn0, it.qn1)
+    };
+    let xm = v.x_of((q0 + q1) * 0.5);
+    let audio = v
+        .rect_of(Hit::Item {
+            t: 0,
+            i: 0,
+            lane: Lane::Audio,
+        })
+        .expect("la prise");
+    let ya = audio.1 + audio.3 * 0.6;
+    assert_eq!(
+        pclick(&mut v, xm, ya, Button::Left, alt, false),
+        Some(Act::DeleteItem { t: 0, i: 0 })
+    );
+    assert!(v.drag.is_none());
+    // Son fondu : Alt ou un double-clic, il revient a zero.
+    v.tracks[0].items[0].fade_in = 0.5;
+    v.mark();
+    b.draw(&mut v);
+    let (fx, fy) = (v.x_of(q0 + 0.5), audio.1 + 4.0);
+    let zero = Some(Act::FadeItem {
+        t: 0,
+        i: 0,
+        fade_in: true,
+        len: 0.0,
+    });
+    assert_eq!(pclick(&mut v, fx, fy, Button::Left, alt, false), zero);
+    assert_eq!(dbl(&mut v, fx, fy), zero);
+    // La plage de la regle : elle s'en va, la lecture ne bouge pas.
+    v.range = Some((q0, q1));
+    let (_, ry) = center(v.rect_of(Hit::Ruler).unwrap());
+    assert_eq!(pclick(&mut v, xm, ry, Button::Left, alt, false), None);
+    assert_eq!(v.range, None);
+}
+
+/// Les curseurs du panneau : Maj est dix fois plus fin et ne saute pas, un
+/// double-clic rend au synthe son defaut.
+#[test]
+fn les_curseurs_du_panneau_sont_fins_avec_maj() {
+    let mut b = Bench::new(1600, 760);
+    let mut v = arranger();
+    b.draw(&mut v);
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    let tone = |v: &Arr| v.tracks[0].head.synth.unwrap().tone;
+    let r = v.rect_of(Hit::SynthSlider(1)).expect("le timbre");
+    let (x, y) = (r.0 + r.2 * 0.8, r.1 + r.3 * 0.5);
+    v.event(&Ev::Down {
+        x,
+        y,
+        b: Button::Left,
+        dbl: false,
+        mods: shift,
+    });
+    assert!((tone(&v) - 0.55).abs() < 0.011, "{}", tone(&v));
+    v.event(&Ev::Move {
+        x: x - r.2 * 0.5,
+        y,
+        mods: shift,
+    });
+    let t = tone(&v);
+    assert!(t < 0.54 && t > 0.44, "{t}");
+    v.event(&Ev::Up {
+        x,
+        y,
+        b: Button::Left,
+        mods: shift,
+    });
+    let a = dbl(&mut v, x, y);
+    assert_eq!(
+        a,
+        Some(Act::Synth {
+            t: 0,
+            p: 1,
+            v: 0.55
+        })
+    );
+    assert_eq!(tone(&v), 0.55);
+    // La sensibilite de l'item : a l'appui, elle ne bouge pas.
+    let was = v.tracks[0].items[0].detect.onset;
+    let r = v.rect_of(Hit::Slider(0)).unwrap();
+    v.event(&Ev::Down {
+        x: r.0 + r.2 * 0.1,
+        y: r.1 + r.3 * 0.5,
+        b: Button::Left,
+        dbl: false,
+        mods: shift,
+    });
+    assert!((v.tracks[0].items[0].detect.onset - was).abs() < 0.011);
+}
+
+/// Les memes gestes en mode Pages : Alt enleve la note visee (elle seule) et
+/// un texte, une barre deplacee reprend sa place, la taille son defaut.
+#[test]
+fn alt_clic_efface_dans_les_pages() {
+    let mut b = Bench::new(1600, 1000);
+    let mut v = long_track(24);
+    let none = Mods::default();
+    let alt = Mods { alt: true, ..none };
+    let shift = Mods {
+        shift: true,
+        ..none
+    };
+    v.set_pages(Some(0));
+    b.draw(&mut v);
+    let (r, sys, _) = sheet_geo(&v);
+    let g = sys[0].clone();
+    // Deux notes choisies : Alt sur une troisieme n'enleve qu'elle.
+    let n0 = v.tracks[0].items[0].doc.len();
+    let (_, keep) = note_at_col(&v, 0, 0);
+    v.tracks[0].items[0].sel_notes = [keep].into_iter().collect();
+    let ((nx, ny), key) = note_at_col(&v, 0, 2);
+    assert_ne!(key, keep);
+    assert!(pclick(&mut v, nx, ny, Button::Left, alt, false).is_some());
+    let doc = &v.tracks[0].items[0].doc;
+    assert_eq!(doc.len(), n0 - 1);
+    assert!(doc.iter().any(|n| n.key() == keep));
+    assert!(!doc.iter().any(|n| n.key() == key));
+    // Une barre tiree, puis remise par un double-clic (ou Alt).
+    let (bx, by) = (r.0 + g.bars[1], r.1 + (g.top + g.bot) * 0.5);
+    for (m, d) in [(none, true), (alt, false)] {
+        v.tracks[0].head.page.set_width(g.m0, 1.3);
+        let a = pclick(&mut v, bx, by, Button::Left, m, d);
+        assert_eq!(a, Some(Act::PageDone { t: 0 }));
+        assert!(!v.tracks[0].head.page.has_layout());
+    }
+    // Un texte pose.
+    v.tracks[0].head.page.texts.push(page::PText {
+        q: g.bar_q[1],
+        dx: 0.0,
+        dy: 0.0,
+        text: "Intro".into(),
+        boxed: false,
+    });
+    v.mark();
+    b.draw(&mut v);
+    let (mut at, mut y) = (None, r.1);
+    while at.is_none() && y < r.1 + g.bot + 40.0 {
+        let mut x = r.0;
+        while x < r.0 + r.2 {
+            if matches!(v.pages_hit(x, y), pages::PHit::Text { .. }) {
+                at = Some((x + 2.0, y + 2.0));
+                break;
+            }
+            x += 4.0;
+        }
+        y += 3.0;
+    }
+    let (tx, ty) = at.expect("le texte sur la feuille");
+    let a = pclick(&mut v, tx, ty, Button::Left, alt, true);
+    assert_eq!(a, Some(Act::PageDone { t: 0 }));
+    assert!(v.tracks[0].head.page.texts.is_empty());
+    // La taille : fine avec Maj, son defaut au double-clic.
+    b.draw(&mut v);
+    v.tracks[0].head.page.size = 1.3;
+    let sl = v.rect_of(Hit::PgSlider(0)).expect("la taille");
+    let (sx, sy) = (sl.0 + sl.2 * 0.1, sl.1 + sl.3 * 0.5);
+    pclick(&mut v, sx, sy, Button::Left, shift, false);
+    assert!((v.tracks[0].head.page.size - 1.3).abs() < 1e-3);
+    pclick(&mut v, sx, sy, Button::Left, none, true);
+    assert_eq!(v.tracks[0].head.page.size, 1.0);
+    // La molette avec Maj zoome la feuille, comme avec Ctrl.
+    let z = v.pages.as_ref().unwrap().zoom;
+    v.event(&Ev::Wheel {
+        x: bx,
+        y: by,
+        dx: 0.0,
+        dy: 1.0,
+        mods: shift,
+    });
+    assert!(v.pages.as_ref().unwrap().zoom != z);
+}

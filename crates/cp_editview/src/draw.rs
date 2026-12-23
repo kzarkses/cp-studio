@@ -532,7 +532,12 @@ impl Ed {
                         x,
                         by,
                         bh,
-                        &format!("{:+.0} st", a.pitch),
+                        // Les centiemes ne s'ecrivent que s'il y en a.
+                        &if a.pitch.fract() == 0.0 {
+                            format!("{:+.0} st", a.pitch)
+                        } else {
+                            format!("{:+.2} st", a.pitch)
+                        },
                         a.pitch.abs() > 1e-6,
                         Hit::PitchChip,
                     ) + s(2.0);
