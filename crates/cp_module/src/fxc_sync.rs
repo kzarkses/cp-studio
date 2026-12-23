@@ -943,7 +943,12 @@ impl App {
         if let Some(fx) = self.fxc.chain.find(FxKind::Seq) {
             let prev = self.fxc.seq.take();
             let full = prev.is_none();
-            self.fxc.seq = Some(self.fxc_read_js(t, fx, false, full, prev.as_ref(), &SEQ_OUTS));
+            let j = self.fxc_read_js(t, fx, false, full, prev.as_ref(), &SEQ_OUTS);
+            // La tete de la ligne CHORDS glisse, au pixel.
+            if prev.is_some_and(|p| self.fxc.view.chord_moves(&p, &j)) {
+                self.fxc.view.mark();
+            }
+            self.fxc.seq = Some(j);
         }
         if let Some(fx) = self.fxc.chain.find(FxKind::Notes) {
             let prev = self.fxc.notes.take();

@@ -122,10 +122,14 @@ fn a_chord_is_chosen_from_its_menu() {
     let (card, cell) = (t.at(C::Card), t.at(C::Cell(1)));
     assert!(card.y >= cell.bottom() && card.y < cell.bottom() + 8.0);
     assert_eq!(card.x, cell.x);
-    // Survoler une case la montre sans rien ecrire.
-    let was = t.prog();
-    let r = t.at(C::Pick(10));
-    assert_eq!(t.ev(mv(r.cx(), r.cy(), none())), None);
+    // Survoler une case ne change rien, nulle part.
+    let looks = |t: &T| -> Vec<Look> { t.v.items().iter().map(|i| i.look.clone()).collect() };
+    let (was, seen) = (t.prog(), looks(&t));
+    for i in [10, 3, 22] {
+        let r = t.at(C::Pick(i));
+        assert_eq!(t.ev(mv(r.cx(), r.cy(), none())), None);
+        assert!(looks(&t) == seen, "survoler l'accord {i} change l'image");
+    }
     t.shot("hover");
     assert_eq!(t.prog(), was);
     // La prendre l'ecrit, la duree reste, le menu aussi (on en essaie).
@@ -370,4 +374,130 @@ fn a_wide_sequencer_holds_the_row() {
     t.shot("wide_pick");
     let card = rect(&t.v, &Ctl::Chord(C::Card));
     assert!(card.x >= 0.0 && card.right() <= 1040.0 && card.bottom() <= 640.0);
+}
+
+/// Le sequenceur joue, sa tete en `at`.
+fn play(t: &mut T, at: f64) {
+    t.w.seq.raw[249] = at;
+    t.w.seq.raw[15] = 1.0;
+    t.ev(mv(2.0, 2.0, none()));
+}
+
+/// L'abscisse de la tete, et l'accord allume.
+fn head(t: &T) -> (f32, usize) {
+    let look = |f: &dyn Fn(&crate::chordui::CLook) -> bool| {
+        t.v.items()
+            .iter()
+            .filter(|i| matches!(&i.look, Look::Chord(l) if f(l)))
+            .map(|i| (i.r.x, i.ctl.clone()))
+            .next()
+    };
+    use crate::chordui::CLook;
+    let x = look(&|l| matches!(l, CLook::Head)).expect("une tete").0;
+    let live = look(&|l| matches!(l, CLook::Cell { live: true, .. })).expect("un accord joue");
+    let Ctl::Chord(C::Cell(i)) = live.1 else {
+        panic!("pas un accord")
+    };
+    (x, i as usize)
+}
+
+/// PENDANT QUE CA JOUE : la voie PITCH reste sur l'accord qu'on entend, un
+/// accord tire ne s'ecrit qu'au lacher, et la tete reste sur le sien pendant
+/// le geste comme au moment ou le sequenceur prend la suite.
+#[test]
+fn nothing_jumps_while_it_plays() {
+    let under = |t: &T| {
+        t.v.items()
+            .iter()
+            .find_map(|i| match &i.look {
+                Look::SeqLane(l) => l.under.as_ref().map(|u| u.name.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let mut t = T::new(mock());
+    // Am F C G : la tete est dans C.
+    play(&mut t, 38.5);
+    let (x0, i) = head(&t);
+    assert_eq!((under(&t), i), ("C".to_string(), 2));
+    // Regler un autre accord : la voie reste sur celui qui joue.
+    t.click(C::Cell(3));
+    assert_eq!((under(&t), head(&t)), ("C".to_string(), (x0, 2)));
+    t.ev(Ev::Key {
+        vk: vk::ESCAPE,
+        mods: none(),
+        text: None,
+    });
+    // Le premier accord s'allonge : rien ne s'ecrit pendant le geste, la tete
+    // reste dans C.
+    let r = t.at(C::Edge(0));
+    let cell = t.at(C::Cell(0)).w;
+    let was = t.prog();
+    t.ev(down(r.cx(), r.cy(), Button::Left, none()));
+    for k in 1..=8 {
+        let a = t.ev(mv(r.cx() + cell * k as f32 / 8.0, r.cy(), none()));
+        assert_eq!(a, None);
+        assert_eq!(t.prog(), was);
+        assert_eq!((under(&t), head(&t).1), ("C".to_string(), 2));
+    }
+    let shown = head(&t).0;
+    let a = t.ev(up(r.cx() + cell, r.cy(), Button::Left, none()));
+    assert!(matches!(a, Some(Act::Chords(_))));
+    assert_eq!(t.list()[0], (0, 32));
+    // Le sequenceur joue encore l'ancienne suite, puis la neuve : la tete ne
+    // bouge que de ce qui a joue.
+    let mut last = head(&t).0;
+    assert!((last - shown).abs() < 1.5, "{last} {shown}");
+    for at in [38.6, 38.7, 54.8, 54.9, 55.0] {
+        play(&mut t, at);
+        let (x, i) = head(&t);
+        assert_eq!(i, 2, "tete en {at}");
+        assert!((-0.1..3.0).contains(&(x - last)), "{at} : {last} -> {x}");
+        last = x;
+    }
+    // Tirer l'accord qui joue : la tete va avec lui ; Echap rend tout.
+    let was = t.prog();
+    let r = t.at(C::Cell(2));
+    let to = t.at(C::Cell(3)).cx() + 20.0;
+    t.ev(down(r.cx(), r.cy(), Button::Left, none()));
+    t.ev(mv(to, r.cy(), none()));
+    assert_eq!((under(&t), head(&t).1), ("C".to_string(), 3));
+    t.shot("drag_playing");
+    t.v.cancel();
+    t.ev(mv(2.0, 2.0, none()));
+    assert_eq!((t.prog(), head(&t).1), (was, 2));
+}
+
+/// Les renversements : une rangee du menu, chacun sa basse ; le nom de la
+/// case la dit, un accord d'une autre fondamentale repart droit.
+#[test]
+fn an_inversion_is_chosen_in_the_menu() {
+    let mut t = T::new(mock());
+    let name = |t: &T, i: u8| {
+        t.v.items()
+            .iter()
+            .find_map(|x| match &x.look {
+                Look::Chord(l) if x.ctl == Ctl::Chord(C::Cell(i)) => match &**l {
+                    crate::chordui::CLook::Cell { name, .. } => Some(name.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .unwrap()
+    };
+    t.click(C::Cell(1));
+    assert!(matches!(t.click(C::Inv(1)), Some(Act::Chords(_))));
+    assert_eq!((name(&t, 1), t.v.chord.open), ("F/A".into(), Some(Open::Pick)));
+    t.shot("inversion");
+    let has = |t: &T, c: C| t.v.items().iter().any(|i| i.ctl == Ctl::Chord(c));
+    // Une triade en a deux, une septieme trois ; la meme fondamentale garde
+    // le sien.
+    assert!(has(&t, C::Inv(2)) && !has(&t, C::Inv(3)));
+    t.click(C::Pick(7 + 5));
+    assert_eq!(name(&t, 1), "Fmaj7/A");
+    assert!(has(&t, C::Inv(3)));
+    t.click(C::Pick(3));
+    assert_eq!(name(&t, 1), "Dm");
+    t.click(C::Inv(0));
+    assert_eq!(t.prog().list[1].inv, 0);
 }

@@ -1081,15 +1081,21 @@ impl App {
         // reverbe a 40 %, portee nulle ; puis une portee, qui tourne autour.
         const MIX: usize = 5;
         const REVERB: &str = "JS:CP FX Constellation/CP_FC_Reverb.jsfx";
-        let rv = r.xc_fx_add(t, REVERB, None);
+        let guid = r
+            .xc_fx_add(t, REVERB, None)
+            .and_then(|h| r.xc_fx_guid(t, h))
+            .unwrap_or_default();
         self.fxc_sync_tick(false);
+        // (la chaine a pu se ranger)
+        let rv = self.fxc.chain.index_of(&guid);
         let (mut still, mut swing) = (-1.0, (1.0f64, 0.0f64));
         if let Some(h) = rv {
-            let k = pkey(&r.xc_fx_guid(t, h).unwrap_or_default(), MIX);
+            let k = pkey(&guid, MIX);
             let ps = self.fxc.t.param_mut(&k);
             (ps.base, ps.range) = (0.4, 0.0);
             let _ = ps.add_source(302);
             self.fxc_apply();
+            let h = self.fxc.chain.index_of(&guid).unwrap_or(h);
             let at = || r.xc_get(t, h, MIX);
             selftest_wait(|| at() != 0.25 && (at() - 0.4).abs() < 2e-3);
             still = at();

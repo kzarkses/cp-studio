@@ -103,7 +103,7 @@ pub const SPEEDS: [&str; 9] = [
     "1/4x", "1/3x", "1/2x", "2/3x", "1x", "3/2x", "2x", "3x", "4x",
 ];
 pub const ARP_ORDERS: [&str; 6] = ["Up", "Down", "Up/Down", "Down/Up", "As Played", "Random"];
-pub const PAT_WHEN: [&str; 4] = ["Now", "Next Beat", "Next Bar", "Pattern End"];
+pub const PAT_WHEN: [&str; 5] = ["Now", "Next Beat", "Next Bar", "Pattern End", "Chords End"];
 
 /// Une voie du sequenceur : nom, bornes des pas, origine des barres, voie
 /// a deux etats.
@@ -1136,7 +1136,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         } else {
             format!("Notes C{}", pn - 2)
         };
-        let when = PAT_WHEN[(j.r(224).round() as usize).min(3)];
+        let when = PAT_WHEN[(j.r(224).round() as usize).min(4)];
         // Sans fleche (la maquette) : 7 px, le nom, 7 px.
         let small_w = |t: &str| (tk.text_w(F::Small, t) + tk.s(14.0) + 2.0).ceil();
         let (nw, ww) = (small_w(&notes), small_w(when));
