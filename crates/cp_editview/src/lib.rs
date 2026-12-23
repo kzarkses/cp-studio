@@ -479,9 +479,11 @@ enum Drag {
         q1: f64,
         p1: i32,
     },
+    /// Maj : `fine`, la souris et la valeur d'ou part le geste fin.
     Vel {
         base: Vec<Note>,
         id: u64,
+        fine: Option<(f32, f64)>,
     },
     Range {
         q0: f64,
@@ -502,12 +504,14 @@ enum Drag {
         y0: f32,
         v0: f32,
     },
-    /// Le clip audio : la poignee, la souris et la valeur au depart.
+    /// Le clip audio : la poignee, la souris et la valeur au depart ; Maj :
+    /// un reglage va dix fois plus fin.
     Audio {
         what: Hit,
         x0: f32,
         y0: f32,
         v0: f64,
+        fine: bool,
     },
     /// La fin d'une case MIDI, tiree sur la regle : sa fin au depart, et
     /// l'ecart entre elle et la souris (en noires : le defilement au bord ne
@@ -526,6 +530,8 @@ enum Drag {
     Chance {
         base: std::collections::HashMap<u64, u8>,
         p0: u8,
+        id: u64,
+        fine: Option<(f32, f64)>,
     },
     /// La poignee de la vue, appuyee : un glisser au-dela de quelques
     /// pixels la passe a REAPER.
@@ -557,6 +563,7 @@ Shift+Win: double length   \u{00b7}   Ctrl+Win: halve\n\
 Drag: move   \u{00b7}   Shift: no snap   \u{00b7}   Ctrl: copy   \u{00b7}   Shift+Ctrl: one axis\n\
 Shift+Ctrl+Alt drag: pitch out of the scale   \u{00b7}   Ctrl+Win drag: arpeggiate\n\
 Edges: length   \u{00b7}   Ctrl: this note only   \u{00b7}   Alt: stretch\n\
+Velocity, chance: drag   \u{00b7}   Shift: fine   \u{00b7}   Alt or double-click: default\n\
 \n\
 Empty grid\n\
 Click or drag: a new note   \u{00b7}   Ctrl: cursor, drag copies the selection\n\
@@ -568,6 +575,9 @@ Keys: your REAPER MIDI editor shortcuts\n\
 View\n\
 Wheel: scroll   \u{00b7}   Alt+wheel: time   \u{00b7}   Shift+wheel: zoom   \u{00b7}   Ctrl+wheel: row height\n\
 Middle drag: move the view (on the ruler, up/down zooms)";
+
+/// La velocite d'une note neuve, et celle que rend le double-clic.
+const VEL_DEFAULT: i32 = 100;
 
 pub struct Ed {
     pub clip: Clip,
@@ -711,7 +721,7 @@ impl Ed {
             drag: None,
             mouse: (0.0, 0.0, Mods::default()),
             last_len: 0.25,
-            last_vel: 100,
+            last_vel: VEL_DEFAULT,
             last_chan: 0,
             gen_seed: 0,
             step_input: false,
@@ -971,6 +981,7 @@ impl Ed {
                 (false, true, false) => P::NoteCopy,
                 _ => P::NoteDraw,
             },
+            Hit::FadeIn | Hit::FadeOut | Hit::CellLoop if m.alt => P::NoteErase,
             Hit::Vel(_) | Hit::VelLane => P::NoteVel,
             Hit::BendPeak(_) if m.alt => P::NoteErase,
             Hit::BendFoot(_) if m.alt => P::NoteErase,
@@ -1178,16 +1189,19 @@ impl Ed {
 
     /// La probabilite sous la souris, posee sur les notes choisies (les
     /// ecarts du groupe gardes).
-    fn chance_drag(&mut self, y: f32) {
-        let l = self.lay;
-        let v = (((l.vel_y + l.vel_h - 4.0 * self.scale - y)
-            / (l.vel_h - 10.0 * self.scale).max(1.0))
-            * 100.0)
-            .round()
-            .clamp(0.0, 100.0) as i32;
-        let Some(Drag::Chance { base, p0, .. }) = self.drag.clone() else {
+    fn chance_drag(&mut self, y: f32, shift: bool) {
+        let Some(Drag::Chance { base, p0, id, fine }) = self.drag.clone() else {
             return;
         };
+        let cur = self
+            .midi()
+            .and_then(|m| Some(m.prob(m.roll.get(id)?)))
+            .unwrap_or(p0);
+        let fine = shift.then(|| fine.unwrap_or((y, cur as f64)));
+        let v = self.lane_value(y, 100.0, fine).round().clamp(0.0, 100.0) as i32;
+        if let Some(Drag::Chance { fine: f, .. }) = &mut self.drag {
+            *f = fine;
+        }
         let d = v - p0 as i32;
         let Some(md) = self.midi_mut() else { return };
         let sel: Vec<u64> = md
@@ -1201,6 +1215,45 @@ impl Ed {
             let b = base.get(&id).copied().unwrap_or(100) as i32;
             md.probs.insert(id, (b + d).clamp(0, 100) as u8);
         }
+    }
+
+    /// La valeur de la lane du bas sous la souris (`top` en haut) ; fin :
+    /// relative, dix fois moins vite, sans saut.
+    fn lane_value(&self, y: f32, top: f64, fine: Option<(f32, f64)>) -> f64 {
+        let l = self.lay;
+        let per = top / (l.vel_h - 10.0 * self.scale).max(1.0) as f64;
+        match fine {
+            Some((y0, v0)) => v0 + (y0 - y) as f64 * per * 0.1,
+            None => (l.vel_y + l.vel_h - 4.0 * self.scale - y) as f64 * per,
+        }
+    }
+
+    /// Double-clic ou Alt + clic dans la lane du bas : la valeur de depart
+    /// de cette note, et de celles choisies avec elle.
+    fn lane_reset(&mut self, id: u64) -> Vec<Act> {
+        let chance = self.chance_lane();
+        let Some(md) = self.midi_mut() else {
+            return Vec::new();
+        };
+        if !md.roll.get(id).is_some_and(|n| n.sel) {
+            md.roll.select_only(id);
+        }
+        if chance {
+            let sel: Vec<u64> = md
+                .roll
+                .notes
+                .iter()
+                .filter(|n| n.sel)
+                .map(|n| n.id)
+                .collect();
+            md.probs.extend(sel.into_iter().map(|id| (id, 100)));
+            return vec![Act::Commit("CP Editor: chance")];
+        }
+        for n in md.roll.notes.iter_mut().filter(|n| n.sel) {
+            n.vel = VEL_DEFAULT;
+        }
+        self.last_vel = VEL_DEFAULT;
+        vec![Act::Commit("CP Editor: velocity")]
     }
 
     /// La longueur d'une case MIDI tiree a `q` (sa fin) : calee sur les
@@ -1952,6 +2005,7 @@ impl Ed {
                 }
                 self.audition(p, true)
             }
+            Hit::Vel(id) if dbl || m.alt => self.lane_reset(id),
             Hit::Vel(id) if self.chance_lane() => {
                 let Some(md) = self.midi_mut() else {
                     return Vec::new();
@@ -1966,8 +2020,13 @@ impl Ed {
                     .map(|n| (n.id, md.prob(n)))
                     .collect::<std::collections::HashMap<_, _>>();
                 let p0 = base.get(&id).copied().unwrap_or(100);
-                self.drag = Some(Drag::Chance { base, p0 });
-                self.chance_drag(y);
+                self.drag = Some(Drag::Chance {
+                    base,
+                    p0,
+                    id,
+                    fine: None,
+                });
+                self.chance_drag(y, m.shift);
                 Vec::new()
             }
             Hit::Vel(id) => {
@@ -1978,8 +2037,12 @@ impl Ed {
                     md.roll.select_only(id);
                 }
                 let base = md.roll.notes.clone();
-                self.drag = Some(Drag::Vel { base, id });
-                self.vel_drag(y);
+                self.drag = Some(Drag::Vel {
+                    base,
+                    id,
+                    fine: None,
+                });
+                self.vel_drag(y, m.shift);
                 Vec::new()
             }
             Hit::LaneMode => {
@@ -1988,12 +2051,13 @@ impl Ed {
                 Vec::new()
             }
             Hit::CellLoop => {
-                let Some(m) = self.midi() else {
+                let Some(md) = self.midi() else {
                     return Vec::new();
                 };
-                let v0 = m.qn0 + m.loop_span().0;
-                if dbl {
-                    // Double-clic : plus de boucle a part, tout le clip.
+                let v0 = md.qn0 + md.loop_span().0;
+                if dbl || m.alt {
+                    // Double-clic, Alt + clic : plus de boucle a part, tout
+                    // le clip.
                     if let Some(m) = self.midi_mut() {
                         m.loop_a = 0.0;
                         m.loop_b = 0.0;
@@ -2112,6 +2176,7 @@ impl Ed {
                         x0: x,
                         y0: y,
                         v0: q0,
+                        fine: false,
                     });
                     return Vec::new();
                 }
@@ -2186,18 +2251,22 @@ impl Ed {
                     }
                     return vec![Act::AudioLive, Act::AudioCommit("CP Editor: gain")];
                 }
-                let v0 = match h {
-                    Hit::EdgeL => a.qn0,
-                    Hit::EdgeR => a.qn1,
-                    Hit::FadeIn => a.fade_in,
-                    Hit::FadeOut => a.fade_out,
-                    _ => a.gain_db as f64,
-                };
+                // Un fondu s'enleve comme tout le reste.
+                if (dbl || m.alt) && matches!(h, Hit::FadeIn | Hit::FadeOut) {
+                    if let Some(a) = self.audio_mut() {
+                        match h {
+                            Hit::FadeIn => a.fade_in = 0.0,
+                            _ => a.fade_out = 0.0,
+                        }
+                    }
+                    return vec![Act::AudioLive, Act::AudioCommit("CP Editor: fade")];
+                }
                 self.drag = Some(Drag::Audio {
                     what: h,
                     x0: x,
                     y0: y,
-                    v0,
+                    v0: audio_value(a, h),
+                    fine: m.shift,
                 });
                 Vec::new()
             }
@@ -2213,16 +2282,13 @@ impl Ed {
                     }
                     return vec![Act::AudioLive, Act::AudioCommit("CP Editor: reset")];
                 }
-                let v0 = match h {
-                    Hit::GainChip => a.gain_db as f64,
-                    Hit::PitchChip => a.pitch,
-                    _ => a.rate,
-                };
+                let v0 = audio_value(a, h);
                 self.drag = Some(Drag::Audio {
                     what: h,
                     x0: x,
                     y0: y,
                     v0,
+                    fine: m.shift,
                 });
                 Vec::new()
             }
@@ -2798,11 +2864,11 @@ impl Ed {
                 Vec::new()
             }
             Drag::Vel { .. } => {
-                self.vel_drag(y);
+                self.vel_drag(y, mods.shift);
                 Vec::new()
             }
             Drag::Chance { .. } => {
-                self.chance_drag(y);
+                self.chance_drag(y, mods.shift);
                 Vec::new()
             }
             Drag::CellLoop { off, .. } => {
@@ -2877,7 +2943,32 @@ impl Ed {
                 self.vscroll = (v0 + (y - y0) * k).clamp(0.0, self.max_vscroll());
                 Vec::new()
             }
-            Drag::Audio { what, x0, y0, v0 } => self.audio_drag(what, x - x0, y, y0, v0, mods),
+            Drag::Audio {
+                what,
+                x0,
+                y0,
+                v0,
+                fine,
+            } => {
+                // Maj appuye ou relache en plein geste : un reglage repart
+                // d'ici, sans saut (un bord, lui, suit la souris).
+                let knob = matches!(
+                    what,
+                    Hit::Gain | Hit::GainChip | Hit::PitchChip | Hit::RateChip
+                );
+                let from = match self.audio() {
+                    Some(a) if knob && mods.shift != fine => (x, y, audio_value(a, what)),
+                    _ => (x0, y0, v0),
+                };
+                self.drag = Some(Drag::Audio {
+                    what,
+                    x0: from.0,
+                    y0: from.1,
+                    v0: from.2,
+                    fine: mods.shift,
+                });
+                self.audio_drag(what, x - from.0, y, from.1, from.2, mods)
+            }
         }
     }
 
@@ -2947,16 +3038,16 @@ impl Ed {
         self.on_move(x, y, m)
     }
     /// La velocite sous la souris ; un groupe choisi garde ses ecarts.
-    fn vel_drag(&mut self, y: f32) {
-        let l = self.lay;
-        let v = (((l.vel_y + l.vel_h - 4.0 * self.scale - y)
-            / (l.vel_h - 10.0 * self.scale).max(1.0))
-            * 127.0)
-            .round()
-            .clamp(1.0, 127.0) as i32;
-        let Some(Drag::Vel { base, id, .. }) = self.drag.clone() else {
+    fn vel_drag(&mut self, y: f32, shift: bool) {
+        let Some(Drag::Vel { base, id, fine }) = self.drag.clone() else {
             return;
         };
+        let cur = self.midi().and_then(|m| Some(m.roll.get(id)?.vel));
+        let fine = shift.then(|| fine.unwrap_or((y, cur.unwrap_or(VEL_DEFAULT) as f64)));
+        let v = self.lane_value(y, 127.0, fine).round().clamp(1.0, 127.0) as i32;
+        if let Some(Drag::Vel { fine: f, .. }) = &mut self.drag {
+            *f = fine;
+        }
         let Some(md) = self.midi_mut() else { return };
         let Some(b) = base.iter().find(|n| n.id == id) else {
             return;
@@ -2972,7 +3063,13 @@ impl Ed {
     fn audio_drag(&mut self, what: Hit, dx: f32, y: f32, y0: f32, v0: f64, m: Mods) -> Vec<Act> {
         let dq = (dx / self.lay.ppq.max(1e-3)) as f64;
         let snap = !m.shift;
-        let gain = self.gain_of_y(y);
+        let k = if m.shift { 0.1 } else { 1.0 };
+        let gain = if m.shift {
+            let g = v0 as f32 + (self.gain_of_y(y) - self.gain_of_y(y0)) * k;
+            (g * 10.0).round() / 10.0
+        } else {
+            self.gain_of_y(y)
+        };
         let ppq = self.lay.ppq;
         let sq_l = self.snap_q(v0 + dq, snap);
         let Some(a) = self.audio_mut() else {
@@ -2999,12 +3096,22 @@ impl Ed {
             Hit::FadeOut => a.fade_out = (v0 - dq).clamp(0.0, a.qn1 - a.qn0),
             Hit::Gain => a.gain_db = gain,
             Hit::GainChip => {
-                a.gain_db = ((v0 as f32 + dx * 0.1 - (y - y0) * 0.1) * 10.0).round() / 10.0;
+                a.gain_db = ((v0 as f32 + (dx - (y - y0)) * 0.1 * k) * 10.0).round() / 10.0;
                 a.gain_db = a.gain_db.clamp(-60.0, 24.0);
             }
-            Hit::PitchChip => a.pitch = (v0 + (dx / 10.0).round() as f64).clamp(-48.0, 48.0),
+            // Par demi-tons ; Maj : au centieme.
+            Hit::PitchChip => {
+                let d = if m.shift {
+                    dx.round() * 0.01
+                } else {
+                    (dx / 10.0).round()
+                };
+                a.pitch = ((v0 + d as f64) * 100.0).round() / 100.0;
+                a.pitch = a.pitch.clamp(-48.0, 48.0);
+            }
             Hit::RateChip => {
-                a.rate = ((v0 + dx as f64 * 0.005) * 100.0).round() / 100.0;
+                let q = 100.0 / k as f64;
+                a.rate = ((v0 + (dx * 0.005 * k) as f64) * q).round() / q;
                 a.rate = a.rate.clamp(0.1, 4.0);
             }
             _ => {}
@@ -4218,15 +4325,15 @@ impl Ed {
             Hit::Ruler => "Click: edit cursor \u{00b7} drag: time selection\nShift+click: select the notes in it \u{00b7} Alt+click: clear".into(),
             Hit::Grid => "Click: new note \u{00b7} drag: its length".into(),
             Hit::EdgeL | Hit::EdgeR => "Trim (Shift: no snap)".into(),
-            Hit::FadeIn => "Fade in".into(),
-            Hit::FadeOut => "Fade out".into(),
+            Hit::FadeIn => "Fade in \u{00b7} Alt+click: remove".into(),
+            Hit::FadeOut => "Fade out \u{00b7} Alt+click: remove".into(),
             Hit::Gain => {
                 let a = self.audio()?;
-                format!("Gain {:+.1} dB \u{00b7} double-click: 0 dB", a.gain_db)
+                format!("Gain {:+.1} dB (Shift: fine) \u{00b7} double-click: 0 dB", a.gain_db)
             }
-            Hit::GainChip => "Gain \u{00b7} drag \u{00b7} double-click: 0 dB".into(),
-            Hit::PitchChip => "Pitch (semitones) \u{00b7} drag \u{00b7} double-click: 0".into(),
-            Hit::RateChip => "Rate \u{00b7} drag \u{00b7} double-click: 1.0".into(),
+            Hit::GainChip => "Gain \u{00b7} drag (Shift: fine) \u{00b7} double-click: 0 dB".into(),
+            Hit::PitchChip => "Pitch (semitones) \u{00b7} drag (Shift: cents) \u{00b7} double-click: 0".into(),
+            Hit::RateChip => "Rate \u{00b7} drag (Shift: fine) \u{00b7} double-click: 1.0".into(),
             Hit::Reverse => "Reverse".into(),
             Hit::Normalize => "Normalize".into(),
             Hit::Wave if self.audio().is_some_and(|a| a.cell.is_some()) => {
@@ -4279,6 +4386,19 @@ impl Ed {
             Some(Drag::Audio { what, .. }) => Some(what),
             _ => None,
         }
+    }
+}
+
+/// Ce que regle une poignee du clip audio.
+fn audio_value(a: &Audio, h: Hit) -> f64 {
+    match h {
+        Hit::EdgeL => a.qn0,
+        Hit::EdgeR => a.qn1,
+        Hit::FadeIn => a.fade_in,
+        Hit::FadeOut => a.fade_out,
+        Hit::PitchChip => a.pitch,
+        Hit::RateChip => a.rate,
+        _ => a.gain_db as f64,
     }
 }
 

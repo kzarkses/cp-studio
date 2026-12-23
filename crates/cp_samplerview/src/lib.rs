@@ -546,9 +546,16 @@ enum Drag {
         ly: f32,
         v: f64,
     },
-    /// Une poignee de l'onde ; `dx` : l'ecart entre la souris et la poignee
-    /// a l'appui (elle ne saute pas).
-    Handle { pad: usize, p: P, dx: f32, v: f64 },
+    /// Une poignee de l'onde : la valeur `v0` quand la souris etait en `x0`
+    /// (elle ne saute pas ; Shift : dix fois plus fin).
+    Handle {
+        pad: usize,
+        p: P,
+        x0: f32,
+        v0: f64,
+        fine: bool,
+        v: f64,
+    },
     /// L'onglet de la vue, appuye : au-dela de quelques pixels, le module la
     /// deplace de docker.
     Dock { x0: f32, y0: f32 },
@@ -944,7 +951,9 @@ impl View {
                 self.drag = Some(Drag::Handle {
                     pad,
                     p,
-                    dx: x - self.lay.wave_x(v),
+                    x0: x,
+                    v0: v,
+                    fine: mods.shift,
                     v,
                 });
                 vec![set(pad, p, v, Phase::Begin)]
@@ -1025,10 +1034,20 @@ impl View {
                     });
                 }
             }
-            Drag::Handle { pad, p, dx, v } => {
-                let w = self.lay.wave;
-                let f = ((x - *dx - w.x) / w.w.max(1.0)) as f64;
+            Drag::Handle {
+                pad,
+                p,
+                x0,
+                v0,
+                fine,
+                v,
+            } => {
+                let k = if *fine { 0.1 } else { 1.0 };
+                let f = *v0 + ((x - *x0) / self.lay.wave.w.max(1.0)) as f64 * k;
                 let nv = handle_clamp(*p, f, d.pad);
+                if mods.shift != *fine {
+                    (*x0, *v0, *fine) = (x, nv, mods.shift);
+                }
                 if nv != *v {
                     *v = nv;
                     self.dirty = true;
@@ -1153,7 +1172,7 @@ impl View {
                 p.format(self.value(d, p))
             ),
             Hit::Handle(p) => format!(
-                "{}: {}\nDrag · double-click: default",
+                "{}: {}\nDrag (Shift: fine) · double-click: default",
                 long_name(p),
                 p.format(self.value(d, p))
             ),
@@ -1223,7 +1242,8 @@ fn pad_tip(d: &Data, i: usize) -> String {
             } else if let Some(k) = info.loading {
                 format!("Loading {:.0}%", k.clamp(0.0, 1.0) * 100.0)
             } else {
-                "Drag onto a pad: swap · right-click: menu".to_string()
+                "Drag onto a pad: swap (Ctrl: copy) · Alt+click: clear · right-click: menu"
+                    .to_string()
             };
             format!("{n} · {note}\n{more}")
         }

@@ -149,14 +149,14 @@ impl App {
     /// le curseur change quand meme, comme dans REAPER (Ctrl sur une note :
     /// la copie).
     pub(crate) fn pointer_tick(&mut self) {
-        let md = crate::hand_mods();
+        let md = crate::mods();
         if md == self.last_mods {
             return;
         }
         self.last_mods = md;
         if let Some(w) = self.gt.win.as_ref().map(|w| w.hwnd) {
             if let Some((x, y)) = Self::mouse_over(w) {
-                ui::set_pointer(self.gt.arr.pointer(x, y, md));
+                ui::set_pointer(self.gt.arr.pointer(x, y, crate::hand_mods()));
                 return;
             }
         }

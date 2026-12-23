@@ -702,6 +702,97 @@ fn le_clip_audio() {
     mv(&mut e, gx, gy + 40.0, m0());
     up(&mut e, gx, gy + 40.0, Button::Left, m0());
     assert!(e.audio().unwrap().gain_db < -3.0);
+    // Maj : fin et sans saut, en plein geste aussi ; la hauteur au centieme.
+    let shift = Mods {
+        shift: true,
+        ..m0()
+    };
+    b.draw(&mut e);
+    let (px, py) = find_hit(&e, Hit::PitchChip, 1280, 560).unwrap();
+    down(&mut e, px, py, Button::Left, m0());
+    mv(&mut e, px + 20.0, py, m0());
+    assert_eq!(e.audio().unwrap().pitch, 2.0);
+    mv(&mut e, px + 20.0, py, shift);
+    assert_eq!(e.audio().unwrap().pitch, 2.0);
+    mv(&mut e, px + 35.0, py, shift);
+    up(&mut e, px + 35.0, py, Button::Left, shift);
+    assert!((e.audio().unwrap().pitch - 2.15).abs() < 1e-9);
+    // Alt + clic enleve un fondu ; l'autre reste.
+    b.draw(&mut e);
+    let (fx, fy) = find_hit(&e, Hit::FadeOut, 1280, 560).unwrap();
+    let alt = Mods { alt: true, ..m0() };
+    assert_eq!(
+        down(&mut e, fx, fy, Button::Left, alt),
+        vec![Act::AudioLive, Act::AudioCommit("CP Editor: fade")]
+    );
+    assert!(up(&mut e, fx, fy, Button::Left, alt).is_empty());
+    let a = e.audio().unwrap();
+    assert_eq!((a.fade_in, a.fade_out), (0.5, 0.0));
+}
+
+/// La lane du bas : Maj est fin et part de la valeur ; le double-clic et
+/// Alt + clic rendent celle de depart (la velocite, la chance).
+#[test]
+fn la_lane_du_bas_est_fine_et_revient() {
+    let mut b = Bench::new(1280, 760);
+    let mut v = riff();
+    b.draw(&mut v);
+    let n = *v
+        .midi()
+        .unwrap()
+        .roll
+        .notes
+        .iter()
+        .find(|n| n.pitch == 64)
+        .unwrap();
+    let vel = |v: &Ed| v.midi().unwrap().roll.get(n.id).unwrap().vel;
+    let x = v.x_of(n.qn0) + 1.0;
+    let y = v.lay.vel_y + v.lay.vel_h - 20.0;
+    assert_eq!(v.hit(x, y), Hit::Vel(n.id));
+    let shift = Mods {
+        shift: true,
+        ..m0()
+    };
+    let alt = Mods { alt: true, ..m0() };
+    // Appuye loin de la valeur : elle ne saute pas, puis bouge peu.
+    let v0 = vel(&v);
+    down(&mut v, x, y, Button::Left, shift);
+    assert_eq!(vel(&v), v0);
+    mv(&mut v, x, y + 20.0, shift);
+    let d = v0 - vel(&v);
+    assert!((1..=10).contains(&d), "{d}");
+    up(&mut v, x, y + 20.0, Button::Left, shift);
+    let commit = |s| vec![Act::Commit(s)];
+    assert_eq!(
+        down(&mut v, x, y, Button::Left, alt),
+        commit("CP Editor: velocity")
+    );
+    assert_eq!(vel(&v), 100);
+    assert!(up(&mut v, x, y, Button::Left, alt).is_empty());
+    assert!(v.midi().unwrap().roll.get(n.id).is_some());
+    // La chance : tiree, puis rendue.
+    v.midi_mut().unwrap().cell = true;
+    v.lane_chance = true;
+    b.draw(&mut v);
+    assert!(v.chance_lane());
+    let (x, y) = (v.x_of(n.qn0) + 1.0, v.lay.vel_y + v.lay.vel_h - 20.0);
+    assert_eq!(v.hit(x, y), Hit::Vel(n.id));
+    down(&mut v, x, y, Button::Left, m0());
+    up(&mut v, x, y, Button::Left, m0());
+    let chance = |v: &Ed| {
+        let m = v.midi().unwrap();
+        m.prob(m.roll.get(n.id).unwrap())
+    };
+    assert!(chance(&v) < 100);
+    let a = v.event(&Ev::Down {
+        x,
+        y,
+        b: Button::Left,
+        dbl: true,
+        mods: m0(),
+    });
+    assert_eq!(a, commit("CP Editor: chance"));
+    assert_eq!(chance(&v), 100);
 }
 
 /// La premiere place ou la vue rend cette cible (en-tete compris).
