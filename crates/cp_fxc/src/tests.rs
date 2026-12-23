@@ -6,6 +6,7 @@ use crate::preset::{Internals, Preset, PresetFx, Snapshot, next_snapshot_name};
 use crate::roll::{Rng, Settings};
 use crate::slots::{
     Band, FxKind, Pol, band_of, bank, bridge, fx_kind, kbd, mix, notes, sg, short_fx_name, slot_of,
+    source_modulable,
 };
 use crate::{preset, roll, store};
 
@@ -1012,6 +1013,12 @@ fn cp_source_stays_a_destination_and_adoptable() {
     for m in cp_source::mailbox::PARAMS {
         assert!(on(m).is_none(), "boite aux lettres {m}");
     }
+    // Ni la modulation interne, ni l'allumage de A, ni les reglages que
+    // REAPER ajoute apres eux (Bypass, Wet, Delta).
+    for i in (128..=165).chain(cp_source::mailbox::PARAMS) {
+        assert!(!source_modulable(i), "{i}");
+    }
+    assert!(source_modulable(cp_source::p::B_ON));
     assert_eq!(p.links.len(), 2);
     // Relue de ses liens (une piste sans etat), elle revient telle quelle.
     let reads = as_read(&p);

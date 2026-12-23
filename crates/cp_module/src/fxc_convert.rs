@@ -123,6 +123,9 @@ impl App {
             Some(fx) => fx,
             None => self.fxc_source_insert(sgfx)?,
         };
+        if !crate::fxc_source::source_knows(&r, t, src, cp_source::p::A_ON) {
+            conv.without_a_on();
+        }
         for &(i, v) in &conv.source {
             r.xc_set(t, src, i, v);
         }

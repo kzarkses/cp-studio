@@ -1977,8 +1977,12 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
         crate::internal_key(&Ctl::Js(SRC, p::CUTOFF), &d.guids, 0, true),
         None
     );
-    // Ni les boites aux lettres, ni HOLD, ni les sorties.
-    for k in [22, 39, 55, p::HOLD, p::ENV_OUT, p::PEAK_OUT, p::VOICES_OUT] {
+    // Ni les boites aux lettres, ni HOLD, ni les sorties, ni la modulation
+    // interne, ni l'allumage de A.
+    for k in [22, 39, 55, p::HOLD, p::ENV_OUT, p::PEAK_OUT, p::VOICES_OUT]
+        .into_iter()
+        .chain([128, 129, 160, p::A_ON])
+    {
         assert_eq!(
             crate::internal_key(&Ctl::Js(SRC, k), &guids, 0, true),
             None,
@@ -2235,8 +2239,8 @@ fn every_layer_has_its_band_its_mode_and_its_sound() {
             "{l}"
         );
     }
-    // B et C s'allument et s'eteignent.
-    assert!(has(&v, Ctl::JsToggle(SRC, p::B_ON)) && has(&v, Ctl::JsToggle(SRC, p::C_ON)));
+    // Chacun s'allume et s'eteint.
+    assert!(has(&v, Ctl::SourceLayerSwitch(1)) && has(&v, Ctl::SourceLayerSwitch(2)));
     // Le son d'une couche : la ou elle en joue un.
     assert!(has(&v, Ctl::SourceSample(2)), "le son de C, en granulaire");
     assert!(!has(&v, Ctl::SourceSample(0)));

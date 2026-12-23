@@ -1126,6 +1126,7 @@ impl App {
                 self.fxc_act(Act::Value(Ctl::Js(panels::SRC, i), k.min(3) as f64 / 3.0));
                 self.fxc_act(Act::End(Ctl::Js(panels::SRC, i)));
             }
+            Ctl::SourceLayerSwitch(l) => self.fxc_source_layer_switch(l as usize),
             Ctl::SourceRemove => self.fxc_source_remove(),
             Ctl::AmpReset => self.amp_reset(),
             Ctl::SeqAdd => self.fxc_seq_add(),

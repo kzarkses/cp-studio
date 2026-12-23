@@ -10,8 +10,9 @@
 
 use cp_fxc::model::split_pkey;
 use cp_fxc::slots::{FxKind, is_source};
-use cp_source::{LAYERS, Mode, g, layer_on, layer_param, mailbox};
+use cp_source::{LAYERS, Mode, N_PARAMS, PARAMS, g, layer_on, layer_param, mailbox, modu};
 use cp_sys::fxc::Tk;
+use cp_sys::reaper::Reaper;
 
 use crate::App;
 
@@ -21,6 +22,14 @@ const NAMES: [&str; 3] = [
     "CLAPi: CP Source (CP Studio)",
     "CLAP:CP Source (CP Studio)",
 ];
+
+/// Le CP Source charge a-t-il ce reglage ? Installe pendant que REAPER
+/// tourne, un plugin neuf n'y entre qu'a son prochain demarrage : d'ici la,
+/// l'ancien s'arrete a la modulation interne, et REAPER met LES SIENS (Bypass,
+/// Wet, Delta) aux rangs d'apres. Ceux-la ne se lisent ni ne s'ecrivent.
+pub(crate) fn source_knows(r: &Reaper, t: Tk, fx: usize, p: usize) -> bool {
+    p < modu::END || (p < N_PARAMS && r.xc_param_name(t, fx, p) == PARAMS[p].0)
+}
 
 impl App {
     fn src_t(&self) -> Option<Tk> {
@@ -156,27 +165,67 @@ impl App {
         self.fxc_read_values(true);
     }
 
-    /// Les couches presentes (A toujours ; B et C allumees).
+    /// La couche `l` est-elle allumee (A d'un plugin d'avant « A On » :
+    /// toujours) ?
+    fn fxc_source_lit(&self, t: Tk, fx: usize, l: usize) -> bool {
+        let i = layer_on(l);
+        !source_knows(&self.r, t, fx, i) || self.r.xc_get(t, fx, i) >= 0.5
+    }
+
+    /// Les couches allumees.
     fn fxc_source_layers(&self, t: Tk, fx: usize) -> Vec<usize> {
         (0..LAYERS)
-            .filter(|&l| layer_on(l).is_none_or(|i| self.r.xc_get(t, fx, i) >= 0.5))
+            .filter(|&l| self.fxc_source_lit(t, fx, l))
             .collect()
     }
 
-    /// Donne un son a CP Source : a la premiere couche en SAMPLE ou GRAIN,
-    /// sinon a A (qui passe en SAMPLE).
+    /// Allume ou eteint la couche `l`.
+    fn fxc_source_light(&mut self, t: Tk, fx: usize, l: usize, on: bool) {
+        let i = layer_on(l);
+        if source_knows(&self.r, t, fx, i) {
+            self.r.xc_set(t, fx, i, if on { 1.0 } else { 0.0 });
+            self.fxc_count("source_layer");
+        } else {
+            self.fxc_say("Restart REAPER to switch layer A");
+        }
+    }
+
+    /// LE BOUTON D'UN OSCILLATEUR : la couche `l` (A, B ou C) s'allume ou
+    /// s'eteint. Sans CP Source, il la pose, cette couche allumee.
+    pub(crate) fn fxc_source_layer_switch(&mut self, l: usize) {
+        let fresh = self.fxc_source_fx().is_none();
+        if fresh {
+            self.fxc_source_add();
+        }
+        let (Some(t), Some(fx)) = (self.src_t(), self.fxc_source_fx()) else {
+            return;
+        };
+        if l < LAYERS {
+            let on = fresh || !self.fxc_source_lit(t, fx, l);
+            if on != self.fxc_source_lit(t, fx, l) {
+                self.fxc_source_light(t, fx, l, on);
+            }
+            self.fxc_read_values(true);
+        }
+    }
+
+    /// Donne un son a CP Source : a la premiere couche allumee en SAMPLE ou
+    /// GRAIN, sinon a la premiere allumee (qui passe en SAMPLE), sinon a A.
     pub(crate) fn fxc_source_load(&mut self, path: &str) {
         let layer = match (self.src_t(), self.fxc_source_fx()) {
-            (Some(t), Some(fx)) => self
-                .fxc_source_layers(t, fx)
-                .into_iter()
-                .find(|&l| {
-                    matches!(
-                        Mode::of(self.r.xc_get(t, fx, layer_param(l, g::MODE))),
-                        Mode::Sample | Mode::Granular
-                    )
-                })
-                .unwrap_or(0),
+            (Some(t), Some(fx)) => {
+                let lit = self.fxc_source_layers(t, fx);
+                lit.iter()
+                    .copied()
+                    .find(|&l| {
+                        matches!(
+                            Mode::of(self.r.xc_get(t, fx, layer_param(l, g::MODE))),
+                            Mode::Sample | Mode::Granular
+                        )
+                    })
+                    .or(lit.first().copied())
+                    .unwrap_or(0)
+            }
             _ => 0,
         };
         self.fxc_source_load_into(layer, path);

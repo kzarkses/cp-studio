@@ -645,6 +645,9 @@ pub enum Ctl {
     OscWave(u8, u8),
     /// Les deux largeurs des oscillateurs (vrai : une carte chacun).
     OscCards(bool),
+    /// Allumer ou eteindre une couche (A, B ou C : le bouton de chaque
+    /// oscillateur).
+    SourceLayerSwitch(u8),
     /// La tete d'une bande de la Source ([`band`]) : choisir sa couche. La
     /// vue s'en charge (le module recoit `Act::Changed`).
     SourceBand(u8),

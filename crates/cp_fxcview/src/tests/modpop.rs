@@ -529,6 +529,7 @@ fn a_carried_dot_shows_one_chip_per_modulation() {
     assert!(chips(&v).is_empty());
     // Ce que le module en fait : le chemin des liens sur liens, une voie
     // du Mod Mix qui lit Shape 2 et vise l'entree de Shape 1.
+    // (Une Source sans table : avec elle, le lien va a l'interieur.)
     let ch = Chain {
         fx: vec![
             ChainFx {
@@ -547,7 +548,7 @@ fn a_carried_dot_shows_one_chip_per_modulation() {
                 guid: "{SRC}".into(),
                 name: "CLAPi: CP Source (CP Studio)".into(),
                 kind: Some(fx_kind("CLAPi: CP Source (CP Studio)")),
-                nparams: cp_source::PARAMS.len(),
+                nparams: cp_source::modu::MAILBOX,
             },
         ],
     };

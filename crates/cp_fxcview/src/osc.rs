@@ -76,7 +76,8 @@ impl Live<'_> {
         Mode::of(self.j.n(layer_param(l, g::MODE)))
     }
     pub fn on(&self, l: usize) -> bool {
-        layer_on(l).is_none_or(|i| self.j.n(i) >= 0.5)
+        // Un plugin d'avant « A On » n'a pas ce reglage : A y joue toujours.
+        !self.j.has(layer_on(l)) || self.j.n(layer_on(l)) >= 0.5
     }
     /// La couche sert-elle de FM a celle d'avant (A par B, B par C) ?
     pub fn feeds(&self, l: usize) -> bool {
@@ -281,7 +282,7 @@ fn one(b: &mut B, d: &Data, lv: &Live, l: usize, r: R, pl: &Plan) {
     let (hx, hy) = (r.x + pad, if cards { r.y + s(6.0) } else { r.y + s(11.0) });
     b.push(
         R::new(hx, hy, bh, bh),
-        layer_on(l).map_or(Ctl::None, |i| Ctl::JsToggle(SRC, i)),
+        Ctl::SourceLayerSwitch(l as u8),
         Look::Osc(OLook::Power { on }),
         match (on, feeds) {
             (true, _) => "Switch this oscillator off",

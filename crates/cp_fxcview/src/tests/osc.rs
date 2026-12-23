@@ -7,7 +7,7 @@ use super::*;
 use crate::osc::Live;
 use crate::rollui;
 use cp_fxc::rollall::key;
-use cp_source::{LAYERS, Mode, PARAMS, g, layer_on, layer_param, layer_x, p, x};
+use cp_source::{LAYERS, Mode, PARAMS, g, layer_param, layer_x, p, x};
 
 fn js() -> Js {
     Js {
@@ -168,13 +168,10 @@ fn the_oscillators_sheets() {
         let mut b = Bench::new(ww, hh);
         b.th = his_theme();
         b.shot(&mut v, &d, &format!("osc_{name}"));
-        // Trois oscillateurs, trois boutons d'allumage (celui de A arrive
-        // avec son reglage).
+        // Trois oscillateurs, trois boutons d'allumage.
         for l in 0..LAYERS {
             card(&v, l);
-            if let Some(i) = layer_on(l) {
-                rect(&v, &Ctl::JsToggle(SRC, i));
-            }
+            rect(&v, &Ctl::SourceLayerSwitch(l as u8));
         }
     }
 }
@@ -214,6 +211,26 @@ fn what_is_heard_and_what_has_no_effect() {
         moved: &still,
     };
     assert!(!lv.heard(1) && !lv.acts(layer_param(1, g::POSITION)));
+}
+
+/// A s'eteint comme les autres ; un plugin d'avant « A On » (il s'arrete a la
+/// modulation interne) la joue toujours.
+#[test]
+fn layer_a_switches_off_like_the_others() {
+    let still = |_: usize| false;
+    let mut j = js();
+    let on = |j: &Js| {
+        let lv = Live { j, moved: &still };
+        [0, 1, 2].map(|l| lv.on(l))
+    };
+    assert_eq!(on(&j), [true, false, false]);
+    j.norm[p::A_ON] = 0.0;
+    j.norm[p::B_ON] = 1.0;
+    assert_eq!(on(&j), [false, true, false]);
+    j.norm.truncate(cp_source::modu::END);
+    j.raw.truncate(cp_source::modu::END);
+    j.norm[p::B_ON] = 0.0;
+    assert_eq!(on(&j), [true, false, false]);
 }
 
 #[test]
