@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cp_fxc::chords::{Chord, Follow, Prog, QUALS};
+use cp_fxc::chords::{Chord, Follow, Key, Prog, QUALS, carried};
 use cp_fxc::seqclip::{
     self, CHANCE, GATE, NPV, OCT, PITCH, Pattern, SLIDE, SLIDE_OVERLAP, TRIG, VEL, at,
 };
@@ -524,6 +524,7 @@ fn random_prog(g: &mut Lcg) -> Prog {
                 alt: if g.chance(60) { 0 } else { g.int(-3, 4) as i8 },
                 q: g.int(0, QUALS.len() as i64 - 1) as u8,
                 n: [2, 3, 4, 6, 8, 16][g.int(0, 5) as usize],
+                inv: g.int(0, 3) as u8,
             })
             .collect(),
     }
@@ -560,6 +561,7 @@ fn the_chords_move_the_loop_as_the_jsfx_does() {
                             alt: if g.chance(50) { 0 } else { g.int(-3, 4) as i8 },
                             q: (i + 13 * half).min(QUALS.len() as u8 - 1),
                             n: 4,
+                            inv: g.int(0, 3) as u8,
                         })
                         .collect(),
                 });
@@ -592,4 +594,241 @@ fn the_chords_move_the_loop_as_the_jsfx_does() {
     }
     eprintln!("seq_exact : {n} notes sous des accords comparees au rendu");
     assert!(n > 10_000, "{n}");
+}
+
+/// Les valeurs tracees apres chaque bloc.
+fn traces(text: &str) -> Vec<(i64, Vec<f64>)> {
+    text.lines()
+        .filter_map(|l| {
+            let mut it = l.strip_prefix("trace ")?.split(' ');
+            let f = it.next()?.parse().ok()?;
+            Some((f, it.filter_map(|v| v.parse().ok()).collect()))
+        })
+        .collect()
+}
+
+/// Les curseurs de la suite.
+fn chord_lines(p: &Prog) -> Vec<String> {
+    p.values()
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| format!("set {} {v}", Pattern::param_of(at::CHORDS + i) + 1))
+        .collect()
+}
+
+/// Une boucle de seize pas, une note par pas, en la mineur.
+fn loop_of(g: &mut Lcg, prog: &Prog) -> (Pattern, Vec<i32>, Key) {
+    let mut p = Pattern::defaults();
+    p.set(at::SCALE, 2.0);
+    p.set(at::ROOT, 9.0);
+    p.set(at::RATE, 2.0);
+    let degs: Vec<i32> = (0..16).map(|_| g.int(-7, 7) as i32).collect();
+    for (j, d) in degs.iter().enumerate() {
+        p.set(at::step(TRIG, j), 1.0);
+        p.set(at::step(PITCH, j), f64::from(*d));
+        p.set(at::step(OCT, j), 0.0);
+        p.set(at::step(GATE, j), 50.0);
+        p.set(at::step(CHANCE, j), 100.0);
+        p.set(at::step(SLIDE, j), 0.0);
+        p.set(at::step(VEL, j), 100.0);
+    }
+    p.set_prog(prog);
+    (p, degs, Key::new(9, &[0, 2, 3, 5, 7, 8, 10], false))
+}
+
+/// Une suite retouchee, comme a la main.
+fn retouched(g: &mut Lcg, p: &Prog) -> Prog {
+    let mut q = p.clone();
+    let i = g.int(0, q.list.len() as i64 - 1) as usize;
+    match g.int(0, 6) {
+        0 => q.list[i].n = [2, 4, 8, 12, 16, 24][g.int(0, 5) as usize],
+        1 => q.list[i].d = g.int(0, 6) as u8,
+        2 => q.list[i].inv = g.int(0, 3) as u8,
+        3 if q.list.len() > 1 => {
+            q.list.remove(i);
+        }
+        4 => q.list.insert(i, q.list[i]),
+        5 => {
+            let c = q.list.remove(i);
+            let to = g.int(0, q.list.len() as i64) as usize;
+            q.list.insert(to, c);
+        }
+        _ => q.list.push(Chord::new(g.int(0, 6) as u8, 0, 8)),
+    }
+    q
+}
+
+const SB: i64 = 100;
+/// Un seizieme : quinze blocs.
+const S16: i64 = 1500;
+
+/// MODIFIER LA SUITE PENDANT QU'ELLE JOUE : l'accord entendu garde sa place
+/// exacte, une suite a moitie ecrite ne s'entend jamais, et chaque note se
+/// lit sous l'accord de la tete.
+#[test]
+fn an_edit_never_moves_the_chord_one_hears() {
+    let Some(exe) = eelrun() else {
+        eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
+        return;
+    };
+    let mut g = Lcg(0x5ea3_1e55);
+    let (mut heard, mut edits) = (0, 0);
+    for run in 0..24 {
+        let mut prog = random_prog(&mut g);
+        prog.follow = Follow::ALL[run % 3];
+        let (p, degs, key) = loop_of(&mut g, &prog);
+        let mut lines: Vec<String> = ["srate 12000", "tempo 120", "play 0", "set 12 1"]
+            .map(String::from)
+            .to_vec();
+        lines.push(format!("block {SB}"));
+        lines.extend(set_lines(&p));
+        for l in ["trace 250", "play 1", "beat 0"] {
+            lines.push(l.into());
+        }
+        // Ce qui doit jouer : (premier bloc, suite, origine).
+        let mut want = vec![(0i64, prog.clone(), 0i64)];
+        let mut at = 0i64;
+        for _ in 0..8 {
+            let wait = g.int(20, 400);
+            lines.push(format!("run {}", wait * SB));
+            at += wait;
+            let new = retouched(&mut g, &prog);
+            // L'ecriture tombe a cheval sur un bloc.
+            let w = chord_lines(&new);
+            let cut = g.int(0, w.len() as i64) as usize;
+            lines.extend(w[..cut].iter().cloned());
+            lines.push(format!("run {SB}"));
+            at += 1;
+            lines.extend(w[cut..].iter().cloned());
+            // Entiere au premier bloc, elle joue au second ; ecrite d'un
+            // coup avant le bloc d'avant, au premier.
+            let same = |a: &Prog| {
+                let l = chord_lines(a);
+                l[2..cut.max(2)] == w[2..cut.max(2)] && l[cut.max(2)..] == w[cut.max(2)..]
+            };
+            if same(&prog) {
+                continue;
+            }
+            let half = {
+                // Ce que le bloc du milieu a vu, s'il differait de la fin.
+                let old = chord_lines(&prog);
+                let mid: Vec<_> = w[..cut].iter().chain(&old[cut..]).cloned().collect();
+                let n = new.list.len();
+                mid[2..3 + n] == w[2..3 + n]
+            };
+            let first = if half { at } else { at + 1 };
+            let s = first * SB / S16;
+            let (_, _, org) = want[want.len() - 1];
+            let n = i64::from(prog.total());
+            let pos = carried(&prog, &new, (s - org).rem_euclid(n) as u32);
+            want.push((first, new.clone(), s - i64::from(pos)));
+            prog = new;
+            edits += 1;
+        }
+        lines.push(format!("run {}", 200 * SB));
+        lines.push("sent".into());
+        let text = eel(&exe, &format!("edit_{run}"), &lines);
+        let model = |block: i64| {
+            want.iter()
+                .rev()
+                .find(|w| w.0 <= block)
+                .expect("une suite au depart")
+        };
+        let place = |w: &(i64, Prog, i64), s: i64| {
+            (s - w.2).rem_euclid(i64::from(w.1.total())) as u32
+        };
+        for (f, v) in traces(&text) {
+            let b = f / SB - 1;
+            let w = model(b);
+            let s = b * SB / S16;
+            let frac = (b * SB % S16) as f64 / S16 as f64;
+            let x = f64::from(place(w, s)) + frac;
+            assert!(
+                (v[0] - x).abs() < 1e-3,
+                "suite {run}, bloc {b} : tete {} attendue {x} ; {want:?}",
+                v[0]
+            );
+        }
+        for n in notes_of(&text) {
+            let k = (n.on + 1) / S16;
+            let w = model(n.on / SB);
+            let c = w.1.list[w.1.at(place(w, k)).unwrap()];
+            let d = degs[(k % 16) as usize];
+            let x = 12 * 5 + 9 + key.under(key.semi(d), &c, w.1.follow);
+            assert_eq!(i32::from(n.pitch), x, "suite {run}, pas {k} sous {c:?}");
+            heard += 1;
+        }
+    }
+    eprintln!("seq_exact : {edits} retouches en jouant, {heard} notes");
+    assert!(edits > 100 && heard > 1000, "{edits} {heard}");
+}
+
+/// CHORDS END : le pattern demande attend la fin de la suite, la sienne part
+/// de son premier accord ; un saut de la tete la recompte du temps 0.
+#[test]
+fn a_pattern_waits_for_the_end_of_the_chords() {
+    let Some(exe) = eelrun() else {
+        eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
+        return;
+    };
+    let mut g = Lcg(77);
+    let long = |l: &[(u8, u8)]| Prog {
+        on: true,
+        follow: Follow::Key,
+        list: l.iter().map(|&(d, n)| Chord::new(d, 0, n)).collect(),
+    };
+    let (a, b) = (long(&[(0, 16), (5, 16), (2, 8)]), long(&[(3, 12), (4, 12)]));
+    let (p, _, _) = loop_of(&mut g, &a);
+    let mut nonce = 0;
+    let mut go = |k: u32| {
+        nonce += 1;
+        format!("set 223 {}", nonce * 4096 + 256 + k)
+    };
+    let mut lines: Vec<String> = ["srate 12000", "tempo 120", "play 0", "set 12 1"]
+        .map(String::from)
+        .to_vec();
+    lines.push(format!("block {SB}"));
+    lines.extend(set_lines(&p));
+    lines.push("set 225 4".into());
+    lines.push(format!("run {SB}"));
+    // A l'arret : le second pattern et sa suite, puis retour au premier.
+    lines.push(go(1));
+    lines.push(format!("run {SB}"));
+    lines.extend(chord_lines(&b));
+    lines.push(format!("run {SB}"));
+    lines.push(go(0));
+    lines.push(format!("run {SB}"));
+    lines.push("trace 220 250".into());
+    lines.push("play 1".into());
+    lines.push("beat 0".into());
+    // Demande au 13e seizieme : la suite (40) finit d'abord.
+    lines.push(format!("run {}", 13 * S16 + 300));
+    lines.push(go(1));
+    lines.push(format!("run {}", 47 * S16));
+    // Du second (24) au premier, demande au 60e : 40 + 24 = 64. Une seconde
+    // avant la fin, le second accord s'allonge de deux seiziemes : 66.
+    lines.push(go(0));
+    lines.push(format!("run {SB}"));
+    let mut b2 = b.clone();
+    b2.list[1].n = 14;
+    lines.extend(chord_lines(&b2));
+    lines.push(format!("run {}", 20 * S16));
+    // La tete saute au temps 0.
+    lines.push("beat 0".into());
+    lines.push(format!("run {}", 4 * S16));
+    let text = eel(&exe, "chords_end", &lines);
+    let t = traces(&text);
+    let start = t[0].0 - SB;
+    let sw: Vec<(f64, f64)> = t
+        .windows(2)
+        .filter(|w| w[0].1[0] != w[1].1[0])
+        .map(|w| ((w[1].0 - SB - start) as f64 / S16 as f64, w[1].1[1]))
+        .collect();
+    assert_eq!(sw.len(), 2, "{sw:?}");
+    for (s, (at, pos)) in [40.0, 66.0].iter().zip(&sw) {
+        assert!((at - s).abs() < 0.01, "au {at} (attendu {s})");
+        assert!(*pos < 0.01, "la suite part de {pos}");
+    }
+    let last = t.last().unwrap().1[1];
+    assert!((last - 4.0).abs() < 0.1, "apres le saut : {last}");
 }

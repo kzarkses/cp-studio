@@ -224,7 +224,7 @@ slider221:seq_pmask=1<0,65535,1>-Pattern Mask
 slider222:seq_pnext=-1<-1,15,1>-Pattern Next
 slider223:seq_preq=0<0,4194303,1>-Pattern Request
 slider224:seq_pnote=1<0,10,1{Off,C-1,C0,C1,C2,C3,C4,C5,C6,C7,C8}>Pattern Notes
-slider225:seq_pq=0<0,3,1{Now,Next Beat,Next Bar,Pattern End}>Pattern Change
+slider225:seq_pq=0<0,4,1{Now,Next Beat,Next Bar,Pattern End,Chords End}>Pattern Change
 slider226:seq_pch=0<0,255,1>-Pattern Channel (internal)
 slider227:seq_ptok=0<0,16777215,1>-Pattern Token (internal)
 slider228:seq_arpm=0<0,5,1{Up,Down,Up/Down,Down/Up,As Played,Random}>Arp Order
@@ -233,23 +233,23 @@ slider230:seq_arpl=0<0,1,1{Off,On}>Arp Latch
 slider231:seq_chon=1<0,1,1{Off,On}>-Chords
 slider232:seq_chlaw=0<0,2,1{Key,Tones,Shift}>-Chords Follow
 slider233:seq_chn=0<0,16,1>-Chords Count
-slider234:seq_ch1=0<0,262143,1>-Chord 1
-slider235:seq_ch2=0<0,262143,1>-Chord 2
-slider236:seq_ch3=0<0,262143,1>-Chord 3
-slider237:seq_ch4=0<0,262143,1>-Chord 4
-slider238:seq_ch5=0<0,262143,1>-Chord 5
-slider239:seq_ch6=0<0,262143,1>-Chord 6
-slider240:seq_ch7=0<0,262143,1>-Chord 7
-slider241:seq_ch8=0<0,262143,1>-Chord 8
-slider242:seq_ch9=0<0,262143,1>-Chord 9
-slider243:seq_ch10=0<0,262143,1>-Chord 10
-slider244:seq_ch11=0<0,262143,1>-Chord 11
-slider245:seq_ch12=0<0,262143,1>-Chord 12
-slider246:seq_ch13=0<0,262143,1>-Chord 13
-slider247:seq_ch14=0<0,262143,1>-Chord 14
-slider248:seq_ch15=0<0,262143,1>-Chord 15
-slider249:seq_ch16=0<0,262143,1>-Chord 16
-slider250:seq_chp=-1<-1,2047,1>-Chord Position
+slider234:seq_ch1=0<0,1048575,1>-Chord 1
+slider235:seq_ch2=0<0,1048575,1>-Chord 2
+slider236:seq_ch3=0<0,1048575,1>-Chord 3
+slider237:seq_ch4=0<0,1048575,1>-Chord 4
+slider238:seq_ch5=0<0,1048575,1>-Chord 5
+slider239:seq_ch6=0<0,1048575,1>-Chord 6
+slider240:seq_ch7=0<0,1048575,1>-Chord 7
+slider241:seq_ch8=0<0,1048575,1>-Chord 8
+slider242:seq_ch9=0<0,1048575,1>-Chord 9
+slider243:seq_ch10=0<0,1048575,1>-Chord 10
+slider244:seq_ch11=0<0,1048575,1>-Chord 11
+slider245:seq_ch12=0<0,1048575,1>-Chord 12
+slider246:seq_ch13=0<0,1048575,1>-Chord 13
+slider247:seq_ch14=0<0,1048575,1>-Chord 14
+slider248:seq_ch15=0<0,1048575,1>-Chord 15
+slider249:seq_ch16=0<0,1048575,1>-Chord 16
+slider250:seq_chp=-1<-1,2047,0.001>-Chord Position
 options:no_meter gmem=CP_FXC_FAST
 
 @init
@@ -292,6 +292,11 @@ CHD   = 10880; // 16 x 4 : la suite d'accords (degre, alteration, qualite, duree
 PSC   = 10944; // 7 : les sept degres ou se prennent les accords
 CHT   = 10952; // 7 x 2 : les notes d'un accord (demi-tons, degre de la lettre)
 QTB   = 11008; // 29 x 16 : les qualites (compte, puis demi-tons et lettre)
+CHV   = 11472; // 16 : la suite qui joue, telle que ses curseurs la rangent
+CHW   = 11488; // 16 : celle qui attend un second bloc pareil
+CHL   = 11504; // 4 x 2 : l'echelle de l'accord (lettre, demi-tons)
+CHI   = 11520; // 16 : les renversements
+CHQ   = 11512; // 7 : les demi-tons de chaque lettre d'une qualite (-1 : aucune)
 QTB[32] = 3; QTB[33] = 0; QTB[34] = 0; QTB[35] = 4; QTB[36] = 2; QTB[37] = 7; QTB[38] = 4;
 QTB[48] = 3; QTB[49] = 0; QTB[50] = 0; QTB[51] = 3; QTB[52] = 2; QTB[53] = 7; QTB[54] = 4;
 QTB[64] = 3; QTB[65] = 0; QTB[66] = 0; QTB[67] = 3; QTB[68] = 2; QTB[69] = 6; QTB[70] = 4;
@@ -631,6 +636,11 @@ function deg_semi(d) local(oc i) (
 // LES ACCORDS (la ligne CHORDS) : la suite tourne depuis le temps 0, comme les
 // voies ; la boucle ne repart pas a un accord, chaque note se lit sous celui de
 // sa date. Miroir de `cp_fxc::chords`, dans le meme ordre.
+//
+// ⚠ UNE MODIFICATION NE DEPLACE PAS L'ACCORD QU'ON ENTEND. La place se compte
+// depuis `ch_org` (en seiziemes) : 0 au depart, a un saut, a une boucle de
+// l'arrangeur ; quand la suite change pendant qu'elle joue, il se recale pour
+// que la tete reste dans le meme accord, au meme endroit (`ch_sync`).
 // ---------------------------------------------------------------------------
 function ch_near(x) ( x = x - floor(x / 12) * 12; x > 6 ? x - 12 : x; );
 
@@ -647,25 +657,81 @@ function ch_scale() local(k mi) (
 
 function ch_semi(d) local(oc) ( oc = floor(d / 7); oc * 12 + PSC[d - oc * 7]; );
 
-// La suite, relue dans ses curseurs. `ch_len` : sa duree en seiziemes (0 : rien
-// a suivre).
-function ch_read() local(i v e n) (
-  ch_law = floor(seq_chlaw + 0.5);
-  n = floor(seq_chn + 0.5);
-  n < 0 ? ( n = 0; );
-  n > 16 ? ( n = 16; );
+// La suite candidate (CHW, n accords) devient celle qui joue. `ch_len` : sa
+// duree en seiziemes (0 : rien a suivre).
+function ch_load(n) local(i v e) (
   ch_n = n; ch_len = 0; i = 0;
   loop(n,
-    v = floor(slider(234 + i) + 0.5) | 0;
+    v = CHW[i]; CHV[i] = v;
     e = CHD + i * 4;
     e[0] = min(v & 7, 6);
     e[1] = ((v >> 3) & 7) - 3;
     e[2] = min((v >> 6) & 31, 28);
     e[3] = max(1, min(64, (v >> 11) & 127));
+    CHI[i] = (v >> 18) & 3;
     ch_len += e[3];
     i += 1;
   );
   ch_i = -1;
+);
+
+// Le seizieme de la date t (en noires).
+function ch_16(t) ( floor(t * 4 + 0.000001); );
+
+// Sa place dans la suite, allumee ou non.
+function ch_at(t) local(p) ( p = ch_16(t) - ch_org; p - floor(p / ch_len) * ch_len; );
+
+// OU VA L'ACCORD i de la suite qui joue dans la candidate (`chords::carry`) :
+// le debut et la fin communs ne bougent pas ; entre les deux, le meme accord
+// s'il y est encore, sinon celui qui a pris sa place.
+function ch_carry(i, n) local(m h q j b) (
+  m = min(ch_n, n); h = 0;
+  while (h < m && CHV[h] == CHW[h]) ( h += 1; );
+  q = 0;
+  while (q < m - h && CHV[ch_n - 1 - q] == CHW[n - 1 - q]) ( q += 1; );
+  i < h ? i : i >= ch_n - q ? i + n - ch_n : (
+    b = -1; j = h;
+    while (j < n - q) (
+      (CHW[j] == CHV[i] && (b < 0 || abs(j - i) < abs(b - i))) ? ( b = j; );
+      j += 1;
+    );
+    b >= 0 ? b : min(i, max(n - q, h + 1) - 1);
+  );
+);
+
+// LA SUITE DES CURSEURS, a la date t. `how` : 0 une modification (la tete
+// garde son accord), 1 un autre pattern (la place continue), 2 rien ne joue
+// (tout repart du temps 0).
+// ⚠ UNE SUITE S'ECRIT CURSEUR PAR CURSEUR, du fil de l'interface : un bloc peut
+// tomber au milieu. Elle ne prend effet que lue deux blocs de suite pareille.
+function ch_sync(t, how) local(n i v f same p a k) (
+  ch_law = floor(seq_chlaw + 0.5);
+  n = floor(seq_chn + 0.5);
+  n < 0 ? ( n = 0; );
+  n > 16 ? ( n = 16; );
+  how == 2 ? ( ch_org = 0; );
+  f = n != ch_n; same = n == ch_wn; i = 0;
+  loop(n,
+    v = floor(slider(234 + i) + 0.5) | 0;
+    v != CHV[i] ? ( f = 1; );
+    v != CHW[i] ? ( same = 0; CHW[i] = v; );
+    i += 1;
+  );
+  ch_wn = f ? n : -1;
+  (f && (same || how > 0)) ? (
+    (how == 0 && ch_len > 0) ? (
+      p = ch_at(t);
+      i = 0; a = 0;
+      while (i < ch_n - 1 && p >= a + CHD[i * 4 + 3]) ( a += CHD[i * 4 + 3]; i += 1; );
+      p -= a;
+      i = ch_carry(i, n);
+      k = 0;
+      loop(i, p += max(1, min(64, (CHW[k] >> 11) & 127)); k += 1;);
+      ch_org = ch_16(t) - p;
+    );
+    ch_load(n);
+    ch_wn = -1;
+  );
 );
 
 // Les notes de l'accord i dans CHT, leur compte rendu.
@@ -691,13 +757,44 @@ function ch_tones(i) local(e d q k n b v) (
   n;
 );
 
-// La place dans la suite a la date t (en noires), en seiziemes ; -1 : aucune.
-function ch_pos(t) local(p) (
-  (seq_chon > 0.5 && ch_len > 0) ? (
-    p = floor(t * 4 + 0.000001);
-    p - floor(p / ch_len) * ch_len;
-  ) : -1;
+// L'echelle de l'accord i dans CHL, son compte rendu : la fondamentale, la
+// tierce, la quinte, la septieme ou la sixte (`Key::ladder`).
+function ch_ladder(i) local(d q k n l b) (
+  d = CHD[i * 4]; q = CHD[i * 4 + 2];
+  q < 2 ? (
+    n = 3 + q; k = 0;
+    loop(n, CHL[k * 2] = 2 * k; CHL[k * 2 + 1] = ch_semi(d + 2 * k) - PSC[d]; k += 1;);
+  ) : (
+    l = 0; loop(7, CHQ[l] = -1; l += 1;);
+    b = QTB + q * 16; k = 0;
+    loop(b[0], CHQ[b[2 + 2 * k]] = b[1 + 2 * k]; k += 1;);
+    CHQ[2] >= 0 ? ( CHQ[1] = -1; CHQ[3] = -1; );
+    CHQ[3] >= 0 ? ( CHQ[1] = -1; );
+    CHQ[6] >= 0 ? ( CHQ[5] = -1; );
+    n = 0; l = 0;
+    loop(7,
+      CHQ[l] >= 0 ? ( CHL[n * 2] = l; CHL[n * 2 + 1] = CHQ[l]; n += 1; );
+      l += 1;
+    );
+  );
+  n;
 );
+
+// La lettre de la marche k, d'octave en octave.
+function ch_step(k) local(o) ( o = floor(k / ch_ln); CHL[(k - o * ch_ln) * 2] + 7 * o; );
+
+// Le degre j de la boucle, monte de `ch_inv` marches (`Key::climb`).
+function ch_climb(j) local(o r k) (
+  ch_inv < 1 ? j : (
+    o = floor(j / 7); r = j - o * 7;
+    k = ch_ln - 1;
+    while (k > 0 && CHL[k * 2] > r) ( k -= 1; );
+    7 * o + min(ch_step(k + ch_inv) + r - CHL[k * 2], ch_step(k + ch_inv + 1) - 1);
+  );
+);
+
+// La place dans la suite a la date t (en noires), en seiziemes ; -1 : aucune.
+function ch_pos(t) ( (seq_chon > 0.5 && ch_len > 0) ? ch_at(t) : -1; );
 
 // CE QUE DEVIENT UNE NOTE a w demi-tons de la tonique, a la date t.
 function ch_under(w, t) local(p i a d k x b o pc di j r) (
@@ -705,10 +802,19 @@ function ch_under(w, t) local(p i a d k x b o pc di j r) (
   p < 0 ? w : (
     i = 0; a = CHD[3];
     while (i < ch_n - 1 && p >= a) ( i += 1; a += CHD[i * 4 + 3]; );
-    i != ch_i ? ( ch_i = i; ch_tn = ch_tones(i); );
+    i != ch_i ? (
+      ch_i = i; ch_tn = ch_tones(i); ch_ln = ch_ladder(i);
+      ch_inv = min(CHI[i], ch_ln - 1);
+    );
     d = CHD[i * 4];
+    // La note, en degre de la gamme (`j`) et en alteration (`a`).
+    o = floor(w / 12); pc = w - 12 * o;
+    di = 6;
+    while (di > 0 && PSC[di] > pc) ( di -= 1; );
+    a = pc - PSC[di];
+    j = ch_climb(di + 7 * o);
     ch_law == 2 ? (
-      w + ch_near(PSC[d] + CHD[i * 4 + 1]);
+      ch_semi(j) + a + ch_near(PSC[d] + CHD[i * 4 + 1]);
     ) : ch_law == 1 ? (
       b = 99; k = 0;
       loop(ch_tn,
@@ -716,13 +822,16 @@ function ch_under(w, t) local(p i a d k x b o pc di j r) (
         (abs(x) < abs(b) || (abs(x) == abs(b) && x < b)) ? ( b = x; );
         k += 1;
       );
-      w + (b == 99 ? 0 : b);
+      w += b == 99 ? 0 : b;
+      ch_inv < 1 ? w : (
+        r = w - PSC[d] - CHD[i * 4 + 1]; r -= floor(r / 12) * 12;
+        k = ch_ln - 1;
+        while (k > 0 && CHL[k * 2 + 1] > r) ( k -= 1; );
+        k += ch_inv; o = floor(k / ch_ln);
+        w - r + CHL[(k - o * ch_ln) * 2 + 1] + 12 * o;
+      );
     ) : (
-      o = floor(w / 12); pc = w - 12 * o;
-      di = 6;
-      while (di > 0 && PSC[di] > pc) ( di -= 1; );
-      a = pc - PSC[di];
-      j = di + 7 * o + (d > 3 ? d - 7 : d);
+      j += d > 3 ? d - 7 : d;
       r = ch_semi(j);
       a != 0 ? ( r + a; ) : (
         j = j - floor(j / 7) * 7;
@@ -887,8 +996,10 @@ function seq_reset(t) local(L) (
     L += 1;
   );
   last_stepT = stepT;
-  // Un depart, un saut : l'arpege repart de sa premiere note.
+  // Un depart, un saut : l'arpege repart de sa premiere note, la suite
+  // d'accords se compte a nouveau du temps 0.
   ar_i = 0;
+  ch_org = 0;
 );
 
 // ---------------------------------------------------------------------------
@@ -1015,11 +1126,16 @@ function pt_publish() local(gb k i b) (
 // Une mesure est de quatre noires (la convention de CP_Mod) ; la fin du
 // pattern est celle du tour de TRIG. Une demande posee PILE sur la grille
 // (a un millieme de case pres) prend cette case.
+// Chords End : la fin de la suite d'accords (sans accords, celle du pattern).
+// `pt_ce` : cette date se relit a chaque bloc, la suite peut changer.
 function pt_when(t) local(q g) (
   q = floor(seq_pq + 0.5);
+  pt_ce = q == 4 && seq_chon > 0.5 && ch_len > 0;
+  (q == 4) ? ( q = 3; );
   g = (q == 1) ? 1 : (q == 2) ? 4 : (q == 3) ? lane_per(LENA[0]) * stepT : 0;
   pt_g = g;
-  g > 0 ? ceil(t / g - 0.001) * g : -1;
+  pt_ce ? (ch_org + ceil((t * 4 - ch_org - 0.01) / ch_len) * ch_len) * 0.25
+  : g > 0 ? ceil(t / g - 0.001) * g : -1;
 );
 
 // CE QUI NE CHANGE QU'AU BLOC, lu dans les sliders. Une fonction parce qu'un
@@ -1046,8 +1162,7 @@ function blk_params() local(L n si) (
   stepT = stepB / SPDF[0];
   swd = seq_swing * 0.005 * stepT;
   sc = floor(seq_scale + 0.5);
-  sc != last_sc ? ( seq_degs(sc); ch_scale(); last_sc = sc; );
-  ch_read();
+  sc != last_sc ? ( seq_degs(sc); ch_scale(); last_sc = sc; ch_i = -1; );
   tonic = 12 * (floor(seq_oct + 0.5) + 1) + floor(seq_root + 0.5);
   transp = floor(seq_transp + 0.5);
 );
@@ -1346,6 +1461,7 @@ seq_preq != pt_lreq ? (
 // La date de la tete pour la quantification : la position du transport, ou
 // celle de la boucle libre (celle ou il s'est arrete s'il vient de s'arreter).
 pt_t0 = (src == 1) ? beat_position : (src == 2 && last_src == 1) ? last_b1 : fb;
+ch_sync(pt_t0, last_src == 0 ? 2 : 0);
 pt_rq >= 0 ? (
   pt_at = (src == 0) ? -1 : pt_when(pt_t0 + pt_rqo / spb_s);
   pt_pend = pt_rq; pt_rq = -1;
@@ -1354,14 +1470,18 @@ pt_rq >= 0 ? (
 // meme date le joue deja, et c'est le cas de toute note de pattern posee sur la
 // grille d'un clip. Un pas qui tomberait AVANT dans ce meme bloc le prend aussi
 // (moins d'un bloc d'avance) -- il faudrait un pas plus court qu'un bloc.
+(pt_pend >= 0 && pt_ce && src != 0) ? ( pt_at = pt_when(pt_t0); );
 pt_pend >= 0 ? (
-  (src != 0 && pt_at >= 0 && pt_g > 0 && pt_at - pt_t0 > pt_g + 0.000001) ? (
+  (src != 0 && !pt_ce && pt_at >= 0 && pt_g > 0 && pt_at - pt_t0 > pt_g + 0.000001) ? (
     // La tete est revenue en arriere (une boucle, un saut) : la prochaine case.
     pt_at = ceil(pt_t0 / pt_g - 0.001) * pt_g;
   );
   (src == 0 || pt_at < 0 || pt_at < pt_t0 + blk_b) ? (
+    // La suite finie, celle du nouveau pattern part de son premier accord.
+    (src != 0 && pt_ce) ? ( ch_org = floor(pt_at * 4 + 0.5); );
     pt_apply(pt_pend);
     blk_params();
+    ch_sync(pt_t0, 1);
   );
 );
 b0 = 0;
@@ -1442,8 +1562,10 @@ seq_state = (src != 0) + (src == 1) * 2 + (snd >= 0) * 4;
 seq_moda = seq_on > 0.5 ? sp(7, POS[7]) : 0.5;
 seq_modb = seq_on > 0.5 ? sp(8, POS[8]) : 0.5;
 seq_note = note_last;
-// La tete de la ligne CHORDS (en seiziemes dans la suite ; -1 : rien).
+// La tete de la ligne CHORDS (en seiziemes dans la suite, sa fraction avec ;
+// -1 : rien).
 seq_chp = src != 0 ? ch_pos(b0) : -1;
+seq_chp >= 0 ? ( seq_chp += max(0, min(0.999, b0 * 4 - ch_16(b0))); );
 seq_pat = pt_cur;
 seq_pmask = pt_mask;
 seq_pnext = pt_pend;

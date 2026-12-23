@@ -13,6 +13,11 @@
 //!   Tones : chaque note va sur la note de l'accord la plus proche (a
 //!   egalite, celle du dessous). Shift : tout se decale de la fondamentale,
 //!   -5..+6 demi-tons.
+//! - UN RENVERSEMENT fait monter la boucle sur l'echelle de l'accord
+//!   ([`Key::ladder`]) : ce qui tombait sur la fondamentale tombe sur la
+//!   tierce (1er), la quinte (2e), la septieme (3e) ; son dessin reste.
+//! - UNE MODIFICATION NE DEPLACE PAS L'ACCORD QU'ON ENTEND : la suite change
+//!   autour de lui ([`carry`]).
 //! - LA LOI EST CELLE DU JSFX « FX Constellation - Sequencer » (`ch_under`),
 //!   dans le meme ordre ; `tests/seq_exact.rs` les compare.
 //! - Une gamme qui n'a pas sept degres (pentatoniques, blues, chromatique)
@@ -137,29 +142,45 @@ pub struct Chord {
     pub q: u8,
     /// Sa duree, en seiziemes de mesure (1..=[`LONGEST`]).
     pub n: u8,
+    /// Son renversement (0 : la fondamentale ; au plus 3, moins s'il n'a que
+    /// trois notes).
+    pub inv: u8,
 }
 
 impl Chord {
     pub const fn new(d: u8, q: u8, n: u8) -> Chord {
-        Chord { d, alt: 0, q, n }
+        Chord {
+            d,
+            alt: 0,
+            q,
+            n,
+            inv: 0,
+        }
+    }
+
+    /// Le meme, d'une autre duree.
+    pub const fn long(self, n: u8) -> Chord {
+        Chord { n, ..self }
     }
 
     /// Ce que son curseur range : `degre + 8 (alteration + 3) + 64 qualite +
-    /// 2048 duree`.
+    /// 2048 duree + 262144 renversement`.
     pub fn pack(&self) -> f64 {
         f64::from(self.d.min(6))
             + 8.0 * f64::from(i32::from(self.alt.clamp(-3, 4)) + 3)
             + 64.0 * f64::from(self.q.min(QUALS.len() as u8 - 1))
             + 2048.0 * f64::from(self.n.clamp(1, LONGEST))
+            + 262_144.0 * f64::from(self.inv.min(3))
     }
 
     pub fn unpack(v: f64) -> Chord {
-        let v = (v + 0.5).floor().clamp(0.0, 262_143.0) as u32;
+        let v = (v + 0.5).floor().clamp(0.0, 1_048_575.0) as u32;
         Chord {
             d: (v & 7).min(6) as u8,
             alt: ((v >> 3) & 7) as i8 - 3,
             q: ((v >> 6) & 31).min(QUALS.len() as u32 - 1) as u8,
-            n: (v >> 11).clamp(1, u32::from(LONGEST)) as u8,
+            n: ((v >> 11) & 127).clamp(1, u32::from(LONGEST)) as u8,
+            inv: (v >> 18) as u8,
         }
     }
 }
@@ -394,13 +415,55 @@ impl Key {
         }
     }
 
-    /// « F♯m7 ».
+    /// L'echelle de l'accord, celle de ses renversements : (rang de lettre,
+    /// demi-tons au-dessus de la fondamentale), dans l'ordre. Une neuvieme,
+    /// une onzieme, une treizieme n'y sont pas (sans tierce, la seconde ou
+    /// la quarte y tient sa place).
+    pub fn ladder(&self, c: &Chord) -> Vec<(i32, i32)> {
+        let d = i32::from(c.d.min(6));
+        if c.q <= SEV {
+            return [0, 2, 4, 6]
+                .into_iter()
+                .take(3 + usize::from(c.q))
+                .map(|l| (l, self.semi(d + l) - self.semi(d)))
+                .collect();
+        }
+        let q = QUALS[(c.q as usize).min(QUALS.len() - 1)].0;
+        let has = |l: i32| q.iter().any(|t| t.1 == l);
+        (0..7)
+            .filter(|l| match l {
+                1 => !has(2) && !has(3),
+                3 => !has(2),
+                5 => !has(6),
+                _ => true,
+            })
+            .filter_map(|l| q.iter().find(|t| t.1 == l).map(|t| (l, t.0)))
+            .collect()
+    }
+
+    /// Son renversement, tel qu'il se joue (trois notes : deux au plus).
+    pub fn inversion(&self, c: &Chord) -> usize {
+        usize::from(c.inv).min(self.ladder(c).len() - 1)
+    }
+
+    /// Le nom de sa basse au renversement `i`.
+    pub fn bass(&self, c: &Chord, i: usize) -> String {
+        let l = self.ladder(c);
+        let (d, st) = l[i.min(l.len() - 1)];
+        self.spell(i32::from(c.d) + d, self.root(c) + st)
+    }
+
+    /// « F♯m7 », « Am/C » : renverse, sa basse.
     pub fn name(&self, c: &Chord) -> String {
-        format!(
+        let n = format!(
             "{}{}",
             self.spell(i32::from(c.d), self.root(c)),
             self.suffix(c)
-        )
+        );
+        match self.inversion(c) {
+            0 => n,
+            i => format!("{n}/{}", self.bass(c, i)),
+        }
     }
 
     /// « ♯vi° » : le degre, en petit quand sa tierce est mineure.
@@ -452,28 +515,54 @@ impl Key {
         theory::tint(pos, tension, minor)
     }
 
+    /// Le degre `j` de la boucle, monte de `i` marches de l'echelle : une
+    /// note de l'accord prend la suivante, celles d'entre deux suivent la
+    /// leur sans la depasser (`ch_climb` du JSFX).
+    fn climb(lad: &[(i32, i32)], i: usize, j: i32) -> i32 {
+        let (o, r) = (j.div_euclid(7), j.rem_euclid(7));
+        let k = lad.iter().rposition(|t| t.0 <= r).unwrap_or(0);
+        let at = |t: usize| lad[t % lad.len()].0 + 7 * (t / lad.len()) as i32;
+        7 * o + (at(k + i) + r - lad[k].0).min(at(k + i + 1) - 1)
+    }
+
     /// CE QUE DEVIENT UNE NOTE a `w` demi-tons de la tonique, sous l'accord
     /// `c` (`ch_under` du JSFX).
     pub fn under(&self, w: i32, c: &Chord, follow: Follow) -> i32 {
+        let lad = self.ladder(c);
+        let inv = self.inversion(c);
+        // La note, en degre de la gamme et en alteration.
+        let home = || {
+            let o = w.div_euclid(12);
+            let pc = w - 12 * o;
+            let di = (0..7).rfind(|i| self.sc[*i] <= pc).unwrap_or(0) as i32;
+            let j = Key::climb(&lad, inv, di + 7 * o);
+            (j, pc - self.sc[di as usize])
+        };
         match follow {
-            Follow::Shift => w + near(self.root(c)),
+            Follow::Shift => {
+                let (j, a) = home();
+                self.semi(j) + a + near(self.root(c))
+            }
             Follow::Tones => {
                 // A egalite, celle du dessous.
                 let near = |t: &(i32, i32)| near(t.0 - w);
-                w + self
+                let x = w + self
                     .tones(c)
                     .iter()
                     .map(near)
                     .min_by_key(|x| (x.abs(), *x))
-                    .unwrap_or(0)
+                    .unwrap_or(0);
+                if inv == 0 {
+                    return x;
+                }
+                let r = m12(x - self.root(c));
+                let k = lad.iter().rposition(|t| t.1 <= r).unwrap_or(0) + inv;
+                x - r + lad[k % lad.len()].1 + 12 * (k / lad.len()) as i32
             }
             Follow::Key => {
-                let o = w.div_euclid(12);
-                let pc = w - 12 * o;
-                let di = (0..7).rfind(|i| self.sc[*i] <= pc).unwrap_or(0) as i32;
-                let a = pc - self.sc[di as usize];
+                let (j, a) = home();
                 let d = i32::from(c.d.min(6));
-                let j = di + 7 * o + if d > 3 { d - 7 } else { d };
+                let j = j + if d > 3 { d - 7 } else { d };
                 let dj = j.rem_euclid(7);
                 let r = self.semi(j);
                 if a != 0 {
@@ -508,7 +597,11 @@ impl Key {
     /// L'accord de fondamentale `st` (demi-tons au-dessus de la tonique).
     pub fn chord(&self, st: i32, q: u8) -> Chord {
         let (d, alt) = self.place(st);
-        Chord { d, alt, q, n: BAR }
+        Chord {
+            d,
+            alt,
+            ..Chord::new(0, q, BAR)
+        }
     }
 
     /// Un accord ecrit a la main (« F#m7 », « Bb », « Ebmaj9 »).
@@ -534,8 +627,7 @@ impl Key {
             Chord {
                 d: d as u8,
                 alt: alt as i8,
-                q,
-                n: BAR,
+                ..Chord::new(0, q, BAR)
             }
         } else {
             self.chord(st - self.t, q)
@@ -555,6 +647,42 @@ pub fn rekey(list: &[Chord], was: &Key, now: &Key) -> Vec<Chord> {
             Chord { d, alt, ..*c }
         })
         .collect()
+}
+
+/// LA SUITE CHANGE PENDANT QU'ELLE JOUE : ou va l'accord `i` de `old` dans
+/// `new` (`ch_carry` du JSFX). Ce que les deux suites ont en commun au debut
+/// et a la fin ne bouge pas ; entre les deux, le meme accord s'il y est
+/// encore (le plus proche), sinon celui qui a pris sa place. `new.len()` :
+/// il etait le dernier, il n'y est plus.
+pub fn carry(old: &[Chord], new: &[Chord], i: usize) -> usize {
+    let same = |a: &Chord, b: &Chord| a.pack() == b.pack();
+    let head = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
+    let m = old.len().min(new.len()) - head;
+    let tail = old.iter().rev().zip(new.iter().rev());
+    let tail = tail.take(m).take_while(|(a, b)| same(a, b)).count();
+    if i < head {
+        return i;
+    }
+    if i >= old.len() - tail {
+        return i + new.len() - old.len();
+    }
+    let end = new.len() - tail;
+    (head..end)
+        .filter(|j| same(&new[*j], &old[i]))
+        .min_by_key(|j| (j.abs_diff(i), *j))
+        .unwrap_or(i.min(end.max(head + 1) - 1))
+}
+
+/// La place `at` (seiziemes) de `old`, dans `new` : le meme accord, au meme
+/// endroit de lui.
+pub fn carried(old: &Prog, new: &Prog, at: u32) -> u32 {
+    let (Some(i), n) = (old.at(at), new.total()) else {
+        return 0;
+    };
+    if n == 0 {
+        return 0;
+    }
+    (new.start(carry(&old.list, &new.list, i)) + at - old.start(i)) % n
 }
 
 /// L'accord que « + » ajoute : quatre degres plus haut que le dernier (le
@@ -707,16 +835,18 @@ mod tests {
             for alt in -3..=4 {
                 for q in 0..QUALS.len() as u8 {
                     for n in [1, 2, 16, 64] {
-                        let c = Chord { d, alt, q, n };
-                        let v = c.pack();
-                        assert!(v <= 262_143.0 && v == v.floor());
-                        assert_eq!(Chord::unpack(v), c);
+                        for inv in 0..4 {
+                            let c = Chord { d, alt, q, n, inv };
+                            let v = c.pack();
+                            assert!(v <= 1_048_575.0 && v == v.floor());
+                            assert_eq!(Chord::unpack(v), c);
+                        }
                     }
                 }
             }
         }
         // Un curseur vide ou faux reste un accord.
-        for v in [-5.0, 0.0, 7.0, 262_143.0, 1e9] {
+        for v in [-5.0, 0.0, 7.0, 262_143.0, 1_048_575.0, 1e9] {
             let c = Chord::unpack(v);
             assert!(c.d < 7 && c.n >= 1 && c.n <= LONGEST && usize::from(c.q) < QUALS.len());
         }
@@ -814,6 +944,75 @@ mod tests {
         assert_eq!(k.under(0, &k.row(TRI)[5], Follow::Tones), 0);
         assert_eq!(k.under(2, &k.row(TRI)[5], Follow::Tones), 3);
         assert_eq!(k.under(2, &k.row(TRI)[5], Follow::Shift), -2);
+    }
+
+    #[test]
+    fn an_inversion_climbs_the_chord() {
+        let k = am();
+        let inv = |c: Chord, inv| Chord { inv, ..c };
+        let am = k.row(TRI)[0];
+        // La do mi : do mi la, mi la do.
+        let play = |c: Chord, f| [0, 3, 7].map(|w| k.under(w, &c, f));
+        for f in Follow::ALL {
+            assert_eq!(play(inv(am, 0), f), [0, 3, 7], "{f:?}");
+            assert_eq!(play(inv(am, 1), f), [3, 7, 12], "{f:?}");
+            assert_eq!(play(inv(am, 2), f), [7, 12, 15], "{f:?}");
+            // Une triade n'a que deux renversements.
+            assert_eq!(play(inv(am, 3), f), play(inv(am, 2), f), "{f:?}");
+        }
+        let names = |c: Chord| [0, 1, 2, 3].map(|i| k.name(&inv(c, i)));
+        assert_eq!(names(am), ["Am", "Am/C", "Am/E", "Am/E"]);
+        let e7 = k.typed("E7").unwrap();
+        assert_eq!(names(e7), ["E7", "E7/G♯", "E7/B", "E7/D"]);
+        // Une neuvieme, une treizieme ne sont pas des basses ; un sus4 l'est.
+        let lad = |t: &str| k.ladder(&k.typed(t).unwrap());
+        assert_eq!(lad("G13"), [(0, 0), (2, 4), (4, 7), (6, 10)]);
+        assert_eq!(lad("Gsus4"), [(0, 0), (3, 5), (4, 7)]);
+        assert_eq!(lad("G6"), [(0, 0), (2, 4), (4, 7), (5, 9)]);
+        // Le dessin de la boucle monte toujours avec elle ; dans la gamme.
+        for c in k.row(TRI).iter().chain(&k.row(SEV)) {
+            for i in 0..4 {
+                let c = inv(*c, i);
+                let l: Vec<i32> = (-7..14)
+                    .map(|j| k.under(k.semi(j), &c, Follow::Key))
+                    .collect();
+                assert!(l.windows(2).all(|w| w[0] <= w[1]), "{c:?} {l:?}");
+                assert!(l.iter().all(|x| MINOR.contains(&m12(*x))));
+            }
+        }
+    }
+
+    #[test]
+    fn an_edit_keeps_the_chord_one_hears() {
+        let c = |d: u8, n: u8| Chord::new(d, TRI, n);
+        let p = |l: &[Chord]| Prog {
+            on: true,
+            follow: Follow::Key,
+            list: l.to_vec(),
+        };
+        let (a, b, x, y) = (c(0, 16), c(5, 16), c(2, 16), c(6, 16));
+        let old = p(&[a, b, x, y]);
+        // La tete est au quart du troisieme.
+        let at = |new: &[Chord]| carried(&old, &p(new), 36);
+        assert_eq!(at(&[a, b, x, y]), 36);
+        // Un accord d'avant s'allonge, part, se double : il recule, avance.
+        assert_eq!(at(&[a.long(32), b, x, y]), 52);
+        assert_eq!(at(&[b, x, y]), 20);
+        assert_eq!(at(&[a, a, b, x, y]), 52);
+        // Un accord d'apres : rien ne bouge.
+        assert_eq!(at(&[a, b, x]), 36);
+        assert_eq!(at(&[a, b, x, y, a]), 36);
+        // On le tire ailleurs : la tete va avec lui.
+        assert_eq!(at(&[x, a, b, y]), 4);
+        // Il devient un autre, il change de duree : la meme place.
+        assert_eq!(at(&[a, b, y, y]), 36);
+        assert_eq!(at(&[a, b, x.long(8), y]), 36);
+        // Il part : le suivant prend sa place, le dernier rend la premiere.
+        assert_eq!(at(&[a, b, y]), 36);
+        assert_eq!(carried(&old, &p(&[a, b, x]), 52), 4);
+        // Une autre suite, plus rien.
+        assert_eq!(at(&[y, y]), 4);
+        assert_eq!(at(&[]), 0);
     }
 
     #[test]
