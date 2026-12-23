@@ -716,8 +716,15 @@ impl App {
                 Mods::default(),
             ));
             self.fxc_act(Act::Click(Ctl::JsSet(panels::SRC, ty, 3), Mods::default()));
-            fm = cp_source::FmFrom::of(r.xc_get(t, s, from)) == cp_source::FmFrom::Noise
-                && cp_source::FmType::of(r.xc_get(t, s, ty)) == cp_source::FmType::Ring;
+            // Le plugin la recoit a son bloc suivant, au plus 0,5 s.
+            for _ in 0..50 {
+                fm = cp_source::FmFrom::of(r.xc_get(t, s, from)) == cp_source::FmFrom::Noise
+                    && cp_source::FmType::of(r.xc_get(t, s, ty)) == cp_source::FmType::Ring;
+                if fm {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
         }
         let before_fx = names(&r);
         let before = values(self);
