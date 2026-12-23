@@ -69,6 +69,17 @@ pub const CLEARED_KEYS: [&str; 11] = [
     keys::ROUTES,
 ];
 
+/// LES CLES QUI DISENT QU'UNE PISTE A UNE WORKSTATION, avec ses effets
+/// ([`crate::links::Chain::has_ours`]) : son etat (celui d'une piste neuve
+/// compte : « Effects » l'ecrit, Init aussi), ses effets hors de ROLL, et
+/// tout ce qu'Init vide. Pas `CP_FXC_last` (coller un effet en fin de chaine
+/// se fait sur n'importe quelle piste).
+pub fn work_keys() -> impl Iterator<Item = &'static str> {
+    [keys::STATE, keys::DETACHED]
+        .into_iter()
+        .chain(CLEARED_KEYS)
+}
+
 /// CP SOURCE A SA NAISSANCE : chaque reglage que son etat garde, et HOLD,
 /// a son defaut (`cp_source::PARAMS`). Ni les boites aux lettres (les sons
 /// partent par la leur), ni les sorties, ni la table et ses profondeurs

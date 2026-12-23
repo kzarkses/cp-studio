@@ -176,6 +176,9 @@ pub(crate) struct CPart {
     /// La base que chaque lien avait a notre derniere ecriture (une base
     /// changee hors de FX Constellation se reprend).
     pub(crate) seen_base: BTreeMap<String, f64>,
+    /// La piste montree garde une cle de la WorkStation
+    /// (`cp_fxc::init::work_keys`), relue avec sa chaine.
+    pub(crate) kept: bool,
     /// L'etat ecrit en dernier dans la piste (une annulation le change).
     pub(crate) last_saved: String,
     /// La capture en enveloppes.
@@ -353,6 +356,7 @@ impl CPart {
             pad_target: None,
             linked: Default::default(),
             seen_base: BTreeMap::new(),
+            kept: false,
             last_saved: String::new(),
             capture: Default::default(),
             unlinkable: Default::default(),
@@ -843,10 +847,39 @@ impl App {
         self.fxc_want_frames(true);
     }
 
+    /// La piste montree n'a pas de WorkStation : ni etat, ni cle, ni effet a
+    /// nous, et rien n'attend d'etre ecrit. L'image montre alors un etat vide
+    /// (« Synth », « Effects ») ; tout ce qui change le modele, un effet
+    /// lache, un preset charge valent choix. Sans rien lire dans REAPER :
+    /// demande a chaque image.
+    pub(crate) fn fxc_blank(&self) -> bool {
+        let p = &self.fxc;
+        p.tk.is_some()
+            && !p.kept
+            && p.last_saved.is_empty()
+            && p.dirty_at.is_none()
+            && !p.chain.has_ours()
+    }
+
+    /// Une cle de la WorkStation sur cette piste (un etat qu'on ne sait pas
+    /// lire compte : jamais une piste travaillee dans l'etat vide).
+    pub(crate) fn fxc_kept_on(&self, t: Tk) -> bool {
+        self.fxc_stored(t).is_some()
+            || cp_fxc::init::work_keys()
+                .any(|k| self.r.xc_track_ext(t, k).is_some_and(|v| !v.is_empty()))
+    }
+
     /// Les donnees de l'image.
     fn fxc_layout(&mut self, w: f32, h: f32) {
         let th = self.fxc_theme();
-        let name = self.fxc.tk.map(|t| self.r.xc_track_name(t).0);
+        let (name, color) = self
+            .fxc
+            .tk
+            .map(|t| self.r.xc_track_name(t))
+            .map_or((None, None), |(n, c)| (Some(n), c));
+        let blank = self.fxc_blank().then(|| cp_fxcview::Blank {
+            color: color.map(|(r, g, b)| cp_gfx::rgb(r, g, b)),
+        });
         let msg = self.fxc.flash.as_ref().map(|f| f.0.clone());
         let mut view = std::mem::take(&mut self.fxc.view);
         let p = &self.fxc;
@@ -866,6 +899,7 @@ impl App {
         let led = p.t.params.values().filter(|s| s.led()).count();
         let d = Data {
             track: name.as_deref(),
+            blank,
             track_guid: &p.guid,
             // La crete de la sortie : lue seulement pour PATCH.
             peak: view.patch_on().then_some(p.peak),

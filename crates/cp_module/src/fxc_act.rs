@@ -672,6 +672,8 @@ impl App {
             }
         }
         match c {
+            Ctl::StartSynth => self.fxc_start(true),
+            Ctl::StartFx => self.fxc_start(false),
             Ctl::PresetPrev | Ctl::PresetNext => {
                 let list = self.fxc_preset_list();
                 if list.is_empty() {
@@ -2264,6 +2266,34 @@ impl App {
         }
     }
 
+    /// PAR QUOI COMMENCER sur une piste sans WorkStation : « Synth » pose la
+    /// Source, « Effects » montre sa chaine. L'etat d'une piste neuve, ecrit
+    /// tout de suite, est la marque du choix : la piste la garde (un autre
+    /// jour, un autre projet), un seul Ctrl+Z la reprend avec la Source.
+    pub(crate) fn fxc_start(&mut self, synth: bool) {
+        if !self.fxc_blank() {
+            return;
+        }
+        self.r.xc_undo_begin();
+        let on = !synth || self.fxc_source_add().is_some();
+        if on {
+            if !synth {
+                self.fxc.view.tab = 0;
+                self.fxc.view.show_panel("fx");
+                self.fxc.prefs_dirty = true;
+            }
+            self.fxc_changed();
+            self.fxc_save_now();
+            self.fxc_count("start");
+        }
+        self.r.xc_undo_end(if synth {
+            "WorkStation: Synth"
+        } else {
+            "WorkStation: Effects"
+        });
+        self.fxc.view.mark_full();
+    }
+
     /// Les effets laches : a la place montree (avant l'effet vise ; a la fin
     /// de ROLL, apres son dernier effet ; dans DETACHED, a la fin de la
     /// chaine). Dans ROLL, la post-insertion du navigateur s'applique ;
@@ -2276,6 +2306,12 @@ impl App {
             return false;
         };
         let r = self.r;
+        // Sur une piste sans WorkStation, le depot vaut choix : l'effet et la
+        // marque dans le meme pas d'annulation.
+        let first = self.fxc_blank();
+        if first {
+            r.xc_undo_begin();
+        }
         let (detached, before) = self.fxc.view.drop_place(x, y);
         let guid = self.fxc.guid.clone();
         let det_list = self.fxc_detached_of(&guid);
@@ -2311,6 +2347,10 @@ impl App {
         self.fxc_scan_chain();
         self.fxc_count("carry_drop");
         self.fxc_changed();
+        if first {
+            self.fxc_save_now();
+            r.xc_undo_end("WorkStation: Effects");
+        }
         // Recu, meme si un effet n'a pas pu se charger (le navigateur l'a
         // dit) : il ne va jamais ailleurs.
         let _ = added;
@@ -3850,6 +3890,22 @@ impl App {
 
     fn fxc_preset_menu(&mut self, x: f32, y: f32) {
         let list = self.fxc_preset_list();
+        if self.fxc_blank() {
+            // Une piste sans WorkStation : charger, rien d'autre.
+            let mut e: Vec<MenuEntry> = list
+                .iter()
+                .enumerate()
+                .map(|(i, n)| MenuEntry::item(100 + i as u32, n.clone()))
+                .collect();
+            if e.is_empty() {
+                e.push(MenuEntry::off("no preset yet".to_string()));
+            }
+            let id = self.fxc_popup(x, y, &e);
+            if let Some(n) = id.checked_sub(100).and_then(|i| list.get(i as usize)) {
+                self.fxc_load_preset(n);
+            }
+            return;
+        }
         let cur = self.fxc.t.preset.clone();
         let mut e = vec![
             MenuEntry::off(if cur.is_empty() {

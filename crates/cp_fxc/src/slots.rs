@@ -734,6 +734,27 @@ pub enum FxKind {
     User,
 }
 
+impl FxKind {
+    /// Un effet de la WorkStation : la piste qui en porte un en a une
+    /// ([`crate::links::Chain::has_ours`]). Ni ceux de l'utilisateur, ni les
+    /// proteges (le kit CP Sampler, RS5K, le synthe de Guitar Tab : d'autres
+    /// outils les posent).
+    pub fn ours(self) -> bool {
+        match self {
+            FxKind::Bridge
+            | FxKind::Bank
+            | FxKind::Shapes
+            | FxKind::Mix
+            | FxKind::Notes
+            | FxKind::Keys
+            | FxKind::Seq
+            | FxKind::SoundGen
+            | FxKind::Source => true,
+            FxKind::Protected | FxKind::User => false,
+        }
+    }
+}
+
 /// Le genre d'un effet d'apres son nom (`TrackFX_GetFXName`).
 pub fn fx_kind(name: &str) -> FxKind {
     let l = name.to_lowercase();

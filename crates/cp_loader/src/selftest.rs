@@ -2575,6 +2575,42 @@ impl SelfTest {
                     (kept - 0.8).abs() < 0.002,
                     format!("Bouton sous le pad : relache, le reglage garde sa base ({st})"),
                 );
+                self.keys_step = 49;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // UNE PISTE SANS WORKSTATION le dit, et n'en recoit une que d'un
+            // choix (la piste du test part, la WorkStation revient a la
+            // sienne).
+            49 => {
+                if t < 0.4 {
+                    return false;
+                }
+                act("blank");
+                let st = out();
+                self.say(
+                    st.starts_with("blank OK"),
+                    format!("Piste sans WorkStation : {st}"),
+                );
+                for (k, what) in [
+                    ("quiet", "40 battements n'ecrivent rien sur la piste"),
+                    ("page", "l'etat vide, pas les panneaux"),
+                    ("fx", "« Effects » laisse sa marque"),
+                    ("panels", "« Effects » montre les panneaux"),
+                    ("holds", "le choix tient apres une autre piste"),
+                    ("fx_undo", "Ctrl+Z reprend « Effects »"),
+                    ("synth", "« Synth » pose la Source"),
+                    ("synth_undo", "un seul Ctrl+Z reprend « Synth »"),
+                    ("drop", "un effet lache vaut choix"),
+                    ("drop_undo", "un seul Ctrl+Z reprend l'effet et le choix"),
+                    ("ours", "un de nos effets seul : une WorkStation"),
+                    ("state", "un etat seul, meme illisible : une WorkStation"),
+                ] {
+                    self.say(
+                        field(&st, k) == "1",
+                        format!("Piste sans WorkStation : {what}"),
+                    );
+                }
                 self.keys_step = 4;
                 self.ui_at = Some(Instant::now());
                 false

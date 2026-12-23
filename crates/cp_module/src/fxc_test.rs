@@ -13,7 +13,7 @@
 
 use cp_fxc::convert::{SG_DEFAULTS, sg_to_source, sgi};
 use cp_fxc::model::{PState, pkey};
-use cp_fxc::slots::{FxKind, bridge, kbd, mix, notes, sg, shapes};
+use cp_fxc::slots::{FxKind, bridge, kbd, keys, mix, notes, sg, shapes};
 use cp_fxcview::{Act, Ctl, panels};
 use cp_sys::fxc::Tk;
 use cp_ui::Mods;
@@ -55,6 +55,7 @@ impl App {
         let r = self.r;
         let step = r.ext_get(SECTION, "selftest_fxc_step").unwrap_or_default();
         let out = match step.as_str() {
+            "blank" => self.fxc_selftest_blank(),
             "run" => self.fxc_selftest_run(),
             "state" => format!("state {}", self.fxc_state_line()),
             "clean" => self.fxc_selftest_clean(),
@@ -690,6 +691,119 @@ impl App {
     /// Le scenario principal, avec les reglages de ROLL par defaut : ceux de
     /// Cedric (jusqu'a 40 parametres) feraient mentir le compte des
     /// parametres suivis. Les siens reviennent apres.
+    /// UNE PISTE SANS WORKSTATION, avec un effet ordinaire : l'etat vide, et
+    /// rien n'est ecrit tant qu'on n'a pas choisi. « Effects » tient quand on
+    /// quitte la piste, « Synth » pose la Source, un effet lache vaut choix ;
+    /// un seul Ctrl+Z reprend chacun. Un de nos effets seul, sans etat : la
+    /// piste a une WorkStation. La piste du test part a la fin.
+    fn fxc_selftest_blank(&mut self) -> String {
+        let r = self.r;
+        let prev = (self.fxc.tk, self.fxc.guid.clone(), self.fxc.locked);
+        let Some(t) = r.xc_insert_track_end() else {
+            return "blank FAIL no track".into();
+        };
+        r.xc_set_track_name(t, TRACK);
+        let only = || {
+            for o in (0..r.xc_track_count()).filter_map(|i| r.xc_track_index(i)) {
+                r.xc_set_track_value(o, "I_SELECTED", (o == t) as u8 as f64);
+            }
+        };
+        only();
+        if r.xc_fx_add(t, "ReaEQ", None).is_none() {
+            return "blank FAIL ReaEQ".into();
+        }
+        if self.fxc.win.is_none() {
+            self.fxc_open();
+        }
+        let patch = std::mem::replace(&mut self.fxc.view.patch.on, false);
+        let guid = r.xc_guid(t).unwrap_or_default();
+        self.fxc_arrive(Some(t), guid.clone());
+        self.fxc.locked = true;
+        // Tel que la piste etait : un effet, aucune cle, l'etat vide.
+        let bare = |a: &App| a.fxc_blank() && r.xc_fx_count(t) == 1 && !a.fxc_kept_on(t);
+        // L'etat vide a l'ecran (faux : les panneaux).
+        let page = |a: &mut App| {
+            a.fxc.view.mark_full();
+            a.fxc_render(true);
+            let has = |c: Ctl| a.fxc.view.items().iter().any(|i| i.ctl == c);
+            has(Ctl::StartFx) && has(Ctl::StartSynth) && !has(Ctl::Pool(false))
+        };
+        let undo = |a: &mut App| {
+            // 40029 : annuler.
+            r.main_on_command(40029);
+            a.fxc_reload_if_changed();
+            a.fxc_sync_tick(false);
+            bare(a)
+        };
+        let click = |a: &mut App, c: Ctl| a.fxc_act(Act::Click(c, Mods::default()));
+        r.xc_undo_point("CPC test: a plain track");
+        for _ in 0..40 {
+            self.fxc_tick();
+        }
+        let mut out = vec![("quiet", bare(self)), ("page", page(self))];
+        // « Effects », une autre piste, le retour, l'annulation.
+        click(self, Ctl::StartFx);
+        out.push(("fx", !self.fxc_blank() && self.fxc_stored(t).is_some()));
+        out.push(("panels", !page(self)));
+        self.fxc_arrive(None, String::new());
+        self.fxc_arrive(Some(t), guid.clone());
+        out.push(("holds", !self.fxc_blank() && r.xc_fx_count(t) == 1));
+        out.push(("fx_undo", undo(self)));
+        // « Synth ».
+        click(self, Ctl::StartSynth);
+        out.push((
+            "synth",
+            !self.fxc_blank() && self.fxc_source_fx().is_some() && self.fxc_stored(t).is_some(),
+        ));
+        out.push(("synth_undo", undo(self)));
+        // Un effet lache sur la fenetre.
+        self.fxb_load();
+        let eq = self
+            .fxb
+            .cat
+            .plugins
+            .iter()
+            .position(|p| p.label == "ReaEQ" && p.dev == "Cockos");
+        if let Some(eq) = eq {
+            let p = crate::carry::Payload::Plugins(vec![eq]);
+            let took = self.fxc_takes(&p) && self.fxc_carry_drop(p, 300.0, 300.0);
+            out.push(("drop", took && !self.fxc_blank() && r.xc_fx_count(t) == 2));
+            out.push(("drop_undo", undo(self)));
+        }
+        // Le bridge seul, sans etat ; puis l'etat seul, sans nos effets.
+        let ours = r.xc_fx_add(t, bridge::ADD, None);
+        self.fxc_arrive(Some(t), guid.clone());
+        out.push(("ours", ours.is_some() && !self.fxc_blank()));
+        if let Some(i) = ours {
+            r.xc_fx_delete(t, i);
+        }
+        self.fxc.dirty_at = None;
+        self.fxc_arrive(Some(t), guid.clone());
+        out.push(("bare", bare(self)));
+        r.xc_set_track_ext(t, keys::STATE, "a state from another version");
+        self.fxc_arrive(Some(t), guid);
+        out.push(("state", !self.fxc_blank()));
+        // La piste part, la suite du test retrouve la sienne.
+        self.fxc.dirty_at = None;
+        self.fxc.view.patch.on = patch;
+        self.fxc_arrive(prev.0, prev.1);
+        self.fxc.locked = prev.2;
+        // 40005 : supprimer les pistes choisies.
+        only();
+        r.main_on_command(40005);
+        self.fxc_sync_tick(false);
+        let ok = out.iter().all(|o| o.1);
+        let list: Vec<String> = out
+            .iter()
+            .map(|(k, v)| format!("{k}={}", *v as u8))
+            .collect();
+        format!(
+            "blank {} {}",
+            if ok { "OK" } else { "FAIL" },
+            list.join(" ")
+        )
+    }
+
     fn fxc_selftest_run(&mut self) -> String {
         let his = std::mem::take(&mut self.fxc.roll);
         let out = self.fxc_selftest_run_body();
@@ -723,6 +837,8 @@ impl App {
         let guid = r.xc_guid(t).unwrap_or_default();
         self.fxc_arrive(Some(t), guid);
         self.fxc.locked = true;
+        // Une piste sans WorkStation : on commence par ses effets.
+        self.fxc_act(Act::Click(Ctl::StartFx, Mods::default()));
         let k0 = pkey(&eq_guid, 0);
         let k1 = pkey(&eq_guid, 1);
         let mut out = Vec::new();

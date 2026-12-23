@@ -212,6 +212,7 @@ fn chain() -> Chain {
 fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
     Data {
         track: Some("Synth lead"),
+        blank: None,
         track_guid: "{TRACK}",
         peak: None,
         locked: true,
@@ -680,6 +681,91 @@ fn a_seam_shows_a_handle_and_is_easy_to_grab() {
     let s = v.solve_now();
     let w = |p: &str| s.content_of(p).unwrap().w;
     assert!((w("seq") - w("fx")).abs() < 1.0, "{}", v.layout.to_text());
+}
+
+/// UNE PISTE SANS WORKSTATION : son nom, « No WorkStation on this track »,
+/// deux boutons ; aucun reglage, meme en PATCH, ni rien d'ouvert pour l'autre
+/// piste. Un clic choisit.
+#[test]
+fn a_blank_track_says_so_and_offers_two_starts() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let some = Some(Blank {
+        color: Some(cp_gfx::hex(0xE8A23C)),
+    });
+    let full = data(&w, &p);
+    let blank = Data {
+        blank: some,
+        track: Some("Bass"),
+        preset: "",
+        modified: false,
+        locked: false,
+        ..data(&w, &p)
+    };
+    let mut b = Bench::new(1500, 820);
+    let th = Theme::dark(1.0);
+    let bar = [
+        Ctl::Lock,
+        Ctl::PresetPrev,
+        Ctl::PresetField,
+        Ctl::PresetNext,
+        Ctl::Settings,
+        Ctl::Help,
+        Ctl::StartSynth,
+        Ctl::StartFx,
+    ];
+    for patch in [false, true] {
+        let mut v = fx_view();
+        v.patch.on = patch;
+        // L'autre piste, le popover d'un de ses boutons ouvert.
+        v.layout(&full, &th, 1500.0, 820.0);
+        v.layout(&blank, &th, 1500.0, 820.0);
+        assert!(v.damage().is_none(), "tout change : une image entiere");
+        for i in v.items() {
+            let ok =
+                i.ctl == Ctl::None || bar.contains(&i.ctl) || matches!(i.ctl, Ctl::ViewMode(_));
+            assert!(ok, "un reglage vivant : {:?}", i.ctl);
+        }
+        for c in &bar {
+            assert!(v.items().iter().any(|i| i.ctl == *c), "{c:?}");
+        }
+        let says = |t: &str| {
+            let is = |i: &Item| matches!(&i.look, Look::Text { s, .. } if s == t);
+            v.items().iter().any(is)
+        };
+        assert!(says("Bass") && says("No WorkStation on this track"));
+        // Rien au clavier.
+        assert_eq!(v.key(cp_ui::vk::DELETE, none()), None);
+        for c in [Ctl::StartSynth, Ctl::StartFx] {
+            let r = rect(&v, &c);
+            let a = v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+            let a = a.or_else(|| v.event(&up(r.cx(), r.cy(), Button::Left, none())));
+            assert_eq!(a, Some(Act::Click(c, none())));
+        }
+        b.shot(&mut v, &blank, if patch { "blank_patch" } else { "blank" });
+        // La WorkStation revient avec le choix.
+        v.layout(&full, &th, 1500.0, 820.0);
+        assert!(v.items().iter().any(|i| i.ctl == Ctl::PresetSave));
+    }
+    // Un effet promene dessus : la carte s'allume ; il va a la chaine.
+    let mut v = fx_view();
+    v.ext_drop = Some((700.0, 400.0));
+    b.shot(&mut v, &blank, "blank_drop");
+    assert_eq!(v.drop_place(700.0, 400.0), (false, None));
+    // Etroite et basse (ancree) : tout tient dans la fenetre.
+    for (vw, vh) in [(1500.0, 130.0), (420.0, 700.0), (420.0, 110.0)] {
+        let mut v = View::new();
+        let mut b = Bench::new(vw as i32, vh as i32);
+        b.shot(&mut v, &blank, &format!("blank_{vw}x{vh}"));
+        for i in v.items().iter().filter(|i| i.ctl != Ctl::None) {
+            assert!(
+                i.r.x >= 0.0 && i.r.right() <= vw && i.r.bottom() <= vh,
+                "{:?} {:?}",
+                i.ctl,
+                i.r
+            );
+        }
+    }
 }
 
 #[test]

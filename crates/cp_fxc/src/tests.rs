@@ -498,6 +498,54 @@ fn only_the_14_bit_pair_of_the_global_bank_is_ours() {
     assert!(!owned(Some(FxKind::User), None));
 }
 
+/// Un seul de nos effets dit que la piste a une WorkStation, quel qu'il
+/// soit ; des effets ordinaires, le kit CP Sampler, non. L'etat d'une piste
+/// neuve n'est pas vide : la marque de « Effects » se relit.
+#[test]
+fn a_track_has_a_workstation_by_one_of_our_effects_or_its_state() {
+    let chain = |names: &[&str]| Chain {
+        fx: names
+            .iter()
+            .map(|n| ChainFx {
+                guid: format!("{{{n}}}"),
+                name: (*n).into(),
+                kind: Some(fx_kind(n)),
+                nparams: 4,
+            })
+            .collect(),
+    };
+    for ours in [
+        "JS: FX Constellation Bridge",
+        "JS: CP_Mod LFO",
+        "JS: CP_Mod MIDI",
+        "JS: FX Constellation - Shapes",
+        "JS: FX Constellation - Mod Mix",
+        "JS: FX Constellation - Notes",
+        "JS: FX Constellation - Keys",
+        "JS: FX Constellation - Sequencer",
+        "JS: FX Constellation - Sound Generator",
+        "CLAPi: CP Source (CP Studio)",
+    ] {
+        assert!(chain(&["VST: ReaEQ (Cockos)", ours]).has_ours(), "{ours}");
+    }
+    assert!(!chain(&[]).has_ours());
+    assert!(
+        !chain(&[
+            "VST: ReaEQ (Cockos)",
+            "JS: CP Sampler",
+            "VSTi: ReaSamplOmatic5000"
+        ])
+        .has_ours()
+    );
+    let s = crate::store::encode(&Track::default());
+    assert!(!s.is_empty());
+    assert!(crate::store::decode(&s).is_some());
+    use crate::slots::keys;
+    let k: Vec<&str> = crate::init::work_keys().collect();
+    assert!(k.contains(&keys::STATE) && k.contains(&keys::DETACHED));
+    assert!(!k.contains(&keys::LAST));
+}
+
 /// Mene : par des sources ou par le pad. Suivi sans axe ni source, ou plus
 /// suivi, rien ne le mene.
 #[test]

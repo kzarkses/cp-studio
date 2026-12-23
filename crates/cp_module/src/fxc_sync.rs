@@ -329,6 +329,7 @@ impl App {
         let _ = before;
         self.fxc.sig = self.fxc_quick_sig(t);
         self.fxc.chain = Chain { fx };
+        self.fxc.kept = self.fxc_kept_on(t);
         // Les rangees : les effets de l'utilisateur.
         let mut rows = Vec::new();
         for (i, f) in self.fxc.chain.fx.clone().iter().enumerate() {

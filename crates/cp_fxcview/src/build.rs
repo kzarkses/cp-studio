@@ -1031,6 +1031,13 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
         value_bubble(&mut b, v, d, w, h);
         return (b.items, content);
     };
+    if let Some(blank) = &d.blank {
+        let body = R::new(0.0, bar_h, w, h - bar_h - foot);
+        crate::start::page(&mut b, v, d, body, blank);
+        toast(&mut b, d, h - foot);
+        value_bubble(&mut b, v, d, w, h);
+        return (b.items, content);
+    }
     // PATCH : la meme piste, les memes objets, en graphe.
     if v.patch.on {
         let content = crate::patch_build::build(&mut b, v, d);
@@ -1283,9 +1290,35 @@ fn scroll_bars(b: &mut B, v: &View, content: &[f32; ZONES]) {
 // La barre de commande
 // ---------------------------------------------------------------------------
 
+/// L'aide et les reglages, au bout de la barre ; rend le bord gauche des
+/// reglages.
+fn bar_tools(b: &mut B, w: f32, y: f32, sq: f32) -> f32 {
+    let help = w - b.s(8.0) - sq;
+    b.icon_btn(
+        R::new(help, y, sq, sq),
+        Ctl::Help,
+        Icon::Help,
+        false,
+        "Help",
+    );
+    let x = help - sq - b.tk.sp.x4;
+    b.icon_btn(
+        R::new(x, y, sq, sq),
+        Ctl::Settings,
+        Icon::Settings,
+        false,
+        "Settings",
+    );
+    x
+}
+
 fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, row: f32, two: bool) {
     let tk = b.tk;
     let c = tk.c;
+    // Une piste sans WorkStation : la barre garde ce qui n'est pas un reglage
+    // de la piste (la vue, la piste, le verrou, charger un preset, les
+    // reglages, l'aide).
+    let live = d.blank.is_none();
     b.panel(
         R::new(0.0, 0.0, w, b.s(6.0) + if two { 2.0 * row } else { row }),
         Shade::Bar,
@@ -1389,7 +1422,7 @@ fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, row: f32, two: bool) {
         d.modified,
         if narrow { b.s(130.0) } else { b.s(220.0) },
     );
-    let gw = chev * 2.0 + pw + sq;
+    let gw = chev * 2.0 + pw + if live { sq } else { 0.0 };
     b.panel(R::new(x, y, gw, ch), Shade::Group);
     b.icon_btn(
         R::new(x, y, chev, ch),
@@ -1406,7 +1439,9 @@ fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, row: f32, two: bool) {
             modified: d.modified,
             muted: d.preset.is_empty(),
         },
-        &if d.preset.is_empty() {
+        &if !live {
+            "Load a preset".to_string()
+        } else if d.preset.is_empty() {
             "Preset: none\nClick: save, load, init, rename…".to_string()
         } else {
             format!(
@@ -1423,6 +1458,10 @@ fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, row: f32, two: bool) {
         false,
         "Next preset",
     );
+    if !live {
+        bar_tools(b, w, if two { y + row } else { y }, ch);
+        return;
+    }
     b.icon_btn(
         R::new(x + 2.0 * chev + pw, y, sq, ch),
         Ctl::PresetSave,
@@ -1494,17 +1533,7 @@ fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, row: f32, two: bool) {
         y += row;
     }
     let ig = tk.sp.x4;
-    let mut rx = w - b.s(8.0);
-    rx -= sq;
-    b.icon_btn(R::new(rx, y, sq, ch), Ctl::Help, Icon::Help, false, "Help");
-    rx -= sq + ig;
-    b.icon_btn(
-        R::new(rx, y, sq, ch),
-        Ctl::Settings,
-        Icon::Settings,
-        false,
-        "Settings",
-    );
+    let mut rx = bar_tools(b, w, y, ch);
     rx -= sq + ig;
     b.button_ex(
         R::new(rx, y, sq, ch),

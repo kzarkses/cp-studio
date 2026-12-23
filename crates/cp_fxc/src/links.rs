@@ -61,6 +61,10 @@ impl Chain {
     pub fn find(&self, k: FxKind) -> Option<usize> {
         (0..self.fx.len()).find(|&i| self.kind(i) == k)
     }
+    /// La chaine porte un effet de la WorkStation ([`FxKind::ours`]).
+    pub fn has_ours(&self) -> bool {
+        (0..self.fx.len()).any(|i| self.kind(i).ours())
+    }
     pub fn index_of(&self, guid: &str) -> Option<usize> {
         self.fx.iter().position(|f| f.guid == guid)
     }

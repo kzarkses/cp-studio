@@ -32,8 +32,10 @@ mod patch_draw;
 pub mod rollui;
 pub mod shapes;
 mod source;
+mod start;
 
 pub use source::{band, band_layer};
+pub use start::Blank;
 
 /// Les couches presentes de CP Source (A toujours, B et C allumees).
 pub fn source_layers(j: &Js) -> Vec<usize> {
@@ -188,6 +190,9 @@ impl Js {
 pub struct Data<'a> {
     /// La piste montree (aucune : « No track selected. »).
     pub track: Option<&'a str>,
+    /// Elle n'a pas de WorkStation : l'etat vide a la place des panneaux
+    /// ([`start`]).
+    pub blank: Option<Blank>,
     /// Son GUID (PATCH y range ses places et ses parametres montres).
     pub track_guid: &'a str,
     /// La crete de sa sortie (0..1+, lineaire), lue seulement quand PATCH
@@ -682,6 +687,10 @@ pub enum Ctl {
     /// Le globe de l'editeur : rendre globale la boucle choisie, ou la rendre
     /// a cette piste.
     ModGlobal,
+    /// L'etat vide d'une piste sans WorkStation ([`Data::blank`]) : poser la
+    /// Source ; commencer avec ses effets.
+    StartSynth,
+    StartFx,
     /// L'onglet d'un panneau (son rang dans [`PANELS`]).
     PanelTab(u8),
     /// Une couture de la disposition (son rang parmi celles posees).
@@ -1088,6 +1097,9 @@ pub struct View {
     /// des effets du navigateur) : son point dans la fenetre. La colonne et
     /// la place du lacher s'allument.
     pub ext_drop: Option<(f32, f32)>,
+    /// La derniere image montrait une piste sans WorkStation
+    /// ([`Data::blank`]).
+    blank: bool,
     /// Un popover ouvert (menu, saisie d'un nom, confirmation, reglages) :
     /// il prend la souris et le clavier, il se dessine par-dessus.
     pub pop: Option<Pop>,
@@ -1206,6 +1218,7 @@ impl View {
             carry: None,
             zone_preview: None,
             ext_drop: None,
+            blank: false,
             pop: None,
             pop_drawn: None,
             pop_changed: false,
@@ -1556,8 +1569,21 @@ impl View {
             self.layout_class = class;
             self.full = true;
         }
+        // Une piste sans WorkStation : rien de l'autre piste ne reste ouvert
+        // par-dessus, ni le clavier pris.
+        let blank = d.blank.is_some();
+        if blank != self.blank {
+            self.blank = blank;
+            self.full = true;
+            if blank {
+                self.close_big();
+                self.close_mod_pop();
+                self.roll_close();
+                self.patch.find_focus = false;
+            }
+        }
         self.pad_fx(d);
-        if self.patch.on && d.track.is_some() {
+        if self.patch.on && d.track.is_some() && !blank {
             self.patch_prepare(d, th, w, h);
         }
         self.big_prepare(d, th, w, h);
@@ -1836,6 +1862,9 @@ impl View {
                 mods: m,
                 text: None,
             });
+        }
+        if self.blank {
+            return None;
         }
         if self.big.is_open() {
             if vk_code != vk::ESCAPE {
