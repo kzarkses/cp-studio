@@ -680,3 +680,48 @@ fn every_block_size_and_the_whole_ranking() {
     let bad = f.iter().filter(|x| x.db > limit(&x.fx, &x.what)).count();
     assert_eq!(bad, 0, "gestes qui cliquent");
 }
+
+/// Le bridge : le moteur du pad, une figure, une macro ou le transport font
+/// sauter sa cible ; ses sorties y vont en 20 ms, et y arrivent juste.
+#[test]
+fn a_pad_jump_is_spread() {
+    let Some(exe) = eelrun() else { return };
+    let jsfx = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../cp_module/src/fxc_jsfx/FX Constellation Bridge.jsfx"
+    );
+    let work = Work::new("bridge");
+    let sc = work.file("bridge.txt");
+    // un clic sur le pad, une macro ; le cercle, le carre, plus rien ; le
+    // depart du transport en marche
+    let text = "srate 48000\nblock 128\ntrace 4 5 15\nplay 0\nrun 4800\n\
+        set 1 1\nset 2 0\nset 7 1\nrun 1920\n\
+        set 23 2\nset 24 3\nset 31 1\nrun 9600\nset 29 1\nrun 9600\n\
+        play 1\ninit\nrun 9600\nset 23 0\nrun 9600\n";
+    std::fs::write(&sc, text).unwrap();
+    let out = Command::new(exe)
+        .arg(jsfx)
+        .arg(&sc)
+        .output()
+        .expect("eelrun");
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let rows: Vec<Vec<f64>> = said
+        .lines()
+        .filter_map(|l| l.strip_prefix("trace "))
+        .map(|l| {
+            l.split_whitespace()
+                .filter_map(|x| x.parse().ok())
+                .collect()
+        })
+        .collect();
+    // la fin des 40 ms qui suivent le clic
+    let there = rows.iter().find(|r| r[0] == 6720.0).expect("la trame 6720");
+    assert_eq!(there[1..], [1.0, 0.0, 1.0]);
+    assert!(rows.len() > 300);
+    let most = 128.0 / (0.02 * 48000.0) + 1e-9;
+    for w in rows.windows(2) {
+        for (a, z) in w[0][1..].iter().zip(&w[1][1..]) {
+            assert!((z - a).abs() <= most, "trame {} : {a} -> {z}", w[1][0]);
+        }
+    }
+}

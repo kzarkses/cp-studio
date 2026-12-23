@@ -36,20 +36,21 @@ slider34:zone_y0=0<0,1,0.0001>-Zone Y min
 slider35:zone_y1=1<0,1,0.0001>-Zone Y max
 
 @init
-x_out = x_pos;
-y_out = y_pos;
-xy_mix = (x_out + y_out) * 0.5;
-macro1_out = macro1; macro2_out = macro2;
-macro3_out = macro3; macro4_out = macro4;
-macro5_out = macro5; macro6_out = macro6;
-macro7_out = macro7; macro8_out = macro8;
-pe_wx = x_pos; pe_wy = y_pos;
+// REAPER rejoue ceci au depart du transport : les sorties gardent leur
+// valeur (des curseurs), et la marche repart de la ou le point se trouve.
+pe_wx = x_out; pe_wy = y_out;
 pe_p0x = pe_wx; pe_p0y = pe_wy;
 pe_p1x = pe_wx; pe_p1y = pe_wy;
 pe_p2x = pe_wx; pe_p2y = pe_wy;
 pe_p3x = pe_wx; pe_p3y = pe_wy;
 pe_t = 1000000; pe_dur = 1; pe_slot = -1000000; pe_fg = 0;
 pe_lr = 0; pe_l0 = -1; pe_l1 = -1; pe_l2 = -1; pe_l3 = -1;
+
+// UN SAUT S'ETALE. Le moteur qui s'allume, une figure qui change, un clic
+// sur le pad, une macro : le reglage mene, chez un autre, n'a pas toujours
+// son lissage. Une sortie met au moins 20 ms a parcourir toute sa course ;
+// elle arrive juste, et un geste normal n'est pas retarde.
+function go(cur, tgt) ( cur + max(-pe_mx, min(pe_mx, (tgt - cur) * coef)); );
 
 @block
 // La zone, ordonnee : une zone saisie a l'envers reste une zone.
@@ -177,24 +178,12 @@ pe_ty = ((eng_mask & 2) && pe_run) ? pe_wy : y_pos;
 pe_tx = max(pe_zx0, min(pe_zx1, pe_tx));
 pe_ty = max(pe_zy0, min(pe_zy1, pe_ty));
 
-slew > 0.001 ? (
-  coef = 1 - exp(-samplesblock / (srate * slew));
-  x_out += (pe_tx - x_out) * coef;
-  y_out += (pe_ty - y_out) * coef;
-  macro1_out += (macro1 - macro1_out) * coef;
-  macro2_out += (macro2 - macro2_out) * coef;
-  macro3_out += (macro3 - macro3_out) * coef;
-  macro4_out += (macro4 - macro4_out) * coef;
-  macro5_out += (macro5 - macro5_out) * coef;
-  macro6_out += (macro6 - macro6_out) * coef;
-  macro7_out += (macro7 - macro7_out) * coef;
-  macro8_out += (macro8 - macro8_out) * coef;
-) : (
-  x_out = pe_tx;
-  y_out = pe_ty;
-  macro1_out = macro1; macro2_out = macro2;
-  macro3_out = macro3; macro4_out = macro4;
-  macro5_out = macro5; macro6_out = macro6;
-  macro7_out = macro7; macro8_out = macro8;
-);
+coef = slew > 0.001 ? 1 - exp(-samplesblock / (srate * slew)) : 1;
+pe_mx = samplesblock / (0.02 * srate);
+x_out = go(x_out, pe_tx);
+y_out = go(y_out, pe_ty);
+macro1_out = go(macro1_out, macro1); macro2_out = go(macro2_out, macro2);
+macro3_out = go(macro3_out, macro3); macro4_out = go(macro4_out, macro4);
+macro5_out = go(macro5_out, macro5); macro6_out = go(macro6_out, macro6);
+macro7_out = go(macro7_out, macro7); macro8_out = go(macro8_out, macro8);
 xy_mix = (x_out + y_out) * 0.5;
