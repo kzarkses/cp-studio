@@ -261,6 +261,34 @@ fn fm_goes_where_its_source_says() {
     assert_eq!(feeds(&j)[1], (true, vec![0]));
 }
 
+/// L'onde dessinee est celle qu'on entend : elle suit la source et le type.
+#[test]
+fn the_drawn_wave_follows_the_fm() {
+    use cp_source::{fm_from, fm_type};
+    let mut j = js();
+    let line = |j: &Js| crate::source::gen_disp(j, 0, Mode::Osc, &[]).line;
+    let plain = line(&j);
+    j.norm[layer_x(0, x::FM)] = 0.6;
+    j.norm[layer_param(1, g::PITCH)] = 0.8;
+    let mut seen = vec![plain];
+    for from in 0..4 {
+        for ty in 0..5 {
+            j.norm[fm_from(0)] = case(fm_from(0), from);
+            j.norm[fm_type(0)] = case(fm_type(0), ty);
+            let l = line(&j);
+            assert_eq!(l.len(), seen[0].len());
+            assert!(
+                l.iter()
+                    .all(|p| p.0.is_finite() && (0.0..=1.0).contains(&p.1))
+            );
+            // Deux fois la meme image : rien ne scintille.
+            assert_eq!(l, line(&j));
+            assert!(!seen.contains(&l), "from {from}, type {ty}");
+            seen.push(l);
+        }
+    }
+}
+
 /// Le clic droit sur FM : d'ou, et comment ; un clic regle, le menu reste.
 #[test]
 fn the_fm_knob_menu_sets_its_source_and_its_type() {

@@ -234,20 +234,47 @@ fn wave_at(j: &Js, l: usize, q: f64) -> f64 {
     }
 }
 
-/// La phase que la FM ajoute a la couche `l`, `t` cycles apres le depart :
-/// A par B, B par C, C par elle-meme (les lois du moteur).
-pub(crate) fn fm_phase(j: &Js, l: usize, t: f64) -> f64 {
+/// L'onde `wave` de la couche `l` sous sa FM : `n` + 1 points d'egale
+/// distance, `cycles` tours en tout (les lois du moteur, d'ou qu'elle vienne
+/// et de quelque facon qu'elle agisse).
+pub(crate) fn fm_wave(
+    j: &Js,
+    l: usize,
+    cycles: f64,
+    n: usize,
+    wave: &dyn Fn(f64) -> f64,
+) -> Vec<f64> {
     let v = j.n(layer_x(l, x::FM));
+    let step = cycles / n as f64;
     if v <= 0.0 {
-        return 0.0;
+        return (0..=n).map(|i| wave(i as f64 * step)).collect();
     }
-    let from = (l + 1).min(LAYERS - 1);
-    let depth = v * v * if from == l { 0.3 } else { 1.5 };
+    let (from, kind) = (fm_src(j, l), fm_kind(j, l));
     let st = |l: usize| {
         pitch_st(j.n(layer_param(l, g::PITCH))) + fine_ct(j.n(layer_x(l, x::FINE))) / 100.0
     };
-    let ratio = ((st(from) - st(l)) / 12.0).exp2();
-    depth * wave_at(j, from, t * ratio)
+    let layer = |k: usize| {
+        let ratio = ((st(k) - st(l)) / 12.0).exp2();
+        move |t: f64| wave_at(j, k, t * ratio)
+    };
+    let noise = |t: f64| crate::source::hash((t / step) as u32 + 977) as f64;
+    let mut out = vec![0.0; n + 1];
+    let mut draw = |src: Option<&dyn Fn(f64) -> f64>| {
+        cp_source::fm_draw(
+            kind,
+            cp_source::fm_depth(kind, from.own(l), v),
+            step * (n + 1) as f64,
+            wave,
+            src,
+            &mut out,
+        )
+    };
+    match from {
+        s if s.own(l) => draw(None),
+        FmFrom::Layer(k) => draw(Some(&layer(k))),
+        FmFrom::Noise => draw(Some(&noise)),
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------

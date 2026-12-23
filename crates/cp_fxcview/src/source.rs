@@ -271,7 +271,7 @@ fn by(y: f32) -> f32 {
 }
 
 /// Un bruit stable (le meme a chaque image).
-fn hash(i: u32) -> f32 {
+pub(crate) fn hash(i: u32) -> f32 {
     (i.wrapping_mul(2_654_435_761) >> 16) as f32 / 65535.0 * 2.0 - 1.0
 }
 
@@ -307,30 +307,30 @@ pub(crate) fn table_at(q: f64, pos: f64, warp: f64) -> f64 {
 fn osc_line(j: &Js, l: usize) -> Vec<(f32, f32)> {
     let shape = j.n(layer_param(l, g::SHAPE));
     let n = j.n(layer_x(l, x::NOISE)).clamp(0.0, 1.0) as f32;
-    const N: u32 = 192;
-    (0..=N)
-        .map(|i| {
-            let t = i as f64 / N as f64;
-            let w = morph(2.0 * t + crate::osc::fm_phase(j, l, 2.0 * t), shape) as f32;
-            let w = w * (1.0 - n) + hash(i) * n;
-            (bx(6.0 + 288.0 * t as f32), by(30.0 - 24.0 * w))
+    const N: usize = 192;
+    crate::osc::fm_wave(j, l, 2.0, N, &|q| morph(q, shape))
+        .into_iter()
+        .enumerate()
+        .map(|(i, w)| {
+            let t = i as f32 / N as f32;
+            let w = (w as f32).clamp(-1.0, 1.0) * (1.0 - n) + hash(i as u32) * n;
+            (bx(6.0 + 288.0 * t), by(30.0 - 24.0 * w))
         })
         .collect()
 }
 
 /// Une image de la table d'ondes, en perspective (la maquette : la `f`-ieme
 /// decalee vers la droite et de 4 vers le haut ; toutes dans la boite) ;
-/// `fm` : la phase que la FM ajoute.
-fn wt_frame(f: f32, pos: f64, warp: f64, fm: &dyn Fn(f64) -> f64) -> Vec<(f32, f32)> {
-    const N: u32 = 64;
-    (0..=N)
-        .map(|i| {
-            let ph = i as f64 / N as f64;
-            let x0 = 14.0 + 17.0 * f;
-            let y0 = 44.0 - 4.0 * f;
+/// `w` : un tour de l'onde, en points d'egale distance.
+fn wt_frame(f: f32, w: &[f64]) -> Vec<(f32, f32)> {
+    let n = w.len().saturating_sub(1).max(1) as f32;
+    let (x0, y0) = (14.0 + 17.0 * f, 44.0 - 4.0 * f);
+    w.iter()
+        .enumerate()
+        .map(|(i, v)| {
             (
-                bx(x0 + 154.0 * ph as f32),
-                by(y0 - 12.0 * (table_at(ph + fm(ph), pos, warp) as f32).clamp(-1.0, 1.0)),
+                bx(x0 + 154.0 * i as f32 / n),
+                by(y0 - 12.0 * (*v as f32).clamp(-1.0, 1.0)),
             )
         })
         .collect()
@@ -364,11 +364,14 @@ pub(crate) fn gen_disp(j: &Js, l: usize, mode: Mode, wave: &[f32]) -> Disp {
             let cur = pos as f32 * 7.0;
             for f in (0..8).rev() {
                 if (f as f32 - cur).abs() >= 0.5 {
-                    d.dim
-                        .push(wt_frame(f as f32, f as f64 / 7.0, 0.0, &|_| 0.0));
+                    let w: Vec<f64> = (0..=64)
+                        .map(|i| table_at(i as f64 / 64.0, f as f64 / 7.0, 0.0))
+                        .collect();
+                    d.dim.push(wt_frame(f as f32, &w));
                 }
             }
-            d.line = wt_frame(cur, pos, warp, &|t| crate::osc::fm_phase(j, l, t));
+            let w = crate::osc::fm_wave(j, l, 1.0, 96, &|q| table_at(q, pos, warp));
+            d.line = wt_frame(cur, &w);
         }
         Mode::Sample => {
             d.bars = bars_of(wave, 90);
