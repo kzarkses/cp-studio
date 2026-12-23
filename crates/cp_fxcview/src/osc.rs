@@ -141,7 +141,7 @@ pub(crate) fn moved(t: &cp_fxc::model::Track, guid: Option<&str>, i: usize) -> b
     guid.is_some_and(|gd| {
         t.params
             .get(&cp_fxc::model::pkey(gd, cp_source::link_target(i)))
-            .is_some_and(|ps| ps.sel && (!ps.srcs.is_empty() || ps.x || ps.y))
+            .is_some_and(cp_fxc::model::PState::led)
     })
 }
 
