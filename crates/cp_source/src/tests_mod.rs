@@ -191,7 +191,11 @@ fn the_default_amp_sounds_like_v03() {
             if n > 0 {
                 let (la, _) = render(&mut a, n, 256);
                 let lb = render03(&mut b, n, 256);
-                worst = worst.max(max_diff(&la, &lb));
+                // Une frappe mono coupe la note d'avant : sa traine s'eteint
+                // dans les memes 5 ms, mais sans angle (la v0.3 : en ligne
+                // droite). Elle ne se compare pas.
+                let cut = if name == "mono" { n.min(240) } else { 0 };
+                worst = worst.max(max_diff(&la[cut..], &lb[cut..]));
                 top = top.max(peak(&lb));
             }
             fa(&mut a);
@@ -914,6 +918,68 @@ fn cost_breakdown() {
         "1 x level 1 kHz par voix : {:.1} ms",
         run(&[p::LEVEL], 1000.0, true)
     );
+}
+
+/// LE COUT PAR SON, en release : huit voix tenues, une seconde, le meilleur de
+/// cinq (`cargo test --release -p cp_source -- --ignored --nocapture
+/// cost_by_patch`).
+#[test]
+#[ignore]
+fn cost_by_patch() {
+    let layers = |v: &mut [f64; N_PARAMS], mode: usize, uni: f64, n: usize| {
+        for l in 0..LAYERS {
+            v[layer_on(l)] = f64::from(u8::from(l < n));
+            v[layer_param(l, g::MODE)] = ev(layer_param(l, g::MODE), mode);
+            v[layer_param(l, g::VOICES)] = uni;
+            v[layer_param(l, g::POSITION)] = 0.4;
+        }
+        v[p::SUSTAIN] = 1.0;
+    };
+    type Setup<'a> = &'a dyn Fn(&mut [f64; N_PARAMS]);
+    let setups: [(&str, Setup); 8] = [
+        ("une couche OSC", &|v| layers(v, 0, 0.0, 1)),
+        ("trois couches OSC", &|v| layers(v, 0, 0.0, 3)),
+        ("trois couches OSC, FM", &|v| {
+            layers(v, 0, 0.0, 3);
+            for l in 0..LAYERS {
+                v[layer_x(l, x::FM)] = 0.5;
+            }
+        }),
+        ("trois OSC a 7 voix", &|v| layers(v, 0, 1.0, 3)),
+        ("trois WAVE a 7 voix", &|v| layers(v, 1, 1.0, 3)),
+        ("trois SAMPLE", &|v| {
+            layers(v, 2, 0.0, 3);
+            for l in 0..LAYERS {
+                v[layer_param(l, g::LOOP)] = 1.0;
+            }
+        }),
+        ("trois GRAIN", &|v| layers(v, 3, 0.0, 3)),
+        ("trois OSC a 7 voix, High", &|v| {
+            layers(v, 0, 1.0, 3);
+            v[p::ANTI_ALIAS] = ev(p::ANTI_ALIAS, 2);
+        }),
+    ];
+    let data: Vec<f32> = (0..96000)
+        .map(|i| (i as f64 * 220.0 / SR * std::f64::consts::TAU).sin() as f32)
+        .collect();
+    let smp = std::sync::Arc::new(Sample::new(data, 1, SR));
+    for (name, set) in setups {
+        let once = || {
+            let mut e = engine(|v| set(v));
+            for l in 0..LAYERS {
+                e.set_sample(l, Some(smp.clone()));
+            }
+            for k in 0..8 {
+                e.note_on(40 + 3 * k, 0.8);
+            }
+            let _ = render(&mut e, 2048, 512);
+            let t = std::time::Instant::now();
+            let _ = render(&mut e, 48000, 512);
+            t.elapsed().as_secs_f64() * 1000.0
+        };
+        let best = (0..5).map(|_| once()).fold(f64::MAX, f64::min);
+        eprintln!("{name:28} {best:7.1} ms");
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -1570,7 +1570,8 @@ fn a_region_that_shrinks_under_the_read_fades_out() {
         rms(&l[..48]) > 0.01,
         "elle s'eteint en fondu, pas d'un coup"
     );
-    assert_eq!(rms(&l[480..]), 0.0);
+    // (Le fondu de la plage dure 12 ms.)
+    assert_eq!(rms(&l[600..]), 0.0);
     // Le son fini relache la voix (son relachement s'acheve en silence).
     let _ = render(&mut e, 24000);
     assert_eq!(e.active_voices(), 0);
