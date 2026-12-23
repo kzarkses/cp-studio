@@ -1333,7 +1333,11 @@ pub(crate) fn draw_face(
             // montre toujours.
             let tall = w.h >= tk.s(23.0);
             let track = tall || !k.rings.is_empty();
-            let th = if track { w.h - tk.s(3.0) } else { w.h };
+            let th = match (track, tall) {
+                (true, true) => w.h - tk.s(3.0),
+                (true, false) => w.h - tk.s(4.0),
+                _ => w.h,
+            };
             let (num, unit) = k.value.rsplit_once(' ').unwrap_or((k.value, ""));
             let f = if tall { F::Title } else { F::Label };
             let (nf, uf) = (tk.font(f), tk.font(F::Small));
@@ -1355,15 +1359,18 @@ pub(crate) fn draw_face(
                 Align::Left,
             );
             if track {
-                let y = w.bottom() - tk.s(4.0);
+                // Basse, elle n'a qu'un trait : la course du lien.
+                let y = w.bottom() - tk.s(if tall { 4.0 } else { 3.0 });
+                let up = if tall { 3.0 * s } else { 0.0 };
                 seg(cv, y, 0.0, 1.0, c.raised);
                 seg(cv, y, if k.bipolar { 0.5 } else { 0.0 }, k.v, c.accent);
                 for (i, g) in k.rings.iter().take(2).enumerate() {
                     let col = if g.dim { c.disabled.fade(0.6) } else { g.color };
-                    seg(cv, y - (i as f32 + 1.0) * 3.0 * s, g.lo, g.hi, col);
+                    seg(cv, y - (i as f32 + 1.0) * up, g.lo, g.hi, col);
                 }
                 if let Some(lv) = k.live.filter(|_| !k.rings.is_empty()) {
-                    cv.fill_circle(at(lv), y + bar_h / 2.0, 2.2 * s, c.bright);
+                    let dot = if tall { 2.2 } else { 1.8 };
+                    cv.fill_circle(at(lv), y + bar_h / 2.0, dot * s, c.bright);
                 }
             }
         }
