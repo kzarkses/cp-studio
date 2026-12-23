@@ -2489,6 +2489,10 @@ impl SelfTest {
                     field(&st, "label") == "WorkStation:_edit_shape",
                     format!("Canal vivant : le relachement fait un pas d'annulation ({st})"),
                 );
+                self.say(
+                    field(&st, "after") == "CPC_test:_flat_shape",
+                    format!("Canal vivant : aucun pas au milieu du geste ({st})"),
+                );
                 self.keys_step = 44;
                 self.ui_at = Some(Instant::now());
                 false

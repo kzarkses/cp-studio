@@ -112,6 +112,7 @@ impl App {
         if end {
             self.fxc.amp_live = None;
             self.srcmod_set_amp(Some(&s));
+            self.srcmod_sync(true);
             r.xc_undo_end("WorkStation: draw the AMP");
             self.fxc_count("amp_draw");
         } else {
@@ -134,6 +135,7 @@ impl App {
         let r = self.r;
         r.xc_undo_begin();
         self.srcmod_set_amp(None);
+        self.srcmod_sync(true);
         r.xc_undo_end("WorkStation: AMP back to ADSR");
         self.fxc_count("amp_reset");
     }
@@ -169,6 +171,7 @@ impl App {
         self.srcmod_set_amp(drawn.as_ref());
         r.xc_set_track_ext(t, srcamp::PRESET_KEY, pr.name);
         self.fxc.amp_preset = pr.name.to_string();
+        self.srcmod_sync(true);
         r.xc_undo_end("WorkStation: AMP preset");
         self.fxc_refresh_js(FxKind::Source);
         self.fxc_count("amp_preset");

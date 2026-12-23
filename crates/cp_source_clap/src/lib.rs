@@ -18,9 +18,11 @@
 //!
 //! LA MODULATION INTERNE (`cp_source::modu`) : 33 reglages apres les 128
 //! premiers. « Mod Table » (128) est la porte de la table : le module poste son
-//! texte dans la memoire partagee du processus (`cp_source::modlive`, sans
-//! fichier ; a defaut `mod_<n>.txt`), puis donne `n` au reglage ; le fil
-//! principal la prend et la valide, hors du fil audio ; « Depth 1 » a « Depth 32 » (129..160)
+//! texte dans la memoire partagee du processus (`cp_source::modlive`), au
+//! numero de ce plugin, puis demande le texte du reglage ; repondre la prend
+//! et la valide, sur le fil principal (aucun reglage ecrit, aucun fichier,
+//! aucun pas d'annulation ; a defaut `mod_<n>.txt`, puis `n` dans le
+//! reglage) ; « Depth 1 » a « Depth 32 » (129..160)
 //! sont les profondeurs des routes, des parametres CLAP comme les autres : a
 //! l'echantillon de leur evenement, automatisables, enregistres. La table
 //! passe au fil audio par une case essayee, avec son numero : le fil audio
@@ -40,7 +42,7 @@
 use std::ffi::CStr;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use cp_source::modlive;
 use cp_source::modu::{self, Table};
@@ -116,9 +118,14 @@ pub struct Source {
     mod_text: Mutex<String>,
     mod_want: AtomicU32,
     mod_loaded: AtomicU32,
-    /// La memoire partagee ou le module poste les tables (ouverte au
-    /// premier besoin, sur le fil principal ; jamais par le fil audio).
-    shm: OnceLock<Option<Shared>>,
+    /// L'empreinte de la table qui joue (`modlive::hash`), dite au module.
+    mod_hash: AtomicU64,
+    /// La memoire partagee ou le module poste les tables (jamais lue par le
+    /// fil audio), le numero de ce plugin dans elle (0 : aucune), et le
+    /// compte de la derniere table prise.
+    shm: Option<Shared>,
+    live_id: u64,
+    live_seen: AtomicU64,
 }
 
 impl Source {
@@ -260,6 +267,9 @@ impl Source {
         let Some(t) = Table::from_text(text) else {
             return false;
         };
+        // L'empreinte du texte RECU : celle que le module compare (le notre
+        // peut avoir perdu une route refusee).
+        self.mod_hash.store(modlive::hash(text), Ordering::Relaxed);
         if let Ok(mut m) = self.mod_text.lock() {
             *m = t.to_text();
         }
@@ -268,6 +278,22 @@ impl Source {
             g.1 = Some(Box::new(t));
         }
         true
+    }
+
+    /// La table que le module a postee pour ce plugin, si une neuve attend
+    /// (fil principal).
+    fn take_posted(&self) {
+        let seen = self.live_seen.load(Ordering::Relaxed);
+        if let Some((seq, text)) = self
+            .shm
+            .as_ref()
+            .and_then(|m| modlive::fetch(m.words(), self.live_id, seen))
+        {
+            self.live_seen.store(seq, Ordering::Relaxed);
+            if self.put_table(&text) {
+                self.host.request_process();
+            }
+        }
     }
 
     /// Le fil audio copie la table neuve dans le moteur (sans attendre : la
@@ -325,15 +351,9 @@ impl ClapPlugin for Source {
 
     fn new(host: HostRef) -> Source {
         let values = std::array::from_fn(|i| AtomicU64::new(PARAM_LIST[i].default.to_bits()));
-        // La memoire partagee des tables, ouverte des la creation : le
-        // plugin s'y annonce (le module cesse alors d'ecrire les fichiers).
-        let shm = OnceLock::new();
-        let opened = shm.get_or_init(|| {
-            Shared::open(&modlive::name(cp_sys::shm::process_id()), modlive::WORDS)
-        });
-        if let Some(m) = opened {
-            modlive::announce(m.words());
-        }
+        // La memoire partagee des tables : le plugin y prend son numero.
+        let shm = Shared::open(&modlive::name(cp_sys::shm::process_id()), modlive::WORDS);
+        let live_id = shm.as_ref().map_or(0, |m| modlive::register(m.words()));
         Source {
             host,
             values,
@@ -352,7 +372,10 @@ impl ClapPlugin for Source {
             mod_text: Mutex::new(String::new()),
             mod_want: AtomicU32::new(0),
             mod_loaded: AtomicU32::new(0),
+            mod_hash: AtomicU64::new(0),
             shm,
+            live_id,
+            live_seen: AtomicU64::new(0),
         }
     }
 
@@ -458,17 +481,7 @@ impl ClapPlugin for Source {
     fn on_main_thread(&self) {
         let n = self.mod_want.swap(0, Ordering::Relaxed);
         if n != 0 && n != self.mod_loaded.load(Ordering::Relaxed) {
-            // La memoire partagee d'abord (aucun fichier), sinon la boite.
-            let shared = self
-                .shm
-                .get_or_init(|| {
-                    Shared::open(&modlive::name(cp_sys::shm::process_id()), modlive::WORDS)
-                })
-                .as_ref()
-                .and_then(|m| modlive::fetch(m.words(), n));
-            let text = shared
-                .or_else(|| std::fs::read_to_string(modu::path(n)).ok())
-                .unwrap_or_default();
+            let text = std::fs::read_to_string(modu::path(n)).unwrap_or_default();
             if self.put_table(&text) {
                 self.mod_loaded.store(n, Ordering::Relaxed);
                 self.host.request_process();
@@ -501,13 +514,15 @@ impl ClapPlugin for Source {
     fn param_text(&self, id: u32, v: f64) -> String {
         let i = id as usize;
         if i == modu::MAILBOX {
+            // Repondre prend la table postee (voir `modlive`).
+            self.take_posted();
             let n = self
                 .mod_next
                 .lock()
                 .ok()
                 .and_then(|g| g.1.as_ref().map(|t| t.routes.iter().flatten().count()))
                 .unwrap_or(0);
-            return format!("{n} routes");
+            return modlive::reply(n, self.live_id, self.mod_hash.load(Ordering::Relaxed));
         }
         if modu::route_of(i).is_some() {
             return format!("{:+.3}", modu::depth_of(v));
@@ -1326,51 +1341,53 @@ mod tests {
         assert_eq!(st, 4);
     }
 
-    /// LA TABLE ARRIVE PAR SA BOITE et reste dans l'etat : un plugin neuf
-    /// qui relit l'etat l'entend, sans le fichier.
+    /// Ce que « Mod Table » repond : ses routes, son numero, son empreinte.
+    fn says(b: &Bench<Source>) -> (String, u64, u64) {
+        let t = b.text(modu::MAILBOX as u32, 0.0).unwrap();
+        let (id, h) = modlive::parse(&t).expect("un numero");
+        (t.split(" #").next().unwrap_or("").to_string(), id, h)
+    }
+
+    /// LE MODULE POSTE LA TABLE au numero du plugin, puis lui demande ce
+    /// qu'il joue : il la prend en repondant. Aucun reglage n'est ecrit (un
+    /// reglage ecrit fait un pas d'annulation dans REAPER), aucun fichier.
     #[test]
-    fn the_mod_table_arrives_by_shared_memory_without_a_file() {
-        // Le module poste la table dans la memoire partagee du processus,
-        // puis donne son numero : le plugin la prend la, aucun fichier.
-        let n = 3601;
-        let _ = std::fs::remove_file(modu::path(n));
+    fn the_mod_table_arrives_by_shared_memory_without_a_parameter() {
         let m = Shared::open(&modlive::name(cp_sys::shm::process_id()), modlive::WORDS)
             .expect("la memoire partagee");
-        assert!(modlive::post(m.words(), n, &am_table(20.0).to_text()));
         let b = Bench::<Source>::new(48000.0, 512).unwrap();
-        b.flush(&[param(p::SUSTAIN, 1.0)]);
-        let _ = b.process(
-            64,
-            &[
-                param(modu::MAILBOX, mailbox::value_of(n)),
-                param(modu::DEPTH0, modu::depth_value(1.0)),
-            ],
-        );
-        b.main_thread();
-        assert_eq!(
-            b.text(modu::MAILBOX as u32, 0.0).as_deref(),
-            Some("1 routes")
-        );
-        assert!(!modu::path(n).exists(), "aucun fichier");
+        let other = Bench::<Source>::new(48000.0, 512).unwrap();
+        b.flush(&[
+            param(p::SUSTAIN, 1.0),
+            param(modu::DEPTH0, modu::depth_value(1.0)),
+        ]);
+        let (routes, id, _) = says(&b);
+        assert_eq!(routes, "0 routes");
+        assert_ne!(id, says(&other).1, "chacun son numero");
+        let text = am_table(20.0).to_text();
+        assert!(modlive::post(m.words(), id, &text));
+        let box_before = b.value(modu::MAILBOX as u32);
+        assert_eq!(says(&b), ("1 routes".into(), id, modlive::hash(&text)));
+        assert_eq!(b.value(modu::MAILBOX as u32), box_before, "rien d'ecrit");
+        assert_eq!(says(&other).0, "0 routes", "pas pour l'autre");
+        // Il la joue.
         b.process(512, &[note(0)]);
         let modded = b.process(9600, &[]).0;
         assert!(swing(&modded) > 3.0, "{}", swing(&modded));
-        // L'etat garde la table, sans la memoire.
-        let saved = String::from_utf8(b.save().unwrap()).unwrap();
-        assert!(saved.contains("\nmod cpsrcmod 1\nmod slot 1\n"), "{saved}");
-        // Une table reprise par l'anneau (64 tables plus tard) et sans
-        // fichier : le plugin garde la sienne.
-        assert!(modlive::post(
-            m.words(),
-            n + modlive::RING as u32,
-            "cpsrcmod 1\n"
-        ));
-        let _ = b.process(64, &[param(modu::MAILBOX, mailbox::value_of(n + 1))]);
-        b.main_thread();
-        assert_eq!(
-            b.text(modu::MAILBOX as u32, 0.0).as_deref(),
-            Some("1 routes")
-        );
+        // L'etat la garde (un pas d'annulation pris ici la contient) ; une
+        // table postee ensuite, puis l'etat relu (Ctrl+Z) : l'ancienne
+        // revient, et l'empreinte le dit.
+        let saved = b.save().unwrap();
+        let txt = String::from_utf8(saved.clone()).unwrap();
+        assert!(txt.contains("\nmod cpsrcmod 1\nmod slot 1\n"), "{txt}");
+        let two = am_table(7.0).to_text();
+        assert!(modlive::post(m.words(), id, &two));
+        assert_eq!(says(&b).2, modlive::hash(&two));
+        assert!(b.load(&saved));
+        assert_eq!(says(&b), ("1 routes".into(), id, modlive::hash(&text)));
+        // Une table illisible ne change rien a ce qui joue.
+        assert!(modlive::post(m.words(), id, "n'importe quoi"));
+        assert_eq!(says(&b).2, modlive::hash(&text));
     }
 
     #[test]
@@ -1409,10 +1426,7 @@ mod tests {
         );
         assert_eq!(b.callbacks(), 1);
         b.main_thread();
-        assert_eq!(
-            b.text(modu::MAILBOX as u32, 0.0).as_deref(),
-            Some("1 routes")
-        );
+        assert_eq!(says(&b).0, "1 routes");
         assert_eq!(b.text(modu::DEPTH0 as u32, 0.75).as_deref(), Some("+1.000"));
         b.process(512, &[note(0)]);
         let modded = b.process(9600, &[]).0;
@@ -1436,10 +1450,7 @@ mod tests {
         // Un etat d'avant (CPSRC3) : aucune table, les profondeurs a zero.
         assert!(c.load(b"CPSRC3\nCutoff=0.4\nslot0=0\npath0=\n"));
         assert_eq!(c.value(modu::DEPTH0 as u32), Some(0.5));
-        assert_eq!(
-            c.text(modu::MAILBOX as u32, 0.0).as_deref(),
-            Some("0 routes")
-        );
+        assert_eq!(says(&c).0, "0 routes");
         assert!(
             !String::from_utf8(c.save().unwrap())
                 .unwrap()

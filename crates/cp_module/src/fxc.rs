@@ -82,18 +82,19 @@ pub(crate) struct CPart {
     /// piste, JSFX, slot) : cherchees une fois par geste.
     pub(crate) live_copies: Option<(u32, Vec<crate::fxc_shapes::LiveCopy>)>,
     /// La modulation interne de CP Source (`fxc_srcmod.rs`) : sa table est a
-    /// refaire, la derniere ecrite (GUID de la piste, texte), sa derniere
-    /// boite, le manque de place deja dit.
+    /// refaire, celle que la piste garde (son GUID, le texte), la derniere
+    /// boite du repli, le manque de place deja dit.
     pub(crate) srcmod_dirty: bool,
     pub(crate) srcmod_text: Option<(String, String)>,
     pub(crate) srcmod_box: u32,
     pub(crate) srcmod_full_said: bool,
-    /// La memoire partagee des tables (`cp_source::modlive`), la derniere
-    /// boite ecrite en fichier (sans elle), le texte que la piste doit
-    /// encore garder et les profondeurs a revoir (un geste les a remis).
+    /// La memoire partagee des tables (`cp_source::modlive`) ; sans elle, la
+    /// derniere boite ecrite en fichier et ce qu'elle tient (GUID de la
+    /// piste, empreinte) ; le texte de la piste et les profondeurs a revoir
+    /// (un geste les a remis).
     pub(crate) srcmod_shm: Option<cp_sys::shm::Shared>,
     pub(crate) srcmod_file: Option<u32>,
-    pub(crate) srcmod_ext_due: bool,
+    pub(crate) srcmod_file_text: Option<(String, u64)>,
     pub(crate) srcmod_dirty_after: bool,
     /// L'ampli dessine pendant un geste du puits (la piste ne le garde qu'au
     /// relachement ; la table le prend d'ici).
@@ -315,7 +316,7 @@ impl CPart {
             srcmod_full_said: false,
             srcmod_shm: None,
             srcmod_file: None,
-            srcmod_ext_due: false,
+            srcmod_file_text: None,
             srcmod_dirty_after: false,
             amp_live: None,
             amp_text: String::new(),

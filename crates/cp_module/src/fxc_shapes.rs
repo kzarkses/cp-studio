@@ -423,6 +423,12 @@ impl App {
         }
         if points {
             self.shape_points(t, fx, n, s);
+            // REAPER ne sait pas qu'un effet a change si aucun de ses
+            // curseurs n'est ecrit : les points passes par gmem, le pas
+            // d'annulation gardait l'etat d'avant, et Ctrl+Z ne rendait rien.
+            // Un curseur reecrit a sa valeur le lui dit.
+            let rg = r.xc_get_raw(t, fx, sj::REGION).0;
+            r.xc_set_raw(t, fx, sj::REGION, rg);
         }
         if let Some(o) = on {
             r.xc_set_raw(t, fx, shapes::p(n, Field::On), o as u8 as f64);
@@ -526,6 +532,7 @@ impl App {
                     cur.sus = s.sus.min(cur.len().saturating_sub(1));
                     true
                 });
+                self.srcmod_sync(true);
                 r.xc_undo_end("WorkStation: edit shape");
                 self.fxc_count("shape_draw");
             } else {

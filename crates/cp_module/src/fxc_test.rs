@@ -692,9 +692,6 @@ impl App {
         )
     }
 
-    /// Le scenario principal, avec les reglages de ROLL par defaut : ceux de
-    /// Cedric (jusqu'a 40 parametres) feraient mentir le compte des
-    /// parametres suivis. Les siens reviennent apres.
     /// UNE PISTE SANS WORKSTATION, avec un effet ordinaire : l'etat vide, et
     /// rien n'est ecrit tant qu'on n'a pas choisi. « Effects » tient quand on
     /// quitte la piste, « Synth » pose la Source, un effet lache vaut choix ;
@@ -808,6 +805,9 @@ impl App {
         )
     }
 
+    /// Le scenario principal, avec les reglages de ROLL par defaut : ceux de
+    /// Cedric (jusqu'a 40 parametres) feraient mentir le compte des
+    /// parametres suivis. Les siens reviennent apres.
     fn fxc_selftest_run(&mut self) -> String {
         let his = std::mem::take(&mut self.fxc.roll);
         let out = self.fxc_selftest_run_body();
@@ -1347,7 +1347,7 @@ impl App {
         };
         let sample = r.xc_format(t, sfx, mailbox::PARAM) == "cp_selftest_tone";
         let routes = r.xc_format(t, sfx, modu::MAILBOX);
-        let routed = !routes.is_empty() && routes != "0 routes";
+        let routed = !routes.is_empty() && !routes.starts_with("0 routes");
         let pat = self.fxc.chain.find(FxKind::Seq).map_or(-1, |q| {
             r.xc_get_raw(t, q, cp_fxc::slots::seq::PAT).0.round() as i64
         });
@@ -1424,7 +1424,7 @@ impl App {
             return "iasync ok=0 src=0".into();
         };
         let sounds = (0..LAYERS).all(|l| r.xc_format(t, sfx, mailbox::PARAMS[l]) == "-");
-        let routes = r.xc_format(t, sfx, modu::MAILBOX) == "0 routes";
+        let routes = r.xc_format(t, sfx, modu::MAILBOX).starts_with("0 routes");
         let depths =
             (0..modu::ROUTES).all(|k| (r.xc_get(t, sfx, modu::DEPTH0 + k) - 0.5).abs() < 1e-6);
         let left = cp_fxc::init::source_writes(&|p| r.xc_get(t, sfx, p));
@@ -1531,7 +1531,7 @@ impl App {
             && r.xc_track_ext(t, cp_fxc::srcamp::PRESET_KEY).as_deref() == Some("Swell");
         let sound = r.xc_format(t, sfx, mailbox::PARAM) == "cp_selftest_tone";
         let routes = r.xc_format(t, sfx, modu::MAILBOX);
-        let routed = !routes.is_empty() && routes != "0 routes";
+        let routed = !routes.is_empty() && !routes.starts_with("0 routes");
         let atk = cp_fxc::srcamp::preset("Swell").map_or(-1.0, |p| p.v[1]);
         let src = Mode::of(r.xc_get(t, sfx, layer_param(0, g::MODE))) == Mode::Sample
             && (r.xc_get(t, sfx, sp::ATTACK) - atk).abs() < 1e-3;
@@ -1574,7 +1574,9 @@ impl App {
     /// 1. un geste du grand editeur la met plate a 0,9 : une ecriture, par
     ///    gmem seulement ;
     /// 2. le JSFX joue 0,9 (il a lu gmem) ; le relachement fait UN pas
-    ///    d'annulation, puis Ctrl+Z ;
+    ///    d'annulation, puis Ctrl+Z : le pas d'avant est le depart du geste
+    ///    (la forme mene CP Source : sa table ne laisse aucun pas, ni au
+    ///    milieu du geste ni entre les deux) ;
     /// 3. le JSFX rejoue 0,1 : son etat retenu par le pas tenait les points.
     fn fxc_selftest_shape_live(&mut self, step: u8) -> String {
         use cp_shape::jsfx::Field;
@@ -1632,7 +1634,8 @@ impl App {
                 self.shape_draw(code, &s, true);
                 let label = r.xc_undo_label().replace(' ', "_");
                 r.main_on_command(40029);
-                format!("slive c played={played:.3} label={label}")
+                let after = r.xc_undo_label().replace(' ', "_");
+                format!("slive c played={played:.3} label={label} after={after}")
             }
             _ => format!("slive d undone={:.3}", out(&r)),
         }
@@ -1678,6 +1681,11 @@ impl App {
                 };
                 s.set_area(Area::Src, true);
                 let ctx = self.fxc_roll_ctx();
+                // Un pas d'avant l'a lie a NOTE : ROLL ne met sous le pad que
+                // ce qu'aucune source ne mene.
+                self.fxc.t.params.remove(&k);
+                self.fxc_changed();
+                self.fxc_sync_tick(false);
                 let v = self.fxc_read_norm(&k);
                 self.fxc.t.pad.nav_on = false;
                 let (ax, ay) = (self.fxc.t.pad.ax, self.fxc.t.pad.ay);
@@ -1794,7 +1802,9 @@ impl App {
     /// Notes. Un pas d'annulation chacun ; Ctrl+Z rend la piste nue.
     fn fxc_selftest_idle(&mut self) -> String {
         use cp_fxc::mods::{TRACK_KEY, TrackMods};
-        const BARE: &str = "CPC test: bare track";
+        // Le pas d'avant les gestes (REAPER n'en garde pas un ou rien n'a
+        // change).
+        const BARE: &str = "WorkStation: Effects";
         let r = self.r;
         let prev = (self.fxc.tk, self.fxc.guid.clone());
         let Some(t) = r.xc_insert_track_end() else {
@@ -1838,7 +1848,6 @@ impl App {
         });
         let free = bare(self);
         self.fxc.view.show_panel("fx");
-        r.xc_undo_point(BARE);
         let k = |p: usize| Ctl::Knob(pkey(&eq, p));
         let link = |a: &App, p: usize| {
             let fx = a.fxc.chain.index_of(&eq)?;
@@ -1876,9 +1885,11 @@ impl App {
         let note = no_notes && nfx.is_some() && link(self, 2) == nfx.map(|n| (n as i64, 1));
         // 40029 : annuler, un pas par geste (quatre gestes).
         let mut steps = 0;
+        let mut seen = vec![label(&r)];
         while steps < 8 && r.xc_undo_label() != BARE {
             r.main_on_command(40029);
             steps += 1;
+            seen.push(label(&r));
         }
         self.fxc_reload_if_changed();
         self.fxc_scan_chain();
@@ -1891,7 +1902,7 @@ impl App {
         self.fxc_arrive(prev.0, prev.1);
         self.fxc_sync_tick(false);
         format!(
-            "idle shown={} free={} born={} tile={} click={} head={} note={} steps={steps} undone={} mouse={mouse} l0={l0} l1={l1} l2={l2}",
+            "idle shown={} free={} born={} tile={} click={} head={} note={} steps={steps} undone={} mouse={mouse} l0={l0} l1={l1} l2={l2} seen={}",
             shown as u8,
             free as u8,
             born as u8,
@@ -1900,6 +1911,7 @@ impl App {
             head as u8,
             note as u8,
             undone as u8,
+            seen.join(">"),
         )
     }
 }

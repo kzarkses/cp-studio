@@ -2169,10 +2169,7 @@ impl App {
             if !down && self.fxc_restructure() {
                 self.fxc_apply();
             }
-        } else if self.fxc.srcmod_dirty
-            || full
-            || (!down && (self.fxc.srcmod_dirty_after || self.fxc.srcmod_ext_due))
-        {
+        } else if self.fxc.srcmod_dirty || full || (!down && self.fxc.srcmod_dirty_after) {
             // Une forme recrite (le grand editeur, une forme qui suit
             // l'ampli, une automation de ses reglages) : la table de CP
             // Source suit (rien ne s'ecrit si elle n'a pas change). Un geste

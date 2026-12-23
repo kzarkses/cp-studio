@@ -372,6 +372,9 @@ public class Q {
         .status();
 }
 
+/// Les photos de l'auto-test : LA FENETRE SEULE (`PrintWindow`, son contenu
+/// meme recouvert), jamais l'ecran : `CopyFromScreen` prenait ce qui etait
+/// devant, le navigateur de Cedric le 23 decembre.
 fn capture(run: &Path, hwnd: &str, dir: &Path, suffix: &str) {
     let script = r#"param([string]$hwnd, [string]$out, [string]$suffix)
 Add-Type -AssemblyName System.Drawing
@@ -380,6 +383,7 @@ using System; using System.Runtime.InteropServices;
 public class W {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
   public struct RECT { public int L, T, R, B; }
 }
 "@
@@ -391,8 +395,10 @@ function Shot([IntPtr]$h, [string]$file) {
   if ($w -le 0 -or $hh -le 0) { return }
   $bmp = New-Object System.Drawing.Bitmap $w, $hh
   $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size)
-  $bmp.Save($file)
+  $dc = $g.GetHdc()
+  $ok = [W]::PrintWindow($h, $dc, 2)
+  $g.ReleaseHdc($dc)
+  if ($ok) { $bmp.Save($file) }
   $g.Dispose(); $bmp.Dispose()
 }
 if ($hwnd -ne "0") { Shot ([IntPtr][Int64]$hwnd) (Join-Path $out ("browser" + $suffix.TrimStart("_") + ".png")) }
