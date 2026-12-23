@@ -219,7 +219,8 @@ le son que je suis en train d'entendre » ; « tout a été mis sur le master »
   dans ROLL la post-insertion s'applique, dans DETACHED ils arrivent
   détachés. Ailleurs, le navigateur garde son geste d'avant. À ajouter : un
   effet d'une chaîne, les sources de modulation, les clips, d'autres vues
-  d'arrivée.
+  d'arrivée. (Depuis le 2026-12-23 : une seule liste d'effets, chacun son dé
+  et son épingle ; plus de colonnes ROLL / DETACHED.)
 
 - ✅ **Les réglages en popover** (`fxc_settings.rs`, maquette validée) :
   Pad, ROLL, Parameters (les mots cachés en liste à cocher, avec ce que
