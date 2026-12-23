@@ -12,11 +12,15 @@
 //! - Une voix volee, une frappe mono non liee : ce qui sonnait part sur une
 //!   TRAINE (une copie de la voix entiere, filtre et phases compris) qui
 //!   s'eteint en 5 ms ; la voix repart de zero.
-//! - CC 120 : tout s'eteint en 5 ms (le bourdon Fixed excepte).
-//! - Un changement de structure (mode d'une couche, unisson, type de filtre,
-//!   anti-repliement, un son qui arrive) : la sortie plonge en 2 ms, le
-//!   changement se fait au fond, elle remonte en 2 ms.
-//! - Chaque reglage continu passe par deux poles de 1,5 ms.
+//! - CC 120, la remise a zero de l'hote : tout s'eteint en 5 ms.
+//! - CE QUI EST POSE ([`Structure`] : le mode d'une couche, son unisson, la
+//!   source et la sorte de sa FM, la plage et la boucle de son sample, le
+//!   sample lui-meme, le type de filtre, l'anti-repliement) ne glisse pas :
+//!   il se FOND. Chaque voix se dedouble ; l'ombre continue avec ce qui etait
+//!   pose (ses phases, ses lectures, son filtre), la voix prend ce qui l'est,
+//!   et l'une passe a l'autre en [`XFADE_S`]. Ce qui change encore pendant le
+//!   fondu attend sa fin ; tout ce qui change d'un coup se fond d'un coup.
+//! - Chaque reglage continu passe par trois poles de 2 ms.
 //!
 //! LE BOURDON (Trigger = Drone). Fixed : la voix 0 tient Drone Note, toujours,
 //! sans note jouee ; CC 120 et 123 ne l'arretent pas. Keys : les notes jouees
@@ -50,7 +54,9 @@ use crate::{
 };
 
 const TAILS: usize = 16;
-const SLOTS: usize = MAX_VOICES + TAILS;
+/// Les ombres d'un fondu : une par voix, rangees apres les traines.
+const GHOST: usize = MAX_VOICES + TAILS;
+const SLOTS: usize = GHOST + MAX_VOICES;
 const STACK: usize = 16;
 /// Le lisseur de la roue de hauteur, apres les reglages.
 const BEND: usize = N_PARAMS;
@@ -58,7 +64,9 @@ const BEND: usize = N_PARAMS;
 const AGAIN: usize = N_PARAMS + 1;
 const N_SM: usize = N_PARAMS + 2;
 const TAIL_S: f64 = 0.005;
-const DUCK_S: f64 = 0.002;
+/// Le fondu de ce qui est pose : plus court que l'ecart entre deux ecritures
+/// d'un bouton qu'on tourne (16 ms), chacune a donc le sien.
+const XFADE_S: f64 = 0.012;
 const CLICK_S: f64 = 0.005;
 const FADE_IN_S: f64 = 0.001;
 const END_FADE_S: f64 = 0.002;
@@ -225,6 +233,17 @@ impl Default for LayerState {
     }
 }
 
+impl LayerState {
+    /// La lecture repart de `pos`, en fondu d'entree.
+    fn read_from(&mut self, pos: f64) {
+        self.pos = pos;
+        self.age = 0.0;
+        self.og = 0.0;
+        self.eg = 1.0;
+        self.done = false;
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Voice {
     active: bool,
@@ -245,6 +264,7 @@ struct Voice {
     /// Le fondu d'une traine ou d'un CC 120 (1 : aucun).
     fade: f64,
     fade_step: f64,
+    side: Side,
     vg: Smooth,
     vg_prev: f64,
     fb_prev: f64,
@@ -273,6 +293,7 @@ impl Default for Voice {
             target: 60.0,
             fade: 1.0,
             fade_step: 0.0,
+            side: Side::Full,
             vg: Smooth::at(1.0),
             vg_prev: 1.0,
             fb_prev: 0.0,
@@ -284,6 +305,17 @@ impl Default for Voice {
             lay: [LayerState::default(); LAYERS],
         }
     }
+}
+
+/// Sa place dans le fondu de ce qui est pose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    /// Hors du fondu (une note nee pendant qu'il court).
+    Full,
+    /// Elle entre, avec ce qui est pose maintenant.
+    In,
+    /// Elle sort (une ombre, une traine d'avant), avec ce qui l'etait.
+    Out,
 }
 
 /// Une note accrochee au bourdon Keys : sa touche, sa velocite, son rang (la
@@ -354,14 +386,36 @@ impl Stack {
     }
 }
 
-/// Ce qui ne change qu'au fond d'un plongeon (voir le module).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// CE QUI EST POSE : ce qui ne glisse pas d'une valeur a l'autre et change en
+/// fondu (voir le module).
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Structure {
     mode: [Mode; LAYERS],
     uni: [usize; LAYERS],
     fm: [(FmFrom, FmType); LAYERS],
+    region: [Region; LAYERS],
     ftype: usize,
     aa: usize,
+}
+
+/// La plage d'un sample, telle que les reglages la disent (0..1) ; au repos
+/// dans les autres modes, qui ne la lisent pas.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Region {
+    start: f64,
+    length: f64,
+    looped: bool,
+    from: f64,
+    to: f64,
+    xfade: f64,
+    reverse: bool,
+    base: u8,
+}
+
+/// Un fondu sans angle : `t^2 (3 - 2 t)`.
+#[inline]
+fn ease(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// L'ampli du moment : sa forme (generee des reglages DAHDSR, ou dessinee et
@@ -437,10 +491,9 @@ mod r {
     pub const DRIVE: usize = ENV + 2;
     pub const CLICK: usize = ENV + 3;
     pub const MASTER: usize = ENV + 4;
-    pub const DUCK: usize = ENV + 5;
     /// L'interrupteur, le niveau et la balance (0..1) de chaque couche, pour
     /// une voix qui les module (ils ne servent pas sans modulation).
-    const LAY: usize = ENV + 6;
+    const LAY: usize = ENV + 5;
     pub const fn on(l: usize) -> usize {
         LAY + 3 * l
     }
@@ -528,6 +581,9 @@ struct Ctx {
     os: usize,
     r0: [f64; r::N],
     rd: [f64; r::N],
+    /// Le fondu de ce qui est pose : ou il en est au debut du tick, son pas.
+    x0: f64,
+    xd: f64,
     lay: [LayCtl; LAYERS],
     needed: [bool; LAYERS],
     audible: [bool; LAYERS],
@@ -558,9 +614,31 @@ impl Ctx {
     fn v(&self, i: usize, s: usize) -> f64 {
         self.r0[i] + self.rd[i] * (s + 1) as f64
     }
+
+    /// Ce qui glisse, de la fin du tick d'avant (`prev`) a la fin de celui-ci
+    /// (`rn`), et les couches qui en ont besoin.
+    fn glide(&mut self, prev: &mut [f64; r::N], rn: &[f64; r::N], md: &ModRt) {
+        for i in 0..r::N {
+            self.r0[i] = prev[i];
+            self.rd[i] = (rn[i] - prev[i]) / self.n as f64;
+        }
+        let live = |i: usize| prev[i] != 0.0 || rn[i] != 0.0;
+        // Une couche dont le niveau (ou la balance) est module, ou la FM,
+        // peut sonner meme a zero.
+        let modded = |d: Dst| md.active() && md.dsts[..md.n_dsts].iter().any(|x| x.dst == d);
+        self.audible = std::array::from_fn(|l| {
+            live(r::at(l, r::GL))
+                || live(r::at(l, r::GR))
+                || ((modded(Dst::LayerLevel(l)) || modded(Dst::Pan(l))) && live(r::on(l)))
+        });
+        let fm = std::array::from_fn(|l| live(r::at(l, r::FM)) || modded(Dst::Fm(l)));
+        self.needed = needed(&self.lay, self.audible, fm);
+        *prev = *rn;
+    }
 }
 
 /// Ce que le rendu d'une voix lit sans l'ecrire.
+#[derive(Clone, Copy)]
 struct Shared<'a> {
     gtab: &'a GTable,
     samples: &'a [Option<Arc<Sample>>; LAYERS],
@@ -578,7 +656,7 @@ pub struct Engine {
     tabs: &'static Tables,
     wt: &'static WtMips,
     rc: [RateC; 2],
-    voices: Box<[Voice; SLOTS]>,
+    voices: Box<[Voice]>,
     stack: Stack,
     clock: u64,
     notes: u64,
@@ -604,12 +682,15 @@ pub struct Engine {
     deferred: [u64; 2],
     last_note: Option<f64>,
     bend: f64,
+    /// Ce qui est pose, ce qui le sera au prochain fondu, ce qui l'etait
+    /// (les ombres y jouent), et ou en est le fondu (1 : aucun).
     cur: Structure,
     want: Structure,
-    duck: f64,
-    ducking: bool,
+    old: Structure,
+    xf: f64,
     pending: [Option<Option<Arc<Sample>>>; LAYERS],
     samples: [Option<Arc<Sample>>; LAYERS],
+    old_samples: [Option<Arc<Sample>>; LAYERS],
     tr: Transport,
     beats: f64,
     lock: bool,
@@ -627,7 +708,11 @@ pub struct Engine {
     /// Les formes d'une voix pour le tick (une voix a la fois).
     vbuf: Box<[[f64; TICK]; modu::SLOTS]>,
     rprev: [f64; r::N],
+    rprev_old: [f64; r::N],
     rfresh: bool,
+    /// Un fondu vient de partir : les valeurs qui dependent de ce qui est
+    /// pose ne glissent pas depuis celles d'avant.
+    rstruct: bool,
     out: Outputs,
 }
 
@@ -646,7 +731,9 @@ impl Engine {
             tabs: dsp::tables(),
             wt: wavetable::mips(),
             rc: [RateC::new(sr), RateC::new(2.0 * sr)],
-            voices: Box::new([Voice::default(); SLOTS]),
+            // (Sur le tas d'emblee : un tableau de cette taille passerait
+            // par la pile du fil de l'hote.)
+            voices: vec![Voice::default(); SLOTS].into_boxed_slice(),
             stack: Stack::default(),
             clock: 0,
             notes: 0,
@@ -666,10 +753,11 @@ impl Engine {
             bend: 0.0,
             cur: structure(&params),
             want: structure(&params),
-            duck: 1.0,
-            ducking: false,
+            old: structure(&params),
+            xf: 1.0,
             pending: [None, None, None],
             samples: [None, None, None],
+            old_samples: [None, None, None],
             tr: Transport::default(),
             beats: 0.0,
             lock: false,
@@ -693,7 +781,9 @@ impl Engine {
             level_pv: false,
             vbuf: Box::new([[0.0; TICK]; modu::SLOTS]),
             rprev: [0.0; r::N],
+            rprev_old: [0.0; r::N],
             rfresh: true,
+            rstruct: false,
             out: Outputs::default(),
         };
         e.init_params(&params);
@@ -730,6 +820,7 @@ impl Engine {
         }
         self.sm[BEND].snap(self.bend * bend_range_st(self.params[p::BEND_RANGE]));
         self.sm[AGAIN].snap(self.auto_gain_target());
+        self.end_cross();
         self.want = structure(&self.params);
         self.cur = self.want;
         self.env_key = None;
@@ -840,18 +931,16 @@ impl Engine {
         }
         if is_structural(i) {
             self.want = structure(&self.params);
-            self.restructure();
         }
     }
 
-    /// Le son d'une couche (0 A, 1 B, 2 C) ; il arrive au fond d'un plongeon
-    /// si quelque chose sonne.
+    /// Le son d'une couche (0 A, 1 B, 2 C) ; il arrive en fondu si quelque
+    /// chose sonne.
     pub fn set_sample(&mut self, layer: usize, s: Option<Arc<Sample>>) {
         if layer >= LAYERS {
             return;
         }
         self.pending[layer] = Some(s);
-        self.restructure();
     }
 
     /// La couche a-t-elle un son (arrive ou en route) ?
@@ -907,7 +996,7 @@ impl Engine {
     /// Les traines qui s'eteignent encore (tests).
     #[cfg(test)]
     pub(crate) fn tails(&self) -> usize {
-        self.voices[MAX_VOICES..]
+        self.voices[MAX_VOICES..GHOST]
             .iter()
             .filter(|v| v.active)
             .count()
@@ -1054,12 +1143,16 @@ impl Engine {
         }
     }
 
-    /// Le silence tout de suite (la remise a zero de l'hote) ; le bourdon
-    /// repart de zero (Keys : sur l'accord accroche).
+    /// La remise a zero de l'hote : tout s'eteint en 5 ms (coupe net, ce qui
+    /// sonne claquerait) ; le bourdon repart de zero (Keys : sur l'accord
+    /// accroche).
     pub fn kill(&mut self) {
-        for v in self.voices.iter_mut() {
-            v.active = false;
-            v.dec.clear();
+        let step = 1.0 / (TAIL_S * self.sr);
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            v.held = false;
+            if v.fade_step == 0.0 {
+                v.fade_step = step;
+            }
         }
         self.stack.clear();
         self.deferred = [0; 2];
@@ -1240,10 +1333,10 @@ impl Engine {
 
     /// Ce que la voix `i` sonnait part sur une traine qui s'eteint en 5 ms.
     fn make_tail(&mut self, i: usize) {
-        let t = (MAX_VOICES..SLOTS)
+        let t = (MAX_VOICES..GHOST)
             .find(|&t| !self.voices[t].active)
             .or_else(|| {
-                (MAX_VOICES..SLOTS).min_by(|&a, &b| {
+                (MAX_VOICES..GHOST).min_by(|&a, &b| {
                     self.voices[a]
                         .fade
                         .partial_cmp(&self.voices[b].fade)
@@ -1264,6 +1357,7 @@ impl Engine {
     /// au debut du son, filtre vide, clic arme.
     fn start(&mut self, i: usize, key: u8, vel: f64, from_hold: bool, glide_from: Option<f64>) {
         self.env_coefs();
+        self.restructure();
         self.clock += 1;
         self.notes += 1;
         let seed = ((i as u64) << 40) ^ self.notes;
@@ -1313,6 +1407,7 @@ impl Engine {
             return;
         }
         self.env_coefs();
+        self.restructure();
         self.clock += 1;
         let geo: [(f64, f64); LAYERS] = std::array::from_fn(|l| self.read_start(l));
         let v = &mut self.voices[i];
@@ -1339,7 +1434,7 @@ impl Engine {
         let Some(s) = self.samples[l].as_ref() else {
             return (0.0, 1.0);
         };
-        let c = geometry(&self.params, l, s);
+        let c = geometry(&self.cur.region[l], s);
         (c.start, c.dir)
     }
 
@@ -1738,67 +1833,97 @@ impl Engine {
     }
 
     // -----------------------------------------------------------------------
-    // La structure (ce qui change au fond d'un plongeon).
+    // Ce qui est pose, et son fondu.
 
+    /// Ce qui est pose a change : tout de suite si rien ne sonne, sinon en
+    /// fondu. Appele quand il faut le savoir (un tick, une note) et pas a
+    /// chaque reglage : ce qui arrive ensemble change ensemble.
     fn restructure(&mut self) {
         let change = self.want != self.cur || self.pending.iter().any(|x| x.is_some());
-        if !change {
+        if !change || self.xf < 1.0 {
             return;
         }
-        if self.voices.iter().any(|v| v.active) {
-            self.ducking = true;
-        } else {
-            self.apply_structure();
-        }
-    }
-
-    fn apply_structure(&mut self) {
-        let old = self.cur;
+        let sounding = self.voices.iter().any(|v| v.active);
+        self.old = self.cur;
         self.cur = self.want;
-        let mut fresh = [false; LAYERS];
+        let (old, cur) = (&self.old, &self.cur);
+        let mut fresh: [bool; LAYERS] = std::array::from_fn(|l| old.mode[l] != cur.mode[l]);
         for (l, slot) in self.pending.iter_mut().enumerate() {
+            // (Le fil principal garde une copie de chaque son : rien ne se
+            // libere ici.)
+            self.old_samples[l] = self.samples[l].clone();
             if let Some(s) = slot.take() {
                 self.samples[l] = s;
                 fresh[l] = true;
             }
-            fresh[l] |= old.mode[l] != self.cur.mode[l];
+        }
+        if !sounding {
+            self.old_samples = [None, None, None];
+            return;
         }
         let geo: [(f64, f64); LAYERS] = std::array::from_fn(|l| self.read_start(l));
-        let os_change = old.aa != self.cur.aa;
-        let reseed: [bool; LAYERS] =
-            std::array::from_fn(|l| fresh[l] || os_change || old.uni[l] != self.cur.uni[l]);
-        for v in self.voices.iter_mut() {
-            if os_change {
+        // Les ombres et les traines gardent ce qui etait pose.
+        let (main, rest) = self.voices.split_at_mut(MAX_VOICES);
+        let (tails, ghosts) = rest.split_at_mut(TAILS);
+        for t in tails.iter_mut().filter(|t| t.active) {
+            t.side = Side::Out;
+        }
+        let (old, cur) = (&self.old, &self.cur);
+        // Le taux des generateurs, d'une fois a l'autre.
+        let os = oversampling(cur.aa) as f64 / oversampling(old.aa) as f64;
+        for (v, g) in main.iter_mut().zip(ghosts.iter_mut()) {
+            g.active = v.active;
+            if !v.active {
+                continue;
+            }
+            *g = *v;
+            g.side = Side::Out;
+            v.side = Side::In;
+            if os != 1.0 {
                 v.dec.clear();
+                v.click *= os;
             }
             for (l, ls) in v.lay.iter_mut().enumerate() {
-                if reseed[l] {
-                    ls.fresh = true;
-                }
-                if old.fm[l] != self.cur.fm[l] {
+                ls.fresh |= fresh[l]
+                    || os != 1.0
+                    || old.uni[l] != cur.uni[l]
+                    || old.region[l].base != cur.region[l].base;
+                if old.fm[l] != cur.fm[l] {
                     ls.fdc = 0.0;
                     ls.rdc = [0.0; 2];
                 }
                 if fresh[l] {
-                    ls.pos = geo[l].0;
-                    ls.age = 0.0;
-                    ls.og = 0.0;
-                    ls.eg = 1.0;
-                    ls.done = false;
+                    ls.read_from(geo[l].0);
                     for gr in ls.grains.iter_mut() {
                         gr.on = false;
                     }
                     ls.next_grain = 0.0;
+                } else if os != 1.0 {
+                    ls.age *= os;
+                    ls.next_grain *= os;
+                    for gr in ls.grains.iter_mut() {
+                        gr.step /= os as f32;
+                        gr.age *= os as f32;
+                        gr.len *= os as f32;
+                    }
                 }
             }
         }
-        // Une autre sorte de FM : sa profondeur change d'unite sans glisser.
-        for l in 0..LAYERS {
-            let (from, ty) = self.cur.fm[l];
-            let z = self.sm[layer_x(l, x::FM)].z;
-            self.rprev[r::at(l, r::FM)] = fm_depth_z(ty, from.own(l), z);
+        self.xf = 0.0;
+        self.rstruct = true;
+        self.rprev_old = self.rprev;
+    }
+
+    /// Le fondu finit : les ombres se taisent.
+    fn end_cross(&mut self) {
+        self.xf = 1.0;
+        self.old_samples = [None, None, None];
+        for v in self.voices.iter_mut() {
+            if v.side == Side::Out {
+                v.active = false;
+            }
+            v.side = Side::Full;
         }
-        self.ducking = false;
     }
 
     fn auto_gain_target(&self) -> f64 {
@@ -2053,18 +2178,11 @@ impl Engine {
             return;
         }
         let kk = self.kt[n];
-        // Le plongeon : au fond, la structure change.
-        let duck0 = self.duck;
-        let step = n as f64 / (DUCK_S * self.sr);
-        if self.ducking {
-            self.duck = (self.duck - step).max(0.0);
-            if self.duck <= 0.0 {
-                self.apply_structure();
-            }
-        } else if self.duck < 1.0 {
-            self.duck = (self.duck + step).min(1.0);
-        }
-        let duck1 = self.duck;
+        // Ce qui est pose : un fondu part, ou avance.
+        self.restructure();
+        let x0 = self.xf;
+        self.xf = (x0 + n as f64 / (XFADE_S * self.sr)).min(1.0);
+        let crossing = x0 < 1.0;
         self.sm[AGAIN].set(self.auto_gain_target());
         for s in self.sm.iter_mut() {
             s.tick(kk);
@@ -2089,43 +2207,38 @@ impl Engine {
             self.rfresh = true;
             return;
         }
-        let mut c = self.ctx(n, kk);
-        // Ce qui glisse : de la fin du tick d'avant a la fin de celui-ci.
+        let mut c = self.ctx(n, kk, &self.cur, &self.samples);
         let mut rn = [0.0; r::N];
         self.ramps(&c, &mut rn);
-        rn[r::DUCK] = duck1;
-        if self.rfresh || level_pv != self.level_pv {
-            // Le niveau passe dans les voices (ou en revient) : le gain de
+        if self.rfresh {
+            self.rprev = rn;
+            self.rprev_old = rn;
+        } else if level_pv != self.level_pv {
+            // Le niveau passe dans les voix (ou en revient) : le gain de
             // sortie saute avec lui, sans glisser (le produit ne bouge pas).
-            if !self.rfresh {
-                self.rprev[r::MASTER] = rn[r::MASTER];
-            } else {
-                self.rprev = rn;
+            self.rprev[r::MASTER] = rn[r::MASTER];
+        }
+        self.rfresh = false;
+        self.level_pv = level_pv;
+        if std::mem::take(&mut self.rstruct) {
+            for l in 0..LAYERS {
+                for i in (0..MAX_UNISON).flat_map(|u| [r::ug(l, u, 0), r::ug(l, u, 1)]) {
+                    self.rprev[i] = rn[i];
+                }
+                self.rprev[r::at(l, r::FM)] = rn[r::at(l, r::FM)];
             }
-            self.rprev[r::DUCK] = duck0;
-            self.rfresh = false;
-            self.level_pv = level_pv;
         }
-        self.rprev[r::DUCK] = duck0;
-        for i in 0..r::N {
-            c.r0[i] = self.rprev[i];
-            c.rd[i] = (rn[i] - self.rprev[i]) / n as f64;
-        }
-        self.rprev = rn;
-        let live = |i: usize| c.r0[i] != 0.0 || rn[i] != 0.0;
-        // Une couche dont le niveau (ou la balance) est module, ou la FM,
-        // peut sonner meme a zero.
-        let md = &self.mrt;
-        let modded = |d: Dst| md.active() && md.dsts[..md.n_dsts].iter().any(|x| x.dst == d);
-        let audible: [bool; LAYERS] = std::array::from_fn(|l| {
-            live(r::at(l, r::GL))
-                || live(r::at(l, r::GR))
-                || ((modded(Dst::LayerLevel(l)) || modded(Dst::Pan(l))) && live(r::on(l)))
+        c.x0 = x0;
+        c.xd = (self.xf - x0) / n as f64;
+        c.glide(&mut self.rprev, &rn, &self.mrt);
+        // Les ombres : les memes reglages, ce qui etait pose.
+        let ghost = crossing.then(|| {
+            let mut g = self.ctx(n, kk, &self.old, &self.old_samples);
+            self.ramps(&g, &mut rn);
+            (g.x0, g.xd) = (c.x0, c.xd);
+            g.glide(&mut self.rprev_old, &rn, &self.mrt);
+            g
         });
-        let fm: [bool; LAYERS] =
-            std::array::from_fn(|l| live(r::at(l, r::FM)) || modded(Dst::Fm(l)));
-        c.audible = audible;
-        c.needed = needed(&c.lay, audible, fm);
 
         let mut acc = [[0.0f64; TICK]; 2];
         let sh = Shared {
@@ -2134,30 +2247,47 @@ impl Engine {
             amp: &self.ampc,
             md: &self.mrt,
         };
-        for v in self.voices.iter_mut() {
-            if v.active {
-                render_voice(v, &c, &sh, &mut acc, &mut self.vbuf);
+        let sh_old = Shared {
+            samples: &self.old_samples,
+            ..sh
+        };
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            match &ghost {
+                Some(g) if v.side == Side::Out => {
+                    render_voice(v, g, &sh_old, &mut acc, &mut self.vbuf)
+                }
+                _ => render_voice(v, &c, &sh, &mut acc, &mut self.vbuf),
             }
         }
         for s in 0..n {
-            let g = c.v(r::MASTER, s) * c.v(r::DUCK, s);
+            let g = c.v(r::MASTER, s);
             out_l[s] = (acc[0][s] * g) as f32;
             out_r[s] = (acc[1][s] * g) as f32;
         }
+        if crossing && self.xf >= 1.0 {
+            self.end_cross();
+        }
     }
 
-    /// Ce qui est pose pour le tick.
-    fn ctx(&self, n: usize, kk: f64) -> Ctx {
+    /// Ce que les voix lisent pour le tick, avec ce qui est pose (`st`) et
+    /// ses sons.
+    fn ctx(
+        &self,
+        n: usize,
+        kk: f64,
+        st: &Structure,
+        samples: &[Option<Arc<Sample>>; LAYERS],
+    ) -> Ctx {
         let pr = &self.params;
-        let os = if self.cur.aa == 2 { 2 } else { 1 };
+        let os = oversampling(st.aa);
         let rc = self.rc[os - 1];
         let sm = |i: usize| self.sm[i].z;
         let glide = dh_s(pr[p::GLIDE]);
         let lay: [LayCtl; LAYERS] = std::array::from_fn(|l| {
             let q = |gi: usize| pr[layer_param(l, gi)];
             let xq = |k: usize| pr[layer_x(l, k)];
-            let mode = self.cur.mode[l];
-            let uni = self.cur.uni[l];
+            let mode = st.mode[l];
+            let uni = st.uni[l];
             let det = sm(layer_param(l, g::DETUNE)) * 0.5;
             let ufac = std::array::from_fn(|u| {
                 if u < uni && uni > 1 {
@@ -2174,11 +2304,15 @@ impl Engine {
                 pitch: sm(layer_param(l, g::PITCH)) + sm(layer_x(l, x::PITCH_MOD)),
                 fine: sm(layer_x(l, x::FINE)) / 100.0,
                 follow: xq(x::FOLLOW) >= 0.5,
-                base: note_of(xq(x::BASE)) as f64,
+                base: if mode == Mode::Sample {
+                    st.region[l].base as f64
+                } else {
+                    note_of(xq(x::BASE)) as f64
+                },
                 snap: xq(x::SNAP) >= 0.5,
-                from: self.cur.fm[l].0,
-                fmt: self.cur.fm[l].1,
-                own: self.cur.fm[l].0.own(l),
+                from: st.fm[l].0,
+                fmt: st.fm[l].1,
+                own: st.fm[l].0.own(l),
                 ..LayCtl::default()
             };
             // La moitie de l'excursion : au plus vite, ce qui replie est
@@ -2191,8 +2325,8 @@ impl Engine {
                 FmType::Expo => 0.5 * fm,
                 _ => 0.0,
             };
-            if let Some(s) = self.samples[l].as_ref().filter(|s| s.frames() > 1) {
-                let geo = geometry(pr, l, s);
+            if let Some(s) = samples[l].as_ref().filter(|s| s.frames() > 1) {
+                let geo = geometry(&st.region[l], s);
                 c = LayCtl {
                     period: rc.sr / (2.0 + 98.0 * q(g::DENSITY)),
                     glen: grain_ms(q(g::SIZE)) * 0.001 * rc.sr,
@@ -2208,6 +2342,8 @@ impl Engine {
             os,
             r0: [0.0; r::N],
             rd: [0.0; r::N],
+            x0: 1.0,
+            xd: 0.0,
             lay,
             needed: [false; LAYERS],
             audible: [false; LAYERS],
@@ -2218,8 +2354,8 @@ impl Engine {
             bend: sm(BEND),
             scale: bin(pr[p::SCALE], 17),
             root: bin(pr[p::SCALE_ROOT], 12),
-            ftype: self.cur.ftype,
-            aa: self.cur.aa,
+            ftype: st.ftype,
+            aa: st.aa,
             glide_k: if glide <= 0.0 {
                 1.0
             } else {
@@ -2319,21 +2455,17 @@ impl Geo {
 
 /// La plage jouee (Start, Length : fractions du son), la boucle (Loop
 /// Start/End : fractions de la plage) et son fondu, le sens.
-fn geometry(pr: &[f64; N_PARAMS], l: usize, s: &Sample) -> Geo {
-    let q = |gi: usize| pr[layer_param(l, gi)];
-    let xq = |k: usize| pr[layer_x(l, k)];
+fn geometry(r: &Region, s: &Sample) -> Geo {
     let frames = s.frames() as f64;
-    let mut a = q(g::START) * frames;
-    let b = (a + q(g::LENGTH).max(0.001) * frames).min(frames - 1.0);
+    let mut a = r.start * frames;
+    let b = (a + r.length.max(0.001) * frames).min(frames - 1.0);
     if a > b - 2.0 {
         a = (b - 2.0).max(0.0);
     }
-    let dir = if xq(x::REVERSE) >= 0.5 { -1.0 } else { 1.0 };
-    let (ls, le) = (xq(x::LOOP_START), xq(x::LOOP_END));
-    let la = a + ls.min(le) * (b - a);
-    let lb = a + ls.max(le) * (b - a);
-    let xn = (xfade_ms(xq(x::XFADE)) * 0.001 * s.rate).min((lb - la) * 0.5);
-    let base = note_of(xq(x::BASE)) as f64;
+    let dir = if r.reverse { -1.0 } else { 1.0 };
+    let la = a + r.from.min(r.to) * (b - a);
+    let lb = a + r.from.max(r.to) * (b - a);
+    let xn = (xfade_ms(r.xfade) * 0.001 * s.rate).min((lb - la) * 0.5);
     Geo {
         frames,
         a,
@@ -2342,27 +2474,57 @@ fn geometry(pr: &[f64; N_PARAMS], l: usize, s: &Sample) -> Geo {
         lb,
         ll: lb - la - xn,
         xn,
-        looped: q(g::LOOP) >= 0.5 && lb - la >= 2.0,
+        looped: r.looped && lb - la >= 2.0,
         dir,
         start: if dir > 0.0 { a } else { b },
-        smp_k: s.rate / (440.0 * ((base - 69.0) / 12.0).exp2()),
+        smp_k: s.rate / (440.0 * ((r.base as f64 - 69.0) / 12.0).exp2()),
     }
 }
 
-/// Ce qui ne change qu'au fond d'un plongeon.
+/// Ce qui est pose, lu dans les reglages.
 fn structure(pr: &[f64; N_PARAMS]) -> Structure {
+    let mode: [Mode; LAYERS] = std::array::from_fn(|l| Mode::of(pr[layer_param(l, g::MODE)]));
     Structure {
-        mode: std::array::from_fn(|l| Mode::of(pr[layer_param(l, g::MODE)])),
+        mode,
         uni: std::array::from_fn(|l| unison_of(pr[layer_param(l, g::VOICES)])),
         fm: std::array::from_fn(|l| (FmFrom::of(pr[fm_from(l)]), FmType::of(pr[fm_type(l)]))),
+        region: std::array::from_fn(|l| {
+            if mode[l] != Mode::Sample {
+                return Region::default();
+            }
+            let q = |gi: usize| pr[layer_param(l, gi)];
+            let xq = |k: usize| pr[layer_x(l, k)];
+            Region {
+                start: q(g::START),
+                length: q(g::LENGTH),
+                looped: q(g::LOOP) >= 0.5,
+                from: xq(x::LOOP_START),
+                to: xq(x::LOOP_END),
+                xfade: xq(x::XFADE),
+                reverse: xq(x::REVERSE) >= 0.5,
+                base: note_of(xq(x::BASE)),
+            }
+        }),
         ftype: bin(pr[p::FILTER_TYPE], 6),
         aa: bin(pr[p::ANTI_ALIAS], 3),
     }
 }
 
+/// Les pas des generateurs par echantillon (« Anti-Alias High » : 2).
+fn oversampling(aa: usize) -> usize {
+    if aa == 2 { 2 } else { 1 }
+}
+
+/// Un reglage que [`Structure`] garde.
 fn is_structural(i: usize) -> bool {
     if let Some((_, gi)) = crate::gen_of(i) {
-        return gi == g::MODE || gi == g::VOICES;
+        return matches!(gi, g::MODE | g::VOICES | g::START | g::LENGTH | g::LOOP);
+    }
+    if let Some((_, k)) = crate::x_of(i) {
+        return matches!(
+            k,
+            x::LOOP_START | x::LOOP_END | x::XFADE | x::REVERSE | x::BASE
+        );
     }
     matches!(i, p::FILTER_TYPE | p::ANTI_ALIAS) || fm_of(i).is_some()
 }
@@ -2556,7 +2718,12 @@ fn render_voice(
                 v.active = false;
                 return;
             }
-            amp *= v.fade;
+            amp *= ease(v.fade);
+        }
+        // Le fondu de ce qui est pose.
+        if v.side != Side::Full {
+            let x = ease((c.x0 + c.xd * (s + 1) as f64).min(1.0));
+            amp *= if v.side == Side::In { x } else { 1.0 - x };
         }
         acc[0][s] += a * amp;
         acc[1][s] += b * amp;

@@ -191,7 +191,11 @@ fn the_default_amp_sounds_like_v03() {
             if n > 0 {
                 let (la, _) = render(&mut a, n, 256);
                 let lb = render03(&mut b, n, 256);
-                worst = worst.max(max_diff(&la, &lb));
+                // Une frappe mono coupe la note d'avant : sa traine s'eteint
+                // dans les memes 5 ms, mais sans angle (la v0.3 : en ligne
+                // droite). Elle ne se compare pas.
+                let cut = if name == "mono" { n.min(240) } else { 0 };
+                worst = worst.max(max_diff(&la[cut..], &lb[cut..]));
                 top = top.max(peak(&lb));
             }
             fa(&mut a);

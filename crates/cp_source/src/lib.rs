@@ -74,6 +74,8 @@ mod wavetable;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_clicks;
+#[cfg(test)]
 mod tests_fm;
 #[cfg(test)]
 mod tests_layers;
