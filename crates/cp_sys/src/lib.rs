@@ -20,6 +20,8 @@
 //!   Chrome (`dwrite`), GDI a defaut.
 //! - [`rui`] : REAPER cote interface (dockers, crochet clavier, actions a
 //!   bascule, ExtState, crochet souris).
+//! - [`setup`] : ce que l'installateur demande a Windows (compression, dossiers,
+//!   raccourci, polices).
 //! - [`shm`] : une memoire partagee nommee, vue par deux DLL du processus
 //!   (le module et le plugin CP Source), en cases atomiques.
 
@@ -50,6 +52,7 @@ pub mod reaper;
 pub mod rt;
 pub mod rui;
 pub mod sess;
+pub mod setup;
 pub mod shell;
 pub mod shm;
 pub mod tab;

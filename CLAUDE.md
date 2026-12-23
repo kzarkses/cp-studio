@@ -50,11 +50,12 @@ preuves : `reference/bilan_2026-12-19.md`.
 | `cp_shape` | Shape, le modele unique de la modulation, pur : des points (courbe, marche, arc de sinus), quatre modes (LOOP, TRIGGER, ONE-SHOT, SUSTAIN), vitesse, duree ou division, hasard par cycle ; le coureur exact (`Runner` : une forme et son etat `Core`, que CP Source fait courir par voix ; `Core::render` a l'echantillon, au bit pres), l'ampli en forme (`amp` : la loi DAHDSR, les raccourcis sur un dessin), les douze presets, l'edition, le texte, LE CANAL VIVANT (`live` : les points par la memoire partagee gmem, que l'extension atteint par la machine EEL2 de REAPER, `cp_sys::fxc::Gmem` (`eel_gmem_attach` + `NSEEL_*` ; REAPER ne lui donne PAS `gmem_attach/read/write`, qui sont aux scripts), une region par instance, deux tampons et une version, sans fichier ; la boite aux lettres n'est plus qu'un repli, relu par @slider, jamais @block) et la carte du JSFX « FX Constellation - Shapes » (16 formes par piste, prouve egal au coureur par le vrai EEL2, `tests/jsfx_exact.rs`). LE RACCORD : une forme qui change en courant (points, mode, division, polarite, graine) garde sa phase et son etat, sa sortie glisse en 20 ms (`GLIDE_S`), au coureur, au JSFX et dans CP Source ; calee, le bouton RATE parcourt les divisions par duree reelle (`rate`). Dans la WorkStation : les modulateurs d'une piste (`cp_fxc::mods`, sources 301..316) ; les LFO de la banque et ENV 1-4 d'avant y migrent au meme son (`cp_fxc::migrate`, `cp_module/src/fxc_shapes.rs`, `cp_fxc/tests/migrate_exact.rs`) ; les enveloppes d'un Sound Gen converti y vont tout droit, a la loi exacte (`cp_fxc::convert::sg_env_shapes`, sans JSFX Notes). Le grand editeur (`cp_fxcview::big`, la maquette `ShapeEditor.dc.html`) : une carte par-dessus la WorkStation, chaque geste par `cp_shape::edit`, ecrit une fois par image au plus (ses points seuls, par le canal vivant : ni reglage relu, ni piste, ni liens) et au relachement (le chemin entier, un pas d'annulation) ; chaque image ne repeint que la colonne qui change ; le journal dit ce qu'un geste a coute (« Shapes, un geste ») ; planches `%TEMP%\cp_fxc_big_*.png`. La bande AMP de la Source (`cp_fxcview::amp`, la maquette `SourceAmpShape.dc.html`, le modele `cp_fxc::srcamp`) : le puits montre l'ampli qui joue (genere ou dessine) et le dessine sur place ; ses points cles tournent Delay, A, Hold, D, S, R ; poser un point ou courber rend l'ampli dessine (`P_EXT:CPS_SRCAMP`, la table de CP Source, `cp_module/src/fxc_srcamp.rs`), les boutons en raccourcis ; presets, retour a l'ADSR, le grand editeur sur l'ampli (`amp::AMP_SLOT`) ; planches `%TEMP%\cp_fxc_amp_*.png` |
 | `cp_source_clap` | « CP Source.clap » : `cp_source` en plugin CLAP (instrument stereo) par la porte `cp_sys::clap` ; 168 reglages (128 du son, « Mod Table », « Depth 1..32 », « A On », « A..C FM From », « A..C FM Type »), l'etat CPSRC4 (la table de la modulation dedans) ; teste par le faux hote `Bench`, installe par `cargo xtask source` |
 | `cp_theme` | Le theme de REAPER lu tel quel, sans Windows : zip, DEFLATE, PNG (identique a WIC sur 3473 icones), images a bord rose (`Nine`), vignettes d'etats (`Frames`), images par echelle (`150/`, `200/`) |
+| `cp_setup` | le paquet d'installation « CP Studio Setup.exe » : REAPER portable, la suite et les reglages de ce PC en UN fichier a double-cliquer (blocs LZMS de Windows au bout du programme) ; les chemins, la carte son et les projets absents s'adaptent, les mots de passe restent ici |
 | `cp_hot` | le rechargement a chaud : surveiller, copier, charger, passer l'etat |
 | `cp_loader` | `reaper_cp_studio.dll`, la petite DLL FIXE que REAPER charge au demarrage |
 | `cp_module` | `cp_module.dll`, tout le code de CP Studio, recharge a chaud |
 | `cp_fixture` | un module minuscule pour tester le rechargement |
-| `xtask` | `cargo xtask check / module / install / source / reaper-test` |
+| `xtask` | `cargo xtask check / module / install / source / reaper-test / bundle` |
 
 Le chargeur tient TOUT ce que REAPER et Windows connaissent (battement,
 actions, classe de fenetre, fenetres) et le transmet au module courant. Les
@@ -132,6 +133,15 @@ refuse. Changer le moteur = reinstaller le chargeur, REAPER ferme.
   aussi). Un plugin ne se recharge pas a chaud : si REAPER le tient, le nouveau
   prend effet a son prochain demarrage. REAPER le voit apres un examen des
   plugins (au demarrage, ou F5 dans sa liste d'effets).
+- `cargo xtask bundle [dossier]` : refait « CP Studio Setup.exe » (REAPER doit
+  etre ferme). Il porte la licence de REAPER et des reglages personnels :
+  JAMAIS dans le depot, jamais partage. Il installe dans
+  `%LOCALAPPDATA%\Programs\CP Studio`, sans droits d'administrateur, sans
+  toucher a un REAPER deja la. REAPER 7.75 n'est portable que si le
+  `reaper.ini` a cote de `reaper.exe` porte la ligne `wnd_state` : sans elle,
+  il ouvre `%APPDATA%\REAPER`. Un REAPER d'essai se lance donc avec
+  `-cfgfile <chemin entier>\reaper.ini`, qui force le dossier.
+  `"CP Studio Setup.exe" --into <dossier>` : un essai, tout dans ce dossier.
 - Dans REAPER : actions `CP Studio: Show status`, `CP Studio: Reload module
   now`. Journal : `%APPDATA%\REAPER\cp_studio.log` (la session precedente dans
   `cp_studio.prev.log`).

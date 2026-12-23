@@ -266,6 +266,9 @@ unsafe extern "system" fn trampoline(h: Raw, msg: u32, wp: usize, lp: isize) -> 
     unsafe { DefWindowProcW(h, msg, wp, lp) }
 }
 
+/// Le nom de cette classe.
+pub(crate) const CLASS_NAME: &str = "CPStudioWindow";
+
 /// Enregistre LA classe de fenetre, une fois. `handler` recoit tous les messages
 /// et rend le resultat (il appelle [`def_window_proc`] pour le comportement par
 /// defaut). Le code de la procedure vit dans la DLL qui appelle ceci : seul le
@@ -274,7 +277,7 @@ pub fn register_class(instance: isize, handler: fn(&WinMsg) -> isize) -> Result<
     if HANDLER.set(handler).is_err() {
         return Ok(());
     }
-    let (inst, name) = CLASS.get_or_init(|| (instance, wide("CPStudioWindow")));
+    let (inst, name) = CLASS.get_or_init(|| (instance, wide(CLASS_NAME)));
     // SAFETY: curseur systeme, aucune ressource a liberer.
     let cursor = unsafe { LoadCursorW(null_mut(), IDC_ARROW as *const u16) };
     let wc = WndClassExW {

@@ -15,6 +15,11 @@
 //!   REAPER est deja ouvert.
 //!   REAPER est lance depuis un dossier VIDE (jamais le depot comme dossier
 //!   courant d'un outil tiers).
+//! - `bundle [dossier]` : fait « CP Studio Setup.exe », le fichier a
+//!   double-cliquer sur un autre PC (REAPER, la suite et les reglages d'ici,
+//!   sans les mots de passe : voir `cp_setup`), et le pose dans `dossier`
+//!   (`target/bundle` sinon). Personnel : jamais dans le depot. REAPER doit
+//!   etre ferme (ses reglages ne s'ecrivent qu'a sa fermeture).
 //!
 //! Dossier de REAPER : `%APPDATA%\REAPER`, ou `CP_REAPER_RESOURCE` s'il est
 //! defini (installation portable).
@@ -224,6 +229,49 @@ fn source() -> ExitCode {
     }
 }
 
+fn bundle() -> ExitCode {
+    if reaper_running() {
+        eprintln!("REAPER est ouvert : ses reglages ne sont ecrits qu'a sa fermeture");
+        return ExitCode::from(2);
+    }
+    let program = env::var_os("CP_REAPER_EXE").map_or_else(
+        || PathBuf::from(r"C:\Program Files\REAPER (x64)\reaper.exe"),
+        PathBuf::from,
+    );
+    let Some((app, program)) = user_plugins()
+        .and_then(|u| u.parent().map(Path::to_path_buf))
+        .zip(program.parent().map(Path::to_path_buf))
+    else {
+        eprintln!("REAPER introuvable");
+        return ExitCode::FAILURE;
+    };
+    let dir = env::args_os()
+        .nth(2)
+        .map_or_else(|| root().join("target").join("bundle"), PathBuf::from);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        eprintln!("{} : {e}", dir.display());
+        return ExitCode::FAILURE;
+    }
+    let mut args = vec!["build", "-q", "--release"];
+    for p in ["cp_loader", "cp_module", "cp_source_clap", "cp_setup"] {
+        args.extend(["-p", p]);
+    }
+    if !cargo(&args) {
+        return ExitCode::FAILURE;
+    }
+    let built = root().join("target").join("release");
+    let ok = Command::new(built.join("cp_bundle.exe"))
+        .current_dir(&dir)
+        .args([&app, &program, &built, &dir.join("CP Studio Setup.exe")])
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 fn reaper_running() -> bool {
     Command::new("tasklist")
         .args(["/FI", "IMAGENAME eq reaper.exe", "/NH"])
@@ -430,8 +478,11 @@ fn main() -> ExitCode {
         Some("install") => install(),
         Some("source") => source(),
         Some("reaper-test") => reaper_test(),
+        Some("bundle") => bundle(),
         _ => {
-            eprintln!("usage : cargo xtask <check | module | install | reaper-test>");
+            eprintln!(
+                "usage : cargo xtask <check | module | install | source | reaper-test | bundle>"
+            );
             ExitCode::FAILURE
         }
     }

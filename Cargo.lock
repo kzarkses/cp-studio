@@ -201,6 +201,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cp_setup"
+version = "0.1.0"
+dependencies = [
+ "cp_gfx",
+ "cp_sys",
+ "cp_ui",
+]
+
+[[package]]
 name = "cp_shape"
 version = "0.1.0"
 

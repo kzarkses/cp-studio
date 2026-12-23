@@ -1,0 +1,23 @@
+[package]
+name = "cp_setup"
+description = "Le paquet d'installation : REAPER, CP Studio et les reglages, en un fichier a double-cliquer"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cp_gfx = { path = "../cp_gfx" }
+cp_sys = { path = "../cp_sys" }
+cp_ui = { path = "../cp_ui" }
+
+[[bin]]
+name = "cp_setup"
+path = "src/main.rs"
+
+[[bin]]
+name = "cp_bundle"
+path = "src/bin/cp_bundle.rs"
+
+[lints]
+workspace = true
