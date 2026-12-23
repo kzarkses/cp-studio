@@ -1263,8 +1263,8 @@ impl App {
                 let p = match over {
                     _ if seam.is_some() => seam?,
                     Ctl::DockHandle => self.fxc.view.tab_pointer(cx, cy),
-                    Ctl::ShapeArea => self.fxc.view.big_pointer(),
-                    Ctl::AmpWell => self.fxc.view.amp_pointer(),
+                    Ctl::ShapeArea => self.fxc.view.big_pointer(md),
+                    Ctl::AmpWell => self.fxc.view.amp_pointer(md),
                     Ctl::OscArea(_) => cp_ui::Pointer::ResizeWE,
                     Ctl::TileDot(_) | Ctl::HeadDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_) => {
                         cp_ui::Pointer::HandScroll

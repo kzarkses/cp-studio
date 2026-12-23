@@ -23,7 +23,10 @@
 //!   tourne leurs boutons (`Act::Value`, le chemin d'un bouton tourne).
 //! - DESSINER rend l'ampli DESSINE : un clic dans A, D ou R pose un point (et
 //!   le tire), un losange courbe son segment, un double-clic enleve un point
-//!   ajoute ou redresse une courbe (puis rend celle de la loi). Chaque geste
+//!   ajoute ou redresse une courbe (puis rend celle de la loi). Alt enleve
+//!   (un point ajoute, une courbure ; tire, la gomme), Ctrl + tirer copie un
+//!   point ajoute, Maj est fin sur une courbure : les gestes du grand
+//!   editeur ([`crate::big`]). Chaque geste
 //!   par `cp_shape::edit` ; le brouillon vit dans la vue, le module le recoit
 //!   une fois par image au plus ([`View::shape_flush`]) et au relachement (le
 //!   pas d'annulation), par `Act::ShapeDraw(AMP_SLOT, ..)`.
@@ -48,6 +51,7 @@ use cp_source::{AMP_SYNC_NAMES, env_steps, p};
 use cp_ui::paint::rrect;
 use cp_ui::{Mods, Pointer, Tokens};
 
+use crate::big::{Aim, off_line, pulled};
 use crate::build::F;
 use crate::draw::put;
 use crate::panels::{SRC, secs};
@@ -78,7 +82,7 @@ pub const SNAP_DIV: f64 = 10.0;
 const UNDER_PEAK: f64 = 1e-3;
 
 /// Les gestes, en une infobulle (la maquette).
-pub const HELP: &str = "Drag a point: move it (the DELAY, A, HOLD, D/S and R points turn their knobs)\nClick in A, D or R: one more point · diamond: bend · double-click: remove a point, straighten a curve\nShift: no snapping · Shift on a knob: fine · double-click a knob: its default";
+pub const HELP: &str = "Drag a point: move it (the DELAY, A, HOLD, D/S and R points turn their knobs)\nClick in A, D or R: one more point · Ctrl+drag it: copy · diamond: bend\nAlt+click: delete a point, straighten a curve · Alt+drag: erase · Ctrl+click a diamond: straight ↔ curved\nShift: no snapping, fine on a bend or a knob · double-click a knob: its default";
 
 /// Une part de l'enveloppe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +198,11 @@ pub(crate) enum Grab {
     Point(usize),
     /// Le losange du segment `i`.
     Curve(usize),
+    /// Ctrl + tirer un point ajoute : ou la souris l'a pris, sa copie (son
+    /// rang) des qu'elle s'en eloigne.
+    Copy((f32, f32), Option<usize>),
+    /// Alt : la gomme (sa derniere place a l'ecran).
+    Erase(f32, f32),
 }
 
 /// Ce que le bouton survole ou tourne (ou le point vise) eclaire.
@@ -217,6 +226,8 @@ pub struct AmpView {
     pub(crate) start: Option<Shape>,
     pub(crate) sent: Option<Instant>,
     pub(crate) unsent: bool,
+    /// Un losange tire : la hauteur qu'il vise.
+    aim: Aim,
     /// La largeur de la vue tenue pendant un geste (jamais de recadrage).
     pub(crate) hold_v: Option<f64>,
     /// Le dessin et ce dont il depend : refait seulement quand cela change.
@@ -889,7 +900,9 @@ fn build_look(stamp: u64, k: &Key, tk: &Tokens) -> AmpLook {
     // Les points et les losanges.
     let grab_pt = |kp: &KeyPt| match k.grab {
         Some(Grab::Key(role, _)) => kp.role == role,
-        Some(Grab::Point(i)) => matches!(kp.role, Role::Int(_)) && kp.i == i,
+        Some(Grab::Point(i) | Grab::Copy(_, Some(i))) => {
+            matches!(kp.role, Role::Int(_)) && kp.i == i
+        }
         _ => false,
     };
     for kp in &a.pts {
@@ -994,6 +1007,8 @@ impl View {
             None => srcamp::shape(&inp.knobs, d.amp.drawn, inp.tempo),
         };
         let grab = match self.drag {
+            // La gomme ne se dessine pas : elle ne refait rien en passant.
+            Some(Drag::Amp(Grab::Erase(..))) => None,
             Some(Drag::Amp(g)) => Some(g),
             _ => None,
         };
@@ -1070,7 +1085,8 @@ impl View {
     /// dernier brouillon, s'il a change depuis la derniere.
     pub(crate) fn amp_flush(&mut self, now: Instant) -> Option<Act> {
         match self.drag {
-            Some(Drag::Amp(Grab::Point(_) | Grab::Curve(_))) if self.amp.unsent => {
+            // Un point cle n'ecrit pas la forme : il n'a rien a envoyer.
+            Some(Drag::Amp(_)) if self.amp.unsent => {
                 let s = self.amp.draft.clone()?;
                 self.amp.sent = Some(now);
                 self.amp.unsent = false;
@@ -1093,34 +1109,44 @@ impl View {
         let sc = self.scale.max(0.1);
         let h = l.hit(x, y, sc);
         let e = &l.shape;
-        if dbl {
-            return match h {
-                // Un point ajoute part ; un point cle reste.
-                Some(Hit::Pt(Role::Int(_), i)) => {
-                    let mut s = e.clone();
-                    if !s.delete_point(i) {
-                        return None;
-                    }
-                    self.amp.hot = None;
-                    self.amp_commit(s, e)
+        // Avant le double-clic : deux Alt + clic rapides en font un.
+        if mods.alt {
+            return self.amp_alt(e, h, x, y);
+        }
+        match h {
+            // Une copie : elle nait quand la souris quitte le point.
+            Some(Hit::Pt(Role::Int(_), _)) if mods.ctrl => {
+                self.amp_hold();
+                self.amp.hot = h;
+                self.amp_begin(e.clone(), e.clone(), Grab::Copy((x, y), None));
+                return None;
+            }
+            // Un losange : une courbe redevient droite, une droite prend la
+            // courbe de la loi (la chute, le relachement : celle de l'ampli
+            // a sa part ; l'attaque : celle du preset).
+            Some(Hit::Crv(i)) if dbl || mods.ctrl => {
+                let mut s = e.clone();
+                let cur = e.points()[i].seg;
+                let straight = matches!(cur, Seg::Curve(k) if k.abs() < K_LINEAR);
+                let seg = if !straight {
+                    Seg::LINE
+                } else {
+                    Seg::Curve(natural_curve(e, i, l.preset.unwrap_or(srcamp::PRESETS[0])))
+                };
+                s.set_seg(i, seg);
+                return self.amp_commit(s, e);
+            }
+            // Un point ajoute part ; un point cle reste.
+            Some(Hit::Pt(Role::Int(_), i)) if dbl => {
+                let mut s = e.clone();
+                if !s.delete_point(i) {
+                    return None;
                 }
-                // Un losange : une courbe redevient droite, une droite prend
-                // la courbe de la loi (la chute, le relachement : celle de
-                // l'ampli a sa part ; l'attaque : celle du preset).
-                Some(Hit::Crv(i)) => {
-                    let mut s = e.clone();
-                    let cur = e.points()[i].seg;
-                    let straight = matches!(cur, Seg::Curve(k) if k.abs() < K_LINEAR);
-                    let seg = if !straight {
-                        Seg::LINE
-                    } else {
-                        Seg::Curve(natural_curve(e, i, l.preset.unwrap_or(srcamp::PRESETS[0])))
-                    };
-                    s.set_seg(i, seg);
-                    self.amp_commit(s, e)
-                }
-                _ => None,
-            };
+                self.amp.hot = None;
+                return self.amp_commit(s, e);
+            }
+            _ if dbl => return None,
+            _ => {}
         }
         match h {
             Some(Hit::Pt(Role::Start, _)) => None,
@@ -1140,6 +1166,10 @@ impl View {
             Some(Hit::Crv(i)) => {
                 self.amp_hold();
                 self.amp.hot = h;
+                let my = l.geo.y_at(y);
+                let on = l.dias.iter().find(|d| d.2 == i);
+                let on = on.map_or(my, |d| l.geo.y_at(d.1));
+                self.amp.aim = Aim::new(my, on, mods.shift);
                 self.amp_begin(e.clone(), e.clone(), Grab::Curve(i));
                 None
             }
@@ -1151,27 +1181,59 @@ impl View {
                 if y < g.plot.y - m || y > g.plot.bottom() + m {
                     return None;
                 }
-                let t = g.t_at(x);
-                let ph = l.phase_at(t)?;
-                let rel = ph == Phase::Rel;
-                let t = l.snap(t, rel, mods.shift);
-                let ex = g.ex(t, rel);
-                if e.points().iter().any(|q| (q.x - ex).abs() < 2.0 * SAME_X) {
-                    return None;
-                }
-                let ys = clamp_y(e, ph, g.y_at(y));
-                let mut s = e.clone();
-                let i = s.add_point(ex, ys)?;
-                // Le point tombe dans sa part (sinon : rien).
-                if seg_phase(&s, i.saturating_sub(1)) != Some(ph) {
-                    return None;
-                }
+                let (s, i, ph) = amp_add(&l, e, x, y, mods.shift)?;
                 self.amp_hold();
                 self.amp.hot = Some(Hit::Pt(Role::Int(ph), i));
                 self.amp_begin(e.clone(), s, Grab::Point(i));
                 self.amp_write()
             }
         }
+    }
+
+    /// ALT ENLEVE, comme dans le grand editeur : un point ajoute part (un
+    /// point cle reste, et rien ne se tire), un losange redevient droit ;
+    /// tenu, la gomme.
+    fn amp_alt(&mut self, e: &Shape, h: Option<Hit>, x: f32, y: f32) -> Option<Act> {
+        let mut s = e.clone();
+        match h {
+            Some(Hit::Crv(i)) => {
+                s.set_seg(i, Seg::LINE);
+                return self.amp_commit(s, e);
+            }
+            Some(Hit::Pt(Role::Int(_), i)) => {
+                if !s.delete_point(i) {
+                    return None;
+                }
+            }
+            Some(Hit::Pt(..)) => return None,
+            None => {}
+        }
+        self.amp_hold();
+        self.amp.hot = None;
+        let gone = s != *e;
+        self.amp_begin(e.clone(), s, Grab::Erase(x, y));
+        if gone { self.amp_write() } else { None }
+    }
+
+    /// La gomme passe de `a` a `b` (a l'ecran) : les points ajoutes sous
+    /// elle partent, jamais un point cle.
+    fn amp_erase(&mut self, geo: &Geo, a: (f32, f32), b: (f32, f32)) -> Option<Act> {
+        let near = (10.0 * self.scale.max(0.1)).powi(2);
+        self.drag = Some(Drag::Amp(Grab::Erase(b.0, b.1)));
+        let draft = self.amp.draft.as_mut()?;
+        let n = draft.len();
+        while let Some(k) = key_points(geo, draft)
+            .into_iter()
+            .find(|k| matches!(k.role, Role::Int(_)) && off_line((k.x, k.y), a, b) <= near)
+        {
+            if !draft.delete_point(k.i) {
+                break;
+            }
+        }
+        if draft.len() == n {
+            return None;
+        }
+        self.amp_write()
     }
 
     fn amp_begin(&mut self, start: Shape, draft: Shape, g: Grab) {
@@ -1220,12 +1282,31 @@ impl View {
             Grab::Curve(i) => {
                 let draft = self.amp.draft.as_mut()?;
                 let before = draft.points().get(i).map(|q| q.seg);
-                draft.bend(i, geo.y_at(y));
+                let end = |k: usize| draft.points().get(k).map_or(0.0, |q| q.y);
+                let ty = self.amp.aim.at(geo.y_at(y), free, end(i), end(i + 1));
+                draft.bend(i, ty);
                 if draft.points().get(i).map(|q| q.seg) == before {
                     return None;
                 }
                 self.amp_write()
             }
+            // La copie suit la souris dans A, D et R ; ailleurs, ou sur un
+            // point deja la (le sien d'abord), elle attend ou elle est.
+            Grab::Copy(from, at) => {
+                if at.is_none() && !pulled(from, (x, y), self.scale) {
+                    return None;
+                }
+                let start = self.amp.start.clone()?;
+                let (s, i, ph) = amp_add(&l, &start, x, y, free)?;
+                if self.amp.draft.as_ref() == Some(&s) {
+                    return None;
+                }
+                self.amp.draft = Some(s);
+                self.amp.hot = Some(Hit::Pt(Role::Int(ph), i));
+                self.drag = Some(Drag::Amp(Grab::Copy(from, Some(i))));
+                self.amp_write()
+            }
+            Grab::Erase(x0, y0) => self.amp_erase(&geo, (x0, y0), (x, y)),
         }
     }
 
@@ -1279,7 +1360,7 @@ impl View {
                 self.pending.extend(ends);
                 first
             }
-            Grab::Point(_) | Grab::Curve(_) => {
+            Grab::Point(_) | Grab::Curve(_) | Grab::Copy(..) | Grab::Erase(..) => {
                 let s = self.amp.draft.take()?;
                 let start = self.amp.start.take();
                 let sent = self.amp.sent.take().is_some();
@@ -1307,12 +1388,20 @@ impl View {
         }
     }
 
-    /// La souris du puits (le module la pose a chaque survol).
-    pub fn amp_pointer(&self) -> Pointer {
+    /// La souris du puits (le module la pose a chaque survol) : ce que
+    /// ferait un geste ici, les touches comprises.
+    pub fn amp_pointer(&self, m: Mods) -> Pointer {
         let g = match self.drag {
             Some(Drag::Amp(g)) => Some(g),
             _ => None,
         };
+        match (g, self.amp.hot) {
+            (Some(Grab::Erase(..)), _) => return Pointer::NoteErase,
+            (Some(Grab::Copy(..)), _) => return Pointer::NoteCopy,
+            (None, _) if m.alt => return Pointer::NoteErase,
+            (None, Some(Hit::Pt(Role::Int(_), _))) if m.ctrl => return Pointer::NoteCopy,
+            _ => {}
+        }
         let role = match (g, self.amp.hot) {
             (Some(Grab::Curve(_)), _) | (None, Some(Hit::Crv(_))) => return Pointer::ResizeNS,
             (Some(Grab::Key(r, _)), _) | (None, Some(Hit::Pt(r, _))) => Some(r),
@@ -1327,6 +1416,24 @@ impl View {
             None => Pointer::NoteDraw,
         }
     }
+}
+
+/// Un point de plus dans A, D ou R, la ou est la souris (cale, sauf Maj) :
+/// la forme, son rang, sa part. Rien ailleurs, ni sur un point deja la.
+fn amp_add(l: &AmpLook, e: &Shape, x: f32, y: f32, free: bool) -> Option<(Shape, usize, Phase)> {
+    let g = l.geo;
+    let t = g.t_at(x);
+    let ph = l.phase_at(t)?;
+    let rel = ph == Phase::Rel;
+    let ex = g.ex(l.snap(t, rel, free), rel);
+    if e.points().iter().any(|q| (q.x - ex).abs() < 2.0 * SAME_X) {
+        return None;
+    }
+    let ys = clamp_y(e, ph, g.y_at(y));
+    let mut s = e.clone();
+    let i = s.add_point(ex, ys)?;
+    // Le point tombe dans sa part (sinon : rien).
+    (seg_phase(&s, i.saturating_sub(1)) == Some(ph)).then_some((s, i, ph))
 }
 
 /// La hauteur permise a un point ajoute : sous le sommet dans l'attaque et

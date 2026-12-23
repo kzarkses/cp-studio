@@ -577,6 +577,107 @@ fn drawing_makes_the_amp_drawn_and_the_knobs_stay_shortcuts() {
     assert!(!v.items().iter().any(|i| i.ctl == Ctl::AmpReset));
 }
 
+/// LES MODIFICATEURS dans le puits, comme au grand editeur : Alt enleve un
+/// point ajoute (jamais un point cle), une courbure ; tenu, la gomme ; Ctrl
+/// copie un point, bascule une courbure ; Maj la regle finement.
+#[test]
+fn alt_deletes_and_ctrl_copies_in_the_well() {
+    let w = world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let (alt, ctrl) = (
+        Mods {
+            alt: true,
+            ..Mods::default()
+        },
+        Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    let mut a = Amp::new();
+    a.drawn = Some(mock_drawn(&a.j));
+    let fresh = |a: &Amp| {
+        let mut v = source_view();
+        lay(&mut v, a, &w, &p_);
+        v
+    };
+    let ints = |s: &Shape, v: &View| {
+        let l = look(v);
+        let of = |k: &&crate::amp::KeyPt| matches!(k.role, Role::Int(_));
+        assert_eq!(l.shape.len(), s.len());
+        l.pts.iter().filter(of).copied().collect::<Vec<_>>()
+    };
+    let v = fresh(&a);
+    let shape = look(&v).shape.clone();
+    let ks = ints(&shape, &v);
+    assert_eq!(ks.len(), 3, "un point ajoute dans A, D et R");
+    // Alt + clic : il part (deux clics rapides font un double-clic : pareil).
+    for dbl in [false, true] {
+        let mut v = fresh(&a);
+        let e = Ev::Down {
+            x: ks[1].x,
+            y: ks[1].y,
+            b: Button::Left,
+            dbl,
+            mods: alt,
+        };
+        assert_eq!(v.event(&e), None);
+        let (s, end) = drawn_of(&v.shape_flush(Instant::now()));
+        let mut want = shape.clone();
+        assert!(want.delete_point(ks[1].i));
+        assert_eq!((s, end), (want.clone(), false));
+        let fin = release(&mut v, ks[1].x, ks[1].y);
+        assert_eq!(drawn_of(&fin), (want, true));
+    }
+    // Un point cle reste, et ne se tire pas.
+    let mut v = fresh(&a);
+    let (x, y) = at(&v, Role::Peak);
+    assert_eq!(press(&mut v, x, y, alt), None);
+    assert!(!v.dragging());
+    assert_eq!(v.event(&mv(x + 30.0, y, alt)), None);
+    assert_eq!(release(&mut v, x + 30.0, y), None);
+    // La gomme : d'un trait, du point de A a celui de D, les points cles
+    // qu'elle passe restent.
+    let mut v = fresh(&a);
+    press(&mut v, ks[0].x, ks[0].y, alt);
+    v.event(&mv(ks[1].x, ks[1].y, alt));
+    let (s, end) = drawn_of(&release(&mut v, ks[1].x, ks[1].y));
+    assert_eq!((s.len(), end), (shape.len() - 2, true));
+    // Alt sur un losange : droit. Ctrl : droit, puis la courbe de la loi.
+    let (dx, dy, si, ..) = look(&fresh(&a)).dias[0];
+    assert_ne!(shape.points()[si].seg, Seg::LINE);
+    let mut v = fresh(&a);
+    let (s, end) = drawn_of(&press(&mut v, dx, dy, alt));
+    assert_eq!((s.points()[si].seg, end), (Seg::LINE, true));
+    let mut v = fresh(&a);
+    let (s, _) = drawn_of(&press(&mut v, dx, dy, ctrl));
+    assert_eq!(s.points()[si].seg, Seg::LINE);
+    // Ctrl + tirer : la copie suit la souris, le point reste.
+    let mut v = fresh(&a);
+    let k = ks[2];
+    assert_eq!(press(&mut v, k.x, k.y, ctrl), None);
+    v.event(&mv(k.x + 40.0, k.y - 10.0, ctrl));
+    let (s, end) = drawn_of(&release(&mut v, k.x + 40.0, k.y - 10.0));
+    assert_eq!((s.len(), end), (shape.len() + 1, true));
+    assert_eq!(s.points()[k.i], {
+        let mut q = shape.points()[k.i];
+        q.seg = s.points()[k.i].seg;
+        q
+    });
+    // Maj sur une courbure : dix fois plus fin.
+    let bent = |m: Mods, dy1: f32| {
+        let mut v = fresh(&a);
+        press(&mut v, dx, dy, m);
+        v.event(&mv(dx, dy + dy1, m));
+        drawn_of(&release(&mut v, dx, dy + dy1)).0.points()[si].seg
+    };
+    let (f, g) = (bent(shift(), 60.0), bent(none(), 6.0));
+    match (f, g) {
+        (Seg::Curve(f), Seg::Curve(g)) => assert!((f - g).abs() < 0.05, "{f} {g}"),
+        q => panic!("{q:?}"),
+    }
+}
+
 /// LE GRAND EDITEUR SUR L'AMPLI : l'icone l'ouvre sur la forme qui joue
 /// (ses neuf boutons en tete, ni mode, ni preset, ni retournement) ; ses
 /// gestes ecrivent l'ampli (`AMP_SLOT`) ; le sommet tire plus loin tourne A

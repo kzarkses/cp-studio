@@ -101,6 +101,13 @@ fn alt() -> Mods {
     }
 }
 
+fn ctrl() -> Mods {
+    Mods {
+        ctrl: true,
+        ..Mods::default()
+    }
+}
+
 fn mods_shape(v: &View) -> Option<Mode> {
     v.items().iter().find_map(|i| match (&i.ctl, &i.look) {
         (Ctl::ShapeMode(m), Look::Seg { sel: true, .. }) => Mode::from_index(*m),
@@ -337,10 +344,10 @@ fn every_gesture_is_an_edit_of_cp_shape() {
     release(&mut v, hx, hy);
     put_shape(&mut w, 304, base.clone());
     let d = data(&w, &p);
-    // 5. Alt + clic sur un losange : toggle_step.
+    // 5. Ctrl + clic sur un losange : toggle_step.
     let mut v = opened(&d, 304);
     let (hx, hy) = hs(&v)[0];
-    let (s, end) = drawn(&press(&mut v, hx, hy, alt()));
+    let (s, end) = drawn(&press(&mut v, hx, hy, ctrl()));
     let mut want = base.clone();
     want.toggle_step(0);
     assert_eq!((s, end), (want, true));
@@ -371,6 +378,142 @@ fn every_gesture_is_an_edit_of_cp_shape() {
         assert_eq!((s, end), (want, true), "{c:?}");
         v.big.shape = Some(base.clone());
     }
+}
+
+/// ALT ENLEVE : un point (un bout reste, et rien ne se tire), une courbure ;
+/// tenu, la gomme : un seul pas d'annulation.
+#[test]
+fn alt_deletes_points_and_bends() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let base = the_shape(&w, 304);
+    let n = base.len();
+    // Un point : il part, et c'est tout (il ne suit pas la souris).
+    let mut v = opened(&d, 304);
+    let (x, y) = at(&v, 0.4, 0.6);
+    let mut want = base.clone();
+    assert!(want.delete_point(2));
+    assert_eq!(drawn(&press_w(&mut v, x, y, alt())), (want.clone(), false));
+    assert_eq!(v.big.sel, None);
+    let (x1, y1) = at(&v, 0.55, 0.05);
+    assert_eq!(move_w(&mut v, x1, y1, alt()), None, "rien d'autre ne bouge");
+    assert_eq!(drawn(&release(&mut v, x1, y1)), (want, true));
+    // Deux Alt + clic rapides : Windows en fait un double-clic, qui enleve
+    // aussi (sur un losange, il ne passe pas a la marche).
+    let mut v = opened(&d, 304);
+    assert_eq!(dbl_press(&mut v, x, y, alt()), None);
+    assert_eq!(drawn(&release(&mut v, x, y)).0.len(), n - 1);
+    // Un bout reste : ni ecriture, ni geste.
+    for (px, py) in [(0.0, base.points()[0].y), (1.0, base.points()[n - 1].y)] {
+        let mut v = opened(&d, 304);
+        let (x, y) = at(&v, px, py);
+        assert_eq!(press(&mut v, x, y, alt()), None);
+        assert!(!v.dragging(), "un bout ne se tire pas non plus");
+        assert_eq!(move_w(&mut v, x, y - 80.0, alt()), None);
+        assert_eq!(release(&mut v, x, y - 80.0), None);
+        assert_eq!(v.big.shown(), Some(&base));
+    }
+    // Un losange : la courbure part, d'un coup ; droit, plus rien.
+    let mut v = opened(&d, 304);
+    let h = v.big.look.clone().unwrap().handles[1];
+    let (s, end) = drawn(&press(&mut v, h.0, h.1, alt()));
+    assert_eq!((s.points()[1].seg, end), (Seg::LINE, true));
+    assert_eq!((s.len(), v.dragging()), (n, false));
+    release(&mut v, h.0, h.1);
+    v.big.shape = Some(s.clone());
+    v.big.draft = None;
+    let (hx, hy) = at(&v, 0.26, s.value_at(0.26));
+    assert_eq!(v.big_hit(&s, hx, hy), Some(crate::big::Hit::Crv(1)));
+    assert_eq!(press(&mut v, hx, hy, alt()), None);
+    // La gomme : pressee dans le vide, elle enleve tout ce qu'elle passe,
+    // meme d'un seul grand mouvement ; un pas d'annulation.
+    let mut v = opened(&d, 304);
+    let (x0, y0) = at(&v, 0.01, 0.6);
+    assert_eq!(press(&mut v, x0, y0, alt()), None, "aucun point pose");
+    let top = base.points()[1];
+    let (x1, y1) = at(&v, top.x, top.y);
+    let (s, end) = drawn(&move_w(&mut v, x1, y1, alt()));
+    assert_eq!((s.len(), end), (n - 1, false));
+    let (x2, y2) = at(&v, 0.4, 0.6);
+    let (s, _) = drawn(&move_w(&mut v, x2, y2, alt()));
+    assert_eq!(s.len(), n - 2);
+    assert_eq!(drawn(&release(&mut v, x2, y2)), (s, true));
+    // Le pinceau aussi : Alt enleve au lieu de peindre.
+    let mut v = opened(&d, 304);
+    v.big.tool = Tool::Brush;
+    v.layout(&d, &his_theme(), W, H);
+    let (s, _) = drawn(&press_w(&mut v, x2, y2, alt()));
+    assert_eq!(s.len(), n - 1);
+    release(&mut v, x2, y2);
+    // La souris le dit.
+    let mut v = opened(&d, 304);
+    v.event(&mv(x2, y2, alt()));
+    assert_eq!(v.big_pointer(alt()), cp_ui::Pointer::NoteErase);
+    assert_eq!(v.big_pointer(ctrl()), cp_ui::Pointer::NoteCopy);
+    assert_eq!(v.big_pointer(none()), cp_ui::Pointer::HandScroll);
+}
+
+/// Ctrl + tirer un point : sa copie suit la souris (par-dessus les autres
+/// points aussi), le point pris ne bouge pas.
+#[test]
+fn ctrl_drag_copies_a_point() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let base = the_shape(&w, 304);
+    let mut v = opened(&d, 304);
+    let (x, y) = at(&v, 0.4, 0.6);
+    assert_eq!(press(&mut v, x, y, ctrl()), None);
+    // Un clic qui tremble : rien.
+    assert_eq!(move_w(&mut v, x + 3.0, y, ctrl()), None);
+    let (x1, y1) = at(&v, 0.625, 0.8);
+    let (s, end) = drawn(&move_w(&mut v, x1, y1, ctrl()));
+    let mut want = base.clone();
+    let i = want.add_point(0.625, 0.8).unwrap();
+    assert!((s.points()[i].y - 0.8).abs() < 1e-3 && !end);
+    let (q, q0) = (s.points()[2], base.points()[2]);
+    assert_eq!((s.len(), q.x, q.y), (base.len() + 1, q0.x, q0.y));
+    assert_eq!(v.big.sel, Some(i));
+    // De l'autre cote : une seule copie, toujours.
+    let (x2, y2) = at(&v, 0.25, 0.3);
+    let (s, _) = drawn(&move_w(&mut v, x2, y2, ctrl()));
+    assert_eq!(s.len(), base.len() + 1);
+    assert_eq!(s.points()[2].x, 0.25);
+    assert_eq!(s.points()[3].x, base.points()[2].x);
+    assert_eq!(drawn(&release(&mut v, x2, y2)), (s, true));
+    // Un Ctrl + clic sans geste : rien.
+    let mut v = opened(&d, 304);
+    press(&mut v, x, y, ctrl());
+    assert_eq!(release(&mut v, x, y), None);
+}
+
+/// Maj sur une courbure : dix fois plus fin, sans saut quand on l'appuie ou
+/// la relache en plein geste.
+#[test]
+fn shift_bends_finely_without_a_jump() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let base = the_shape(&w, 304);
+    let mut v = opened(&d, 304);
+    let h = v.big.look.clone().unwrap().handles[1];
+    let mid = |s: &Shape| {
+        let (a, b) = (s.points()[1], s.points()[2]);
+        a.y + (b.y - a.y) * a.seg.f(0.5)
+    };
+    let m0 = mid(&base);
+    let per = 1.0 / v.big.geo.plot.h as f64;
+    press(&mut v, h.0, h.1, shift());
+    let (s, _) = drawn(&move_w(&mut v, h.0, h.1 - 40.0, shift()));
+    assert!((mid(&s) - (m0 + 4.0 * per)).abs() < 1e-3, "{}", mid(&s));
+    // Maj relachee ici : la valeur ne saute pas, puis suit la souris.
+    let fine = mid(&s);
+    v.event(&mv(h.0, h.1 - 40.0, none()));
+    assert!((mid(v.big.shown().unwrap()) - fine).abs() < 1e-3);
+    let (s, _) = drawn(&move_w(&mut v, h.0, h.1 - 50.0, none()));
+    assert!((mid(&s) - (fine + 10.0 * per)).abs() < 1e-3);
+    assert!(drawn(&release(&mut v, h.0, h.1 - 50.0)).1);
 }
 
 #[test]
