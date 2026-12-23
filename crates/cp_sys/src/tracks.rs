@@ -579,6 +579,24 @@ impl Reaper {
         unsafe { f(tr, 0).max(f(tr, 1)) as f32 }
     }
 
+    /// Le gain du curseur de la piste, si elle s'entend : ni muette, ni tue
+    /// par le solo d'une autre. Sa crete ([`Reaper::track_peak`]) est mesuree
+    /// apres lui.
+    pub fn track_open(&self, guid: &str) -> Option<f64> {
+        type Val = unsafe extern "C" fn(P, *const c_char) -> f64;
+        type Any = unsafe extern "C" fn(P) -> bool;
+        let tr = self.track_of(guid)?;
+        let f = self.tf::<Val>(c"GetMediaTrackInfo_Value")?;
+        // SAFETY: piste vivante ; cles terminees par un zero.
+        let val = |k: &CStr| unsafe { f(tr, k.as_ptr()) };
+        let solo = self
+            .tf::<Any>(c"AnyTrackSolo")
+            // SAFETY: le projet courant (nul).
+            .is_some_and(|f| unsafe { f(std::ptr::null_mut()) });
+        let heard = val(c"B_MUTE") == 0.0 && (!solo || val(c"I_SOLO") != 0.0);
+        heard.then(|| val(c"D_VOL"))
+    }
+
     /// Les entrees MIDI : (rang, nom) de celles qui existent.
     pub fn midi_inputs(&self) -> Vec<(i32, String)> {
         type Num = unsafe extern "C" fn() -> i32;

@@ -1173,11 +1173,13 @@ fn shapes_edited_25_times_a_second_never_jump_in_the_source() {
         assert!(apart > 0.25, "{} : les editions ne changent rien", names[k]);
         assert!(worst <= lim, "{} : {worst} > {lim}", names[k]);
     }
-    // Le son : le pas le plus grand d'un sinus a plein niveau, jamais
+    // Le son : le pas le plus grand d'un sinus a plein niveau, a la
+    // saturation la plus forte que sa route atteint (0,3 + 0,5), jamais
     // depasse.
     let mut full = engine(|v| {
         pure(v);
         v[p::LEVEL] = 1.0;
+        v[p::DRIVE] = 0.8;
     });
     full.note_on(45, 1.0);
     let _ = render(&mut full, 4800, 128);

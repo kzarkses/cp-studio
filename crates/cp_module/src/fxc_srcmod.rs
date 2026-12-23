@@ -44,7 +44,7 @@ use crate::App;
 impl App {
     /// La forme du slot `n` (1..16) de la piste montree telle qu'elle joue
     /// (aucune : le slot est eteint ou vide).
-    fn srcmod_shape(&self, n: usize) -> Option<Shape> {
+    pub(crate) fn srcmod_shape(&self, n: usize) -> Option<Shape> {
         let code = shapes::code(n);
         self.fxc
             .mods_rows

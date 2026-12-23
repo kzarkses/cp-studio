@@ -110,6 +110,13 @@ const RATEB: [f64; 9] = [
     4.0,
 ];
 
+/// La duree d'un pas de TRIG (secondes) : la division `rate` et la vitesse
+/// de la voie `spd` telles que leurs curseurs les rangent, au tempo `bpm`.
+pub fn step_seconds(rate: f64, spd: f64, bpm: f64) -> f64 {
+    let at = |v: f64| jround(v).clamp(0.0, 8.0) as usize;
+    RATEB[at(rate)] / SPDT[at(spd)] * 60.0 / bpm.clamp(20.0, 960.0)
+}
+
 /// `seq_mask` : les degres de chaque gamme (le bit k : k demi-tons au-dessus
 /// de la tonique).
 const MASKS: [u32; 16] = [

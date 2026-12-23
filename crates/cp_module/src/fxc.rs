@@ -135,6 +135,13 @@ pub(crate) struct CPart {
     /// Les derniers tirages de ROLL, par piste (GUID) : la bande de
     /// l'histoire, le temps de la session (`fxc_roll.rs`).
     pub(crate) hist: BTreeMap<String, cp_fxc::rollall::History>,
+    /// Le dernier tirage, tant qu'on ecoute si ses effets font taire la
+    /// piste ; les sons deja decodes pour l'oreille, par chemin.
+    pub(crate) roll_watch: Option<crate::fxc_roll::RollWatch>,
+    /// La piste et l'instant du dernier tirage, tant qu'aucun geste n'a
+    /// suivi : CP Source ne dit ses valeurs neuves qu'un bloc plus tard.
+    pub(crate) roll_at: Option<(String, Instant)>,
+    pub(crate) roll_sounds: BTreeMap<String, Option<std::sync::Arc<cp_source::Sample>>>,
     /// Les liens sont a refaire (la passe attend que la souris soit levee
     /// pour ce qui restructure la chaine).
     pub(crate) links_dirty: bool,
@@ -337,6 +344,9 @@ impl CPart {
             roll,
             rng: Rng::new(seed),
             hist: BTreeMap::new(),
+            roll_watch: None,
+            roll_at: None,
+            roll_sounds: BTreeMap::new(),
             links_dirty: false,
             flash: None,
             ticks: 0,
@@ -1174,6 +1184,7 @@ impl App {
                 // Les sources, lues a chaque image (pas au battement).
                 if shown {
                     self.fxc_frame_sources();
+                    self.fxc_roll_listen();
                 }
                 if self.fxc.view.dragging() {
                     self.fxc.view.mark();

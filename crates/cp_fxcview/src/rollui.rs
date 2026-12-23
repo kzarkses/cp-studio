@@ -21,6 +21,7 @@ use cp_fxc::rollall::{
     self, AREAS, Area, COUNTS, Cand, Knob, Lane, Law, MODES, Op, PRESETS, PadK, ShapeK, World, key,
 };
 use cp_fxc::rollmod::ModSrc;
+use cp_fxc::rollsafe::{self, Safe};
 use cp_gfx::path::Path;
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color};
@@ -82,7 +83,56 @@ fn row_of<'a>(fx: &'a [FxRow], k: &str) -> Option<&'a FxRow> {
 fn default_in(d: &Data, k: &str) -> bool {
     let house = row_of(d.fx, k).is_some_and(|r| r.house);
     let tracked = d.t.params.get(k).is_some_and(|p| p.sel);
-    rollall::default_in(k, house, tracked)
+    rollall::default_in(k, house, tracked, safe_in(d, k))
+}
+
+/// La duree d'un pas du sequenceur (secondes), s'il joue : l'attaque que
+/// ROLL peut tirer en depend.
+fn step_secs(seq: Option<&Js>, bpm: f64) -> Option<f64> {
+    let j = seq.filter(|j| j.enabled && j.has(lane_base(0) + 17) && j.r(0) >= 0.5)?;
+    Some(cp_fxc::seqclip::step_seconds(
+        j.r(3),
+        j.r(lane_base(0) + 17),
+        bpm,
+    ))
+}
+
+/// La surete d'un reglage de CP Source : la coupure suit le type du filtre.
+fn src_safe(j: &Js, i: usize, step: Option<f64>) -> Safe {
+    use cp_source::p;
+    if i == p::CUTOFF && j.has(p::FILTER_TYPE) {
+        let ty = cp_source::enum_index(p::FILTER_TYPE, j.n(p::FILTER_TYPE));
+        return rollsafe::cutoff(ty.unwrap_or(0));
+    }
+    rollsafe::src(i, step)
+}
+
+/// La surete d'un parametre d'effet : la table des effets maison, ou les
+/// sorties d'un autre, reconnues a leur nom.
+pub fn fx_safe(r: &FxRow, p: &crate::ParamRow) -> Safe {
+    match cp_fxc::house::Kind::of_name(&r.name).filter(|_| r.house) {
+        Some(k) => rollsafe::house(k, p.index),
+        None => rollsafe::named(&p.name),
+    }
+}
+
+/// La surete du parametre d'effet `k` (cle du modele) ; inconnu : libre.
+pub fn fx_safe_of(fx: &[FxRow], k: &str) -> Safe {
+    row_of(fx, k)
+        .and_then(|r| Some((r, r.params.iter().find(|p| p.key == k)?)))
+        .map_or(Safe::Free, |(r, p)| fx_safe(r, p))
+}
+
+/// La surete du bouton `k` (`cp_fxc::rollsafe`), a cette image.
+fn safe_in(d: &Data, k: &str) -> Safe {
+    if key::is_fx(k) {
+        return fx_safe_of(d.fx, k);
+    }
+    let step = step_secs(d.seq, d.amp.tempo.bpm);
+    match (key::parse(k), d.source) {
+        (Some(key::Key::Src(i)), Some(j)) => src_safe(j, i, step),
+        _ => rollsafe::of_key(k, step),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -104,6 +154,8 @@ pub struct Inputs<'a> {
     /// Les GUID des effets internes : le parametre que mene chaque bouton du
     /// systeme (`Cand::mkey`).
     pub guids: &'a Guids,
+    /// Le tempo du projet (la duree d'un pas).
+    pub bpm: f64,
 }
 
 /// La loi d'un parametre d'effet par ses crans (0 continu, 2 interrupteur).
@@ -234,8 +286,9 @@ pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
                 Some(s) if s.sel => s.base,
                 _ => p.live,
             };
-            let mut c = Cand::new(p.key.clone(), v, fx_law(p.steps));
-            c.default_in = rollall::default_in(&p.key, r.house, tracked);
+            let safe = fx_safe(r, p);
+            let mut c = Cand::new(p.key.clone(), v, fx_law(p.steps)).with_safe(safe);
+            c.default_in = rollall::default_in(&p.key, r.house, tracked, safe);
             c.span = i.span;
             w.knobs.push(c);
         }
@@ -245,14 +298,15 @@ pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
         // Ce qui s'entend : ni un oscillateur eteint, ni un reglage sans effet
         // dans son mode (sauf choisi a la main) ; un tirage ne se perd pas.
         let guid = i.guids.source.as_deref();
+        let step = step_secs(i.seq, i.bpm);
         for p in 0..cp_source::N_PARAMS {
             if rollall::src_rollable(p)
                 && j.has(p)
                 && (crate::osc::rolls(j, i.t, guid, p)
                     || i.t.knob(&key::src(p)).include == Some(true))
             {
-                w.knobs
-                    .push(Cand::new(key::src(p), j.n(p), rollall::src_law(p)));
+                let c = Cand::new(key::src(p), j.n(p), rollall::src_law(p));
+                w.knobs.push(c.with_safe(src_safe(j, p, step)));
             }
         }
     }
@@ -300,6 +354,14 @@ pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
             _ => None,
         };
         c.mkey = model_key(&c.key, i.guids, shape).filter(|k| !skip(k));
+        // Mene, un bouton part de sa base : l'image montre ou sa source
+        // l'emmene, et ROLL prendrait un instant du LFO pour son reglage.
+        let ps = c.mkey.as_ref().and_then(|k| i.t.params.get(k));
+        if let Some(b) = ps.filter(|p| p.sel).map(|p| p.base) {
+            if cp_fxc::rollear::drives(c).is_some() {
+                c.v = b.clamp(0.0, 1.0);
+            }
+        }
     }
     let p = &i.t.pad;
     let pads: &[PadK] = match p.nav {
@@ -332,6 +394,7 @@ pub fn world_of(d: &Data) -> World {
             macros: d.bridge.then_some(d.macros),
             span,
             guids: &d.guids,
+            bpm: d.amp.tempo.bpm,
         },
         &|_| false,
     )
@@ -410,6 +473,18 @@ pub struct KnobMenu {
     pub default_in: bool,
     pub mod_key: Option<String>,
     pub knob: Knob,
+    /// Sa portee sure (`cp_fxc::rollsafe`), tant qu'aucune n'est choisie.
+    pub safe: Option<(f64, f64)>,
+}
+
+impl KnobMenu {
+    /// La portee des tirages : la sienne, choisie, ou la sure.
+    fn span(&self) -> (f64, f64) {
+        match self.safe {
+            Some(s) if !self.knob.narrowed() => s,
+            _ => (self.knob.lo, self.knob.hi),
+        }
+    }
 }
 
 /// Ce que la vue tient de ROLL.
@@ -482,6 +557,7 @@ impl View {
             default_in: true,
             mod_key: None,
             knob: Knob::default(),
+            safe: None,
         });
         self.mark();
         true
@@ -520,6 +596,7 @@ impl View {
         };
         m.default_in = default_in(d, &m.key);
         m.knob = d.t.knob(&m.key);
+        m.safe = safe_in(d, &m.key).span();
         let loops = d
             .mods
             .iter()
@@ -637,7 +714,7 @@ impl View {
             row::RANGE_EDIT => {
                 let r = self.rect_of(&Ctl::RollMenu(row::RANGE_EDIT))?;
                 let t = along(r, x);
-                let (lo, hi) = (m.knob.lo, m.knob.hi);
+                let (lo, hi) = m.span();
                 let which = u8::from((t - lo).abs() > (t - hi).abs());
                 let other = if which == 0 { hi } else { lo };
                 self.drag = Some(Drag::RollSlide {
@@ -645,7 +722,7 @@ impl View {
                     r,
                     fine: None,
                 });
-                Some(range_op(&m.key, which, other, t))
+                Some(range_op(&m.key, which, other, t, m.safe.is_some()))
             }
             row::AMOUNT => {
                 let r = self.rect_of(&Ctl::RollMenu(row::AMOUNT))?;
@@ -744,8 +821,8 @@ impl View {
         };
         Some(match what {
             Slide::Range { which, other } => {
-                let k = self.roll.menu.as_ref()?.key.clone();
-                range_op(&k, which, other, t)
+                let m = self.roll.menu.as_ref()?;
+                range_op(&m.key, which, other, t, m.safe.is_some())
             }
             Slide::Amount => Act::Roll(Op::Amount {
                 key: self.roll.menu.as_ref()?.key.clone(),
@@ -758,12 +835,18 @@ impl View {
 }
 
 /// Une borne tiree : elle ne passe pas l'autre (2 % entre elles).
-fn range_op(k: &str, which: u8, other: f64, t: f64) -> Act {
-    let (lo, hi) = if which == 0 {
+/// `safe` : ce bouton a une portee sure. Ouvrir la sienne en entier est
+/// alors un choix : elle se garde un rien plus courte que la course, pour ne
+/// pas se lire « jamais choisie ».
+fn range_op(k: &str, which: u8, other: f64, t: f64, safe: bool) -> Act {
+    let (lo, mut hi) = if which == 0 {
         (t.min(other - 0.02).max(0.0), other)
     } else {
         (other, t.max(other + 0.02).min(1.0))
     };
+    if safe && lo <= 0.001 && hi >= 0.999 {
+        hi = 0.998;
+    }
     Act::Roll(Op::Range {
         key: k.to_string(),
         lo,
@@ -867,12 +950,14 @@ pub enum RLook {
         lit: bool,
     },
     /// Un tirage de l'histoire : son numero, ses barres ; `cur` : celui ou
-    /// l'on est ; `empty` : une place pas encore prise.
+    /// l'on est ; `empty` : une place pas encore prise ; `home` : le depart
+    /// de Variation (son point).
     Hist {
         n: String,
         bars: [f32; 8],
         cur: bool,
         empty: bool,
+        home: bool,
     },
     /// Le pied du popover : « Each ROLL is one undo step », Ctrl+Z.
     Foot,
@@ -1453,6 +1538,7 @@ pub(crate) fn draw(
             bars,
             cur,
             empty,
+            home,
         } => {
             let rr = tk.r.ctl;
             let bg = if *cur {
@@ -1498,6 +1584,11 @@ pub(crate) fn draw(
                 if *cur { c.bright } else { c.dim },
                 Align::Center,
             );
+            if *home {
+                let d = tk.s(4.0);
+                let m = tk.s(4.0);
+                rrect(cv, r.x + m, r.y + m, d, d, d / 2.0, c.accent);
+            }
         }
         RLook::Foot => {
             let sz = tk.icon.md;
@@ -1579,11 +1670,9 @@ pub(crate) fn marks(items: &mut Vec<Item>, v: &View, d: &Data, tk: &Tokens) {
         let (r, clip, ctl) = (it.r, it.clip, it.ctl.clone());
         out.push(it);
         let kn = d.t.knob(&k);
-        let edit = v
-            .roll
-            .menu
-            .as_ref()
-            .is_some_and(|m| m.key == k && m.range_open);
+        let edit = v.roll.menu.as_ref().filter(|m| m.key == k && m.range_open);
+        let span = edit.map_or((kn.lo, kn.hi), KnobMenu::span);
+        let edit = edit.is_some();
         if kn.narrowed() || edit {
             out.push(Item {
                 r,
@@ -1592,7 +1681,7 @@ pub(crate) fn marks(items: &mut Vec<Item>, v: &View, d: &Data, tk: &Tokens) {
                     size,
                     bar: face != Face::Dial,
                     mini,
-                    range: (kn.lo, kn.hi),
+                    range: span,
                     edit,
                     rings,
                 })),
@@ -1767,6 +1856,7 @@ pub(crate) fn pad_area(b: &mut B, v: &View, d: &Data, ix: f32, iw: f32, y: f32) 
         match e {
             Some((h, e)) => {
                 let now = h.cur == i;
+                let home = h.home.as_ref().is_some_and(|x| x.n == e.n);
                 roll_item(
                     b,
                     r,
@@ -1776,11 +1866,12 @@ pub(crate) fn pad_area(b: &mut B, v: &View, d: &Data, ix: f32, iw: f32, y: f32) 
                         bars: h.finger(i),
                         cur: now,
                         empty: false,
+                        home,
                     },
-                    &if now {
-                        format!("Roll {} · now", e.n)
-                    } else {
-                        format!("Roll {} · click: back to it (one undo step)", e.n)
+                    &match (now, home) {
+                        (_, true) => format!("#{} · the start: Variation turns around it", e.n),
+                        (true, _) => format!("#{} · now · click: start from it", e.n),
+                        _ => format!("#{} · click: back to it, start from it", e.n),
                     },
                 );
             }
@@ -1793,6 +1884,7 @@ pub(crate) fn pad_area(b: &mut B, v: &View, d: &Data, ix: f32, iw: f32, y: f32) 
                     bars: [0.0; 8],
                     cur: false,
                     empty: true,
+                    home: false,
                 },
                 "",
             ),
@@ -1888,6 +1980,7 @@ fn knob_menu(b: &mut B, v: &View, d: &Data, m: &KnobMenu, w: f32, h: f32) {
     let c = tk.c;
     let (name, group, value) = knob_names(b, d, m);
     let kn = &m.knob;
+    let span = m.span();
     let inc = kn.included(m.default_in);
     let (area, sub) = rollall::place(&m.key).unwrap_or((Area::Fx, None));
     let in_scope = d.roll.scope_on(area, sub);
@@ -2024,7 +2117,7 @@ fn knob_menu(b: &mut B, v: &View, d: &Data, m: &KnobMenu, w: f32, h: f32) {
         RLook::Row {
             left: Left::Arc,
             label: MENU_ROWS[2].into(),
-            hint: format!("{:.0}–{:.0} %", kn.lo * 100.0, kn.hi * 100.0),
+            hint: format!("{:.0}–{:.0} %", span.0 * 100.0, span.1 * 100.0),
             right: Right::None,
             lit: m.range_open,
             enabled: true,
@@ -2050,8 +2143,8 @@ fn knob_menu(b: &mut B, v: &View, d: &Data, m: &KnobMenu, w: f32, h: f32) {
             Ctl::RollMenu(row::RANGE_EDIT),
             RLook::Slider {
                 kind: SliderKind::Range,
-                lo: kn.lo,
-                hi: kn.hi,
+                lo: span.0,
+                hi: span.1,
                 mark: knob_v,
             },
             "Drag a bound",
@@ -2059,14 +2152,14 @@ fn knob_menu(b: &mut B, v: &View, d: &Data, m: &KnobMenu, w: f32, h: f32) {
         let ly = y + tk.s(22.0);
         b.text(
             R::new(ex, ly, ew / 2.0, tk.s(13.0)),
-            &format!("{:.0} %", kn.lo * 100.0),
+            &format!("{:.0} %", span.0 * 100.0),
             F::Small,
             c.text,
             Align::Left,
         );
         b.text(
             R::new(ex + ew / 2.0, ly, ew / 2.0, tk.s(13.0)),
-            &format!("{:.0} %", kn.hi * 100.0),
+            &format!("{:.0} %", span.1 * 100.0),
             F::Small,
             c.text,
             Align::Right,

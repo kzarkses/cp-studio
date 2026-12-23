@@ -34,6 +34,7 @@ use cp_shape::{Div, Shape};
 
 use crate::model::{Pad, Track};
 use crate::roll::{Axis, Rng, Settings};
+use crate::rollsafe::{self, Safe};
 use crate::slots::shapes::{Field, from_knob, knob};
 
 // ---------------------------------------------------------------------------
@@ -345,7 +346,9 @@ impl Preset {
         match self {
             Preset::Gentle => "Gentle: the effects, the FILTER and the pad, a little at a time",
             Preset::Wild => "Wild: almost everything, far, sixteen at a time",
-            Preset::Everything => "Everything: every knob, the chain order, full random",
+            Preset::Everything => {
+                "Everything: every knob but the levels, the chain order, full random"
+            }
         }
     }
 
@@ -488,9 +491,10 @@ impl Knob {
 
 /// Un bouton est-il tire quand rien n'a ete dit ? Un parametre d'effet : s'il
 /// est suivi ou d'un effet maison (le sens d'avant : ROLL tirait les
-/// parametres suivis) ; tout autre bouton, oui.
-pub fn default_in(key: &str, house: bool, tracked: bool) -> bool {
-    !key::is_fx(key) || house || tracked
+/// parametres suivis) ; tout autre bouton, oui. Sauf ceux que la surete
+/// retire (`safe`, [`crate::rollsafe`] : les niveaux, les reglages de jeu).
+pub fn default_in(key: &str, house: bool, tracked: bool, safe: Safe) -> bool {
+    safe.rolls() && (!key::is_fx(key) || house || tracked)
 }
 
 impl Track {
@@ -512,12 +516,13 @@ impl Track {
 }
 
 /// Les parametres d'effets que les axes de ROLL (P, XY, N, R, MO) peuvent
-/// toucher : ni verrouilles, ni sortis de ROLL par leur menu.
-pub fn axis_pool(pool: &[String], t: &Track) -> Vec<String> {
+/// toucher : ni verrouilles, ni sortis de ROLL par leur menu, ni une sortie
+/// (`safe` : ce que [`crate::rollsafe`] en dit), sauf cochee a la main.
+pub fn axis_pool(pool: &[String], t: &Track, safe: &dyn Fn(&str) -> Safe) -> Vec<String> {
     pool.iter()
         .filter(|k| {
             let n = t.knob(k);
-            !n.lock && n.include != Some(false)
+            !n.lock && n.include.unwrap_or_else(|| safe(k).rolls())
         })
         .cloned()
         .collect()
@@ -1006,6 +1011,9 @@ pub struct Cand {
     pub default_in: bool,
     /// Une borne de plus que la sienne (la course des bases des effets).
     pub span: (f64, f64),
+    /// La portee sure ([`crate::rollsafe`]) : celle d'un bouton dont la
+    /// portee n'a pas ete choisie a la main.
+    pub safe: Option<(f64, f64)>,
     /// Le parametre qu'un lien mene (cle du modele, celle de « Modulate ») :
     /// un parametre d'effet, sa cle ; un bouton du systeme, le reglage de
     /// son effet interne (la vue le pose, elle connait leurs GUID) ; aucun :
@@ -1019,16 +1027,25 @@ impl Cand {
         let key = key.into();
         let (area, sub) = place(&key).unwrap_or((Area::Fx, None));
         let mkey = key::is_fx(&key).then(|| key.clone());
+        let safe = rollsafe::of_key(&key, None);
         Cand {
             key,
             area,
             sub,
             v: v.clamp(0.0, 1.0),
             law,
-            default_in: true,
+            default_in: safe.rolls(),
             span: (0.0, 1.0),
+            safe: safe.span(),
             mkey,
         }
+    }
+
+    /// Le meme, sa surete dite (un parametre d'effet, une attaque au pas).
+    pub fn with_safe(mut self, s: Safe) -> Cand {
+        self.default_in = self.default_in && s.rolls();
+        self.safe = s.span();
+        self
     }
 }
 
@@ -1038,9 +1055,16 @@ pub fn eligible(c: &Cand, t: &Track, s: &Settings) -> bool {
         .taken(s.scope_on(c.area, c.sub), c.default_in)
 }
 
-/// La portee d'un bouton : la sienne, dans sa borne de plus.
-fn bounds(c: &Cand, k: &Knob) -> (f64, f64) {
-    let (a, b) = (k.lo.min(k.hi), k.lo.max(k.hi));
+/// La portee d'un bouton : la sienne si elle a ete choisie, sinon la sure,
+/// dans sa borne de plus. Autour de sa valeur (Variation, Musical), une
+/// valeur posee a la main hors de la portee sure y reste permise : la nappe
+/// de l'utilisateur garde sa longue attaque.
+fn bounds(c: &Cand, k: &Knob, mode: Mode) -> (f64, f64) {
+    let (a, b) = match c.safe {
+        Some((lo, hi)) if !k.narrowed() && mode == Mode::Fresh => (lo, hi),
+        Some((lo, hi)) if !k.narrowed() => (lo.min(c.v), hi.max(c.v)),
+        _ => (k.lo.min(k.hi), k.lo.max(k.hi)),
+    };
     let (sa, sb) = (c.span.0.min(c.span.1), c.span.0.max(c.span.1));
     let (lo, hi) = (a.max(sa), b.min(sb));
     if lo <= hi { (lo, hi) } else { (a, b) }
@@ -1050,7 +1074,7 @@ fn bounds(c: &Cand, k: &Knob) -> (f64, f64) {
 /// vers un point de sa portee (Fresh), d'autant que l'intensite fois son
 /// montant ; puis borne et cale ([`snap`]).
 pub fn roll_value(c: &Cand, k: &Knob, s: &Settings, ctx: &Ctx, rng: &mut Rng) -> f64 {
-    let (lo, hi) = bounds(c, k);
+    let (lo, hi) = bounds(c, k, s.mode);
     let a = (s.intensity * k.amount).clamp(0.0, 1.0);
     let raw = match s.mode {
         Mode::Fresh => c.v + (lo + rng.f() * (hi - lo) - c.v) * a,
@@ -1097,6 +1121,19 @@ pub struct Lane {
     pub int: bool,
 }
 
+impl Lane {
+    /// Les bornes d'un pas tire : LO..HI de la voie, dans les sures
+    /// ([`rollsafe::lane`]) ; une voie reglee toute hors des sures garde les
+    /// siennes.
+    pub fn span(&self) -> (f64, f64) {
+        let (lo, hi) = (self.lo.min(self.hi), self.lo.max(self.hi));
+        match rollsafe::lane(self.l) {
+            Some((a, b)) if lo.max(a) <= hi.min(b) => (lo.max(a), hi.min(b)),
+            _ => (lo, hi),
+        }
+    }
+}
+
 /// Les pas d'un tirage : (voie, pas, valeur brute). Chaque pas a sa chance
 /// d'etre tire (plus l'intensite est grande, plus il y en a) ; il va vers
 /// un nouveau tirage d'autant que l'intensite fois le DICE de sa voie, dans
@@ -1109,7 +1146,7 @@ pub fn roll_steps(lanes: &[Lane], s: &Settings, rng: &mut Rng) -> Vec<(usize, us
         if a <= 0.0 {
             continue;
         }
-        let (lo, hi) = (lane.lo.min(lane.hi), lane.lo.max(lane.hi));
+        let (lo, hi) = lane.span();
         for (k, &v) in lane.vals.iter().enumerate() {
             if !rng.chance(p) {
                 continue;
@@ -1297,6 +1334,49 @@ fn roll_pad(p: &Pad, t: &Track, s: &Settings, ctx: &Ctx, rng: &mut Rng) -> Optio
     moved.then_some(out)
 }
 
+/// Le type du filtre de CP Source et sa coupure vont ensemble : la coupure
+/// tombe dans la portee sure du type tire ; un type que la coupure en place
+/// (verrouillee, hors de la portee) ferait taire n'est pas pris.
+fn pair_filter(
+    cands: &[Cand],
+    t: &Track,
+    s: &Settings,
+    ctx: &Ctx,
+    rng: &mut Rng,
+    rolled: &mut Vec<(String, f64)>,
+) {
+    use cp_source::p;
+    let (tk, ck) = (key::src(p::FILTER_TYPE), key::src(p::CUTOFF));
+    let find = |k: &str| cands.iter().find(|c| c.key == k);
+    let (Some(ty), Some(cut)) = (find(&tk), find(&ck)) else {
+        return;
+    };
+    let index = |v: f64| cp_source::enum_index(p::FILTER_TYPE, v).unwrap_or(0);
+    let to = rolled.iter().find(|r| r.0 == tk).map(|r| r.1);
+    let now = index(to.unwrap_or(ty.v));
+    let span = rollsafe::cutoff(now).span();
+    let kn = t.knob(&ck);
+    let changed = now != index(ty.v);
+    match rolled.iter_mut().find(|r| r.0 == ck) {
+        // Une portee choisie a la main reste la sienne.
+        Some(_) if kn.narrowed() => {}
+        Some(r) => {
+            let mut c = cut.clone();
+            c.safe = span;
+            if let (true, Some((lo, hi))) = (changed, span) {
+                c.v = c.v.clamp(lo, hi);
+            }
+            r.1 = roll_value(&c, &kn, s, ctx, rng);
+        }
+        None => {
+            let out = span.is_some_and(|(lo, hi)| cut.v < lo || cut.v > hi);
+            if changed && out {
+                rolled.retain(|r| r.0 != tk);
+            }
+        }
+    }
+}
+
 /// Un tirage entier : les boutons de la portee (le nombre, l'intensite, le
 /// mode, le menu de chacun), les pas, les points des formes, le pad.
 /// `fx_only` : seulement la zone Effects (l'axe B tire seul).
@@ -1307,7 +1387,8 @@ pub fn plan(w: &World, t: &Track, s: &Settings, ctx: &Ctx, rng: &mut Rng, fx_onl
         .filter(|c| !fx_only || c.area == Area::Fx)
         .cloned()
         .collect();
-    let rolled = roll_knobs(&cands, t, s, ctx, rng);
+    let mut rolled = roll_knobs(&cands, t, s, ctx, rng);
+    pair_filter(&cands, t, s, ctx, rng, &mut rolled);
     let mut out = Plan::default();
     let mut by_shape: BTreeMap<usize, Vec<(ShapeK, f64)>> = BTreeMap::new();
     for (k, v) in rolled {
@@ -1615,6 +1696,18 @@ pub struct History {
     /// Celui ou l'on est.
     pub cur: usize,
     next: u32,
+    /// Le depart de Variation et de Musical ([`Home`]).
+    pub home: Option<Home>,
+}
+
+/// LE DEPART : le tirage (ou le son fait a la main) autour duquel Variation
+/// et Musical tournent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Home {
+    /// Son numero dans l'histoire (elle le garde).
+    pub n: u32,
+    /// Ce que le dernier tirage a laisse : la piste y est-elle encore ?
+    pub left: Snap,
 }
 
 impl History {
@@ -1639,10 +1732,93 @@ impl History {
             snap: after,
         });
         self.next += 1;
-        while self.entries.len() > HISTORY {
-            self.entries.remove(0);
-        }
         self.cur = self.entries.len() - 1;
+        self.trim();
+    }
+
+    /// Les [`HISTORY`] derniers, et toujours le depart.
+    fn trim(&mut self) {
+        while self.entries.len() > HISTORY {
+            let home = self.home.as_ref().map(|h| h.n);
+            let i = usize::from(self.entries.first().map(|e| e.n) == home);
+            self.entries.remove(i);
+            self.cur = self.cur.saturating_sub(usize::from(self.cur >= i));
+        }
+    }
+
+    /// UN TIRAGE COMMENCE, sur l'etat `now`. Des gestes faits depuis le
+    /// dernier (rien dans l'histoire ne lui ressemble) : ils y entrent, on
+    /// peut y revenir. `around` : le tirage tourne autour du depart, rendu ;
+    /// le depart est l'etat present, sauf si rien n'a bouge depuis le tirage
+    /// d'avant (`same` : [`crate::rollear::same`]) : c'est alors le sien.
+    pub fn begin(
+        &mut self,
+        now: Snap,
+        around: bool,
+        same: &dyn Fn(&Snap, &Snap) -> bool,
+    ) -> Option<Snap> {
+        let still = self.home.as_ref().is_some_and(|h| same(&now, &h.left));
+        if !(still && around) {
+            let at = |e: &Entry| same(&now, &e.snap);
+            // Le courant d'abord, puis le plus recent (une annulation).
+            let i = match self.current().is_some_and(at) {
+                true => Some(self.cur),
+                false => self.entries.iter().rposition(at),
+            };
+            match i {
+                Some(i) => self.cur = i,
+                None => {
+                    self.home = None;
+                    let first = self.entries.is_empty();
+                    if first {
+                        self.next = 0;
+                    }
+                    self.entries.truncate(self.cur + 1);
+                    self.entries.push(Entry {
+                        n: self.next,
+                        snap: now.clone(),
+                    });
+                    self.next += 1;
+                    self.cur = self.entries.len() - 1;
+                }
+            }
+            self.home = around.then(|| Home {
+                n: self.entries[self.cur].n,
+                left: now,
+            });
+            self.trim();
+        }
+        let n = self.home.as_ref()?.n;
+        self.entries
+            .iter()
+            .find(|e| e.n == n)
+            .map(|e| e.snap.clone())
+    }
+
+    /// Le tirage commence par [`History::begin`] est fait : ce qu'il laisse.
+    pub fn done(&mut self, after: Snap) {
+        if let Some(h) = self.home.as_mut() {
+            h.left = after.clone();
+        }
+        self.push(None, after);
+    }
+
+    /// Le dernier tirage a ete corrige (ses effets) : ce qu'il laisse.
+    pub fn amend(&mut self, after: Snap) {
+        if let Some(h) = self.home.as_mut() {
+            h.left = after.clone();
+        }
+        if let Some(e) = self.entries.get_mut(self.cur) {
+            e.snap = after;
+        }
+    }
+
+    /// Le tirage courant devient le depart (un clic dans l'histoire).
+    pub fn start_here(&mut self) {
+        self.home = self.current().map(|e| Home {
+            n: e.n,
+            left: e.snap.clone(),
+        });
     }
 
     /// Revenir au tirage `i` : son instantane.

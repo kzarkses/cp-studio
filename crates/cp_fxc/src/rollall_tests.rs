@@ -29,7 +29,7 @@ fn world() -> (World, Track) {
         (pkey("{T}", 2), false, false),
     ] {
         let mut c = Cand::new(k.clone(), 0.5, Law::Cont);
-        c.default_in = default_in(&k, house, tracked);
+        c.default_in = default_in(&k, house, tracked, Safe::Free);
         knobs.push(c);
     }
     for i in [
@@ -255,9 +255,12 @@ p {B}#0 sel=0 base=0.5 range=0.3 inv=0 x=1 y=1";
     // Leurs boutons : tires comme avant (suivis), sans rien dire.
     let s = Settings::default();
     for k in ["{A}#3", "{A}#5"] {
-        assert!(t.knob(k).rolls(default_in(k, false, true)));
+        assert!(t.knob(k).rolls(default_in(k, false, true, Safe::Free)));
     }
-    assert!(!t.knob("{B}#0").rolls(default_in("{B}#0", false, false)));
+    assert!(
+        !t.knob("{B}#0")
+            .rolls(default_in("{B}#0", false, false, Safe::Free))
+    );
     // Les reglages d'avant : Effects est l'axe B, arme comme avant.
     assert!(s.area_on(Area::Fx) && s.is_armed(Axis::Bases));
     assert!(!s.area_on(Area::Src) && !s.area_on(Area::Seq) && !s.area_on(Area::Pad));
@@ -304,9 +307,11 @@ fn the_scope_filters_the_roll() {
         .filter_map(|(k, _)| place(k))
         .map(|x| x.0)
         .collect();
-    for a in [Area::Fx, Area::Src, Area::Seq, Area::Mac, Area::Pad] {
+    for a in [Area::Fx, Area::Src, Area::Seq, Area::Mac] {
         assert!(areas.contains(&a), "{a:?}");
     }
+    // Le lissage du pad n'est pas tire (`rollsafe`) : seulement sa position.
+    assert!(!areas.contains(&Area::Pad));
     assert!(!p.shapes.is_empty() && p.pad.is_some());
     // Chain : les axes OR et BY, dans les deux sens.
     let mut s = bare();
@@ -511,10 +516,10 @@ fn a_locked_knob_never_moves() {
     }
     // Les axes P, XY, N, R, MO ne voient pas un parametre verrouille.
     let pool = vec![pkey("{T}", 1), pkey("{T}", 2)];
-    assert_eq!(axis_pool(&pool, &t), vec![pkey("{T}", 2)]);
+    assert_eq!(axis_pool(&pool, &t, &|_| Safe::Free), vec![pkey("{T}", 2)]);
     // Sorti de ROLL par son menu : pareil.
     t.knob_mut(&pkey("{T}", 2)).include = Some(false);
-    assert!(axis_pool(&pool, &t).is_empty());
+    assert!(axis_pool(&pool, &t, &|_| Safe::Free).is_empty());
 }
 
 #[test]

@@ -102,6 +102,11 @@ struct StreamT {
     t_load: Instant,
 }
 
+/// Les vrais tirages de ROLL (`keys_step` a partir d'ici, deux par tirage :
+/// il part, il se relit).
+const ROLL_STEP: u8 = 100;
+const ROLLS: u8 = 8;
+
 /// Le long fichier : 12 minutes en stereo 16 bits a 48 kHz (138 Mo sur le
 /// disque, 276 Mo decodes : au-dela du seuil du flux). A gauche un La a 0,25 ;
 /// a droite la seconde jouee, 0,9 * (s mod 1000) / 1000 : ce qu'on entend dit
@@ -2582,7 +2587,38 @@ impl SelfTest {
                     (kept - 0.8).abs() < 0.002,
                     format!("Bouton sous le pad : relache, le reglage garde sa base ({st})"),
                 );
-                self.keys_step = 48;
+                self.keys_step = ROLL_STEP;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // ROLL de tout : quatre Fresh, quatre Variations. Chacun
+            // s'entend, l'histoire dit ce que REAPER tient, les niveaux ne
+            // bougent pas, les Variations gardent le meme depart.
+            s if (ROLL_STEP..ROLL_STEP + 2 * ROLLS).contains(&s) => {
+                let (k, see) = ((s - ROLL_STEP) / 2, (s - ROLL_STEP) % 2 == 1);
+                if t < if see { 0.8 } else { 0.05 } {
+                    return false;
+                }
+                act(if see { "roll_see" } else { "roll_go" });
+                let st = out();
+                if see {
+                    let far = field(&st, "far").parse::<f64>().unwrap_or(1.0);
+                    self.say(
+                        field(&st, "ok") == "1" && field(&st, "level") == "1",
+                        format!("ROLL {k} de tout : il s'entend, Level intact ({st})"),
+                    );
+                    let home = field(&st, "home");
+                    self.say(
+                        far < 0.005 && if k < 4 { home == "-1" } else { home == "4" },
+                        format!("ROLL {k} : l'histoire dit ce que REAPER tient, son depart ({st})"),
+                    );
+                }
+                let next = s + 1;
+                self.keys_step = if next == ROLL_STEP + 2 * ROLLS {
+                    48
+                } else {
+                    next
+                };
                 self.ui_at = Some(Instant::now());
                 false
             }

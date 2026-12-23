@@ -31,6 +31,14 @@ opt-level = 3
 [profile.dev.package.cp_tab]
 opt-level = 3
 
+# Le synthe : ROLL ecoute ses tirages hors ligne, et le clic attend.
+# (cp_shape : ses formes, a chaque echantillon.)
+[profile.dev.package.cp_source]
+opt-level = 3
+
+[profile.dev.package.cp_shape]
+opt-level = 3
+
 # Le dessin : chaque pixel de chaque vue passe par ces crates. Optimisees meme
 # en developpement (mesure du 2026-11-22, une image complete : Guitar Tab
 # 6,8 -> 4,4 ms, l'editeur 2,6 -> 1,3 ms ; la recompilation reste de l'ordre

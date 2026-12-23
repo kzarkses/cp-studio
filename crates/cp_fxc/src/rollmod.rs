@@ -482,6 +482,91 @@ pub fn ranges(t: &mut Track, pool: &[String], w: &World, s: &Settings, ctx: &Ctx
 }
 
 // ---------------------------------------------------------------------------
+// La portee sure des profondeurs
+// ---------------------------------------------------------------------------
+
+/// Jusqu'ou les liens (ou le pad) menent ce parametre au-dessous et
+/// au-dessus de sa base : (dessous, dessus), tous les deux positifs.
+fn reach(p: &PState, t: &Track, w: &World) -> (f64, f64) {
+    let g = t.pad.gesture_range;
+    let (mut dn, mut up) = (0.0, 0.0);
+    let mut add = |span: f64, c: f64| {
+        for d in [-c * span, (1.0 - c) * span] {
+            dn += (-d).max(0.0);
+            up += d.max(0.0);
+        }
+    };
+    if p.srcs.is_empty() {
+        let a = match (p.x, p.y) {
+            (true, true) => (t.pad.ax + t.pad.ay) / 2.0,
+            (true, false) => t.pad.ax,
+            (false, true) => t.pad.ay,
+            _ => return (0.0, 0.0),
+        };
+        add(p.span(0, g), a);
+    }
+    for (i, s) in p.srcs.iter().enumerate() {
+        add(
+            p.span_eff(i, g),
+            s.pol.map_or_else(|| natural(w, s.slot), Pol::center),
+        );
+    }
+    (dn, up)
+}
+
+/// Les profondeurs qu'un tirage vient de changer (`before` : les parametres
+/// d'avant) gardent leur bouton dans sa portee sure : un lien ne ferme pas
+/// la coupure ni n'allonge l'attaque plus que le tirage n'en a le droit. Un
+/// lien qui n'a de place que de l'autre cote se retourne. Un bout de la
+/// course (0 ou 1) se borne tout seul ; une hauteur ne fait pas taire.
+pub fn tame(t: &mut Track, before: &BTreeMap<String, PState>, w: &World) {
+    for k in mod_changed(before, &t.params) {
+        let Some(c) = w.knobs.iter().find(|c| c.mkey.as_deref() == Some(&k)) else {
+            continue;
+        };
+        let Some((lo, hi)) = c.safe.filter(|_| !t.knob(&c.key).narrowed()) else {
+            continue;
+        };
+        let Some(p) = t.params.get(&k).filter(|_| semis(c).is_none()) else {
+            continue;
+        };
+        let mut p = p.clone();
+        let room_dn = if lo <= 0.0 {
+            1.0
+        } else {
+            (p.base - lo).max(0.0)
+        };
+        let room_up = if hi >= 1.0 {
+            1.0
+        } else {
+            (hi - p.base).max(0.0)
+        };
+        let fit = |p: &PState| {
+            let (dn, up) = reach(p, t, w);
+            let f = |room: f64, x: f64| if x > room { room / x } else { 1.0 };
+            f(room_dn, dn).min(f(room_up, up))
+        };
+        let mut f = fit(&p);
+        if f < 0.25 && p.srcs.len() <= 1 {
+            let mut q = p.clone();
+            q.inv = !q.inv;
+            if let Some(s) = q.srcs.first_mut() {
+                s.depth = -s.depth;
+            }
+            let g = fit(&q);
+            if g > f {
+                (p, f) = (q, g);
+            }
+        }
+        if f < 1.0 {
+            p.range *= f;
+            p.srcs.iter_mut().for_each(|s| s.depth *= f);
+        }
+        t.params.insert(k, p);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // MO
 // ---------------------------------------------------------------------------
 

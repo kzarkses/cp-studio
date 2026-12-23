@@ -173,6 +173,8 @@ impl App {
             "pad_knob_c" => self.fxc_selftest_pad_knob(2),
             "pad_knob_d" => self.fxc_selftest_pad_knob(3),
             "idle" => self.fxc_selftest_idle(),
+            "roll_go" => self.fxc_selftest_roll_go(),
+            "roll_see" => self.fxc_selftest_roll_see(),
             "src_check" => match (self.fxc.tk, self.fxc_source_fx()) {
                 (Some(t), Some(fx)) => {
                     // Poser la Source montre son onglet : la suite du test
@@ -1895,6 +1897,76 @@ impl App {
             mods,
         });
         true
+    }
+
+    /// UN VRAI TIRAGE DE TOUT, sur CP Source : « Everything » a fond, quatre
+    /// Fresh, puis des Variations. Les reglages de ROLL de l'utilisateur
+    /// reviennent.
+    fn fxc_selftest_roll_go(&mut self) -> String {
+        use cp_fxc::rollall::{Mode, Preset};
+        let k = self.fxc.stats.get("roll_test").copied().unwrap_or(0);
+        if k == 0 {
+            self.fxc.hist.remove(&self.fxc.guid);
+        }
+        let mut s = cp_fxc::roll::Settings::default();
+        Preset::Everything.apply(&mut s);
+        if k >= 4 {
+            s.mode = Mode::Variation;
+            s.intensity = 0.3;
+        }
+        let his = std::mem::replace(&mut self.fxc.roll, s);
+        let t0 = std::time::Instant::now();
+        self.fxc_roll(None);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        self.fxc.roll = his;
+        self.fxc_count("roll_test");
+        format!("rgo k={k} ms={ms:.0}")
+    }
+
+    /// Ce que le tirage a laisse, relu dans REAPER : ses valeurs sont celles
+    /// de l'histoire, il s'entend, les niveaux n'ont pas bouge.
+    fn fxc_selftest_roll_see(&mut self) -> String {
+        use cp_fxc::rollall::key::{self, Key};
+        use cp_fxc::rollear;
+        let Some((t, sfx)) = self.fxc_selftest_init_track() else {
+            return "rsee src=0".into();
+        };
+        self.fxc_read_values(true);
+        let w = self.fxc_roll_world();
+        let Some(player) = self.fxc_roll_player(t) else {
+            return "rsee ear=0".into();
+        };
+        let sc = player.scene(&w, &self.fxc.t, &[], false);
+        let (band, lost) = rollear::judge(&rollear::fresh_scene(&sc));
+        let db = rollear::listen(&sc);
+        let level = self.r.xc_get(t, sfx, cp_source::p::LEVEL);
+        let h = self.fxc.hist.get(&self.fxc.guid);
+        let left = h.and_then(|h| h.current()).map(|e| e.snap.clone());
+        let left = left.unwrap_or_default();
+        let (mut far, mut worst) = (0.0f64, String::from("-"));
+        for c in &w.knobs {
+            let sys = matches!(key::parse(&c.key), Some(Key::Src(_) | Key::Seq(_)));
+            let Some(v) = left.vals.get(&c.key).filter(|_| sys) else {
+                continue;
+            };
+            if (v - c.v).abs() > far {
+                (far, worst) = ((v - c.v).abs(), c.key.clone());
+            }
+        }
+        let first = h.and_then(|h| h.entries.first()).map(|e| &e.snap.vals);
+        let was = first.and_then(|v| v.get(&key::src(cp_source::p::LEVEL)).copied());
+        format!(
+            "rsee ear=1 ok={} db={db:.0} lo={:.0} hi={:.0} lost={} far={far:.4} worst={worst} level={} home={} n={} seq={} links={}",
+            (band.miss(db) <= 1.0) as u8,
+            band.lo,
+            band.hi,
+            lost as u8,
+            was.is_none_or(|v| (v - level).abs() < 1e-3) as u8,
+            h.and_then(|h| h.home.as_ref()).map_or(-1, |x| x.n as i64),
+            h.map_or(0, |h| h.entries.len()),
+            player.now.seq.is_some() as u8,
+            self.fxc.plan.internal.len() + self.fxc.plan.links.len(),
+        )
     }
 
     /// UNE PISTE NEUVE, CE QU'ELLE MONTRE SANS L'AVOIR : quatre formes vides

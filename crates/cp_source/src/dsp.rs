@@ -197,12 +197,15 @@ pub(crate) fn tanh(x: f64) -> f64 {
     (n / d).clamp(-1.0, 1.0)
 }
 
-/// La saturation : `tanh(x g) / g`, g = 1 + 6 d. A d = 0 elle est NEUTRE (la
-/// v0.2 y laissait un tanh), et elle s'ouvre en fondu sur d de 0 a 0,05 : le
-/// premier cran du bouton ne saute pas.
+/// La saturation d'AVANT (v0.3, l'oracle fige) : `tanh(x g) / g`. Elle
+/// baissait le son de 14 dB, bouton a fond.
 #[cfg(test)]
 pub(crate) fn drive(x: f64, d: f64) -> f64 {
-    drive_by(x, d, drive_open(d))
+    if d <= 0.0 {
+        return x;
+    }
+    let g = 1.0 + 6.0 * d;
+    x + (tanh(x * g) / g - x) * drive_open(d)
 }
 
 /// Son ouverture. Le moteur la LISSE a part : prise de la valeur lissee, un
@@ -212,14 +215,28 @@ pub(crate) fn drive_open(d: f64) -> f64 {
     (d * 20.0).clamp(0.0, 1.0)
 }
 
+/// La saturation : `tanh(x g) m`, g = 1 + 6 d. `m` rend au son l'energie que
+/// la courbe lui prend (celle d'un signal de crete [`DRIVE_AT`]) : Drive MORD
+/// sans baisser le volume. A d = 0 elle est NEUTRE (la v0.2 y laissait un
+/// tanh), et elle s'ouvre en fondu (`open`) sur d de 0 a 0,05 : le premier
+/// cran du bouton ne saute pas.
 #[inline]
 pub(crate) fn drive_by(x: f64, d: f64, open: f64) -> f64 {
     if d <= 0.0 {
         return x;
     }
     let g = 1.0 + 6.0 * d;
-    let t = tanh(x * g) / g;
+    let t = tanh(x * g) * drive_makeup(g);
     x + (t - x) * open
+}
+
+/// La crete du son pour lequel la compensation de Drive est juste.
+const DRIVE_AT: f64 = 0.8;
+
+#[inline]
+fn drive_makeup(g: f64) -> f64 {
+    const E: f64 = DRIVE_AT * DRIVE_AT / 2.0;
+    (1.0 + g * g * E).sqrt() / g
 }
 
 /// `2^x` sans appel de bibliotheque : `x = i + f`, `i` l'entier d'en
@@ -502,8 +519,7 @@ mod tests {
             let x = xi as f64 * 0.1;
             assert!((tanh(x) - x.tanh()).abs() < 2e-4, "{x}");
         }
-        assert_eq!(drive(0.8, 0.0), 0.8);
-        assert!(drive(0.8, 1.0) < 0.2);
+        assert_eq!(drive_by(0.8, 0.0, 0.0), 0.8);
         let g = GTable::new(48000.0);
         for oct in [0.0, 1.3, 5.5, 8.0] {
             let fc = 20.0 * f64::exp2(oct);
@@ -516,6 +532,38 @@ mod tests {
         let low = GTable::new(32000.0);
         let cap = (std::f64::consts::PI * 0.45).tan();
         assert!((low.at(CUT_OCT) - cap).abs() < 1e-9);
+    }
+
+    /// Drive mord sans baisser le volume : d'un bout a l'autre du bouton,
+    /// l'energie d'un sinus ou d'une dent de scie ne baisse pas de plus de 3 dB (la loi
+    /// d'avant en perdait 14).
+    #[test]
+    fn drive_keeps_the_loudness() {
+        let rms = |f: &dyn Fn(f64) -> f64, saw: bool, a: f64, d: f64| {
+            let s: f64 = (0..4800)
+                .map(|i| {
+                    let ph = i as f64 / 480.0 % 1.0;
+                    let x = match saw {
+                        true => 2.0 * ph - 1.0,
+                        false => (std::f64::consts::TAU * ph).sin(),
+                    };
+                    f(drive_by(a * x, d, drive_open(d))).powi(2)
+                })
+                .sum();
+            10.0 * (s / 4800.0).log10()
+        };
+        for saw in [false, true] {
+            for a in [0.35, 0.6, 1.0] {
+                let clean = rms(&|x| x, saw, a, 0.0);
+                for k in 1..=20 {
+                    let d = k as f64 / 20.0;
+                    let db = rms(&|x| x, saw, a, d) - clean;
+                    assert!(db > -3.0 && db < 7.0, "{saw} {a} {d} : {db:.1} dB");
+                }
+            }
+        }
+        // Le premier cran ne saute pas.
+        assert!((drive_by(0.8, 0.002, drive_open(0.002)) - 0.8).abs() < 0.02);
     }
 
     #[test]

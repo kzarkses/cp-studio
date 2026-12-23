@@ -116,7 +116,7 @@ fn read(_: &str) -> f64 {
 fn new_keys(w: &World) -> Vec<String> {
     w.knobs
         .iter()
-        .filter(|c| c.area != Area::Fx)
+        .filter(|c| c.area != Area::Fx && c.default_in)
         .filter_map(|c| c.mkey.clone())
         .collect()
 }
@@ -413,7 +413,7 @@ fn mo_never_touches_a_locked_knob() {
     t.knob_mut(&key::mac(1)).lock = true;
     t.knob_mut(&pool[0]).lock = true;
     t.param_mut(&pool[0]).srcs = vec![Src::new(301, 0.5)];
-    let pool = crate::rollall::axis_pool(&pool, &t);
+    let pool = crate::rollall::axis_pool(&pool, &t, &|_| crate::rollsafe::Safe::Free);
     let before = t.params.clone();
     let mut rng = Rng::new(6);
     for _ in 0..20 {

@@ -401,6 +401,7 @@ fn roll_leaves_what_nobody_hears() {
                 macros: None,
                 span: (0.0, 1.0),
                 guids: &guids,
+                bpm: 120.0,
             },
             &|_| false,
         )

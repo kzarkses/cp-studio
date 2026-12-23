@@ -17,23 +17,46 @@
 //! pad ; le retour refait les liens et la table de la modulation interne de
 //! CP Source (`fxc_apply`).
 //!
-//! LA MODULATION ([`App::fxc_roll_mod`], `cp_fxc::rollmod`) : MO, XY, N et R
-//! sur les parametres d'effets suivis (leur loi d'avant) et sur chaque bouton
-//! de la portee, apres les valeurs. Avec « Lock what I touched », un geste a
-//! la main sur des liens verrouille son bouton ([`App::fxc_roll_watch`]).
+//! UN TIRAGE SE FAIT A BLANC (`cp_fxc::rollear`) : les valeurs, puis MO, XY,
+//! N et R (sur les parametres d'effets suivis et sur chaque bouton de la
+//! portee) sur une copie du modele ; CP Source les joue hors ligne ; le
+//! premier qui s'entend s'ecrit, d'un coup ([`App::fxc_roll_put`]). Variation
+//! et Musical partent du DEPART que l'histoire garde, pas du tirage d'avant.
+//! Les effets ne s'ecoutent pas d'avance : [`App::fxc_roll_listen`] compare,
+//! juste apres, la crete de la Source a celle de la piste, et retire les
+//! effets qui la font taire.
+//!
+//! Avec « Lock what I touched », un geste a la main sur des liens verrouille
+//! son bouton ([`App::fxc_roll_watch`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Instant;
 
-use cp_fxc::model::PState;
-use cp_fxc::roll::{self, Axis};
-use cp_fxc::rollall::{self, PadK, Snap, Undo, World, key, key::Key};
+use cp_fxc::model::{PState, Track, split_pkey};
+use cp_fxc::roll::{self, Axis, Settings};
+use cp_fxc::rollall::{self, Area, PadK, Snap, Sub, Undo, World, key, key::Key};
+use cp_fxc::rollear::{self, Draw, Job, Player, Scene, Verdict};
 use cp_fxc::rollmod;
+use cp_fxc::seqclip::Pattern;
 use cp_fxc::slots::{FxKind, shapes};
 use cp_fxcview::panels::{SEQ, SRC, lane_base};
 use cp_fxcview::{Act, Ctl, rollui};
 use cp_sys::fxc::Tk;
 
 use crate::App;
+
+/// Un tirage qui a touche aux effets, le temps de savoir si la piste sonne
+/// encore.
+pub(crate) struct RollWatch {
+    guid: String,
+    watch: rollear::Watch,
+    last: Instant,
+    /// La piste d'avant le tirage, ce qu'il pouvait tirer.
+    before: Snap,
+    settings: Settings,
+    tries: u8,
+}
 
 impl Undo for App {
     fn undo_begin(&mut self) {
@@ -73,6 +96,11 @@ impl App {
     /// Tout ce qu'un tirage peut prendre sur la piste montree (la recette de
     /// la vue, sur l'etat du module).
     pub(crate) fn fxc_roll_world(&self) -> World {
+        self.fxc_roll_world_of(&self.fxc.t)
+    }
+
+    /// Le meme, avec un autre modele (celui que P vient de tirer).
+    fn fxc_roll_world_of(&self, t: &Track) -> World {
         let p = &self.fxc;
         let s = &p.roll;
         let span = (s.base_min.min(s.base_max), s.base_min.max(s.base_max));
@@ -80,7 +108,7 @@ impl App {
         let guids = self.fxc_guids();
         rollui::world(
             &rollui::Inputs {
-                t: &p.t,
+                t,
                 fx: &p.rows,
                 source: p.source.as_ref(),
                 seq: p.seq.as_ref(),
@@ -88,6 +116,7 @@ impl App {
                 macros: bridge.then_some(p.macros),
                 span,
                 guids: &guids,
+                bpm: p.amp_tempo.bpm,
             },
             &|k| p.unlinkable.contains(k),
         )
@@ -105,41 +134,484 @@ impl App {
         )
     }
 
-    /// Les boutons, les pas, les formes et le pad d'un tirage, ecrits. Rend
-    /// les valeurs du monde apres le tirage.
-    pub(crate) fn fxc_roll_plan(
+    /// Tous les axes armes et toute la portee (ou un seul axe), en UN pas
+    /// d'annulation ; le tirage entre dans l'histoire de la piste.
+    pub(crate) fn fxc_roll(&mut self, only: Option<Axis>) {
+        let Some(t) = self.fxc_t() else { return };
+        let guid = self.fxc.guid.clone();
+        // Deux tirages coup sur coup : CP Source ne dit pas encore ce que le
+        // premier lui a ecrit ; la piste est comme il l'a laissee.
+        let known = self
+            .fxc
+            .roll_at
+            .take()
+            .filter(|(g, at)| *g == guid && at.elapsed().as_millis() < 700)
+            .filter(|_| self.r.xc_undo_label() == rollall::UNDO_ROLL)
+            .and_then(|_| Some(self.fxc.hist.get(&guid)?.current()?.snap.clone()));
+        let before = known.clone().unwrap_or_else(|| self.fxc_roll_snap(None));
+        let s = self.fxc.roll.clone();
+        let around = only.is_none() && rollear::around(s.mode);
+        let loose = self.fxc_roll_loose();
+        let home = self.fxc.hist.entry(guid.clone()).or_default().begin(
+            before.clone(),
+            around,
+            &|a, b| rollear::same(a, b, &|k| loose.contains(k)),
+        );
+        self.fxc.roll_watch = None;
+        let after = rollall::one_step(self, rollall::UNDO_ROLL, |app| {
+            app.fxc_roll_body(t, only, home.as_ref(), known.as_ref())
+        });
+        self.fxc.roll_at = Some((guid.clone(), Instant::now()));
+        // Un tirage qui a change les effets : la piste sonne-t-elle encore ?
+        let fx = |s: &Snap| -> Vec<(String, f64)> {
+            let it = s.vals.iter().filter(|(k, _)| key::is_fx(k));
+            it.map(|(k, v)| (k.clone(), *v)).collect()
+        };
+        let touched = before.order != after.order
+            || before.bypassed != after.bypassed
+            || fx(&before) != fx(&after)
+            || only.is_none() && s.mod_prob > 0.0;
+        if touched && !after.order.is_empty() && self.fxc.source.is_some() {
+            self.fxc.roll_watch = Some(RollWatch {
+                guid: guid.clone(),
+                watch: rollear::Watch::default(),
+                last: Instant::now(),
+                before,
+                settings: s,
+                tries: 0,
+            });
+        }
+        self.fxc.hist.entry(guid).or_default().done(after);
+        self.fxc.view.mark();
+    }
+
+    /// Un tirage (dans le pas d'annulation ouvert), autour de `home` s'il en
+    /// a un ; `known` : ce que le tirage d'il y a un instant a laisse. Rend
+    /// son instantane.
+    fn fxc_roll_body(
         &mut self,
         t: Tk,
-        s: &cp_fxc::roll::Settings,
-        fx_only: bool,
-    ) -> BTreeMap<String, f64> {
-        let w = self.fxc_roll_world();
-        let mut vals = world_vals(&w);
+        only: Option<Axis>,
+        home: Option<&Snap>,
+        known: Option<&Snap>,
+    ) -> Snap {
+        let mut s = self.fxc.roll.clone();
+        let armed: Vec<Axis> = roll::AXES
+            .into_iter()
+            .filter(|&a| only.map_or(s.is_armed(a), |o| o == a))
+            .collect();
+        let on = |a: Axis| armed.contains(&a);
+        let fx_only = only == Some(Axis::Bases);
+        if fx_only {
+            s.set_area(Area::Fx, true);
+        }
+        let values = only.is_none() || fx_only;
+        let (pool, fxs) = self.fxc_pool();
+        // Un parametre verrouille, ou sorti de ROLL par son menu : aucun axe
+        // ne le touche.
+        let rows = &self.fxc.rows;
+        let pool = rollall::axis_pool(&pool, &self.fxc.t, &|k| rollui::fx_safe_of(rows, k));
+        // MO sur une piste sans forme : elle en recoit une, si les formes
+        // sont dans la portee. A 0 (son defaut), il ne lie rien, et le dit.
+        if on(Axis::Mods) && s.mod_prob <= 0.0 {
+            self.fxc_say("MO is at 0 %: drag its button");
+        } else if on(Axis::Mods) && rollmod::wants_shape(&self.fxc_roll_world(), &s) {
+            self.fxc_roll_new_shape(&s);
+        }
+        let fresh = |mut w: World| {
+            for c in w.knobs.iter_mut().filter(|c| c.area == Area::Src) {
+                if let Some(v) = known.and_then(|k| k.vals.get(&c.key)) {
+                    c.v = *v;
+                }
+            }
+            w
+        };
+        let was = fresh(self.fxc_roll_world());
+        // P d'abord : ce qui est suivi decide de ce que les autres axes
+        // prennent.
+        let mut model = self.fxc.t.clone();
+        if on(Axis::Params) {
+            roll::select(&mut model, &pool, &s, &mut self.fxc.rng);
+            for k in &pool {
+                if model
+                    .params
+                    .get(k)
+                    .is_some_and(|p| p.sel && p.srcs.is_empty())
+                    && !self.fxc.t.params.get(k).is_some_and(|p| p.sel)
+                {
+                    model.param_mut(k).base = self.fxc_read_norm(k);
+                }
+            }
+        }
+        let axes: Vec<Axis> = [Axis::Mods, Axis::Xy, Axis::Invert, Axis::Ranges]
+            .into_iter()
+            .filter(|a| on(*a))
+            .collect();
+        let mut w = fresh(self.fxc_roll_world_of(&model));
+        if let Some(h) = home {
+            let p = on(Axis::Params);
+            let links = |k: &str| !axes.is_empty() && !(p && pool.iter().any(|x| x == k));
+            (w, model) = rollear::at_home(&w, &model, &s, h, &links);
+        }
         let ctx = self.fxc_roll_ctx();
-        let plan = rollall::plan(&w, &self.fxc.t, s, &ctx, &mut self.fxc.rng, fx_only);
-        for (k, v) in &plan.knobs {
-            self.fxc_roll_write(t, k, *v);
-            vals.insert(k.clone(), *v);
+        let reads = self.fxc_roll_reads(&w, &model, &s);
+        // L'OREILLE : la piste telle qu'elle est, et ce qu'un tirage doit
+        // rendre.
+        let ear = (values || !axes.is_empty())
+            .then(|| self.fxc_roll_player(t))
+            .flatten()
+            .map(|p| {
+                let start = p.scene(&w, &model, &[], false);
+                let (band, lost) = rollear::judge(&start);
+                (p, start, band, lost)
+            });
+        if values && ear.as_ref().is_some_and(|e| e.3) {
+            w = rollear::rescue(&w, &model, &s);
         }
-        for (l, k, v) in &plan.steps {
-            self.fxc_roll_write(t, &key::step(*l, *k), *v);
-            vals.insert(key::step(*l, *k), *v);
-        }
-        if !plan.steps.is_empty() {
-            self.fxc_refresh_js(FxKind::Seq);
-        }
-        if !plan.shapes.is_empty() {
-            self.fxc_roll_shapes(t, &plan.shapes);
-        }
-        if let Some((x, y)) = plan.pad {
-            self.fxc_roll_pad(x, y);
-            vals.insert(key::pad(PadK::X), self.fxc.t.pad.x);
-            vals.insert(key::pad(PadK::Y), self.fxc.t.pad.y);
-        }
-        if !plan.is_empty() {
+        let steps = values && s.scope_on(Area::Seq, Some(Sub::Steps));
+        let job = Job {
+            w: &w,
+            t: &model,
+            pool: &pool,
+            s: &s,
+            ctx: &ctx,
+            values,
+            fx_only,
+            axes: &axes,
+            reads: &reads,
+        };
+        let rng = &mut self.fxc.rng;
+        let d = match &ear {
+            Some((p, start, band, _)) => {
+                let (d, f) = rollear::search(*band, rollear::BUDGET, || {
+                    let d = job.draw(rng);
+                    let sc = p.scene(&d.world, &d.t, &d.mo.slots, steps);
+                    (d, (!sc.same(start)).then_some(sc))
+                });
+                self.host.info(&format!(
+                    "FX Constellation : ROLL, {} essai(s), {}",
+                    f.tries,
+                    f.db.map_or("rien a ecouter".into(), |x| format!(
+                        "{x:.0} dB ({:.0} a {:.0})",
+                        band.lo, band.hi
+                    ))
+                ));
+                if f.db.is_some_and(|x| x < band.lo - 14.0) {
+                    self.fxc_say("Still quiet: something locked or out of scope mutes it");
+                }
+                d
+            }
+            None => job.draw(rng),
+        };
+        let wrote = self.fxc_roll_put(t, &was, &d);
+        if !wrote.is_empty() || !d.plan.is_empty() {
             self.fxc_count("roll_all");
         }
-        vals
+        if on(Axis::Bypass) {
+            let en = roll::bypass(fxs.len(), s.bypass_pct, &mut self.fxc.rng);
+            let set: Vec<(usize, bool)> = fxs
+                .iter()
+                .zip(en)
+                .filter_map(|(g, e)| Some((self.fxc.chain.index_of(g)?, e)))
+                .collect();
+            crate::fxc_soft::switch(&self.r, t, &set);
+        }
+        if on(Axis::Order) && fxs.len() > 1 {
+            self.fxc_shuffle(&fxs);
+        }
+        if self.fxc.t.tracked_count() > 0 && !self.fxc.t.pad.granular {
+            self.fxc_ensure_bridge();
+        }
+        self.fxc_count("roll");
+        self.fxc_roll_settle();
+        let mut after = self.fxc_roll_after(&wrote);
+        // Ce que CP Source ne dit pas encore.
+        for c in d.world.knobs.iter().filter(|c| c.area == Area::Src) {
+            after.vals.insert(c.key.clone(), c.v);
+        }
+        after
+    }
+
+    /// Les liens, la chaine qu'ils demandent (un bus pose ou retire) et
+    /// l'etat, dans le meme pas d'annulation.
+    fn fxc_roll_settle(&mut self) {
+        self.fxc_scan_chain();
+        self.fxc_changed();
+        self.fxc_apply();
+        if self.fxc_restructure() {
+            self.fxc_apply();
+        }
+        self.fxc_save_now();
+    }
+
+    /// L'instantane d'apres : relu, un effet range ce qu'on lui ecrit a ses
+    /// crans (`wrote` : les reglages ecrits).
+    fn fxc_roll_after(&mut self, wrote: &[String]) -> Snap {
+        for k in wrote.iter().filter(|k| key::is_fx(k)) {
+            if self.fxc.t.params.get(k).is_some_and(|p| p.sel) {
+                continue;
+            }
+            let v = self.fxc_read_norm(k);
+            let mut rows = self.fxc.rows.iter_mut().flat_map(|r| r.params.iter_mut());
+            if let Some(p) = rows.find(|p| p.key == *k) {
+                p.live = v;
+            }
+        }
+        self.fxc_roll_snap(None)
+    }
+
+    /// ECRIT UN TIRAGE sur la piste, qui est comme `was`. Les valeurs
+    /// d'abord, par le modele d'avant (un reglage encore mene recoit sa
+    /// base : son lien, en partant, la rend), puis les liens. Rend les cles
+    /// ecrites.
+    fn fxc_roll_put(&mut self, t: Tk, was: &World, d: &Draw) -> Vec<String> {
+        let (now, want) = (world_vals(was), world_vals(&d.world));
+        let pad = [key::pad(PadK::X), key::pad(PadK::Y)];
+        let wrote: Vec<String> = want
+            .iter()
+            .filter(|(k, v)| now.get(*k).is_none_or(|x| (x - **v).abs() > 1e-9))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in wrote.iter().filter(|k| !pad.contains(k)) {
+            self.fxc_roll_write(t, k, want[k]);
+        }
+        if wrote.iter().any(|k| pad.contains(k)) {
+            self.fxc_roll_pad(want[&pad[0]], want[&pad[1]]);
+        }
+        self.fxc_refresh_js(FxKind::Seq);
+        let shapes: Vec<(usize, cp_shape::Shape)> = d
+            .world
+            .shapes
+            .iter()
+            .filter(|s| !was.shapes.contains(s))
+            .cloned()
+            .collect();
+        if !shapes.is_empty() {
+            self.fxc_roll_shapes(t, &shapes);
+        }
+        self.fxc.t.params = d.t.params.clone();
+        for slot in &d.mo.slots {
+            self.fxc_arm(*slot);
+        }
+        if d.mo.empty {
+            self.fxc_say("MO: no shape to link on this track");
+        }
+        wrote
+    }
+
+    /// Ce qui bouge sans qu'on y touche : les pas d'une voie qui mute, le
+    /// pad qui marche, un parametre d'un effet d'un autre que rien ne suit.
+    fn fxc_roll_loose(&self) -> BTreeSet<String> {
+        let p = &self.fxc;
+        let mut out = BTreeSet::new();
+        for r in p.rows.iter().filter(|r| !r.house) {
+            let free = |k: &str| !p.t.params.get(k).is_some_and(|s| s.sel);
+            out.extend(r.params.iter().map(|x| x.key.clone()).filter(|k| free(k)));
+        }
+        if let Some(j) = &p.seq {
+            for l in (0..9).filter(|&l| j.r(lane_base(l) + 18) > 0.0) {
+                out.extend((0..16).map(|k| key::step(l, k)));
+            }
+        }
+        let walks = p.t.pad.nav_on && p.t.pad.nav != cp_fxc::model::Nav::Manual;
+        if walks || p.plan.pad_link_x || p.plan.pad_link_y {
+            out.extend([key::pad(PadK::X), key::pad(PadK::Y)]);
+        }
+        out
+    }
+
+    // -----------------------------------------------------------------------
+    // L'oreille
+    // -----------------------------------------------------------------------
+
+    /// Le son du fichier `path`, decode (garde) ; aucun : illisible, ou trop
+    /// long pour l'attendre pendant un clic.
+    fn fxc_roll_sound(&mut self, path: &str) -> Option<Arc<cp_source::Sample>> {
+        const BYTES: u64 = 48 << 20;
+        if !self.fxc.roll_sounds.contains_key(path) {
+            if self.fxc.roll_sounds.len() >= 6 {
+                self.fxc.roll_sounds.clear();
+            }
+            let s = std::fs::metadata(path)
+                .is_ok_and(|m| m.len() <= BYTES)
+                .then(|| std::fs::read(path).ok())
+                .flatten()
+                .and_then(|b| cp_source::Sample::from_wav(&b))
+                .map(Arc::new);
+            self.fxc.roll_sounds.insert(path.to_string(), s);
+        }
+        self.fxc.roll_sounds.get(path).cloned().flatten()
+    }
+
+    /// La piste, pour l'oreille : CP Source telle qu'elle est reglee (un
+    /// reglage mene : sa base), ses sons, ses formes, le pattern du
+    /// sequenceur. Aucune : pas de Source, ou un son qu'on ne peut pas lire
+    /// (rien a juger).
+    pub(crate) fn fxc_roll_player(&mut self, t: Tk) -> Option<Player> {
+        use cp_source::{LAYERS, N_PARAMS, PARAMS, is_output, mailbox, modu};
+        let sfx = self.fxc.chain.find(FxKind::Source)?;
+        let source = self.fxc.chain.fx.get(sfx)?.guid.clone();
+        let j = self.fxc.source.as_ref().filter(|j| j.enabled)?;
+        // Ses boites aux lettres, ses sorties, ses profondeurs : pas des
+        // reglages.
+        let skip = |i: usize| {
+            is_output(i) || mailbox::PARAMS.contains(&i) || (modu::MAILBOX..modu::END).contains(&i)
+        };
+        let mut vals: [f64; N_PARAMS] = std::array::from_fn(|i| match j.has(i) && !skip(i) {
+            true => j.n(i),
+            false => PARAMS[i].1,
+        });
+        for (k, ps) in self.fxc.t.params.iter().filter(|(_, ps)| ps.sel) {
+            match split_pkey(k) {
+                Some((g, i)) if g == source && i < N_PARAMS => vals[i] = ps.base,
+                _ => {}
+            }
+        }
+        let mut now = Scene::new(vals);
+        for l in 0..LAYERS {
+            let slot = mailbox::slot_of(self.r.xc_get(t, sfx, mailbox::PARAMS[l]));
+            if slot == 0 || self.fxc.source_samples[l].is_empty() {
+                continue;
+            }
+            let path = std::fs::read_to_string(mailbox::path(slot)).ok()?;
+            if let Some(p) = mailbox::request(&path) {
+                now.samples[l] = Some(self.fxc_roll_sound(p)?);
+            }
+        }
+        now.seq = self
+            .fxc
+            .seq
+            .as_ref()
+            .filter(|j| j.enabled && j.r(0) >= 0.5 && j.has(Pattern::param_of(206)))
+            .map(|j| Pattern::from_params(|p| j.r(p)));
+        now.bpm = self.fxc.amp_tempo.bpm;
+        now.bar = self.fxc.amp_tempo.bar;
+        let playing = (1..=shapes::SLOTS)
+            .filter_map(|n| Some((n, self.srcmod_shape(n)?)))
+            .collect();
+        Some(Player {
+            now,
+            source,
+            chain: self.fxc.chain.clone(),
+            ctx: cp_fxc::links::Ctx {
+                suni: self.fxc_shape_unis(),
+                ..Default::default()
+            },
+            shapes: playing,
+            amp: self.srcmod_amp(t),
+        })
+    }
+
+    /// A chaque image : la piste sonne-t-elle encore apres le dernier tirage
+    /// ? La Source joue et la piste se tait : les effets se retirent, deux
+    /// fois ; puis ceux d'avant reviennent ; puis leurs sorties a leur
+    /// portee sure. Un geste sur la fenetre arrete la surveillance.
+    pub(crate) fn fxc_roll_listen(&mut self) {
+        let Some(mut rw) = self.fxc.roll_watch.take() else {
+            return;
+        };
+        if rw.guid != self.fxc.guid || self.fxc.view.dragging() {
+            return;
+        }
+        // Curseur presque ferme : sa crete ne dit plus rien.
+        let Some(gain) = self.r.track_open(&rw.guid).filter(|g| *g > 0.02) else {
+            return;
+        };
+        let now = Instant::now();
+        let dt = now.duration_since(rw.last).as_secs_f64();
+        rw.last = now;
+        let src = self
+            .fxc
+            .source
+            .as_ref()
+            .map_or(0.0, |j| j.n(cp_source::p::PEAK_OUT));
+        let trk = self.r.track_peak(&rw.guid) as f64 / gain;
+        match rw.watch.tick(dt, src, trk) {
+            Verdict::Wait => self.fxc.roll_watch = Some(rw),
+            Verdict::Fine => {}
+            Verdict::Lost => self.fxc_roll_fix(rw),
+        }
+    }
+
+    /// Les effets du dernier tirage font taire la piste : un pas de plus de
+    /// [`App::fxc_roll_listen`], dans l'histoire a la place du tirage.
+    fn fxc_roll_fix(&mut self, mut rw: RollWatch) {
+        let Some(t) = self.roll_t() else { return };
+        rw.tries += 1;
+        let again = rw.tries <= 2 && rw.settings.area_on(Area::Fx);
+        if !again {
+            rw.tries = rw.tries.max(3);
+        }
+        if rw.tries > 4 {
+            self.fxc_say("Something mutes this track after the Source");
+            return;
+        }
+        let tries = rw.tries;
+        let after = rollall::one_step(self, rollall::UNDO_ROLL, |app| {
+            if tries == 3 {
+                let snap = app.fxc_roll_fx_of(&rw.before);
+                app.fxc_roll_restore(t, &snap);
+                return app.fxc_roll_snap(None);
+            }
+            let was = app.fxc_roll_world();
+            let plan = if again {
+                // Depuis les effets d'avant le tirage.
+                let mut w = was.clone();
+                for c in w.knobs.iter_mut().filter(|c| key::is_fx(&c.key)) {
+                    if let Some(v) = rw.before.vals.get(&c.key) {
+                        c.v = *v;
+                    }
+                }
+                let ctx = app.fxc_roll_ctx();
+                let rng = &mut app.fxc.rng;
+                rollall::plan(&w, &app.fxc.t, &rw.settings, &ctx, rng, true)
+            } else {
+                rollall::Plan {
+                    knobs: rollear::rescue_fx(&was, &app.fxc.t),
+                    ..rollall::Plan::default()
+                }
+            };
+            let keys: Vec<String> = plan.knobs.iter().map(|k| k.0.clone()).collect();
+            for (k, v) in &plan.knobs {
+                app.fxc_roll_write(t, k, *v);
+            }
+            app.fxc_roll_settle();
+            app.fxc_roll_after(&keys)
+        });
+        self.fxc
+            .hist
+            .entry(rw.guid.clone())
+            .or_default()
+            .amend(after);
+        self.fxc_count("roll_fx_again");
+        self.fxc_say("The effects went silent: rolled again");
+        rw.watch = rollear::Watch::default();
+        rw.last = Instant::now();
+        self.fxc.roll_watch = Some(rw);
+        self.fxc.view.mark();
+    }
+
+    /// La piste d'aujourd'hui avec les effets de `before` : leurs valeurs,
+    /// leurs liens, leur ordre, leurs contournements.
+    fn fxc_roll_fx_of(&self, before: &Snap) -> Snap {
+        let mut s = self.fxc_roll_snap(None);
+        for (k, v) in s.vals.iter_mut().filter(|(k, _)| key::is_fx(k)) {
+            if let Some(x) = before.vals.get(k) {
+                *v = *x;
+            }
+        }
+        if let Some(old) = cp_fxc::store::decode(&before.model) {
+            let fxs = &before.order;
+            let mine = |k: &str| split_pkey(k).is_some_and(|(g, _)| fxs.iter().any(|f| f == g));
+            let mut m = self.fxc.t.clone();
+            m.params.retain(|k, _| !mine(k));
+            m.params
+                .extend(old.params.into_iter().filter(|(k, _)| mine(k)));
+            s.model = cp_fxc::store::encode(&m);
+        }
+        s.order = before.order.clone();
+        s.bypassed = before.bypassed.clone();
+        s
     }
 
     /// Le pad a ce point (son ancre suit). Ses deux axes menes par des
@@ -258,7 +730,10 @@ impl App {
         let Some(snap) = h.pick(i).cloned() else {
             return;
         };
+        // Choisi : Variation repart de lui.
+        h.start_here();
         let n = h.current().map_or(0, |e| e.n);
+        self.fxc.roll_watch = None;
         rollall::one_step(self, rollall::UNDO_BACK, |app| {
             app.fxc_roll_restore(t, &snap)
         });
@@ -269,13 +744,22 @@ impl App {
     fn fxc_roll_restore(&mut self, t: Tk, snap: &Snap) {
         // Les valeurs d'avant le retour (le modele n'est pas encore remis).
         let now = world_vals(&self.fxc_roll_world());
+        // Les valeurs avant le modele : un reglage encore mene recoit sa
+        // base, que son lien rend en partant (ecrite apres, elle etait
+        // perdue). Le pad apres : sa place est dans le modele.
+        let (pad, vals): (Vec<_>, Vec<_>) = rollall::writes(&now, snap)
+            .into_iter()
+            .partition(|(k, _)| matches!(key::parse(k), Some(Key::Pad(_))));
+        for (k, v) in vals {
+            self.fxc_roll_write(t, &k, v);
+        }
         // Le modele : les parametres suivis, leurs bases, le pad ; ce que
         // ROLL sait de chaque bouton reste (des reglages, pas un tirage).
         if let Some(mut m) = cp_fxc::store::decode(&snap.model) {
             m.rk = std::mem::take(&mut self.fxc.t.rk);
             self.fxc.t = m;
         }
-        for (k, v) in rollall::writes(&now, snap) {
+        for (k, v) in pad {
             self.fxc_roll_write(t, &k, v);
         }
         self.fxc_refresh_js(FxKind::Seq);
@@ -315,60 +799,10 @@ impl App {
         self.fxc_save_now();
     }
 
-    /// MO, XY, N, R (apres les valeurs) : les parametres d'effets suivis du
-    /// pool (`pool`, leur loi d'avant, `roll`) et chaque bouton de la portee
-    /// (`rollmod`). Une piste sans forme en recoit une si MO lie et que les
-    /// formes sont dans la portee ; les sources posees s'allument.
-    pub(crate) fn fxc_roll_mod(
-        &mut self,
-        s: &roll::Settings,
-        pool: &[String],
-        on: &dyn Fn(Axis) -> bool,
-    ) {
-        if ![Axis::Mods, Axis::Xy, Axis::Invert, Axis::Ranges]
-            .into_iter()
-            .any(on)
-        {
-            return;
-        }
-        let ctx = self.fxc_roll_ctx();
-        let mut w = self.fxc_roll_world();
-        if on(Axis::Mods) && s.mod_prob > 0.0 {
-            if rollmod::wants_shape(&w, s) && self.fxc_roll_new_shape(s) {
-                w = self.fxc_roll_world();
-            }
-            let reads = self.fxc_roll_reads(&w, s);
-            let read = |k: &str| reads.get(k).copied().unwrap_or(0.5);
-            let mo = rollmod::mods(&mut self.fxc.t, pool, &w, s, &ctx, &mut self.fxc.rng, &read);
-            for slot in &mo.slots {
-                self.fxc_arm(*slot);
-            }
-            if mo.empty {
-                self.fxc_say("MO: no shape to link on this track");
-            }
-        } else if on(Axis::Mods) {
-            // « Modulated » a 0 (son defaut) : MO ne lie rien, et le dit.
-            self.fxc_say("MO is at 0 %: drag its button");
-        }
-        if on(Axis::Xy) {
-            roll::xy(&mut self.fxc.t, pool, s.exclusive_xy, &mut self.fxc.rng);
-            let reads = self.fxc_roll_reads(&w, s);
-            let read = |k: &str| reads.get(k).copied().unwrap_or(0.5);
-            rollmod::xy(&mut self.fxc.t, &w, s, &ctx, &mut self.fxc.rng, &read);
-        }
-        if on(Axis::Invert) {
-            roll::invert(&mut self.fxc.t, pool, &mut self.fxc.rng);
-            rollmod::invert(&mut self.fxc.t, &w, s, &mut self.fxc.rng);
-        }
-        if on(Axis::Ranges) {
-            rollmod::ranges(&mut self.fxc.t, pool, &w, s, &ctx, &mut self.fxc.rng);
-        }
-    }
-
     /// La valeur de chaque parametre que la modulation peut prendre (la base
     /// d'un bouton qui commence a suivre le pad ou une source).
-    fn fxc_roll_reads(&self, w: &World, s: &roll::Settings) -> BTreeMap<String, f64> {
-        rollmod::targets(w, &self.fxc.t, s)
+    fn fxc_roll_reads(&self, w: &World, t: &Track, s: &Settings) -> BTreeMap<String, f64> {
+        rollmod::targets(w, t, s)
             .into_iter()
             .map(|x| {
                 let v = self.fxc_read_norm(&x.mkey);
@@ -380,7 +814,7 @@ impl App {
     /// Une forme pour MO sur une piste qui n'en a pas : une boucle tiree
     /// (`roll::roll_slot`, les reglages « Modulators ») dans le premier slot
     /// libre. Rend vrai si elle est posee.
-    fn fxc_roll_new_shape(&mut self, s: &roll::Settings) -> bool {
+    fn fxc_roll_new_shape(&mut self, s: &Settings) -> bool {
         let Some(t) = self.roll_t() else { return false };
         if self.fxc_ensure_shapes().is_none() {
             return false;

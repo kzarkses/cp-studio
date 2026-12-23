@@ -717,3 +717,50 @@ fn the_axis_tips_speak_of_every_knob() {
     let path = std::env::temp_dir().join("cp_fxc_roll_axis_tips.png");
     std::fs::write(&path, cp_gfx::png::encode(&bench.s)).unwrap();
 }
+
+/// La surete a l'ecran : les niveaux sont hors de ROLL (leur petit carre
+/// eteint), une coupure montre sa portee sure ; l'ouvrir en entier se garde.
+#[test]
+fn the_menu_shows_the_safe_range() {
+    use cp_source::p as sp;
+    let (w, src, guids) = full();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let th = Theme::dark(1.0);
+    let d = Data {
+        source: Some(&src),
+        guids: guids.clone(),
+        ..data(&w, &p)
+    };
+    let world = rollui::world_of(&d);
+    let find = |i: usize| world.knobs.iter().find(|c| c.key == key::src(i)).unwrap();
+    assert!(!find(sp::LEVEL).default_in && find(sp::CUTOFF).default_in);
+    assert!(find(sp::ATTACK).safe.is_some_and(|s| s.1 < 0.35));
+    let mut v = fx_view();
+    v.src_open = 0xff;
+    v.show_panel("source");
+    v.layout(&d, &th, 1500.0, 1300.0);
+    let k = key::src(sp::CUTOFF);
+    let r = rect(&v, &Ctl::Js(SRC, sp::CUTOFF));
+    right_click(&mut v, r.cx(), r.cy());
+    v.layout(&d, &th, 1500.0, 1300.0);
+    let (x, y, _) = menu_row(&v, row::RANGE);
+    click(&mut v, x, y);
+    v.layout(&d, &th, 1500.0, 1300.0);
+    // Sa borne basse sure (38 %) tiree a fond a gauche : toute la course,
+    // et c'est un choix.
+    let r = rect(&v, &Ctl::RollMenu(row::RANGE_EDIT));
+    let Some(Act::Roll(op)) = v.event(&down(r.x + r.w * 0.36, r.cy(), Button::Left, none())) else {
+        panic!("la portee ne se tire pas");
+    };
+    let mut t = w.t.clone();
+    let mut s = w.roll.clone();
+    rollall::apply(&op, &mut t, &mut s);
+    let kn = t.knob(&k);
+    assert!((kn.lo - 0.36).abs() < 0.01 && kn.hi > 0.99, "{kn:?}");
+    let Some(Act::Roll(op)) = v.event(&mv(r.x - 40.0, r.cy(), none())) else {
+        panic!("la borne ne suit pas");
+    };
+    rollall::apply(&op, &mut t, &mut s);
+    let kn = t.knob(&k);
+    assert!(kn.lo == 0.0 && kn.narrowed(), "{kn:?}");
+}

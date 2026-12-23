@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use cp_fxc::model::{MAX_SOURCES, Nav, PState, Pad, Track, pkey, split_pkey};
 use cp_fxc::preset::{Preset, Snapshot, file_name, next_snapshot_name};
-use cp_fxc::roll::{self, AXES, Axis, Settings};
+use cp_fxc::roll::{self, AXES, Settings};
 use cp_fxc::rollall;
 use cp_fxc::slots::{Band, FxKind, band_of, bank, bridge, keys, sg};
 use cp_fxcview::panels::{
@@ -305,7 +305,7 @@ const M_DMOD: u32 = 5000;
 const M_DCLEAR: u32 = 9900;
 
 impl App {
-    fn fxc_t(&self) -> Option<Tk> {
+    pub(crate) fn fxc_t(&self) -> Option<Tk> {
         self.fxc.tk.filter(|&t| self.r.xc_guid(t).is_some())
     }
 
@@ -521,6 +521,10 @@ impl App {
         if let Act::Pop(ctx, out) = a {
             self.fxc_pop_out(ctx, out);
             return;
+        }
+        // Un geste apres un tirage : ses valeurs se relisent.
+        if !matches!(a, Act::Click(Ctl::Roll, _)) {
+            self.fxc.roll_at = None;
         }
         // Le geste que rejouera une question (menu, nom, confirmation).
         let top = self.fxc.ask.begin(&a);
@@ -2616,89 +2620,6 @@ impl App {
             .filter(|k| !self.fxc.unlinkable.contains(k))
             .collect();
         (keys, fx)
-    }
-
-    /// Tous les axes armes et toute la portee (ou un seul axe), en UN pas
-    /// d'annulation ; le tirage entre dans l'histoire de la piste.
-    pub(crate) fn fxc_roll(&mut self, only: Option<Axis>) {
-        let Some(t) = self.fxc_t() else { return };
-        let guid = self.fxc.guid.clone();
-        // L'etat d'avant le premier tirage : le debut de l'histoire.
-        let first = self
-            .fxc
-            .hist
-            .get(&guid)
-            .is_none_or(|h| h.entries.is_empty());
-        let before = first.then(|| self.fxc_roll_snap(None));
-        let after = rollall::one_step(self, rollall::UNDO_ROLL, |app| app.fxc_roll_body(t, only));
-        self.fxc.hist.entry(guid).or_default().push(before, after);
-        self.fxc.view.mark();
-    }
-
-    /// Un tirage (dans le pas d'annulation ouvert) ; rend son instantane.
-    fn fxc_roll_body(&mut self, t: Tk, only: Option<Axis>) -> rollall::Snap {
-        let s = self.fxc.roll.clone();
-        let on = |a: Axis| only.map_or(s.is_armed(a), |o| o == a);
-        let (pool, fxs) = self.fxc_pool();
-        // Un parametre verrouille, ou sorti de ROLL par son menu : aucun axe
-        // ne le touche.
-        let pool = rollall::axis_pool(&pool, &self.fxc.t);
-        if on(Axis::Params) {
-            roll::select(&mut self.fxc.t, &pool, &s, &mut self.fxc.rng);
-            for k in &pool {
-                if self
-                    .fxc
-                    .t
-                    .params
-                    .get(k)
-                    .is_some_and(|p| p.sel && p.srcs.is_empty())
-                {
-                    let v = self.fxc_read_norm(k);
-                    self.fxc.t.param_mut(k).base = v;
-                }
-            }
-        }
-        // B (la zone Effects) et toute la portee : chaque bouton par sa loi,
-        // son menu, l'intensite, le nombre, le mode (`rollall::plan`). Avant
-        // la modulation : un bouton que MO ou XY se mettent a mener part de
-        // sa valeur tiree (sa base est lue apres).
-        let fx_only = only == Some(Axis::Bases);
-        let vals = (only.is_none() || fx_only).then(|| {
-            let mut s2 = s.clone();
-            if fx_only {
-                s2.set_area(rollall::Area::Fx, true);
-            }
-            self.fxc_roll_plan(t, &s2, fx_only)
-        });
-        // MO, XY, N, R : les parametres d'effets suivis (leur loi d'avant)
-        // et chaque bouton de la portee (`cp_fxc::rollmod`).
-        self.fxc_roll_mod(&s, &pool, &on);
-        if on(Axis::Bypass) {
-            let en = roll::bypass(fxs.len(), s.bypass_pct, &mut self.fxc.rng);
-            let set: Vec<(usize, bool)> = fxs
-                .iter()
-                .zip(en)
-                .filter_map(|(g, e)| Some((self.fxc.chain.index_of(g)?, e)))
-                .collect();
-            crate::fxc_soft::switch(&self.r, t, &set);
-        }
-        if on(Axis::Order) && fxs.len() > 1 {
-            self.fxc_shuffle(&fxs);
-        }
-        if self.fxc.t.tracked_count() > 0 && !self.fxc.t.pad.granular {
-            self.fxc_ensure_bridge();
-        }
-        self.fxc_count("roll");
-        self.fxc_scan_chain();
-        self.fxc_changed();
-        // Les liens, la chaine qu'ils demandent (un bus pose ou retire) et
-        // l'etat dans le meme pas d'annulation.
-        self.fxc_apply();
-        if self.fxc_restructure() {
-            self.fxc_apply();
-        }
-        self.fxc_save_now();
-        self.fxc_roll_snap(vals)
     }
 
     /// Un nouvel ordre pour les effets du pool (les autres ne bougent pas).
