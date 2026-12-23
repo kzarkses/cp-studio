@@ -11,7 +11,7 @@ use cp_fxc::house::{self, ALL, Kind};
 
 /// La rangee d'un effet maison : ses curseurs (sans les vu-metres), leurs
 /// defauts, ceux de `set` (rang, valeur en unites du JSFX) en plus.
-fn house_row(g: &str, kind: Kind, set: &[(usize, f64)]) -> FxRow {
+pub(super) fn house_row(g: &str, kind: Kind, set: &[(usize, f64)]) -> FxRow {
     let params = kind
         .sliders()
         .iter()
@@ -43,10 +43,11 @@ fn house_row(g: &str, kind: Kind, set: &[(usize, f64)]) -> FxRow {
         house: true,
         format: "JS".into(),
         meters: kind.meters().map(|i| (i, 0.0)).collect(),
+        tile: None,
     }
 }
 
-fn third_row(g: &str, name: &str, n: usize) -> FxRow {
+pub(super) fn third_row(g: &str, name: &str, n: usize) -> FxRow {
     FxRow {
         guid: g.into(),
         name: name.into(),
@@ -74,6 +75,7 @@ fn third_row(g: &str, name: &str, n: usize) -> FxRow {
         house: false,
         format: "VST3".into(),
         meters: Vec::new(),
+        tile: None,
     }
 }
 

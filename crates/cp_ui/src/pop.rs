@@ -26,6 +26,7 @@ use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color};
 
 mod quick;
+pub use quick::batch::{BATCH_MAX, QuickBatch, QuickTile, at_text};
 pub use quick::{Glyph, QUICK_RECENT, QUICK_SIZE, QuickData, QuickGroup, QuickItem, QuickOut};
 
 use crate::paint::{Corners, rline, rline_c, rrect, rrect_c};
@@ -271,6 +272,30 @@ pub enum Out {
     /// Le menu rapide d'ajout d'effet (il reste ouvert ; l'appelant garde
     /// le reglage).
     Quick(QuickOut),
+    /// Les lots du menu rapide (il reste ouvert ; l'appelant pose les
+    /// effets, puis [`Pop::set_batch`]).
+    Batch(BatchOut),
+}
+
+/// Un geste des lots d'effets. Un effet du catalogue : son numero de ligne ;
+/// une tuile : son `uid`. La reserve : ce que la liste montrait.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BatchOut {
+    Roll(Vec<u32>),
+    /// Retirer une seule tuile au hasard.
+    One(u32, Vec<u32>),
+    /// Cet effet entre dans le lot, garde.
+    Into(u32),
+    Lock(u32),
+    Remove(u32),
+    Count(u8),
+    Knobs(bool),
+    /// Le lot d'avant (-1) ou d'apres (1).
+    Go(i32),
+    /// Le lot quitte la chaine, l'histoire se vide.
+    Drop,
+    /// Le lot reste, le prochain s'ajoute apres.
+    Keep,
 }
 
 impl Out {
@@ -507,6 +532,31 @@ impl Pop {
     /// taille rendent `Out::Quick` sans fermer.
     pub fn quick(ctx: u32, data: QuickData, x: f32, y: f32) -> Pop {
         Pop::new(ctx, Kind::Quick(Box::new(quick::Quick::new(data))), x, y)
+    }
+
+    /// L'etat des lots a change : le menu rapide ouvert le montre.
+    pub fn set_batch(&mut self, b: Option<QuickBatch>) {
+        if let Kind::Quick(q) = &mut self.kind {
+            if q.set_batch(b) {
+                self.stamp += 1;
+            }
+        }
+    }
+
+    /// Le menu rapide est ouvert.
+    pub fn is_quick(&self) -> bool {
+        matches!(self.kind, Kind::Quick(_))
+    }
+
+    /// Le menu rapide ouvert (les essais) : ou un tirage pioche, et combien.
+    pub fn quick_pool(&mut self) -> Option<(String, usize)> {
+        match &mut self.kind {
+            Kind::Quick(q) => {
+                let n = q.pool_ids().len();
+                Some((q.pool_name().to_string(), n))
+            }
+            _ => None,
+        }
     }
 
     /// Le menu rapide ouvert (les essais) : les noms montres, dans l'ordre.

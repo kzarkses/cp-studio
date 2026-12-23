@@ -79,6 +79,8 @@ pub enum Shade {
     Flat(Color, u8),
     /// Un trait plein de la couleur des bords (le trait sous les onglets).
     Rule,
+    /// Un bord seul, par-dessus une carte (une tuile du lot d'effets).
+    Edge(Color),
     /// Rien (une carte d'avant, dont le fond est celui du module).
     Nothing,
 }
@@ -2175,6 +2177,7 @@ fn fx_panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             "{hidden} params hidden by their name (MIDI, CC…)\nClick: show them, edit the words"
         ),
     );
+    x = batch_bar(b, d, r.x + b.s(60.0) + ig, x, by, sq);
     let sw = (x - ig - r.x).max(0.0);
     if sw >= b.s(60.0) {
         b.push(
@@ -2191,6 +2194,90 @@ fn fx_panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let top = fh + tk.sp.x6;
     let body = R::new(r.x, r.y + top, r.w, (r.h - top).max(0.0));
     params_tab(b, v, d, body)
+}
+
+/// LES LOTS D'EFFETS dans la barre de la chaine (la maquette
+/// `FxBatch.dc.html`), a gauche de `x` : le de et son nombre, l'histoire,
+/// Keep. Ce qui ne tient pas avant `min` ne se montre pas, le de en dernier
+/// (tout est aussi dans le menu d'ajout). Rend le nouveau `x`.
+fn batch_bar(b: &mut B, d: &Data, min: f32, x: f32, by: f32, h: f32) -> f32 {
+    use crate::batch as k;
+    let tk = b.tk;
+    let ig = tk.sp.x4;
+    let (at, of) = d.batch;
+    let die = format!("{} FX", d.roll.batch.clamp(1, cp_fxc::batch::MAX));
+    let dw = (tk.s(9.0) + tk.icon.md as f32 + tk.sp.x5 + tk.text_w(F::LabelSemi, &die) + tk.s(9.0))
+        .ceil();
+    let kw = (tk.text_w(F::LabelSemi, "Keep") + tk.s(18.0) + 2.0).ceil();
+    let (aw, nw) = (tk.s(20.0), tk.s(40.0));
+    let hw = 2.0 * aw + nw;
+    let mut x = x;
+    let mut take = |w: f32, after: f32| {
+        let ok = x - ig - w - after >= min;
+        if ok {
+            x -= ig + w;
+        }
+        ok.then_some(x)
+    };
+    if of > 0 {
+        if let Some(x) = take(kw, ig + hw + ig + dw) {
+            b.button(
+                R::new(x, by, kw, h),
+                Ctl::Batch(k::KEEP),
+                "Keep",
+                None,
+                false,
+                "Keep these FX: the next batch goes after them",
+            );
+        }
+        if let Some(x) = take(hw, ig + dw) {
+            b.panel(R::new(x, by, hw, h), Shade::Group);
+            let can = |back: bool| match at {
+                Some(i) if back => i > 0,
+                Some(i) => i + 1 < of,
+                None => true,
+            };
+            for (dx, ctl, icon, back, tip) in [
+                (0.0, k::PREV, Icon::ChevronLeft, true, "Previous batch"),
+                (aw + nw, k::NEXT, Icon::ChevronRight, false, "Next batch"),
+            ] {
+                b.button_ex(
+                    R::new(x + dx, by, aw, h),
+                    Ctl::Batch(ctl),
+                    "",
+                    Some(icon),
+                    false,
+                    can(back),
+                    Tone::Normal,
+                    tip,
+                );
+            }
+            b.text(
+                R::new(x + aw, by, nw, h),
+                &cp_ui::pop::at_text(at, of),
+                F::Label,
+                tk.c.bright,
+                Align::Center,
+            );
+        }
+    }
+    if let Some(x) = take(dw, 0.0) {
+        b.button_ex(
+            R::new(x, by, dw, h),
+            Ctl::Batch(k::ROLL),
+            &die,
+            Some(Icon::Dices),
+            true,
+            true,
+            Tone::Accent,
+            if of > 0 {
+                "Another batch: it replaces this one, except the FX you lock \u{00b7} right-click: how many"
+            } else {
+                "A batch of random FX at the end of the chain \u{00b7} right-click: how many"
+            },
+        );
+    }
+    x
 }
 
 pub(crate) fn keyboard(b: &mut B, _v: &View, d: &Data, r: R) {
@@ -2412,7 +2499,13 @@ pub(crate) fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, li
     let badge = format!("{tracked} / {}", f.params.len());
     let bw = (tk.text_w(F::Small, &badge) + 2.0 * tk.s(5.0) + 2.0).ceil();
     // Etroite, la carte garde le de et la punaise tant que le nom se lit.
-    let left = |n: f32| r.w - (x - r.x) - n * (ic + vg) - b.s(12.0);
+    // Une tuile d'un lot : son cadenas et son de d'abord.
+    let tw = if f.tile.is_some() {
+        2.0 * (ic + vg) + tk.sp.x4
+    } else {
+        0.0
+    };
+    let left = |n: f32| r.w - (x - r.x) - tw - n * (ic + vg) - b.s(12.0);
     let short = tk.text_w(F::Strong, &f.name).min(b.s(48.0)) + bw + 2.0 * g5;
     let verbs: &[u8] = if left(6.0) >= name_min + b.s(60.0) {
         &[0, 7, 8, 1, 5, 6]
@@ -2423,7 +2516,7 @@ pub(crate) fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, li
     } else {
         &[1, 5]
     };
-    let verbs_w = verbs.len() as f32 * (ic + vg);
+    let verbs_w = tw + verbs.len() as f32 * (ic + vg);
     let avail = (r.w - (x - r.x) - verbs_w - b.s(8.0)).max(b.s(40.0));
     let hid = if f.hidden > 0 && avail > name_min + bw + b.s(70.0) {
         tk.sp.x8 + tk.icon.md as f32 + tk.sp.x4 + tk.text_w(F::Small, &f.hidden.to_string())
@@ -2477,6 +2570,8 @@ pub(crate) fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, li
         let ix = r.right() - 1.0 - tk.sp.x4 - ic - (ic + vg) * (nv - 1 - j) as f32;
         crate::device::verb(b, f, R::new(ix, hy + (hh - ic) / 2.0, ic, ic), k);
     }
+    let ix = r.right() - 1.0 - tk.sp.x4 - verbs_w + vg;
+    crate::device::tile_verbs(b, f, ix, hy + (hh - ic) / 2.0, (ic, ic));
     if folded {
         return y + card_h;
     }

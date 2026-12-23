@@ -487,7 +487,10 @@ fn an_inversion_is_chosen_in_the_menu() {
     };
     t.click(C::Cell(1));
     assert!(matches!(t.click(C::Inv(1)), Some(Act::Chords(_))));
-    assert_eq!((name(&t, 1), t.v.chord.open), ("F/A".into(), Some(Open::Pick)));
+    assert_eq!(
+        (name(&t, 1), t.v.chord.open),
+        ("F/A".into(), Some(Open::Pick))
+    );
     t.shot("inversion");
     let has = |t: &T, c: C| t.v.items().iter().any(|i| i.ctl == Ctl::Chord(c));
     // Une triade en a deux, une septieme trois ; la meme fondamentale garde

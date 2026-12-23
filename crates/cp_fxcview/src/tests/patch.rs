@@ -29,6 +29,7 @@ fn fxrow(g: &str, name: &str, format: &str, house: bool, names: &[&str]) -> FxRo
         house,
         format: format.into(),
         meters: Vec::new(),
+        tile: None,
     }
 }
 

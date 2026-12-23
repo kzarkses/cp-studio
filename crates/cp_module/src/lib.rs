@@ -45,6 +45,7 @@ mod frame;
 mod fxb;
 mod fxc;
 mod fxc_act;
+mod fxc_batch;
 mod fxc_capture;
 mod fxc_convert;
 mod fxc_init;

@@ -112,6 +112,7 @@ fn world() -> World {
             house: false,
             format: "VST3".into(),
             meters: Vec::new(),
+            tile: None,
         });
     }
     t.params.insert(
@@ -252,6 +253,7 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
         mods: &w.mods,
         amp: AmpData::default(),
         hist: None,
+        batch: (None, 0),
     }
 }
 

@@ -2742,6 +2742,9 @@ impl SelfTest {
                 act("ampsrc");
                 let st = out();
                 self.say(st.starts_with("ampsrc OK"), format!("AMP, CHORDS : {st}"));
+                act("batch");
+                let st = out();
+                self.say(st.starts_with("batch OK"), format!("Lots d'effets : {st}"));
                 self.keys_step = 4;
                 self.ui_at = Some(Instant::now());
                 false

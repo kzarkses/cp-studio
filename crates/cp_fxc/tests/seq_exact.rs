@@ -734,9 +734,8 @@ fn an_edit_never_moves_the_chord_one_hears() {
                 .find(|w| w.0 <= block)
                 .expect("une suite au depart")
         };
-        let place = |w: &(i64, Prog, i64), s: i64| {
-            (s - w.2).rem_euclid(i64::from(w.1.total())) as u32
-        };
+        let place =
+            |w: &(i64, Prog, i64), s: i64| (s - w.2).rem_euclid(i64::from(w.1.total())) as u32;
         for (f, v) in traces(&text) {
             let b = f / SB - 1;
             let w = model(b);

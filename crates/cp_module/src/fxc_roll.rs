@@ -56,6 +56,24 @@ pub(crate) struct RollWatch {
     before: Snap,
     settings: Settings,
     tries: u8,
+    /// Un lot d'effets (`fxc_batch.rs`) : les siens (leur numero). Vide : un
+    /// tirage de ROLL.
+    batch: Vec<u32>,
+}
+
+impl RollWatch {
+    /// L'ecoute d'un lot d'effets qui vient d'arriver.
+    pub(crate) fn of_batch(guid: &str, fx: Vec<u32>) -> RollWatch {
+        RollWatch {
+            guid: guid.to_string(),
+            watch: rollear::Watch::default(),
+            last: Instant::now(),
+            before: Snap::default(),
+            settings: Settings::default(),
+            tries: 0,
+            batch: fx,
+        }
+    }
 }
 
 impl Undo for App {
@@ -185,6 +203,7 @@ impl App {
                 before,
                 settings: s,
                 tries: 0,
+                batch: Vec::new(),
             });
         }
         self.fxc.hist.entry(guid).or_default().done(after);
@@ -349,7 +368,7 @@ impl App {
 
     /// Les liens, la chaine qu'ils demandent (un bus pose ou retire) et
     /// l'etat, dans le meme pas d'annulation.
-    fn fxc_roll_settle(&mut self) {
+    pub(crate) fn fxc_roll_settle(&mut self) {
         self.fxc_scan_chain();
         self.fxc_changed();
         self.fxc_apply();
@@ -592,6 +611,14 @@ impl App {
     fn fxc_roll_fix(&mut self, mut rw: RollWatch) {
         let Some(t) = self.roll_t() else { return };
         rw.tries += 1;
+        if !rw.batch.is_empty() {
+            if self.fxc_batch_quiet(&rw.batch, rw.tries) {
+                rw.watch = rollear::Watch::default();
+                rw.last = Instant::now();
+                self.fxc.roll_watch = Some(rw);
+            }
+            return;
+        }
         let again = rw.tries <= 2 && rw.settings.area_on(Area::Fx);
         if !again {
             rw.tries = rw.tries.max(3);

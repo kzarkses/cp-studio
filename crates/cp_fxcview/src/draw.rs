@@ -1850,6 +1850,7 @@ impl View {
                 rrect(cv, r.x, r.y, r.w, r.h, rr, c.bar);
                 rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, c.accent);
             }
+            Shade::Edge(col) => rline(cv, r.x, r.y, r.w, r.h, tk.r.band, 1.0, col),
             Shade::Group => {
                 rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, c.panel);
             }

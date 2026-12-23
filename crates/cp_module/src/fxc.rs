@@ -138,6 +138,12 @@ pub(crate) struct CPart {
     /// Le dernier tirage, tant qu'on ecoute si ses effets font taire la
     /// piste ; les sons deja decodes pour l'oreille, par chemin.
     pub(crate) roll_watch: Option<crate::fxc_roll::RollWatch>,
+    /// Les lots d'effets de chaque piste (`fxc_batch.rs`), ou le dernier
+    /// tirage a pioche (les noms des effets ; vide : les notres), et l'etat
+    /// montre.
+    pub(crate) batches: BTreeMap<String, cp_fxc::batch::Batches>,
+    pub(crate) batch_pool: Vec<String>,
+    pub(crate) batch_at: (Option<usize>, usize),
     /// La piste et l'instant du dernier tirage, tant qu'aucun geste n'a
     /// suivi : CP Source ne dit ses valeurs neuves qu'un bloc plus tard.
     pub(crate) roll_at: Option<(String, Instant)>,
@@ -345,6 +351,9 @@ impl CPart {
             rng: Rng::new(seed),
             hist: BTreeMap::new(),
             roll_watch: None,
+            batches: BTreeMap::new(),
+            batch_pool: Vec::new(),
+            batch_at: (None, 0),
             roll_at: None,
             roll_sounds: BTreeMap::new(),
             links_dirty: false,
@@ -949,6 +958,7 @@ impl App {
                 tempo: p.amp_tempo,
             },
             hist: p.hist.get(&p.guid),
+            batch: p.batch_at,
         };
         view.layout(&d, &th, w, h);
         self.fxc.view = view;

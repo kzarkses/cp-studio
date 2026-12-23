@@ -190,6 +190,10 @@ pub struct Settings {
     pub mode: crate::rollall::Mode,
     /// Un bouton tourne a la main se verrouille.
     pub lock_touched: bool,
+    /// Les lots d'effets (`crate::batch`) : combien un tirage en pose, et si
+    /// leurs boutons se tirent aussi.
+    pub batch: usize,
+    pub batch_knobs: bool,
 }
 
 impl Default for Settings {
@@ -216,6 +220,8 @@ impl Default for Settings {
             count: 0,
             mode: crate::rollall::Mode::Variation,
             lock_touched: false,
+            batch: crate::batch::COUNT,
+            batch_knobs: true,
         }
     }
 }

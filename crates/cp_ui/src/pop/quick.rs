@@ -8,6 +8,7 @@
 //! - A droite, la liste : sections, groupes, lignes (glyphe, nom, pastille,
 //!   format, etoile). Fleches, Entree, Echap ; la souris qui passe choisit.
 //! - En bas, les touches et le compte ; la poignee agrandit le popover.
+//! - Sur la WorkStation, LES LOTS sous la recherche : `quick/batch.rs`.
 //!
 //! Des milliers d'effets : le modele (les lignes montrees et leurs hauteurs)
 //! se refait seulement quand la recherche, la section, l'ordre ou un favori
@@ -16,10 +17,14 @@
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color, rgba};
 
-use super::{Out, Pal, R, body, draw_field_bare, put, shadow};
+use super::{BatchOut, Out, Pal, R, body, draw_field_bare, put, shadow};
 use crate::paint::{Corners, rline, rline_c, rrect, rrect_c};
 use crate::tokens::Role;
 use crate::{Button, Ev, IconCache, Mods, TextField, Theme, Tokens, vk};
+
+pub mod batch;
+
+use batch::QuickBatch;
 
 /// Le voile sous le popover (la maquette : #101010 a 50 %).
 const VEIL: Color = rgba(16, 16, 16, 128);
@@ -158,6 +163,8 @@ pub struct QuickItem {
     /// Son editeur (les tiers) : un rang de [`QuickData::vendors`].
     pub vendor: u16,
     pub fav: bool,
+    /// Un lot peut le tirer (ni un instrument, ni une chaine).
+    pub rolls: bool,
     /// Ce que la recherche lit (minuscules) : nom, editeur, sorte...
     pub hay: String,
 }
@@ -186,6 +193,9 @@ pub struct QuickData {
     pub by_vendor: bool,
     /// La taille (px a 100 %) ; aucune : celle de la maquette.
     pub size: Option<(f32, f32)>,
+    /// Les lots de la piste ; aucun : la bande ne se montre pas (la Session,
+    /// Guitar Tab).
+    pub batch: Option<QuickBatch>,
 }
 
 /// Ce que le menu rapide rend sans se fermer : l'appelant le garde.
@@ -269,6 +279,17 @@ enum Hit {
     Thumb,
     Grip,
     Body,
+    // La bande des lots (`batch`) ; une tuile, son de : son numero.
+    Roll,
+    Less,
+    More,
+    Knobs,
+    Prev,
+    Next,
+    Drop,
+    Keep,
+    Tile(u32),
+    TileDie(u32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -287,6 +308,13 @@ pub(crate) struct Quick {
     words: Vec<String>,
     nots: Vec<String>,
     pick: Pick,
+    /// Des familles reunies (Ctrl+clic dans le rail) : la liste ne montre
+    /// qu'elles, le tirage y pioche. Vide : `pick`.
+    picks: Vec<(Sec, u16)>,
+    /// Ce qu'un tirage peut prendre (des rangs de `items`), et son nom.
+    pool: Vec<u32>,
+    pool_txt: String,
+    bt: batch::Geo,
     exp_ours: bool,
     exp_third: bool,
     /// Les effets de chaque famille, sorte, editeur (des rangs de `items`).
@@ -432,6 +460,10 @@ impl Quick {
             words: Vec::new(),
             nots: Vec::new(),
             pick: Pick::All,
+            picks: Vec::new(),
+            pool: Vec::new(),
+            pool_txt: String::new(),
+            bt: batch::Geo::default(),
             exp_ours: true,
             exp_third: false,
             ours_g,
@@ -524,6 +556,8 @@ impl Quick {
             self.lines.push(Line::Sec { s, n: 0 });
             let mut total = 0u32;
             match s {
+                // Des familles reunies : elles seules.
+                Sec::Recent | Sec::Fav if !self.picks.is_empty() => {}
                 Sec::Recent | Sec::Fav => {
                     let list: &[usize] = if s == Sec::Recent {
                         &self.d.recent[..self.d.recent.len().min(QUICK_RECENT)]
@@ -547,7 +581,9 @@ impl Quick {
                         _ => &self.type_g,
                     };
                     for (g, list) in groups.iter().enumerate() {
-                        if pg.is_some_and(|p| p as usize != g) {
+                        if pg.is_some_and(|p| p as usize != g)
+                            || !self.picks.is_empty() && !self.picks.contains(&(s, g as u16))
+                        {
                             continue;
                         }
                         let k = list.iter().filter(|&&i| self.hit[i as usize]).count() as u32;
@@ -578,6 +614,7 @@ impl Quick {
         }
         self.unique = shown.iter().filter(|s| **s).count() as u32;
         self.sel = self.sel.min(self.rows.len().saturating_sub(1));
+        self.rebuild_pool();
         self.rebuild_rail();
         self.dirty = false;
         self.geo = true;
@@ -783,7 +820,7 @@ impl Quick {
         self.foot = R::new(x, card.bottom() - fh, cw, fh);
         let g = th.s(14.0);
         self.grip = R::new(card.right() - g, card.bottom() - g, g, g);
-        let body_y = head.bottom();
+        let body_y = self.batch_layout(th, text, x, head.bottom());
         let body_h = (self.foot.y - body_y).max(0.0);
         let rw = th.s(192.0).min((cw * 0.38).round());
         self.rail_r = R::new(x, body_y, rw, body_h);
@@ -926,6 +963,9 @@ impl Quick {
         if self.grip.has(x, y) {
             return Hit::Grip;
         }
+        if let Some(h) = self.batch_hit(x, y) {
+            return h;
+        }
         if self.rail_r.has(x, y) {
             let ry = y - self.rail_r.y - self.s(6.0) + self.rail_scroll;
             let i = self.rail_ys.partition_point(|v| *v <= ry);
@@ -1000,7 +1040,7 @@ impl Quick {
         self.refresh();
         match ev {
             Ev::Move { x, y, .. } => (None, self.mouse_move(*x, *y)),
-            Ev::Down { x, y, b, .. } => self.mouse_down(*x, *y, *b),
+            Ev::Down { x, y, b, mods, .. } => self.mouse_down(*x, *y, *b, *mods),
             Ev::Up { .. } => {
                 self.thumb = None;
                 match self.resize.take() {
@@ -1010,6 +1050,11 @@ impl Quick {
                     ),
                     None => (None, false),
                 }
+            }
+            Ev::Wheel { x, y, dy, .. } if self.on_count(*x, *y) => {
+                let out = self.batch_count(if *dy > 0.0 { 1 } else { -1 });
+                let ch = out.is_some();
+                (out, ch)
             }
             Ev::Wheel { x, y, dy, .. } => {
                 let step = self.s(48.0) * dy;
@@ -1079,7 +1124,7 @@ impl Quick {
         ch
     }
 
-    fn mouse_down(&mut self, x: f32, y: f32, b: Button) -> (Option<Out>, bool) {
+    fn mouse_down(&mut self, x: f32, y: f32, b: Button, mods: Mods) -> (Option<Out>, bool) {
         if !self.card.has(x, y) {
             return (Some(Out::Closed), false);
         }
@@ -1106,6 +1151,24 @@ impl Quick {
                 let Some(r) = self.rail.get(i).copied() else {
                     return (None, false);
                 };
+                self.sel = 0;
+                self.scroll = 0.0;
+                self.dirty = true;
+                // Ctrl : une famille de plus, ou de moins.
+                if let (Rail::Group(s, g), true) = (r.k, mods.ctrl) {
+                    if let (true, Pick::Group(a, b)) = (self.picks.is_empty(), self.pick) {
+                        self.picks.push((a, b));
+                    }
+                    self.pick = Pick::All;
+                    match self.picks.iter().position(|p| *p == (s, g)) {
+                        Some(k) => {
+                            self.picks.remove(k);
+                        }
+                        None => self.picks.push((s, g)),
+                    }
+                    return (None, true);
+                }
+                self.picks.clear();
                 self.pick = match r.k {
                     Rail::All => Pick::All,
                     Rail::Sec(s) => Pick::Sec(s),
@@ -1117,9 +1180,6 @@ impl Quick {
                     Rail::Sec(Sec::Third) => self.exp_third = true,
                     _ => {}
                 }
-                self.sel = 0;
-                self.scroll = 0.0;
-                self.dirty = true;
                 (None, true)
             }
             Hit::Chev(i) => {
@@ -1139,10 +1199,16 @@ impl Quick {
                 if let Pick::Group(Sec::Third, _) = self.pick {
                     self.pick = Pick::Sec(Sec::Third);
                 }
+                self.picks.retain(|p| p.0 != Sec::Third);
                 self.sel = 0;
                 self.dirty = true;
                 (Some(Out::Quick(QuickOut::ByVendor(v))), true)
             }
+            // Ctrl : dans le lot, le menu reste ouvert.
+            Hit::Row(k) if mods.ctrl && self.d.batch.is_some() => match self.pick_row(k) {
+                Some(Out::Pick(id)) => (Some(Out::Batch(BatchOut::Into(id))), true),
+                _ => (None, false),
+            },
             Hit::Row(k) => (self.pick_row(k), false),
             Hit::Star(k) => {
                 let Some(&li) = self.rows.get(k) else {
@@ -1170,7 +1236,11 @@ impl Quick {
                 self.thumb = Some((y, self.scroll));
                 (None, true)
             }
-            _ => (None, false),
+            _ => {
+                let out = self.batch_down(h, mods);
+                let ch = out.is_some();
+                (out, ch)
+            }
         }
     }
 
@@ -1194,6 +1264,7 @@ impl Quick {
                 self.query_changed();
                 (None, true)
             }
+            vk::RETURN if mods.ctrl && self.d.batch.is_some() => (self.batch_roll(), false),
             vk::RETURN => (self.pick_row(self.sel), false),
             vk::DOWN | vk::UP | vk::NEXT | vk::PRIOR => {
                 if n == 0 {
@@ -1439,6 +1510,7 @@ impl Quick {
             },
         );
 
+        self.batch_draw(cv, p, th, text, icons);
         self.draw_rail(cv, p, th, text, icons);
         self.draw_list(cv, p, th, text, icons);
 
@@ -1485,13 +1557,39 @@ impl Quick {
             );
             ww
         };
-        x += kbd(cv, text, x, "\u{2191}") + s(5.0);
-        x += kbd(cv, text, x, "\u{2193}") + s(5.0);
-        x += word(cv, text, x, "Move") + s(8.0) + s(5.0);
-        x += kbd(cv, text, x, "Enter") + s(5.0);
-        x += word(cv, text, x, "Add") + s(8.0) + s(5.0);
-        x += kbd(cv, text, x, "Esc") + s(5.0);
-        word(cv, text, x, "Close");
+        // Une tuile survolee dit ses gestes ; sinon les touches, tant qu'il
+        // y a la place avant le compte.
+        let tile = matches!(self.hover, Hit::Tile(_));
+        let hints: &[(&[&str], &str)] = match (tile, self.d.batch.is_some()) {
+            (true, _) => &[(&["Click"], "Keep"), (&["Alt"], "+ click: remove")],
+            (false, true) => &[
+                (&["\u{2191}", "\u{2193}"], "Move"),
+                (&["Enter"], "Add"),
+                (&["Ctrl"], "+ click: into the batch"),
+                (&["Ctrl Enter"], "Roll"),
+                (&["Esc"], "Close"),
+            ],
+            (false, false) => &[
+                (&["\u{2191}", "\u{2193}"], "Move"),
+                (&["Enter"], "Add"),
+                (&["Esc"], "Close"),
+            ],
+        };
+        let end = ft.right() - s(120.0);
+        for (keys, w) in hints {
+            let need: f32 = keys
+                .iter()
+                .map(|k| text.measure_t(kf.font, k, kf.track) + s(13.0))
+                .sum::<f32>()
+                + text.measure_t(lab.font, w, lab.track);
+            if x + need > end {
+                break;
+            }
+            for k in *keys {
+                x += kbd(cv, text, x, k) + s(5.0);
+            }
+            x += word(cv, text, x, w) + s(13.0);
+        }
         let num = Num::new(self.unique);
         let tail = if !self.words.is_empty() || !self.nots.is_empty() {
             if self.unique == 1 {
@@ -1616,7 +1714,8 @@ impl Quick {
                 continue;
             }
             let active = match (self.pick, rw.k) {
-                (Pick::All, Rail::All) => true,
+                (_, Rail::Group(b, h)) if !self.picks.is_empty() => self.picks.contains(&(b, h)),
+                (Pick::All, Rail::All) => self.picks.is_empty(),
                 (Pick::Sec(a), Rail::Sec(b)) => a == b,
                 (Pick::Group(a, g), Rail::Group(b, h)) => a == b && g == h,
                 _ => false,

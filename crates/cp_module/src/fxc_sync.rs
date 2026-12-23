@@ -397,6 +397,7 @@ impl App {
                 house,
                 format: fx_format(&f.name),
                 meters,
+                tile: None,
             });
         }
         self.fxc.rows = rows;
@@ -432,9 +433,11 @@ impl App {
                 house: false,
                 format: String::new(),
                 meters: Vec::new(),
+                tile: None,
             });
         }
         self.fxc.inner_rows = inner;
+        self.fxc_batch_show();
         // Le modele oublie les effets partis.
         let alive: Vec<String> = self.fxc.chain.fx.iter().map(|f| f.guid.clone()).collect();
         self.fxc.t.prune(&|g| alive.iter().any(|a| a == g));

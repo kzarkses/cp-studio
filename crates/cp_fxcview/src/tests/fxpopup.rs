@@ -103,6 +103,7 @@ fn mock() -> QuickData {
             group: *f,
             vendor: 0,
             fav: false,
+            rolls: true,
             hay: format!("{n} {}", FAMS[*f as usize]).to_lowercase(),
         })
         .collect();
@@ -121,6 +122,7 @@ fn mock() -> QuickData {
             group: *t as u16,
             vendor: vendors.iter().position(|x| x == v).unwrap() as u16,
             fav: false,
+            rolls: true,
             hay: format!("{n} {v} {}", types[*t]).to_lowercase(),
         });
     }
@@ -168,6 +170,7 @@ fn mock() -> QuickData {
         ours_first: true,
         by_vendor: false,
         size: None,
+        batch: None,
     }
 }
 
@@ -209,4 +212,208 @@ fn the_quick_add_popup_as_on_the_mockup() {
     b.th.accent = cp_gfx::hex(0x1abc98);
     v.open_pop(Pop::quick(0, mock(), plus.x + plus.w * 0.5, plus.bottom()));
     b.shot(&mut v, &d, "fxpopup_mock");
+}
+
+// ---------------------------------------------------------------------------
+// Les lots d'effets (la maquette `FxBatch.dc.html`)
+// ---------------------------------------------------------------------------
+
+/// Le lot de la maquette : quatre des notres, le premier garde.
+fn lot() -> cp_ui::pop::QuickBatch {
+    let tile =
+        |uid: u32, name: &str, fam: usize, lock: bool, bars: [f32; 4]| cp_ui::pop::QuickTile {
+            uid,
+            name: name.into(),
+            glyph: Glyph::FAMILIES[fam],
+            ours: true,
+            lock,
+            bars: bars.to_vec(),
+        };
+    cp_ui::pop::QuickBatch {
+        count: 4,
+        knobs: true,
+        tiles: vec![
+            tile(1, "Distortion", 4, true, [0.7, 0.3, 0.9, 0.5]),
+            tile(2, "Resonator", 8, false, [0.2, 0.6, 0.4, 0.8]),
+            tile(3, "Chorus", 2, false, [0.5, 0.5, 0.3, 0.9]),
+            tile(4, "Delay", 3, false, [0.9, 0.2, 0.6, 0.4]),
+        ],
+        at: Some(2),
+        of: 3,
+    }
+}
+
+/// La chaine : un tiers, puis les quatre tuiles.
+fn chain_rows() -> Vec<FxRow> {
+    use cp_fxc::house::Kind;
+    let tile = |g: &str, k: Kind, lock: bool| FxRow {
+        tile: Some(lock),
+        ..super::device::house_row(g, k, &[])
+    };
+    vec![
+        super::device::third_row("{Q}", "Pro-Q 3", 6),
+        tile("{D}", Kind::Distortion, true),
+        tile("{R}", Kind::Resonator, false),
+        tile("{C}", Kind::Chorus, false),
+        FxRow {
+            tile: Some(false),
+            ..super::device::third_row("{T}", "Timeless 3", 4)
+        },
+    ]
+}
+
+/// LES BOUTONS D'UN LOT : chacun de nos effets, tire cent fois, reste dans sa
+/// portee sure, s'entend (son dosage), et change ; un effet tiers bavard n'a
+/// que quelques boutons tires, jamais ses sorties.
+#[test]
+fn a_batch_draws_safe_knobs() {
+    use crate::rollui::{batch_values, fx_safe};
+    use cp_fxc::roll::{Rng, Settings};
+    let ctx = cp_fxc::rollall::Ctx::default();
+    let mut rng = Rng::new(5);
+    for musical in [false, true] {
+        let mut s = Settings::default();
+        if musical {
+            s.mode = cp_fxc::rollall::Mode::Musical;
+        }
+        // La portee de ROLL ne compte pas : le de du lot tire ses effets.
+        s.set_area(cp_fxc::rollall::Area::Fx, false);
+        for kind in cp_fxc::house::ALL {
+            let r = super::device::house_row("{A}", kind, &[]);
+            let title = kind.spec().title;
+            let mut moved = false;
+            for _ in 0..100 {
+                let read = |p: usize| kind.norm_default(p);
+                for (p, v) in batch_values(&r, &read, &s, &ctx, &mut rng) {
+                    let row = r.params.iter().find(|x| x.index == p).expect("a row");
+                    let (lo, hi) = fx_safe(&r, row).span().unwrap_or((0.0, 1.0));
+                    assert!(
+                        v >= lo.min(hi) - 1e-9 && v <= hi + 1e-9,
+                        "{title} {} {v}: {lo}..{hi}",
+                        row.name
+                    );
+                    if row.name.to_lowercase().starts_with("mix") && hi > 0.35 {
+                        assert!(v > 0.349, "{title} mix {v}");
+                    }
+                    moved |= (v - read(p)).abs() > 0.02;
+                }
+            }
+            assert!(moved, "{title} never changes");
+        }
+    }
+    // Un egaliseur de 300 parametres, et ses sorties.
+    let mut big = super::device::third_row("{B}", "VST3: Big EQ (X)", 300);
+    for (i, n) in [(0, "Output Gain"), (1, "Bypass"), (2, "Wet")] {
+        big.params[i].name = n.into();
+    }
+    for _ in 0..50 {
+        let v = batch_values(&big, &|_| 0.5, &Settings::default(), &ctx, &mut rng);
+        assert!((1..=8).contains(&v.len()), "{}", v.len());
+        assert!(v.iter().all(|x| x.0 > 1), "{v:?}");
+    }
+}
+
+#[test]
+fn the_batches_as_on_the_mockup() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let rows = chain_rows();
+    let d = Data {
+        fx: &rows,
+        batch: (Some(2), 3),
+        ..data(&w, &p)
+    };
+    let mut b = Bench::new(1100, 900);
+    let mut v = fx_view();
+    v.layout_class = 1;
+    v.layout = v.layouts[1].clone();
+    v.show_panel("fx");
+    b.shot(&mut v, &d, "fxbatch_chain");
+    // Chaque tuile a son cadenas et son de ; l'effet d'avant, non.
+    let has = |v: &View, c: &Ctl| v.items().iter().any(|i| i.ctl == *c);
+    for g in ["{D}", "{R}", "{C}", "{T}"] {
+        assert!(has(&v, &Ctl::BatchTile(g.into(), 0)), "{g}");
+        assert!(has(&v, &Ctl::BatchTile(g.into(), 1)), "{g}");
+    }
+    assert!(!has(&v, &Ctl::BatchTile("{Q}".into(), 0)));
+    let bar = [
+        crate::batch::ROLL,
+        crate::batch::PREV,
+        crate::batch::NEXT,
+        crate::batch::KEEP,
+    ];
+    for k in bar {
+        assert!(has(&v, &Ctl::Batch(k)), "{k}");
+    }
+    // Aucun bouton de la barre ne passe sur un autre.
+    let r: Vec<R> = bar.iter().map(|k| rect(&v, &Ctl::Batch(*k))).collect();
+    for (i, a) in r.iter().enumerate() {
+        assert!(
+            r[i + 1..]
+                .iter()
+                .all(|c| a.right() <= c.x || c.right() <= a.x)
+        );
+        assert!(a.x >= rect(&v, &Ctl::Search).right());
+    }
+    // Repliees.
+    for f in &rows {
+        v.folded.insert(f.guid.clone());
+    }
+    b.shot(&mut v, &d, "fxbatch_folded");
+    v.folded.clear();
+    let plus = rect(&v, &Ctl::AddFx);
+    let mut q = mock();
+    q.batch = Some(lot());
+    v.open_pop(Pop::quick(0, q.clone(), plus.x + plus.w * 0.5, 300.0));
+    b.shot(&mut v, &d, "fxbatch_pop");
+    // Aux couleurs de la maquette ; puis au depart, sans lot.
+    let mut b = Bench::new(1100, 720);
+    b.th.bg = cp_gfx::hex(0x323232);
+    b.th.accent = cp_gfx::hex(0x1abc98);
+    v.open_pop(Pop::quick(0, q.clone(), plus.x + plus.w * 0.5, 100.0));
+    b.shot(&mut v, &d, "fxbatch_mock");
+    q.batch = Some(cp_ui::pop::QuickBatch {
+        count: 4,
+        knobs: true,
+        ..Default::default()
+    });
+    let d0 = data(&w, &p);
+    v.open_pop(Pop::quick(0, q, plus.x + plus.w * 0.5, 100.0));
+    b.shot(&mut v, &d0, "fxbatch_first");
+}
+
+/// La barre a toutes les largeurs : le de reste le dernier, rien ne se
+/// recouvre, la recherche garde sa place.
+#[test]
+fn the_batch_bar_folds_before_the_search() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let rows = chain_rows();
+    let d = Data {
+        fx: &rows,
+        batch: (Some(0), 1),
+        ..data(&w, &p)
+    };
+    let mut seen = [false; 3];
+    for wpx in [420, 500, 640, 800, 1000, 1500] {
+        let mut b = Bench::new(wpx, 700);
+        let mut v = fx_view();
+        v.layout_class = 1;
+        v.layout = v.layouts[1].clone();
+        v.show_panel("fx");
+        b.shot(&mut v, &d, &format!("fxbatch_{wpx}"));
+        let at = |c: &Ctl| v.items().iter().find(|i| i.ctl == *c).map(|i| i.r);
+        let Some(s) = at(&Ctl::Search) else { continue };
+        let die = at(&Ctl::Batch(crate::batch::ROLL));
+        let hist = at(&Ctl::Batch(crate::batch::PREV));
+        let keep = at(&Ctl::Batch(crate::batch::KEEP));
+        assert!(s.w >= 60.0);
+        assert!(die.is_some() || hist.is_none(), "{wpx} : le de d'abord");
+        seen = [
+            seen[0] | die.is_some(),
+            seen[1] | hist.is_some(),
+            seen[2] | keep.is_some(),
+        ];
+    }
+    assert_eq!(seen, [true; 3]);
 }

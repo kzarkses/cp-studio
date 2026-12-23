@@ -97,6 +97,7 @@ pub(crate) fn quick_data(cat: &Catalog, st: &Store) -> QuickData {
             group: h.family.index() as u16,
             vendor: 0,
             fav: st.is_fav(cat, i),
+            rolls: true,
             hay: p.haystack().to_string(),
         });
     }
@@ -146,6 +147,7 @@ pub(crate) fn quick_data(cat: &Catalog, st: &Store) -> QuickData {
             group: type_ix.get(type_of(p)).copied().unwrap_or(0),
             vendor: vend_ix.get(vendor_of(p)).copied().unwrap_or(0),
             fav: st.is_fav(cat, i),
+            rolls: p.kind != Kind::Chain && !p.instrument,
             hay: p.haystack().to_string(),
         });
     }
@@ -193,7 +195,43 @@ pub(crate) fn quick_data(cat: &Catalog, st: &Store) -> QuickData {
         ours_first: s.quick_ours_first,
         by_vendor: s.quick_by_vendor,
         size: (s.quick_w > 0.0 && s.quick_h > 0.0).then_some((s.quick_w, s.quick_h)),
+        batch: None,
     }
+}
+
+/// Le signe d'un effet du catalogue : sa famille (les notres), sa sorte (les
+/// tiers).
+pub(crate) fn glyph_of(p: &cp_fxlist::Plugin) -> Glyph {
+    match p.house.and_then(|k| house::HOUSE.get(k as usize)) {
+        Some(h) => Glyph::FAMILIES[h.family.index()],
+        None => Glyph::of_category(type_of(p)),
+    }
+}
+
+/// Un effet du catalogue pour un lot (`cp_fxc::batch`) : sa famille, sa
+/// place dans une chaine qui sonne (la couleur d'abord, l'espace a la fin).
+/// Aucun : un instrument ou une chaine.
+pub(crate) fn batch_pick(p: &cp_fxlist::Plugin) -> Option<cp_fxc::batch::Pick> {
+    if p.instrument || p.kind == Kind::Chain {
+        return None;
+    }
+    let (fam, rank) = match glyph_of(p) {
+        Glyph::Distortion => (0, 1),
+        Glyph::Pitch => (1, 2),
+        Glyph::Filter | Glyph::Eq => (2, 3),
+        Glyph::Texture => (3, 4),
+        Glyph::Modulation => (4, 5),
+        Glyph::Plug | Glyph::Instrument => (9, 5),
+        Glyph::Rhythm => (5, 6),
+        Glyph::Dynamics => (6, 7),
+        Glyph::Stereo => (7, 8),
+        Glyph::Delay => (8, 9),
+    };
+    Some(cp_fxc::batch::Pick {
+        name: p.name.clone(),
+        fam,
+        rank,
+    })
 }
 
 /// Les lignes du menu rapide, vues par le rejeu comme un menu (le meme

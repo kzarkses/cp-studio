@@ -175,10 +175,17 @@ fn gather<'a>(d: &Data, f: &'a FxRow, kind: Kind) -> Dev<'a> {
 /// toujours (`fx_group`). `chain` : dans la chaine du panneau Effects (la
 /// poignee) ; sinon l'inspecteur de PATCH. Rend le bas de la carte.
 pub(crate) fn card(b: &mut B, v: &View, d: &Data, f: &FxRow, r: R, list: R, chain: bool) -> f32 {
-    match house_kind(f) {
+    let end = match house_kind(f) {
         Some(kind) => device(b, v, d, f, kind, r, chain, Some(list)),
         None => crate::build::fx_group(b, v, d, f, r, list),
+    };
+    // Une tuile du lot : son bord ; gardee, l'accent.
+    if let Some(lock) = f.tile {
+        let c = b.tk.c;
+        let col = if lock { c.accent } else { c.tick };
+        b.panel(R::new(r.x, r.y, r.w, end - r.y), Shade::Edge(col));
     }
+    end
 }
 
 /// L'effet maison d'une rangee (aucun : un effet tiers).
@@ -310,7 +317,15 @@ pub(crate) fn device(
     let inner = (r.w - 2.0 - m.pl - m.pr).max(0.0);
     let disp_h = if sel { m.disp_sel } else { m.disp_h };
     let tail_gap = if tw > 0.0 { m.gap + tw } else { 0.0 };
-    let head_h = m.line + tk.sp.x3 + m.line + tk.sp.x5 + b.s(20.0);
+    // Une tuile d'un lot : une rangee de verbes de plus (garder, retirer au
+    // sort).
+    let vh = b.s(20.0);
+    let head_h = m.line
+        + tk.sp.x3
+        + m.line
+        + tk.sp.x5
+        + vh
+        + if f.tile.is_some() { tk.sp.x2 + vh } else { 0.0 };
     enum Mode {
         Row,
         Mid,
@@ -537,11 +552,50 @@ fn head_col(b: &mut B, m: &M, dv: &Dev, col: R, cy: f32, hh: f32, sel: bool) {
     );
     y += m.line + tk.sp.x5;
     verbs(b, dv, col.x, y);
+    let vh = b.s(20.0);
+    tile_verbs(b, dv.f, col.x, y + vh + tk.sp.x2, (b.s(22.0), vh));
 }
 
-/// La largeur des quatre verbes d'un device.
-fn verbs_w(b: &B) -> f32 {
-    4.0 * b.s(22.0) + 3.0 * b.tk.sp.x4
+/// La largeur des quatre verbes d'un device, et des deux d'une tuile.
+fn verbs_w(b: &B, f: &FxRow) -> f32 {
+    let n = if f.tile.is_some() { 6.0 } else { 4.0 };
+    n * b.s(22.0) + (n - 1.0) * b.tk.sp.x4
+}
+
+/// Les deux verbes d'une tuile du lot : son cadenas, son de. Rien pour un
+/// autre effet.
+pub(crate) fn tile_verbs(b: &mut B, f: &FxRow, x: f32, y: f32, (w, h): (f32, f32)) {
+    let Some(lock) = f.tile else { return };
+    let (icon, tip) = if lock {
+        (
+            Icon::Lock,
+            "Kept: the next batch leaves it \u{00b7} click: let it go",
+        )
+    } else {
+        (Icon::LockOpen, "Keep it in the next batch")
+    };
+    let ctl = |k| Ctl::BatchTile(f.guid.clone(), k);
+    let tone = if lock { Tone::Accent } else { Tone::Quiet };
+    b.button_ex(
+        R::new(x, y, w, h),
+        ctl(0),
+        "",
+        Some(icon),
+        lock,
+        true,
+        tone,
+        tip,
+    );
+    b.button_ex(
+        R::new(x + w + b.tk.sp.x4, y, w, h),
+        ctl(1),
+        "",
+        Some(Icon::Dices),
+        false,
+        true,
+        Tone::Quiet,
+        "Another FX here, at random",
+    );
 }
 
 /// Le de, la punaise, contourner, retirer (22 x 20, 4 entre).
@@ -625,7 +679,7 @@ fn head_line(b: &mut B, m: &M, dv: &Dev, r: R, chain: bool, sel: bool) -> f32 {
         grip(b, dv.f, R::new(x, r.cy() - gh / 2.0, m.grip_w, gh));
         x += m.grip_w + tk.sp.x4;
     }
-    let vx = r.right() - verbs_w(b);
+    let vx = r.right() - verbs_w(b, dv.f);
     b.push(
         R::new(x, r.y, (vx - tk.sp.x6 - x).max(0.0), r.h),
         Ctl::FxHead(dv.f.guid.clone()),
@@ -669,7 +723,13 @@ fn head_line(b: &mut B, m: &M, dv: &Dev, r: R, chain: bool, sel: bool) -> f32 {
         );
         x += cw + tk.sp.x8;
     }
-    verbs(b, dv, vx, r.cy() - b.s(10.0));
+    let (vw, vh) = (b.s(22.0), b.s(20.0));
+    let mut fx = vx;
+    if dv.f.tile.is_some() {
+        tile_verbs(b, dv.f, vx, r.cy() - b.s(10.0), (vw, vh));
+        fx += 2.0 * (vw + tk.sp.x4);
+    }
+    verbs(b, dv, fx, r.cy() - b.s(10.0));
     x.min(vx)
 }
 
@@ -696,7 +756,7 @@ fn folded(
     );
     let free = head_line(b, m, dv, inner, chain, lit);
     // Le petit affichage, avant les verbes (s'il reste la place).
-    let vx = inner.right() - verbs_w(b) - tk.sp.x8;
+    let vx = inner.right() - verbs_w(b, dv.f) - tk.sp.x8;
     let w = (vx - free).min(b.s(160.0));
     if any && w >= b.s(48.0) {
         let h = b.s(18.0);

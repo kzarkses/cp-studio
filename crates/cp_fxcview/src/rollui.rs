@@ -116,6 +116,68 @@ pub fn fx_safe(r: &FxRow, p: &crate::ParamRow) -> Safe {
     }
 }
 
+/// Le dosage d'un effet qu'un lot vient de poser : assez pour l'entendre.
+const BATCH_MIX: (f64, f64) = (0.35, 1.0);
+/// Les reglages d'un effet tiers qu'un lot tire : tous s'il en a peu, sinon
+/// quelques-uns (un egaliseur en a des centaines).
+const BATCH_FEW: usize = 24;
+const BATCH_SOME: usize = 8;
+
+/// LES BOUTONS D'UN EFFET QU'UN LOT VIENT DE POSER (`cp_fxc::batch`) : tires
+/// dans leur portee sure, comme ROLL en mode Fresh a pleine intensite (cales
+/// si ROLL est en Musical). `read` : ses valeurs de depart. Rend (rang,
+/// valeur).
+pub fn batch_values(
+    r: &FxRow,
+    read: &dyn Fn(usize) -> f64,
+    s: &cp_fxc::roll::Settings,
+    ctx: &rollall::Ctx,
+    rng: &mut cp_fxc::roll::Rng,
+) -> Vec<(usize, f64)> {
+    let mut knobs: Vec<Cand> = Vec::new();
+    for p in &r.params {
+        let mut safe = fx_safe(r, p);
+        // Le dosage d'un effet tiers : tire aussi (ROLL le laisse).
+        let word = p.name.trim().to_lowercase();
+        if word.starts_with("mix") || word.starts_with("dry/wet") {
+            let (lo, hi) = safe.span().unwrap_or((0.0, 1.0));
+            safe = Safe::Range(lo.max(BATCH_MIX.0).min(hi), hi.min(BATCH_MIX.1));
+        }
+        if !safe.rolls() {
+            continue;
+        }
+        let mut c = Cand::new(p.key.clone(), read(p.index), fx_law(p.steps)).with_safe(safe);
+        c.default_in = true;
+        knobs.push(c);
+    }
+    if !r.house && knobs.len() > BATCH_FEW {
+        knobs.retain(|c| c.law == Law::Cont);
+        rng.shuffle(&mut knobs);
+        knobs.truncate(BATCH_SOME);
+    }
+    let mut set = s.clone();
+    set.set_area(rollall::Area::Fx, true);
+    (set.mode, set.intensity, set.count) = (rollall::Mode::Fresh, 1.0, 0);
+    let t = Track::default();
+    let w = World {
+        knobs,
+        ..World::default()
+    };
+    let mut out = rollall::plan(&w, &t, &set, ctx, rng, true).knobs;
+    if s.mode == rollall::Mode::Musical {
+        (set.mode, set.intensity) = (rollall::Mode::Musical, 0.0);
+        for (k, v) in &mut out {
+            if let Some(c) = w.knobs.iter().find(|c| c.key == *k) {
+                let c = Cand { v: *v, ..c.clone() };
+                *v = rollall::roll_value(&c, &t.knob(k), &set, ctx, rng);
+            }
+        }
+    }
+    out.into_iter()
+        .filter_map(|(k, v)| Some((cp_fxc::model::split_pkey(&k)?.1, v)))
+        .collect()
+}
+
 /// La surete du parametre d'effet `k` (cle du modele) ; inconnu : libre.
 pub fn fx_safe_of(fx: &[FxRow], k: &str) -> Safe {
     row_of(fx, k)

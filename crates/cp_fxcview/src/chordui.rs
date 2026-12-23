@@ -64,13 +64,7 @@ impl C {
     pub(crate) fn floats(self) -> bool {
         matches!(
             self,
-            C::Card
-                | C::Pick(_)
-                | C::Type
-                | C::Inv(_)
-                | C::Verb(_)
-                | C::Mood(_)
-                | C::OpenHarmony
+            C::Card | C::Pick(_) | C::Type | C::Inv(_) | C::Verb(_) | C::Mood(_) | C::OpenHarmony
         )
     }
 }

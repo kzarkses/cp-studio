@@ -72,6 +72,7 @@ impl App {
         let out = match step.as_str() {
             "blank" => self.fxc_selftest_blank(),
             "ampsrc" => self.fxc_selftest_ampsrc(),
+            "batch" => self.fxc_selftest_batch(),
             "run" => self.fxc_selftest_run(),
             "state" => format!("state {}", self.fxc_state_line()),
             "clean" => self.fxc_selftest_clean(),
@@ -1174,6 +1175,211 @@ impl App {
             mouse as u8,
             swing.0,
             swing.1
+        )
+    }
+
+    /// LES LOTS D'EFFETS sur une piste neuve : un tirage de trois, un garde,
+    /// un autre tirage, le retour (l'etat et le lien reviennent), Ctrl+Z, une
+    /// tuile seule, tout retirer, garder.
+    fn fxc_selftest_batch(&mut self) -> String {
+        use cp_fxcview::batch as bar;
+        let r = self.r;
+        let prev = (self.fxc.tk, self.fxc.guid.clone(), self.fxc.locked);
+        let Some(t) = r.xc_insert_track_end() else {
+            return "batch FAIL no track".into();
+        };
+        r.xc_set_track_name(t, TRACK);
+        for o in (0..r.xc_track_count()).filter_map(|i| r.xc_track_index(i)) {
+            r.xc_set_track_value(o, "I_SELECTED", (o == t) as u8 as f64);
+        }
+        if self.fxc.win.is_none() {
+            self.fxc_open();
+        }
+        let patch = std::mem::replace(&mut self.fxc.view.patch.on, false);
+        let his = std::mem::take(&mut self.fxc.roll);
+        let pool = std::mem::take(&mut self.fxc.batch_pool);
+        self.fxc.roll.batch = 3;
+        let track = r.xc_guid(t).unwrap_or_default();
+        self.fxc_arrive(Some(t), track.clone());
+        self.fxc.locked = true;
+        let click = |a: &mut App, c: Ctl| a.fxc_act(Act::Click(c, Mods::default()));
+        click(self, Ctl::StartSynth);
+        // Un effet a lui : aucun tirage n'y touche.
+        let own = r
+            .xc_fx_add(t, "JS:CP FX Constellation/CP_FC_Reverb.jsfx", None)
+            .and_then(|i| r.xc_fx_guid(t, i))
+            .unwrap_or_default();
+        self.fxc_scan_chain();
+        self.fxc_sync_tick(false);
+        type Shot = (Vec<String>, Vec<bool>, (Option<usize>, usize));
+        // Les tuiles (leurs GUID), les cadenas, le rang.
+        let tiles = |a: &App| -> Shot {
+            let it = a.fxc.rows.iter().filter(|r| r.tile.is_some());
+            (
+                it.clone().map(|r| r.guid.clone()).collect(),
+                it.map(|r| r.tile == Some(true)).collect(),
+                a.fxc.batch_at,
+            )
+        };
+        let vals = |g: &str| -> Vec<f64> {
+            r.xc_fx_index(t, g)
+                .map(|i| {
+                    (0..r.xc_param_count(t, i))
+                        .map(|p| r.xc_get(t, i, p))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let near = |a: &[f64], b: &[f64]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3)
+        };
+        let on = |g: &str| r.xc_fx_index(t, g).is_some_and(|i| r.xc_fx_enabled(t, i));
+        let undo = |a: &mut App| {
+            r.main_on_command(40029);
+            a.fxc_reload_if_changed();
+            a.fxc_scan_chain();
+            a.fxc_sync_tick(false);
+        };
+        r.xc_undo_point("CPC test: before a batch");
+        let own_was = vals(&own);
+        let base = r.xc_fx_count(t);
+        let t0 = std::time::Instant::now();
+        click(self, Ctl::Batch(bar::ROLL));
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let a = tiles(self);
+        let mut out = vec![(
+            "three",
+            a.0.len() == 3 && a.2 == (Some(0), 1) && r.xc_fx_count(t) == base + 3,
+        )];
+        out.push(("on", a.0.iter().all(|g| on(g))));
+        out.push(("step", r.xc_undo_label() == "WorkStation: batch of FX"));
+        let place = |g: &str| r.xc_fx_index(t, g).unwrap_or(0);
+        out.push(("after", a.0.iter().all(|g| place(g) > place(&own))));
+        // Un bouton de la deuxieme tuile mene par une forme ; la premiere
+        // gardee.
+        self.mods_add(cp_fxc::mods::Cat::Shape);
+        let k = self
+            .fxc
+            .rows
+            .iter()
+            .find(|r| Some(&r.guid) == a.0.get(1))
+            .and_then(|r| r.params.first())
+            .map(|p| p.key.clone())
+            .unwrap_or_default();
+        if let Some((_, p)) = cp_fxc::model::split_pkey(&k) {
+            let g = a.0[1].clone();
+            let ps = self.fxc.t.param_mut(&k);
+            (ps.base, ps.range) = (0.4, 0.0);
+            let _ = ps.add_source(301);
+            self.fxc_apply();
+            selftest_wait(|| (vals(&g).get(p).copied().unwrap_or(0.0) - 0.4).abs() < 1e-2);
+        }
+        let led = |a: &App, g: &str| {
+            let p = cp_fxc::model::split_pkey(&k).map_or(0, |x| x.1);
+            a.fxc.t.params.get(&pkey(g, p)).is_some_and(|s| s.sel)
+                && r.xc_fx_index(t, g).is_some_and(|i| {
+                    r.xc_cfg(t, i, &format!("param.{p}.plink.active"))
+                        .as_deref()
+                        == Some("1")
+                })
+        };
+        out.push(("link", a.0.get(1).is_some_and(|g| led(self, g))));
+        if let Some(g) = a.0.first() {
+            click(self, Ctl::BatchTile(g.clone(), 0));
+        }
+        let kept: Vec<Vec<f64>> = a.0.iter().map(|g| vals(g)).collect();
+        r.xc_undo_point("CPC test: before a second batch");
+        click(self, Ctl::Batch(bar::ROLL));
+        let b = tiles(self);
+        out.push((
+            "again",
+            b.0.len() == 3
+                && b.2 == (Some(1), 2)
+                && b.0.first() == a.0.first()
+                && b.1 == [true, false, false]
+                && !b.0[1..].iter().any(|g| a.0.contains(g))
+                && r.xc_fx_count(t) == base + 3 + 1,
+        ));
+        out.push((
+            "locked",
+            a.0.first().is_some_and(|g| near(&vals(g), &kept[0])),
+        ));
+        // Le retour : les memes reglages, le lien, sous un autre GUID.
+        click(self, Ctl::Batch(bar::PREV));
+        self.fxc_sync_tick(false);
+        let c = tiles(self);
+        selftest_wait(|| c.0.get(1).is_some_and(|g| near(&vals(g), &kept[1])));
+        out.push((
+            "back",
+            c.0.len() == 3
+                && c.2 == (Some(0), 2)
+                && (0..3).all(|i| near(&vals(&c.0[i]), &kept[i]))
+                && c.0.iter().all(|g| on(g)),
+        ));
+        out.push(("relink", c.0.get(1).is_some_and(|g| led(self, g))));
+        // Ctrl+Z : le deuxieme lot.
+        undo(self);
+        let d = tiles(self);
+        out.push(("undo", d.0 == b.0 && d.2 == (Some(1), 2)));
+        // Une seule tuile, sur place ; Ctrl+Z.
+        if let Some(g) = d.0.get(1).cloned() {
+            click(self, Ctl::BatchTile(g, 1));
+        }
+        let e = tiles(self);
+        out.push((
+            "one",
+            e.0.len() == 3 && e.0[0] == d.0[0] && e.0[1] != d.0[1] && e.0[2] == d.0[2],
+        ));
+        undo(self);
+        out.push(("one_undo", tiles(self).0 == d.0));
+        // Tout retirer ; Ctrl+Z.
+        self.fxc_batch_out(cp_ui::pop::BatchOut::Drop);
+        out.push((
+            "drop",
+            tiles(self).0.is_empty() && r.xc_fx_count(t) == base + 1 && self.fxc.batch_at.1 == 0,
+        ));
+        undo(self);
+        out.push(("drop_undo", tiles(self).0 == d.0));
+        // Garder : des effets comme les autres ; le lot d'apres s'ajoute.
+        click(self, Ctl::Batch(bar::KEEP));
+        out.push((
+            "keep",
+            tiles(self).0.is_empty() && d.0.iter().all(|g| on(g)),
+        ));
+        click(self, Ctl::Batch(bar::ROLL));
+        let f = tiles(self);
+        out.push((
+            "next",
+            f.0.len() == 3 && f.2 == (Some(0), 1) && d.0.iter().all(|g| on(g)),
+        ));
+        out.push(("own", near(&vals(&own), &own_was)));
+        let names: Vec<String> =
+            f.0.iter()
+                .filter_map(|g| Some(r.xc_fx_name(t, r.xc_fx_index(t, g)?).replace(' ', "_")))
+                .collect();
+        // La piste part, la suite du test retrouve la sienne.
+        self.fxc.batches.remove(&track);
+        self.fxc.batch_pool = pool;
+        self.fxc.roll = his;
+        self.fxc.dirty_at = None;
+        self.fxc.view.patch.on = patch;
+        self.fxc_arrive(prev.0, prev.1);
+        self.fxc.locked = prev.2;
+        for o in (0..r.xc_track_count()).filter_map(|i| r.xc_track_index(i)) {
+            r.xc_set_track_value(o, "I_SELECTED", (o == t) as u8 as f64);
+        }
+        r.main_on_command(40005);
+        self.fxc_sync_tick(false);
+        let ok = out.iter().all(|o| o.1);
+        let list: Vec<String> = out
+            .iter()
+            .map(|(k, v)| format!("{k}={}", *v as u8))
+            .collect();
+        format!(
+            "batch {} {} ms={ms:.0} last={}",
+            if ok { "OK" } else { "FAIL" },
+            list.join(" "),
+            names.join(",")
         )
     }
 

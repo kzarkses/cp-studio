@@ -169,6 +169,16 @@ pub struct FxRow {
     /// l'image quand il est montre ; un DSP qui ne tourne plus les remet au
     /// repos.
     pub meters: Vec<(usize, f64)>,
+    /// Une tuile du lot d'effets present (`cp_fxc::batch`) : son cadenas.
+    pub tile: Option<bool>,
+}
+
+/// Les gestes de la barre des lots d'effets ([`Ctl::Batch`]).
+pub mod batch {
+    pub const ROLL: u8 = 0;
+    pub const PREV: u8 = 1;
+    pub const NEXT: u8 = 2;
+    pub const KEEP: u8 = 3;
 }
 
 /// Un effet interne montre dans un onglet (le sequenceur, CP Source, le JSFX
@@ -257,6 +267,9 @@ pub struct Data<'a> {
     pub amp: AmpData<'a>,
     /// Les derniers tirages de ROLL sur cette piste (la bande de l'histoire).
     pub hist: Option<&'a cp_fxc::rollall::History>,
+    /// Les lots d'effets : le rang du lot present (aucun : ils ont quitte la
+    /// chaine), et combien l'histoire en garde.
+    pub batch: (Option<usize>, usize),
 }
 
 /// L'ampli de CP Source tel que la piste le tient (`cp_fxc::srcamp`) : ses
@@ -535,6 +548,10 @@ pub enum Ctl {
     /// La liste des effets (un depot s'y pose).
     FxList,
     AddFx,
+    /// Les lots d'effets (`batch`) : un geste de la barre de la chaine.
+    Batch(u8),
+    /// Une tuile du lot (le GUID de l'effet) : 0 son cadenas, 1 son de.
+    BatchTile(String, u8),
     CollapseAll,
     UntrackAll,
     Values,

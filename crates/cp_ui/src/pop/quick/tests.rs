@@ -102,6 +102,7 @@ fn data() -> QuickData {
         group: fam,
         vendor: 0,
         fav: false,
+        rolls: true,
         hay: format!("{name} {}", FAMS[fam as usize]).to_lowercase(),
     };
     let third = |id: u32, name: &str, vendor: u16, ty: u16| {
@@ -117,6 +118,7 @@ fn data() -> QuickData {
             group: ty,
             vendor,
             fav: false,
+            rolls: true,
             hay: format!("{name} {v} {t}").to_lowercase(),
         }
     };
@@ -162,6 +164,7 @@ fn data() -> QuickData {
         ours_first: true,
         by_vendor: false,
         size: None,
+        batch: None,
     };
     d.items[0].fav = true;
     d.items[7].fav = true;
@@ -477,6 +480,7 @@ fn thousands_of_effects_open_and_scroll_at_once() {
             group: (k % 4) as u16,
             vendor: 0,
             fav: k % 500 == 0,
+            rolls: true,
         });
     }
     let mut t = text();
@@ -527,4 +531,242 @@ fn a_match_is_found_without_case() {
     assert_eq!(Glyph::of_category("Synth"), Glyph::Instrument);
     assert_eq!(Glyph::of_category("Delay"), Glyph::Delay);
     assert_eq!(Glyph::of_category("Mastering"), Glyph::Plug);
+}
+
+// ---------------------------------------------------------------------------
+// Les lots
+// ---------------------------------------------------------------------------
+
+/// Trois tuiles, la deuxieme gardee ; le lot 3 sur 5.
+fn lots() -> QuickBatch {
+    let tile = |uid: u32, name: &str, lock: bool| batch::QuickTile {
+        uid,
+        name: name.into(),
+        glyph: Glyph::Delay,
+        ours: true,
+        lock,
+        bars: vec![0.2, 0.9, 0.5],
+    };
+    QuickBatch {
+        count: 4,
+        knobs: true,
+        tiles: vec![
+            tile(7, "Distortion", false),
+            tile(8, "Delay", true),
+            tile(9, "Reverb", false),
+        ],
+        at: Some(2),
+        of: 5,
+    }
+}
+
+fn open_lots(t: &mut TextCache) -> Pop {
+    let mut d = data();
+    d.items[6].rolls = false; // ReaSynth
+    d.batch = Some(lots());
+    open(d, t)
+}
+
+/// Le milieu de ce que la bande nomme `h`.
+fn at_hit(p: &Pop, h: Hit) -> (f32, f32) {
+    let q = q(p);
+    let c = q.card;
+    let mut y = c.y;
+    while y < c.bottom() {
+        let mut x = c.x;
+        while x < c.right() {
+            if q.batch_hit(x, y) == Some(h) {
+                return (x + 4.0, y + 4.0);
+            }
+            x += 2.0;
+        }
+        y += 2.0;
+    }
+    panic!("{h:?} n'est pas dans la bande");
+}
+
+fn with(p: &mut Pop, (x, y): (f32, f32), mods: Mods) -> Option<Out> {
+    p.event(&mv(x, y));
+    p.event(&Ev::Down {
+        x,
+        y,
+        b: Button::Left,
+        dbl: false,
+        mods,
+    })
+}
+
+const CTRL: Mods = Mods {
+    ctrl: true,
+    alt: false,
+    shift: false,
+    win: false,
+};
+const ALT: Mods = Mods {
+    ctrl: false,
+    alt: true,
+    shift: false,
+    win: false,
+};
+
+fn batch(o: Option<Out>) -> BatchOut {
+    let o = o.expect("un geste des lots");
+    assert!(!o.closes(), "le menu reste ouvert");
+    match o {
+        Out::Batch(b) => b,
+        o => panic!("{o:?}"),
+    }
+}
+
+#[test]
+fn without_batches_the_menu_is_the_one_of_before() {
+    let mut t = text();
+    let mut p = open(data(), &mut t);
+    let k = q(&p);
+    assert_eq!(k.rail_r.y, k.head.bottom());
+    let (x, y) = row_at(&p, 3);
+    assert_eq!(with(&mut p, (x, y), CTRL), Some(Out::Pick(1)));
+    let ctrl_enter = Ev::Key {
+        vk: vk::RETURN,
+        mods: CTRL,
+        text: None,
+    };
+    assert!(matches!(p.event(&ctrl_enter), Some(Out::Pick(_))));
+}
+
+#[test]
+fn a_roll_draws_from_what_the_list_shows() {
+    let mut t = text();
+    let mut p = open_lots(&mut t);
+    let roll = at_hit(&p, Hit::Roll);
+    // Rien de choisi : les notres.
+    assert_eq!(p.quick_pool(), Some(("Ours".into(), 6)));
+    assert_eq!(
+        batch(click(&mut p, roll)),
+        BatchOut::Roll(vec![1, 2, 3, 4, 5, 6])
+    );
+    // Une famille ; puis une autre avec Ctrl, et la sienne en moins.
+    let fam = |p: &Pop, g: u16| rail_at(p, Rail::Group(Sec::Ours, g));
+    let at = fam(&p, 0);
+    click(&mut p, at);
+    relayout(&mut p, &mut t);
+    assert_eq!(p.quick_pool(), Some(("Dynamics".into(), 2)));
+    let at = fam(&p, 3);
+    assert_eq!(with(&mut p, at, CTRL), None);
+    relayout(&mut p, &mut t);
+    assert_eq!(
+        p.quick_pool(),
+        Some(("Dynamics + Delay & Reverb".into(), 4))
+    );
+    assert_eq!(p.quick_rows(), ["Compressor", "Gate", "Delay", "Reverb"]);
+    assert_eq!(p.quick_sections(), ["OURS"]);
+    let at = fam(&p, 0);
+    with(&mut p, at, CTRL);
+    relayout(&mut p, &mut t);
+    assert_eq!(p.quick_pool(), Some(("Delay & Reverb".into(), 2)));
+    // Un clic simple : cette famille seule ; ALL : tout, et les notres.
+    let at = fam(&p, 0);
+    click(&mut p, at);
+    relayout(&mut p, &mut t);
+    assert_eq!(p.quick_pool(), Some(("Dynamics".into(), 2)));
+    let at = rail_at(&p, Rail::All);
+    click(&mut p, at);
+    relayout(&mut p, &mut t);
+    assert_eq!(p.quick_pool(), Some(("Ours".into(), 6)));
+    // Une recherche : ce qu'elle trouve, chacun une fois, sans instrument.
+    typed(&mut p, "rea");
+    assert_eq!(p.quick_pool(), Some(("\u{201c}rea\u{201d}".into(), 3)));
+    let ctrl_enter = Ev::Key {
+        vk: vk::RETURN,
+        mods: CTRL,
+        text: None,
+    };
+    assert_eq!(
+        batch(p.event(&ctrl_enter)),
+        BatchOut::Roll(vec![13, 14, 15])
+    );
+    // Rien a tirer : rien ne part.
+    typed(&mut p, "zzz");
+    relayout(&mut p, &mut t);
+    assert_eq!(click(&mut p, roll), None);
+}
+
+#[test]
+fn the_strip_and_the_tiles_speak() {
+    let mut t = text();
+    let mut p = open_lots(&mut t);
+    let go = |p: &mut Pop, h: Hit| {
+        let at = at_hit(p, h);
+        click(p, at)
+    };
+    assert_eq!(batch(go(&mut p, Hit::Tile(7))), BatchOut::Lock(7));
+    let at = at_hit(&p, Hit::Tile(9));
+    assert_eq!(batch(with(&mut p, at, ALT)), BatchOut::Remove(9));
+    assert!(matches!(
+        batch(go(&mut p, Hit::TileDie(8))),
+        BatchOut::One(8, v) if v.len() == 6
+    ));
+    assert_eq!(batch(go(&mut p, Hit::More)), BatchOut::Count(5));
+    assert_eq!(batch(go(&mut p, Hit::Less)), BatchOut::Count(4));
+    // La molette sur le nombre, bornee.
+    let (x, y) = at_hit(&p, Hit::Roll);
+    let wheel = |dy: f32| Ev::Wheel {
+        x,
+        y,
+        dx: 0.0,
+        dy,
+        mods: m(),
+    };
+    let got: Vec<_> = (0..6).filter_map(|_| p.event(&wheel(1.0))).collect();
+    assert_eq!(got.len(), 4, "8 au plus");
+    assert_eq!(batch(p.event(&wheel(-1.0))), BatchOut::Count(7));
+    assert_eq!(batch(go(&mut p, Hit::Knobs)), BatchOut::Knobs(false));
+    assert_eq!(batch(go(&mut p, Hit::Prev)), BatchOut::Go(-1));
+    assert_eq!(batch(go(&mut p, Hit::Next)), BatchOut::Go(1));
+    assert_eq!(batch(go(&mut p, Hit::Drop)), BatchOut::Drop);
+    assert_eq!(batch(go(&mut p, Hit::Keep)), BatchOut::Keep);
+    // Ctrl+clic sur une ligne : dans le lot.
+    let at = row_at(&p, 0);
+    assert_eq!(batch(with(&mut p, at, CTRL)), BatchOut::Into(3));
+    // Le dernier lot : rien apres ; aucun present : un pas ramene le lot.
+    p.set_batch(Some(QuickBatch {
+        at: Some(4),
+        ..lots()
+    }));
+    assert_eq!(go(&mut p, Hit::Next), None);
+    p.set_batch(Some(QuickBatch {
+        at: None,
+        tiles: Vec::new(),
+        ..lots()
+    }));
+    relayout(&mut p, &mut t);
+    assert_eq!(batch(go(&mut p, Hit::Prev)), BatchOut::Go(-1));
+}
+
+#[test]
+fn the_tiles_take_their_rows_and_the_list_the_rest() {
+    let mut t = text();
+    let mut p = open_lots(&mut t);
+    let y0 = q(&p).rail_r.y;
+    let mut b = lots();
+    b.tiles = (0..8)
+        .map(|k| batch::QuickTile {
+            uid: k,
+            ..b.tiles[0].clone()
+        })
+        .collect();
+    p.set_batch(Some(b));
+    relayout(&mut p, &mut t);
+    let k = q(&p);
+    assert_eq!(k.rail_r.y - y0, 48.0, "une rangee de plus");
+    assert_eq!(k.list_r.bottom(), k.foot.y);
+    assert!(k.list_r.h > 150.0);
+    // Toutes les tuiles sont dans la carte, aucune sur une autre.
+    let r: Vec<R> = (0..8).map(|i| k.tile_r(i).0).collect();
+    for (i, a) in r.iter().enumerate() {
+        assert!(a.x > k.card.x && a.right() < k.card.right());
+        for b in &r[i + 1..] {
+            assert!(a.right() <= b.x || b.right() <= a.x || a.bottom() <= b.y);
+        }
+    }
 }

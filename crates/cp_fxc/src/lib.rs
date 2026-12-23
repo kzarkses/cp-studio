@@ -36,6 +36,7 @@
 //!   oublie, ce qu'elle garde, les defauts qu'elle reprend).
 
 pub mod adopt;
+pub mod batch;
 pub mod chain;
 pub mod chords;
 pub mod convert;

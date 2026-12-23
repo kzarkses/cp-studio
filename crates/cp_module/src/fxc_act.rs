@@ -31,7 +31,7 @@ use crate::App;
 pub(crate) fn encode_roll(s: &Settings) -> String {
     let armed: String = s.armed.iter().map(|&a| if a { '1' } else { '0' }).collect();
     format!(
-        "armed={armed} min={} max={} by={} mo={} ex={} rmin={} rmax={} int={} bmin={} bmax={} lfo={} lsh={} lr={} ls={} lp={} areas={} subs={} count={} mode={} lt={}",
+        "armed={armed} min={} max={} by={} mo={} ex={} rmin={} rmax={} int={} bmin={} bmax={} lfo={} lsh={} lr={} ls={} lp={} areas={} subs={} count={} mode={} lt={} bn={} bk={}",
         s.random_min,
         s.random_max,
         s.bypass_pct,
@@ -51,7 +51,9 @@ pub(crate) fn encode_roll(s: &Settings) -> String {
         s.subs,
         s.count,
         s.mode.key(),
-        s.lock_touched as u8
+        s.lock_touched as u8,
+        s.batch,
+        s.batch_knobs as u8
     )
 }
 
@@ -102,6 +104,8 @@ pub(crate) fn decode_roll(t: &str) -> Option<Settings> {
             .and_then(|v| cp_fxc::rollall::Mode::from_key(v))
             .unwrap_or(d.mode),
         lock_touched: b("lt", d.lock_touched),
+        batch: f("bn", d.batch as f64).clamp(1.0, cp_fxc::batch::MAX as f64) as usize,
+        batch_knobs: b("bk", d.batch_knobs),
     })
 }
 
@@ -391,6 +395,10 @@ impl App {
         // Une etoile, l'ordre, la taille du menu rapide : il reste ouvert.
         if let Out::Quick(q) = &out {
             self.fx_quick_keep(q);
+            return;
+        }
+        if let Out::Batch(b) = out {
+            self.fxc_batch_out(b);
             return;
         }
         if out == Out::Closed {
@@ -858,7 +866,8 @@ impl App {
             Ctl::AddFx => {
                 if !self.fxc.guid.is_empty() {
                     let g = self.fxc.guid.clone();
-                    let d = self.fx_quick_data();
+                    let mut d = self.fx_quick_data();
+                    d.batch = Some(self.fxc_batch_ui());
                     let (x, y) = self.fxc.view.mouse;
                     let id = self.fxc_quick(x, y, d);
                     if id != 0 {
@@ -866,6 +875,8 @@ impl App {
                     }
                 }
             }
+            Ctl::Batch(k) => self.fxc_batch_bar(k),
+            Ctl::BatchTile(g, k) => self.fxc_batch_tile(&g, k),
             Ctl::CollapseAll => {
                 let all: Vec<String> = self.fxc.rows.iter().map(|r| r.guid.clone()).collect();
                 if all.iter().all(|g| self.fxc.view.folded.contains(g)) {
@@ -1977,6 +1988,7 @@ impl App {
                 }
             }
             Ctl::FxHead(g) | Ctl::FxVerb(g, _) => self.fxc_fx_menu(&g, x, y),
+            Ctl::Batch(_) => self.fxc_batch_menu(x, y),
             Ctl::PresetField => self.fxc_preset_menu(x, y),
             Ctl::SnapField => self.fxc_snap_menu(x, y),
             Ctl::WalkSync => {
