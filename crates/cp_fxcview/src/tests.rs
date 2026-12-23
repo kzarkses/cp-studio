@@ -1521,9 +1521,10 @@ fn the_dot_of_an_editor_drags_like_a_tile() {
         for r in [head, tile] {
             assert!(r.w >= 16.0 && r.h >= 16.0, "{s} : {r:?}");
         }
-        // Toute la prise repond (pas seulement le point).
+        // Toute la prise repond (pas seulement le point ; la couture voisine
+        // mord de 2 px sur le bord du panneau).
         for (x, y) in [
-            (head.x + 1.0, head.y + 1.0),
+            (head.x + 3.0, head.y + 1.0),
             (head.right() - 1.0, head.bottom() - 1.0),
         ] {
             assert_eq!(v.hit(x, y), Ctl::HeadDot(s));
@@ -2678,7 +2679,8 @@ fn check_source_layout(v: &View, name: &str) {
     for (k, a) in shown.iter().enumerate() {
         // Chaque controle se touche la ou il est dessine.
         let (cx, cy) = (a.r.cx(), a.r.cy());
-        if zone.has(cx, cy) {
+        // (sauf sous la prise d'une couture, au bord).
+        if zone.has(cx, cy) && cy < zone.bottom() - 2.0 {
             assert_eq!(v.hit(cx, cy), a.ctl, "{name}: {:?}", a.r);
         }
         assert!(
@@ -3171,8 +3173,8 @@ fn a_source_knob_under_the_pad_is_dressed_and_turns_from_its_base() {
     let mut v = fx_view();
     v.show_panel("source");
     v.src_open = 0xff;
-    Bench::new(1500, 820).shot(&mut v, &d, "source_pad");
-    v.layout(&d, &th, 1500.0, 820.0);
+    Bench::new(1500, 1300).shot(&mut v, &d, "source_pad");
+    v.layout(&d, &th, 1500.0, 1300.0);
     let item = |v: &View, c: &Ctl| {
         let i = v.items().iter().rev().find(|i| &i.ctl == c).unwrap();
         match &i.look {
@@ -3222,7 +3224,7 @@ fn a_source_knob_under_the_pad_is_dressed_and_turns_from_its_base() {
     near(live.unwrap(), kv + 0.8 * 0.4);
     // Une macro sous l'axe Y.
     v.show_panel("macros");
-    v.layout(&d, &th, 1500.0, 820.0);
+    v.layout(&d, &th, 1500.0, 1300.0);
     let (kv, _, live, tip, _) = item(&v, &Ctl::Macro(1));
     near(kv, 0.5);
     near(live.unwrap(), 0.5 + 0.4 * (0.3 - 0.5));
@@ -3235,7 +3237,7 @@ fn a_source_knob_under_the_pad_is_dressed_and_turns_from_its_base() {
         ..data(&w, &pl)
     };
     v.show_panel("source");
-    v.layout(&d, &th, 1500.0, 820.0);
+    v.layout(&d, &th, 1500.0, 1300.0);
     let (kv, rings, live, tip, _) = item(&v, &cut);
     near(kv, played);
     assert!(
