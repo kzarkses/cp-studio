@@ -98,7 +98,7 @@ impl App {
             return;
         };
         let r = self.r;
-        if r.xc_param_count(t, sfx) < modu::ALL {
+        if r.xc_param_count(t, sfx) < modu::END {
             return;
         }
         let amp = self.srcmod_amp(t);
@@ -208,7 +208,7 @@ impl App {
         let Some(sfx) = (0..r.xc_fx_count(t)).find(|&i| is_source(&r.xc_fx_name(t, i))) else {
             return;
         };
-        if r.xc_param_count(t, sfx) < modu::ALL {
+        if r.xc_param_count(t, sfx) < modu::END {
             return;
         }
         let cur = mailbox::slot_of(r.xc_get(t, sfx, modu::MAILBOX));

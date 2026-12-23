@@ -1565,8 +1565,12 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
         crate::internal_key(&Ctl::Js(SRC, p::CUTOFF), &d.guids, 0, true),
         None
     );
-    // Ni les boites aux lettres, ni HOLD, ni les sorties.
-    for k in [22, 39, 55, p::HOLD, p::ENV_OUT, p::PEAK_OUT, p::VOICES_OUT] {
+    // Ni les boites aux lettres, ni HOLD, ni les sorties, ni la modulation
+    // interne, ni l'allumage de A.
+    for k in [22, 39, 55, p::HOLD, p::ENV_OUT, p::PEAK_OUT, p::VOICES_OUT]
+        .into_iter()
+        .chain([128, 129, 160, p::A_ON])
+    {
         assert_eq!(
             crate::internal_key(&Ctl::Js(SRC, k), &guids, 0, true),
             None,
@@ -1854,6 +1858,64 @@ fn every_layer_has_its_band_its_mode_and_its_sound() {
     for m in mailbox::PARAMS {
         assert!(!v.linkable(&Ctl::Js(SRC, m)));
     }
+}
+
+/// A S'ETEINT COMME LES AUTRES : sa bande part, la rangee du haut mene la
+/// premiere couche qui joue ; tout eteint, la Source se montre encore et
+/// « + Layer » est la. Un plugin d'avant « A On » (il a 161 reglages) montre
+/// A : elle y joue toujours.
+#[test]
+fn layer_a_switches_off_like_the_others() {
+    use cp_source::{PARAMS, g, layer_on, layer_param, layer_x, modu, x};
+    let w = world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let js = |on: [bool; 3], n: usize| {
+        let mut v: Vec<f64> = PARAMS.iter().map(|(_, v)| *v).collect();
+        for (l, x) in on.into_iter().enumerate() {
+            v[layer_on(l)] = x as u8 as f64;
+        }
+        v.truncate(n);
+        Js {
+            raw: v.clone(),
+            norm: v,
+            enabled: true,
+        }
+    };
+    let all = PARAMS.len();
+    let shown = |src: &Js| {
+        let d = Data {
+            source: Some(src),
+            ..data(&w, &p_)
+        };
+        let mut v = View::new();
+        v.src_open = 0xff;
+        v.layout(&d, &Theme::dark(1.0), 1000.0, 560.0);
+        v.show_panel("source");
+        v.layout(&d, &Theme::dark(1.0), 1000.0, 560.0);
+        let has = |c: Ctl| v.items().iter().any(|i| i.ctl == c);
+        let band = |l: usize| has(Ctl::Js(SRC, layer_x(l, x::PAN)));
+        let head = |l: usize| has(Ctl::JsSet(SRC, layer_param(l, g::MODE), 0));
+        (
+            [band(0), band(1), band(2)],
+            [head(0), head(1), head(2)],
+            has(Ctl::SourceLayerAdd),
+        )
+    };
+    let b = js([false, true, false], all);
+    assert_eq!(crate::source_layers(&b), [1]);
+    assert_eq!(
+        shown(&b),
+        ([false, true, false], [false, true, false], true)
+    );
+    let none = js([false; 3], all);
+    assert!(crate::source_layers(&none).is_empty());
+    assert_eq!(shown(&none), ([false; 3], [true, false, false], true));
+    let old = js([true, false, false], modu::END);
+    assert_eq!(crate::source_layers(&old), [0]);
+    assert_eq!(
+        shown(&old),
+        ([true, false, false], [true, false, false], true)
+    );
 }
 
 /// Le theme de Cedric tel que `Theme::reaper` le lit dans REAPER (releve

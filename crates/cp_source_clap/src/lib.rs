@@ -16,8 +16,8 @@
 //! n'est libere sur le fil audio (le fil principal garde une copie de chacun,
 //! et ne lache que ceux que plus personne ne tient).
 //!
-//! LA MODULATION INTERNE (`cp_source::modu`) : 33 reglages apres les 128 du
-//! son. « Mod Table » (128) est la porte de la table : le module poste son
+//! LA MODULATION INTERNE (`cp_source::modu`) : 33 reglages apres les 128
+//! premiers. « Mod Table » (128) est la porte de la table : le module poste son
 //! texte dans la memoire partagee du processus (`cp_source::modlive`, sans
 //! fichier ; a defaut `mod_<n>.txt`), puis donne `n` au reglage ; le fil
 //! principal la prend et la valide, hors du fil audio ; « Depth 1 » a « Depth 32 » (129..160)
@@ -25,7 +25,8 @@
 //! l'echantillon de leur evenement, automatisables, enregistres. La table
 //! passe au fil audio par une case essayee, avec son numero : le fil audio
 //! la COPIE dans le moteur (aucune allocation) et la laisse dans la case ;
-//! le fil principal seul la remplace et la libere.
+//! le fil principal seul la remplace et la libere. Un reglage venu apres elle
+//! (« A On », 161) se pose a la fin : aucun rang ne bouge jamais.
 //!
 //! L'etat « CPSRC4 » : une ligne `nom=valeur` par reglage enregistre (ni les
 //! boites aux lettres, ni les sorties, ni HOLD ; les profondeurs oui), puis
@@ -50,34 +51,21 @@ use cp_source::{
 use cp_sys::clap::{ClapPlugin, Event, Events, HostRef, Param, Transport};
 use cp_sys::shm::Shared;
 
-/// Les reglages du son, puis ceux de la modulation interne.
-const COUNT: usize = modu::ALL;
-
-const fn param_list() -> [Param; COUNT] {
-    let mut out = [Param::unit(0, "", 0.0); COUNT];
+const fn param_list() -> [Param; N_PARAMS] {
+    let mut out = [Param::unit(0, "", 0.0); N_PARAMS];
     let mut i = 0;
     while i < N_PARAMS {
         out[i] = Param::unit(i as u32, PARAMS[i].0, PARAMS[i].1);
-        // Les sorties se lisent seulement ; HOLD est un geste : ni l'un ni
-        // l'autre ne s'automatise.
+        // Les sorties se lisent seulement ; HOLD est un geste, « Mod Table »
+        // une boite : aucun ne s'automatise.
         if i >= p::ENV_OUT && i <= p::VOICES_OUT {
             out[i].readonly = true;
             out[i].automatable = false;
         }
-        if i == p::HOLD {
+        if i == p::HOLD || i == modu::MAILBOX {
             out[i].automatable = false;
         }
         i += 1;
-    }
-    // La boite de la table (ne s'automatise pas), les profondeurs (0,5 :
-    // aucune).
-    out[modu::MAILBOX] = Param::unit(modu::MAILBOX as u32, modu::NAMES[0], 0.0);
-    out[modu::MAILBOX].automatable = false;
-    let mut k = 0;
-    while k < modu::ROUTES {
-        let id = modu::DEPTH0 + k;
-        out[id] = Param::unit(id as u32, modu::NAMES[1 + k], 0.5);
-        k += 1;
     }
     out
 }
@@ -85,14 +73,10 @@ const fn param_list() -> [Param; COUNT] {
 /// Un reglage que l'etat garde : ceux du son ([`is_saved`]) et les
 /// profondeurs.
 fn saved(i: usize) -> bool {
-    if i < N_PARAMS {
-        is_saved(i)
-    } else {
-        modu::route_of(i).is_some()
-    }
+    is_saved(i) || modu::route_of(i).is_some()
 }
 
-static PARAM_LIST: [Param; COUNT] = param_list();
+static PARAM_LIST: [Param; N_PARAMS] = param_list();
 
 type Layered<T> = [T; LAYERS];
 
@@ -101,7 +85,7 @@ type SampleSwap = Option<Option<Arc<Sample>>>;
 
 pub struct Source {
     host: HostRef,
-    values: [AtomicU64; COUNT],
+    values: [AtomicU64; N_PARAMS],
     engine: Mutex<Option<Engine>>,
     /// Les sons prets pour le fil audio, par couche.
     pending: Mutex<Layered<SampleSwap>>,
@@ -147,14 +131,14 @@ impl Source {
     }
 
     /// Les reglages tels que les atomiques les tiennent.
-    fn snapshot(&self) -> [f64; COUNT] {
+    fn snapshot(&self) -> [f64; N_PARAMS] {
         std::array::from_fn(|i| self.value(i))
     }
 
     /// Les reglages et le compte des relectures, s'ils ne sont pas en train
     /// d'etre poses par un etat (`None` : ce bloc garde ceux qu'il a, le
     /// suivant les prendra).
-    fn consistent_snapshot(&self) -> Option<([f64; COUNT], u32)> {
+    fn consistent_snapshot(&self) -> Option<([f64; N_PARAMS], u32)> {
         let g0 = self.generation.load(Ordering::Acquire);
         if g0 % 2 == 1 {
             return None;
@@ -169,7 +153,7 @@ impl Source {
     /// sortie ne s'ecrit pas de dehors.
     fn set_param(&self, e: Option<&mut Engine>, id: u32, v: f64) -> bool {
         let i = id as usize;
-        if i >= COUNT || is_output(i) {
+        if i >= N_PARAMS || is_output(i) {
             return false;
         }
         let v = if v.is_finite() {
@@ -380,9 +364,8 @@ impl ClapPlugin for Source {
             }
         }
         let snap = self.snapshot();
-        let sound: [f64; N_PARAMS] = std::array::from_fn(|i| snap[i]);
-        e.init_params(&sound);
-        e.init_depths(&snap[modu::DEPTH0..]);
+        e.init_params(&snap);
+        e.init_depths(&snap[modu::DEPTH0..modu::END]);
         if let Ok(g) = self.mod_next.lock() {
             if let Some(t) = g.1.as_deref() {
                 e.set_mod_table(t);
@@ -439,8 +422,8 @@ impl ClapPlugin for Source {
         // s'oublie.
         e.set_transport(transport(ev.transport()));
         if let Some((vals, relu)) = self.consistent_snapshot() {
-            e.sync(&vals[..N_PARAMS]);
-            e.sync_depths(&vals[modu::DEPTH0..]);
+            e.sync(&vals);
+            e.sync_depths(&vals[modu::DEPTH0..modu::END]);
             if self.seen.swap(relu, Ordering::Relaxed) != relu {
                 e.forget_latch();
             }
@@ -512,7 +495,7 @@ impl ClapPlugin for Source {
     }
 
     fn param_value(&self, id: u32) -> Option<f64> {
-        ((id as usize) < COUNT).then(|| self.value(id as usize))
+        ((id as usize) < N_PARAMS).then(|| self.value(id as usize))
     }
 
     fn param_text(&self, id: u32, v: f64) -> String {
@@ -543,7 +526,7 @@ impl ClapPlugin for Source {
         if modu::route_of(i).is_some() {
             return text.trim().parse::<f64>().ok().map(modu::depth_value);
         }
-        if i >= N_PARAMS {
+        if i >= N_PARAMS || i == modu::MAILBOX {
             return None;
         }
         param_parse(i, text)
@@ -611,7 +594,7 @@ impl ClapPlugin for Source {
         // de tout poser.
         self.generation.fetch_add(1, Ordering::Relaxed);
         fence(Ordering::Release);
-        for i in (0..COUNT).filter(|&i| saved(i)) {
+        for i in (0..N_PARAMS).filter(|&i| saved(i)) {
             self.store(i, PARAM_LIST[i].default);
         }
         let mut paths: Layered<String> = Default::default();
@@ -780,7 +763,7 @@ mod tests {
     fn the_plugin_plays_a_note_then_rests() {
         let b = Bench::<Source>::new(48000.0, 512).unwrap();
         let ps = b.params();
-        assert_eq!(ps.len(), COUNT);
+        assert_eq!(ps.len(), N_PARAMS);
         assert_eq!(ps[p::CUTOFF].name, "Cutoff");
         assert_eq!(ps[mailbox::PARAM].name, "Sample");
         assert_eq!(ps[p::TRIGGER].name, "Trigger");
@@ -1017,6 +1000,88 @@ mod tests {
         assert!(!c.load(b"CPSRC9\nShape=0.1\n"));
     }
 
+    /// UN ETAT D'AVANT « A On » n'en dit rien : A est allumee, meme sur une
+    /// instance ou elle etait eteinte, et le son est au bit pres celui de ses
+    /// reglages.
+    #[test]
+    fn a_state_from_before_the_a_switch_plays_layer_a() {
+        let set = [
+            (p::B_ON, 1.0),
+            (layer_param(1, g::PITCH), 0.65),
+            (layer_x(0, x::FM), 0.4),
+            (p::CUTOFF, 0.6),
+        ];
+        for format in ["CPSRC2", "CPSRC3", "CPSRC4"] {
+            // Chaque reglage enregistre s'y trouve, comme le plugin
+            // d'alors l'ecrivait.
+            let mut s = format!("{format}\n");
+            for i in (0..p::A_ON).filter(|&i| saved(i)) {
+                let v = set.iter().find(|x| x.0 == i).map_or(PARAMS[i].1, |x| x.1);
+                s.push_str(&format!("{}={v}\n", PARAMS[i].0));
+            }
+            assert!(!s.contains("A On"));
+            for block in [64usize, 512] {
+                let play = |b: &Bench<Source>| -> Vec<f32> {
+                    let mut out = b.process(block as u32, &[note(0)]).0;
+                    for _ in 0..8192 / block {
+                        out.extend(b.process(block as u32, &[]).0);
+                    }
+                    out
+                };
+                let old = Bench::<Source>::new(48000.0, 512).unwrap();
+                old.flush(&[param(p::A_ON, 0.0), param(p::DRIVE, 0.9)]);
+                assert!(old.load(s.as_bytes()));
+                assert_eq!(old.value(p::A_ON as u32), Some(1.0));
+                let new = Bench::<Source>::new(48000.0, 512).unwrap();
+                let evs: Vec<BenchEvent> = set.iter().map(|&(i, v)| param(i, v)).collect();
+                new.flush(&evs);
+                // L'activation prend les reglages d'un coup dans les deux cas.
+                let same = new.save().unwrap();
+                assert!(new.load(&same));
+                let (a, b) = (play(&old), play(&new));
+                assert!(rms(&a) > 0.01);
+                assert_eq!(a, b, "{format}, bloc {block}");
+            }
+        }
+    }
+
+    /// « A On » par l'hote : eteinte a l'echantillon de l'evenement, en
+    /// fondu ; l'etat la garde eteinte.
+    #[test]
+    fn layer_a_switches_off_by_its_param_and_stays_off_in_the_state() {
+        let b = Bench::<Source>::new(48000.0, 512).unwrap();
+        b.flush(&[param(p::SUSTAIN, 1.0)]);
+        let _ = b.process(512, &[note(0)]);
+        for _ in 0..20 {
+            let _ = b.process(512, &[]);
+        }
+        let off = BenchEvent::Param {
+            time: 256,
+            id: p::A_ON as u32,
+            value: 0.0,
+        };
+        let (l, _, st) = b.process(512, &[off]);
+        assert_eq!(st, 1);
+        assert!(rms(&l[..256]) > 0.01 && rms(&l[256..320]) > 0.001);
+        for _ in 0..20 {
+            let _ = b.process(512, &[]);
+        }
+        let (l, _, st) = b.process(512, &[]);
+        assert_eq!((rms(&l), st), (0.0, 1), "la note tient, muette");
+        assert_eq!(b.text(p::A_ON as u32, 0.0).as_deref(), Some("Off"));
+        let s = b.save().unwrap();
+        assert!(String::from_utf8_lossy(&s).contains("\nA On=0\n"));
+        let c = Bench::<Source>::new(48000.0, 512).unwrap();
+        assert!(c.load(&s));
+        assert_eq!(c.value(p::A_ON as u32), Some(0.0));
+        // (Un etat charge en marche se pose en fondu, comme tout reglage.)
+        for _ in 0..20 {
+            let _ = c.process(512, &[]);
+        }
+        let (l, _, _) = c.process(512, &[note(0)]);
+        assert_eq!(rms(&l), 0.0);
+    }
+
     #[test]
     fn a_state_with_the_same_sound_does_not_read_it_again() {
         let wav = wav_file("same.wav");
@@ -1045,7 +1110,7 @@ mod tests {
     #[test]
     fn every_list_decodes_at_the_centre_of_its_bins() {
         let b = Bench::<Source>::new(48000.0, 256).unwrap();
-        for i in 0..COUNT {
+        for i in 0..N_PARAMS {
             let Some(n) = bins(i) else { continue };
             let names = enum_names(i).unwrap();
             for (k, name) in names.iter().enumerate() {
@@ -1290,7 +1355,19 @@ mod tests {
         std::fs::write(modu::path(n), am_table(20.0).to_text()).unwrap();
         let b = Bench::<Source>::new(48000.0, 512).unwrap();
         b.flush(&[param(p::SUSTAIN, 1.0)]);
-        assert_eq!(b.params().len(), N_PARAMS + modu::COUNT);
+        assert_eq!(b.params().len(), 162);
+        // Les rangs que REAPER tient (automations, liens) : ils ne bougent
+        // pas, un reglage neuf se pose a la fin.
+        for (i, n) in [
+            (p::B_ON, "B On"),
+            (p::VOICES_OUT, "Voices Out"),
+            (128, "Mod Table"),
+            (129, "Depth 1"),
+            (160, "Depth 32"),
+            (161, "A On"),
+        ] {
+            assert_eq!(b.params()[i].name, n);
+        }
         assert_eq!(b.params()[modu::DEPTH0].name, "Depth 1");
         let plain = {
             let c = Bench::<Source>::new(48000.0, 512).unwrap();

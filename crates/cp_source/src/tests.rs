@@ -292,7 +292,7 @@ fn a_v02_patch_sounds_like_v02() {
 /// tangente par echantillon.
 #[test]
 fn the_cpu_cost_is_below_v02() {
-    let heavy = |v: &mut [f64; N_PARAMS]| {
+    let heavy = |v: &mut [f64]| {
         v[p::VOICES] = 1.0;
         v[p::B_ON] = 1.0;
         v[layer_param(1, g::VOICES)] = 1.0;
@@ -302,7 +302,7 @@ fn the_cpu_cost_is_below_v02() {
     };
     let n = 9600;
     let time_new = || {
-        let mut e = engine(heavy);
+        let mut e = engine(|v| heavy(v));
         for k in 0..16 {
             e.note_on(40 + k, 0.8);
         }
@@ -1628,7 +1628,13 @@ fn every_param_has_a_unique_name_a_default_and_a_text() {
     for i in 0..N_PARAMS {
         let out = (125..=127).contains(&i);
         assert_eq!(is_output(i), out);
-        assert_eq!(is_saved(i), !out && i != p::HOLD && !is_mailbox(i), "{i}");
+        let ours = (128..=160).contains(&i);
+        assert_eq!(modu::owns(i), ours);
+        assert_eq!(
+            is_saved(i),
+            !out && !ours && i != p::HOLD && !is_mailbox(i),
+            "{i}"
+        );
     }
     assert!(is_gesture(p::HOLD) && !is_saved(p::HOLD));
     assert!(!is_user(layer_x(1, x::PITCH_MOD)) && is_saved(layer_x(1, x::PITCH_MOD)));

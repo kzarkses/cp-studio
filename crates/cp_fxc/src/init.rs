@@ -254,7 +254,7 @@ mod tests {
                 fx(FxKind::Seq, "{SEQ}", 230),
                 fx(FxKind::Notes, "{NOTES}", notes::COUNT),
                 fx(FxKind::Shapes, "{SHAPES}", crate::slots::shapes::COUNT),
-                fx(FxKind::Source, "{SRC}", modu::ALL),
+                fx(FxKind::Source, "{SRC}", cp_source::N_PARAMS),
                 fx(FxKind::Bridge, "{BR}", bridge::COUNT),
             ],
         };

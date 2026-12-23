@@ -1104,7 +1104,7 @@ impl App {
         }
         let c = &self.fxc.chain;
         if let Some(fx) = c.find(FxKind::Source) {
-            for p in (0..cp_source::modu::ALL).filter(|&p| !cp_source::is_output(p)) {
+            for p in (0..cp_source::N_PARAMS).filter(|&p| !cp_source::is_output(p)) {
                 s.push_str(&format!("src {p} {:.6}\n", r.xc_get(t, fx, p)));
             }
         }
@@ -1132,7 +1132,7 @@ impl App {
     /// l'autre sur la profondeur de ce lien), l'ampli dessine, le
     /// sequenceur (une longueur, un pas, puis le pattern 4), un bouton
     /// verrouille de ROLL et un tirage dans son histoire, une place de
-    /// PATCH et un parametre montre.
+    /// PATCH et un parametre montre, la couche A eteinte et B allumee.
     fn fxc_selftest_init_setup(&mut self) -> String {
         use cp_fxc::mods::{Cat, TrackMods};
         use cp_fxc::rollall::{Knob, key};
@@ -1152,6 +1152,9 @@ impl App {
             return "iset FAIL no_source".into();
         };
         let sguid = self.fxc.chain.fx[sfx].guid.clone();
+        for l in [0, 1] {
+            self.fxc_act(Act::Click(Ctl::SourceLayerSwitch(l), Mods::default()));
+        }
         self.mods_add(Cat::Shape);
         let a = self.fxc.view.sel_slot;
         self.mods_add(Cat::Shape);
@@ -1216,7 +1219,7 @@ impl App {
     }
 
     /// La piste chargee est-elle prete (le plugin a lu son son et sa table,
-    /// le JSFX a change de pattern) ?
+    /// bascule ses couches, le JSFX a change de pattern) ?
     fn fxc_selftest_init_ready(&mut self) -> String {
         use cp_source::{mailbox, modu};
         let r = self.r;
@@ -1229,9 +1232,12 @@ impl App {
         let pat = self.fxc.chain.find(FxKind::Seq).map_or(-1, |q| {
             r.xc_get_raw(t, q, cp_fxc::slots::seq::PAT).0.round() as i64
         });
+        let lit = |l: usize| r.xc_get(t, sfx, cp_source::layer_on(l)) >= 0.5;
+        let layers = !lit(0) && lit(1) && !lit(2);
         format!(
-            "iready ready={} sample={} routes={} pat={pat}",
-            (sample && routed && pat == 3) as u8,
+            "iready ready={} layers={} sample={} routes={} pat={pat}",
+            (sample && routed && layers && pat == 3) as u8,
+            layers as u8,
             sample as u8,
             routes.replace(' ', "_")
         )

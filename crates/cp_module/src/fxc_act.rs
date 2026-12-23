@@ -1105,6 +1105,7 @@ impl App {
             Ctl::SourceSample(l) => self.fxc_source_from_browser(l as usize),
             Ctl::SourceLayerAdd => self.fxc_source_layer(None),
             Ctl::SourceLayerOff(l) => self.fxc_source_layer(Some(l as usize)),
+            Ctl::SourceLayerSwitch(l) => self.fxc_source_layer_switch(l as usize),
             Ctl::SourceRemove => self.fxc_source_remove(),
             Ctl::AmpReset => self.amp_reset(),
             Ctl::SeqAdd => self.fxc_seq_add(),

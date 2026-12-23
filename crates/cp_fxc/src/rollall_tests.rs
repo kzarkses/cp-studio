@@ -151,6 +151,7 @@ fn the_source_never_rolls_its_outputs_mailboxes_or_structure() {
     for i in [
         layer_param(0, g::MODE),
         layer_param(2, g::MODE),
+        p::A_ON,
         p::B_ON,
         p::C_ON,
         p::TRIGGER,
@@ -158,6 +159,9 @@ fn the_source_never_rolls_its_outputs_mailboxes_or_structure() {
         p::ENV_OUT,
     ] {
         assert!(!src_rollable(i), "{i}");
+    }
+    for l in 0..cp_source::LAYERS {
+        assert_eq!(src_sub(cp_source::layer_on(l)), Sub::Gen);
     }
     assert!(src_rollable(p::CUTOFF) && src_rollable(p::SCALE));
 }

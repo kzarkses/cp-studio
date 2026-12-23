@@ -146,7 +146,7 @@ mod tests {
             fx: vec![
                 fx("{N}", "JS: FX Constellation - Notes", 46),
                 fx("{H}", "JS: FX Constellation - Shapes", shapes::COUNT),
-                fx("{S}", "CLAPi: CP Source (CP Studio)", modu::ALL),
+                fx("{S}", "CLAPi: CP Source (CP Studio)", cp_source::N_PARAMS),
                 fx("{M}", "JS: FX Constellation - Mod Mix", 240),
             ],
         }
@@ -227,10 +227,14 @@ mod tests {
         assert!(!pl.links.iter().any(|l| l.fx == 2));
         let b = build(&pl.internal, 2, &|_| Some(lfo()), None);
         assert!(b.table.is_empty() && b.depths.iter().all(|&d| d == 0.5));
-        // Un CP Source d'avant la table : le lien reste a REAPER, entier.
+        // Un CP Source qui a la table mais pas les reglages venus apres
+        // (REAPER pas encore relance) : la route reste interne.
         t.params.insert(cut.clone(), led(&[(shapes::code(3), 0.6)]));
         let mut old = chain();
-        old.fx[2].nparams = cp_source::N_PARAMS;
+        old.fx[2].nparams = modu::END;
+        assert_eq!(plan(&t, &old, &Ctx::default()).internal.len(), 1);
+        // Un CP Source d'avant la table : le lien reste a REAPER, entier.
+        old.fx[2].nparams = modu::MAILBOX;
         let pl = plan(&t, &old, &Ctx::default());
         assert!(pl.internal.is_empty());
         let l = pl.links.iter().find(|l| l.fx == 2).unwrap();

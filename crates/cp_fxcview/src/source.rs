@@ -138,10 +138,11 @@ struct Band {
     values: String,
 }
 
-/// Les couches presentes : A toujours, B et C allumees.
+/// Les couches allumees. Un plugin d'avant « A On » n'a pas ce reglage : A y
+/// joue toujours.
 pub(crate) fn layers_on(j: &Js) -> Vec<usize> {
     (0..LAYERS)
-        .filter(|&l| layer_on(l).is_none_or(|i| j.n(i) >= 0.5))
+        .filter(|&l| !j.has(layer_on(l)) || on(j, layer_on(l)))
         .collect()
 }
 
@@ -1464,6 +1465,7 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         .iter()
         .copied()
         .find(|&l| l == v.src_layer as usize)
+        .or(present.first().copied())
         .unwrap_or(0);
     let many = present.len() > 1;
     let mut y = top_row(b, d, j, r, sel, present.len()) + tk.sp.x4;

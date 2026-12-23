@@ -29,8 +29,8 @@
 //! anglais (un toast, le journal).
 
 use cp_source::{
-    LAYERS, N_PARAMS, defaults, dh_s, enum_index, enum_value, g, is_saved, layer_param, layer_x, p,
-    time_s, x,
+    LAYERS, N_PARAMS, defaults, dh_s, enum_index, enum_value, g, is_modulable, is_saved, layer_on,
+    layer_param, layer_x, p, time_s, x,
 };
 
 use crate::migrate::{CodeMap, Env, env_shape};
@@ -54,6 +54,18 @@ pub struct SgConversion {
     pub tuned: [bool; 3],
     /// Ce qui ne passe pas, ou seulement a peu pres (en anglais).
     pub lost: Vec<String>,
+}
+
+impl SgConversion {
+    /// Pour un plugin d'avant « A On » (REAPER pas encore relance depuis son
+    /// installation) : une couche A eteinte s'y tait par son niveau.
+    pub fn without_a_on(&mut self) {
+        let off = self.source.iter().any(|&(i, v)| i == p::A_ON && v < 0.5);
+        self.source.retain(|&(i, _)| i != p::A_ON);
+        if off && let Some(s) = self.source.iter_mut().find(|s| s.0 == p::A_LEVEL) {
+            s.1 = 0.0;
+        }
+    }
 }
 
 /// Ou va un reglage du Sound Gen mene par une source (ses liens).
@@ -432,15 +444,8 @@ pub fn sg_to_source(sg_raw: &[f64]) -> SgConversion {
                 }
             }
         }
-        match l {
-            0 => v[p::A_LEVEL] = if osc_on(0) { level } else { 0.0 },
-            _ => {
-                if let Some(o) = cp_source::layer_on(l) {
-                    v[o] = tog(osc_on(l));
-                }
-                v[lp(g::LEVEL)] = level;
-            }
-        }
+        v[layer_on(l)] = tog(osc_on(l));
+        v[lp(g::LEVEL)] = level;
         // La largeur : un unisson de 2 ecarte a fond.
         let w = r(sgi::WIDTH[l]).clamp(0.0, 100.0);
         if w > 0.0 {
@@ -784,7 +789,9 @@ pub fn sg_param_target(sg_index: usize) -> Target {
         return Source(layer_param(l, g::LEVEL));
     }
     if let Some(l) = osc(&sgi::ON) {
-        return cp_source::layer_on(l).map_or(Drop, Source);
+        // (Pas celui d'OSC 1 : l'allumage de A ne se module pas.)
+        let i = layer_on(l);
+        return if is_modulable(i) { Source(i) } else { Drop };
     }
     match sg_index {
         sgi::AMPLITUDE => Source(p::LEVEL),

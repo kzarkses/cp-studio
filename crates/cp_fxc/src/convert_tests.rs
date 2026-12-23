@@ -112,7 +112,7 @@ fn the_defaults_play_the_default_sound_gen() {
     near(v[p::SHAPE], 0.0, 0.0);
     near(cp_pitch(&v, 0), 0.0, 1e-9);
     near(v[p::A_LEVEL], 1.0, 0.0);
-    assert_eq!((v[p::B_ON], v[p::C_ON]), (0.0, 0.0));
+    assert_eq!((v[p::A_ON], v[p::B_ON], v[p::C_ON]), (1.0, 0.0, 0.0));
     near(cp_pitch(&v, 1), -12.0, 1e-9);
     near(cp_pitch(&v, 2), 12.0, 1e-9);
     near(v[layer_param(2, g::SHAPE)], 1.0 / 3.0, 1e-12);
@@ -167,6 +167,29 @@ fn the_defaults_play_the_default_sound_gen() {
         (0..N_PARAMS).filter(|&i| cp_source::is_saved(i)).count()
     );
     assert!(c.source.iter().all(|&(_, x)| (0.0..=1.0).contains(&x)));
+}
+
+/// OSC 1 eteint : la couche A s'eteint et garde son niveau (rallumee, elle
+/// revient) ; un plugin d'avant « A On » la tait par son niveau.
+#[test]
+fn a_silent_osc_1_switches_layer_a_off() {
+    let mut s = sg();
+    s[sgi::ON[0]] = 0.0;
+    s[sgi::ON[1]] = 1.0;
+    s[sgi::VOL[0]] = 0.6;
+    let mut c = sg_to_source(&s);
+    let v = src(&c);
+    assert_eq!((v[p::A_ON], v[p::B_ON], v[p::C_ON]), (0.0, 1.0, 0.0));
+    near(v[p::A_LEVEL], 0.6, 1e-12);
+    c.without_a_on();
+    assert!(!c.source.iter().any(|&(i, _)| i == p::A_ON));
+    assert_eq!(src(&c)[p::A_LEVEL], 0.0);
+    // Allume : rien ne change, le reglage inconnu en moins.
+    let mut c = sg_to_source(&SG_DEFAULTS);
+    let was = c.source.clone();
+    c.without_a_on();
+    assert_eq!(c.source.len(), was.len() - 1);
+    assert!(c.source.iter().all(|s| was.contains(s)));
 }
 
 #[test]

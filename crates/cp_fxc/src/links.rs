@@ -371,7 +371,7 @@ pub fn plan(t: &Track, chain: &Chain, ctx: &Ctx) -> Plan {
             // Un CP Source d'avant la table (128 reglages) : tout reste a
             // REAPER (un lien de profondeur nulle y ferait taire la source).
             if chain.kind(fx) != FxKind::Source
-                || chain.np(fx) < cp_source::modu::ALL
+                || chain.np(fx) < cp_source::modu::END
                 || !cp_source::modu::is_dst(param)
                 || pad_rides(ps)
             {

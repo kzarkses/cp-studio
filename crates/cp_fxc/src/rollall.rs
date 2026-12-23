@@ -745,7 +745,7 @@ pub fn src_sub(i: usize) -> Sub {
         | p::AMP_HOLD
         | p::AMP_SYNC
         | p::VEL_AMP => Sub::Amp,
-        p::B_ON | p::C_ON => Sub::Gen,
+        p::A_ON | p::B_ON | p::C_ON => Sub::Gen,
         i if gen_of(i).is_some() || x_of(i).is_some() => Sub::Gen,
         _ => Sub::Play,
     }
@@ -760,7 +760,7 @@ pub fn src_rollable(i: usize) -> bool {
     use cp_source::{g, gen_of, is_user, p};
     is_user(i)
         && !gen_of(i).is_some_and(|(_, gi)| gi == g::MODE)
-        && !matches!(i, p::B_ON | p::C_ON | p::TRIGGER | p::ANTI_ALIAS)
+        && !matches!(i, p::A_ON | p::B_ON | p::C_ON | p::TRIGGER | p::ANTI_ALIAS)
 }
 
 /// La loi d'un reglage de CP Source.

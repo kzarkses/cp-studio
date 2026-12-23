@@ -35,7 +35,7 @@ mod source;
 
 pub use source::{band, band_layer};
 
-/// Les couches presentes de CP Source (A toujours, B et C allumees).
+/// Les couches allumees de CP Source.
 pub fn source_layers(j: &Js) -> Vec<usize> {
     source::layers_on(j)
 }
@@ -629,8 +629,11 @@ pub enum Ctl {
     SourceSample(u8),
     /// Allumer la couche suivante de CP Source.
     SourceLayerAdd,
-    /// Eteindre une couche (B ou C).
+    /// Eteindre une couche.
     SourceLayerOff(u8),
+    /// Allumer ou eteindre une couche (A, B ou C : le bouton de chaque
+    /// oscillateur).
+    SourceLayerSwitch(u8),
     /// La tete d'une bande de la Source ([`band`]) : choisir sa couche. La
     /// vue s'en charge (le module recoit `Act::Changed`).
     SourceBand(u8),

@@ -51,7 +51,7 @@ use std::path::PathBuf;
 
 use cp_shape::Shape;
 
-use crate::{LAYERS, N_PARAMS, g, layer_param, layer_x, p, x};
+use crate::{LAYERS, N_PARAMS, N_SOUND, g, layer_param, layer_x, p, x};
 
 /// Les slots de formes (ceux du JSFX de la piste).
 pub const SLOTS: usize = 16;
@@ -59,13 +59,14 @@ pub const SLOTS: usize = 16;
 pub const ROUTES: usize = 32;
 /// Le reglage « Mod Table » : la boite aux lettres de la table (apres les
 /// 128 reglages du son).
-pub const MAILBOX: usize = N_PARAMS;
+pub const MAILBOX: usize = N_SOUND;
 /// Le premier reglage de profondeur (« Depth 1 »).
-pub const DEPTH0: usize = N_PARAMS + 1;
+pub const DEPTH0: usize = MAILBOX + 1;
 /// Les reglages de la modulation : la boite et les profondeurs.
 pub const COUNT: usize = 1 + ROUTES;
-/// Les reglages du plugin : ceux du son, puis ceux de la modulation.
-pub const ALL: usize = N_PARAMS + COUNT;
+/// Apres le dernier d'entre eux : un plugin qui a au moins tant de reglages
+/// a la table.
+pub const END: usize = MAILBOX + COUNT;
 /// La plus grande profondeur (un lien de REAPER porte la portee du modele,
 /// jusqu'a `gesture_range` fois 1).
 pub const DEPTH_MAX: f64 = 2.0;
@@ -120,6 +121,12 @@ pub fn depth_value(d: f64) -> f64 {
     } else {
         0.5
     }
+}
+
+/// Un reglage de la modulation interne (la boite, une profondeur) : le
+/// module seul l'ecrit.
+pub const fn owns(i: usize) -> bool {
+    MAILBOX <= i && i < END
 }
 
 /// La route dont ce reglage est la profondeur.
