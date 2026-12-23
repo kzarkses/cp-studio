@@ -70,7 +70,7 @@ impl App {
     }
 
     /// Les boutons de l'ampli tels que la bande les montre : ceux qu'une
-    /// source mene, leur base ; CP Source absente, ses defauts.
+    /// source ou le pad mene, leur base ; CP Source absente, ses defauts.
     fn amp_knobs(&self) -> Knobs {
         let sguid = self
             .fxc
@@ -81,7 +81,7 @@ impl App {
             if let Some(ps) = sguid
                 .as_ref()
                 .and_then(|g| self.fxc.t.params.get(&pkey(g, i)))
-                .filter(|ps| ps.sel && !ps.srcs.is_empty())
+                .filter(|ps| ps.led())
             {
                 return ps.base;
             }

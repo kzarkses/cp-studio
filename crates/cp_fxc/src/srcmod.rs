@@ -252,6 +252,14 @@ mod tests {
         // Le filtre (une liste) : a REAPER.
         t.params
             .insert(pkey("{S}", p::FILTER_TYPE), led(&[(shapes::code(2), 0.5)]));
+        // La forme 7, dont le montant suit le pad : a REAPER aussi (sa copie
+        // dans CP Source n'entendrait pas le pad).
+        t.params
+            .insert(pkey("{S}", p::RESO), led(&[(shapes::code(7), 0.5)]));
+        t.params.insert(
+            pkey("{H}", shapes::p(7, cp_shape::jsfx::Field::Amount)),
+            led(&[]),
+        );
         // La forme 5, dont la vitesse est menee par la forme 6 : a REAPER.
         t.params
             .insert(pkey("{S}", p::DRIVE), led(&[(shapes::code(5), 0.5)]));
@@ -269,6 +277,7 @@ mod tests {
         assert!((l.scale + 0.4).abs() < 1e-12, "{}", l.scale);
         assert!(on(p::FILTER_TYPE).unwrap().scale != 0.0);
         assert!(on(p::DRIVE).unwrap().scale != 0.0);
+        assert!(on(p::RESO).unwrap().scale != 0.0);
     }
 
     /// Plusieurs formes, une profondeur menee par une autre forme : toutes

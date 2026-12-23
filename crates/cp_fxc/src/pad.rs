@@ -145,13 +145,17 @@ pub fn figure_point(mode: u8, ph: f64, size: f64, zone: [f64; 4]) -> (f64, f64) 
 /// La valeur que le pad donne a un parametre (le chemin natif, sans
 /// bornage) : `base + signe · (pos − ancre) · portee · G`.
 pub fn pad_value(base: f64, span: f64, x: bool, y: bool, pad: &Pad) -> f64 {
+    (base + pad_delta(x, y, pad) * span).clamp(0.0, 1.0)
+}
+
+/// L'ecart du pad a son ancre, sur ces axes.
+pub fn pad_delta(x: bool, y: bool, pad: &Pad) -> f64 {
     let dx = pad.x - pad.ax;
     let dy = pad.y - pad.ay;
-    let d = match (x, y) {
+    match (x, y) {
         (true, true) => (dx + dy) / 2.0,
         (true, false) => dx,
         (false, true) => dy,
         _ => 0.0,
-    };
-    (base + d * span).clamp(0.0, 1.0)
+    }
 }

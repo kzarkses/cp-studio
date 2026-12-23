@@ -2504,6 +2504,77 @@ impl SelfTest {
                     (undone - 0.1).abs() < 0.02,
                     format!("Canal vivant : Ctrl+Z rend la forme d'avant le geste ({st})"),
                 );
+                act("pad_knob_a");
+                let st = out();
+                self.say(
+                    field(&st, "on") == "1"
+                        && field(&st, "pad") == "1"
+                        && field(&st, "link") == "1",
+                    format!(
+                        "Bouton sous le pad : ROLL met RESO sous un axe, son lien est pose ({st})"
+                    ),
+                );
+                self.keys_step = 45;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // UN BOUTON DE LA SOURCE SOUS LE PAD se tourne : sa base bouge,
+            // la valeur suit, Alt+clic le relache.
+            45 => {
+                if t < 0.3 {
+                    return false;
+                }
+                act("pad_knob_b");
+                let st = out();
+                self.say(
+                    field(&st, "ring") == "1",
+                    format!("Bouton sous le pad : l'anneau de sa course se voit ({st})"),
+                );
+                self.say(
+                    field(&st, "base") == "0.800"
+                        && field(&st, "held") == "0.800"
+                        && field(&st, "link") == "1",
+                    format!("Bouton sous le pad : tourne, sa base et celle de son lien ({st})"),
+                );
+                self.keys_step = 46;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            46 => {
+                if t < 0.3 {
+                    return false;
+                }
+                act("pad_knob_c");
+                let st = out();
+                let live = field(&st, "live").parse::<f64>().unwrap_or(-1.0);
+                let want = field(&st, "want").parse::<f64>().unwrap_or(-2.0);
+                self.say(
+                    field(&st, "base") == "0.800" && field(&st, "held") == "0.800",
+                    format!("Bouton sous le pad : le pad bouge, la base tournee tient ({st})"),
+                );
+                self.say(
+                    (live - want).abs() < 0.002 && (want - 0.8).abs() > 0.05,
+                    format!("Bouton sous le pad : la valeur suit le pad depuis sa base ({st})"),
+                );
+                self.say(
+                    field(&st, "released") == "1",
+                    format!("Bouton sous le pad : Alt+clic le relache ({st})"),
+                );
+                self.keys_step = 47;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            47 => {
+                if t < 0.4 {
+                    return false;
+                }
+                act("pad_knob_d");
+                let st = out();
+                let kept = field(&st, "kept").parse::<f64>().unwrap_or(-1.0);
+                self.say(
+                    (kept - 0.8).abs() < 0.002,
+                    format!("Bouton sous le pad : relache, le reglage garde sa base ({st})"),
+                );
                 self.keys_step = 4;
                 self.ui_at = Some(Instant::now());
                 false

@@ -815,8 +815,9 @@ fn depth_node(nodes: &mut Vec<Node>, dm: &crate::model::Src, tgt: Tgt, dead: boo
     }
 }
 
-/// Les slots de formes (1..16) dont un reglage est mene par un lien : leur
-/// copie dans CP Source ne l'entendrait pas, ils restent a REAPER.
+/// Les slots de formes (1..16) dont un reglage est mene par un lien (une
+/// source ou le pad) : leur copie dans CP Source ne l'entendrait pas, ils
+/// restent a REAPER.
 fn driven_shapes(t: &Track, chain: &Chain) -> [bool; shapes::SLOTS + 1] {
     let mut d = [false; shapes::SLOTS + 1];
     let Some(g) = chain
@@ -827,7 +828,7 @@ fn driven_shapes(t: &Track, chain: &Chain) -> [bool; shapes::SLOTS + 1] {
         return d;
     };
     for (k, ps) in &t.params {
-        if !ps.sel || ps.srcs.is_empty() {
+        if !ps.led() {
             continue;
         }
         if let Some((kg, i)) = split_pkey(k)

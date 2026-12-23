@@ -31,7 +31,7 @@
 //!   migree n'a plus rien d'avant.
 
 use cp_fxc::migrate::{CodeMap, Env, Lfo, bank_dest, is_old_code};
-use cp_fxc::model::{pkey, split_pkey};
+use cp_fxc::model::{PState, pkey, split_pkey};
 use cp_fxc::mods::{self, OldEnv, OldLfo, SlotMap, TrackMods};
 use cp_fxc::mods_old;
 use cp_fxc::slots::{FxKind, bank, notes, shapes};
@@ -798,7 +798,7 @@ impl App {
                 .t
                 .params
                 .get(&pkey(&sguid, p))
-                .filter(|ps| ps.sel && !ps.srcs.is_empty())
+                .filter(|ps| ps.led())
             {
                 if let Some(v) = src.get_mut(p) {
                     *v = ps.base;
@@ -1135,12 +1135,7 @@ impl App {
             let Some((g, p)) = split_pkey(&k) else {
                 continue;
             };
-            let led = self
-                .fxc
-                .t
-                .params
-                .get(&k)
-                .is_some_and(|ps| ps.sel && !ps.srcs.is_empty());
+            let led = self.fxc.t.params.get(&k).is_some_and(PState::led);
             if Some(g) == bank_guid.as_deref() {
                 let ps = self.fxc.t.params.remove(&k);
                 if !led {

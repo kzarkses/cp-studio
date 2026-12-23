@@ -147,6 +147,14 @@ pub enum Look {
         active: bool,
     },
     Panel(Shade),
+    /// Une couture entre deux panneaux (`row` : ils sont cote a cote) et sa
+    /// poignee ; `grab` px de chaque cote ne se dessinent pas, ils la
+    /// prennent ; `on` : sous la souris, ou tiree.
+    Seam {
+        row: bool,
+        grab: f32,
+        on: bool,
+    },
     /// Une zone qui defile (son rectangle visible ; rien a dessiner).
     Clip(u8),
     Text {
@@ -1076,15 +1084,6 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
         return (b.items, content);
     }
     let solved = ws_solve(v, w, h);
-    // Les coutures (glisser = la place des deux voisins).
-    for (i, s) in solved.seams.iter().enumerate() {
-        b.push(
-            R::new(s.rect.x, s.rect.y, s.rect.w, s.rect.h),
-            Ctl::LSeam(i as u8),
-            Look::Panel(Shade::Zone),
-            "",
-        );
-    }
     for g in &solved.groups {
         // Un panneau seul : une carte et sa bande de titre (qu'on tire
         // comme un onglet). Plusieurs : les onglets de la maquette, le trait
@@ -1175,6 +1174,29 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
         }
     }
     scroll_bars(&mut b, v, &content);
+    // Les coutures (glisser = la place des deux voisins), par-dessus les
+    // panneaux : leur prise mord de 2 px sur leur bord, jusqu'a la barre de
+    // defilement.
+    let grab = b.s(2.0).round().max(2.0);
+    for (i, s) in solved.seams.iter().enumerate() {
+        let row = s.dir == cp_ui::layout::Dir::Row;
+        let (gx, gy) = if row { (grab, 0.0) } else { (0.0, grab) };
+        b.push(
+            R::new(
+                s.rect.x - gx,
+                s.rect.y - gy,
+                s.rect.w + 2.0 * gx,
+                s.rect.h + 2.0 * gy,
+            ),
+            Ctl::LSeam(i as u8),
+            Look::Seam {
+                row,
+                grab,
+                on: v.seam_lit(i as u8, s),
+            },
+            "Drag: resize · double-click: equal",
+        );
+    }
     if v.big.is_open() {
         crate::big::overlay(&mut b, v, d, w, h);
     }
@@ -2785,8 +2807,60 @@ pub(crate) fn knob_depth(v: &View, d: &Data, ps: &PState) -> f64 {
     }
 }
 
-/// Les boutons des effets internes que des sources menent : leurs anneaux,
-/// leur profondeur (Alt + glisser), et ce qu'ils jouent.
+/// Le pad ajoute-t-il son mouvement a ce parametre que des sources menent (le
+/// quatrieme passager d'un bus de somme) ? La regle du plan (`pad_rides`).
+fn pad_rides(d: &Data, key: &str, ps: &PState) -> bool {
+    !ps.srcs.is_empty()
+        && ps.srcs.len() < 4
+        && (ps.x || ps.y)
+        && d.bridge
+        && !d.t.pad.granular
+        && d.plan.bus_of.contains_key(key)
+        && !d.plan.standby.contains(key)
+}
+
+/// Ce qu'un parametre mene joue a l'instant, calcule du modele (la loi du
+/// module, `fxc_live`) : la base, et ce qu'y ajoutent les sources (leurs
+/// montants modules compris) ou le pad.
+pub(crate) fn live_of(d: &Data, key: &str, ps: &PState) -> f64 {
+    let pad = &d.t.pad;
+    let g = pad.gesture_range;
+    if ps.srcs.is_empty() {
+        // Le pad seul ; sans le bridge, ou en grains (il ecrit les bases),
+        // aucun lien ne joue.
+        if !d.bridge || pad.granular {
+            return ps.base;
+        }
+        return cp_fxc::pad::pad_value(ps.base, ps.span(0, g), ps.x, ps.y, pad);
+    }
+    let mut sum = 0.0;
+    for (i, s) in ps.srcs.iter().enumerate().filter(|(_, s)| !s.off) {
+        if let Some(sv) = d.src.get(&s.slot) {
+            let (_, _, now) = span_reach(d, ps, i);
+            sum += now * (sv - link_center(d, s.slot, s.pol));
+        }
+    }
+    if pad_rides(d, key, ps) {
+        sum += ps.span(0, g) * cp_fxc::pad::pad_delta(ps.x, ps.y, pad);
+    }
+    (ps.base + sum).clamp(0.0, 1.0)
+}
+
+/// Ce que l'infobulle dit du pad : ses axes, et la course qu'il donne.
+fn pad_line(d: &Data, ps: &PState) -> String {
+    let axis = match (ps.x, ps.y) {
+        (true, true) => "Pad XY",
+        (true, false) => "Pad X",
+        _ => "Pad Y",
+    };
+    format!(
+        "{axis}  {:+.0} %",
+        ps.span(0, d.t.pad.gesture_range) * 100.0
+    )
+}
+
+/// Les boutons des effets internes menes (par des sources ou par le pad) :
+/// leurs anneaux, leur profondeur (Alt + glisser), et ce qu'ils jouent.
 fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
     let first = crate::First::of(crate::shapes::shape_of(d, v.sel_slot));
     for it in items.iter_mut() {
@@ -2796,7 +2870,7 @@ fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
         let Some(ps) = d.t.params.get(&key) else {
             continue;
         };
-        if ps.srcs.is_empty() || !ps.sel {
+        if !ps.led() {
             continue;
         }
         // Un reglage module ailleurs que sur lui-meme (le PITCH d'une couche
@@ -2822,21 +2896,16 @@ fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
             let mut shown = ps.clone();
             if !own {
                 shown.base = *kv;
+                // La portee est la profondeur du premier lien (ou du pad).
+                shown.range *= k;
                 for s in shown.srcs.iter_mut() {
-                    s.depth = (s.depth * k).clamp(-1.0, 1.0);
+                    s.depth *= k;
                 }
             }
             *kv = shown.base;
             *rings = rings_of(d, th, &shown, false);
             *depth = knob_depth(v, d, ps);
-            let g = d.t.pad.gesture_range;
-            let mut sum = 0.0;
-            for (i, s) in shown.srcs.iter().enumerate() {
-                if let Some(sv) = d.src.get(&s.slot) {
-                    sum += shown.span_eff(i, g) * (sv - link_center(d, s.slot, s.pol));
-                }
-            }
-            *live = Some((shown.base + sum).clamp(0.0, 1.0));
+            *live = Some(live_of(d, &key, &shown));
             // Un reglage de forme : le modele et ses liens parlent le
             // normalise de REAPER (lineaire sur la course du curseur), le
             // bouton sa loi (`shapes::knob` : logarithmique pour la vitesse
@@ -2860,20 +2929,20 @@ fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
             *hl = hover
                 .filter(|s| ps.srcs.iter().any(|x| x.slot == *s))
                 .map(|s| src_color(th, s));
-            it.tip = format!(
-                "{}\n{}\nAlt+drag: depth · Alt+click: release · Shift+click: bypass",
-                it.tip,
-                ps.srcs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| format!(
-                        "{} {:+.0} %",
-                        label_of(d, s.slot),
-                        ps.span(i, g) * 100.0
-                    ))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            );
+            let g = d.t.pad.gesture_range;
+            for (i, s) in ps.srcs.iter().enumerate() {
+                let dep = ps.span(i, g) * 100.0;
+                it.tip
+                    .push_str(&format!("\n{} {dep:+.0} %", label_of(d, s.slot)));
+            }
+            if ps.pad_drives() || pad_rides(d, &key, ps) {
+                it.tip.push_str(&format!("\n{}", pad_line(d, ps)));
+            }
+            it.tip.push_str(if ps.srcs.is_empty() {
+                "\nAlt+drag: depth · Alt+click: release"
+            } else {
+                "\nAlt+drag: depth · Alt+click: release · Shift+click: bypass"
+            });
         }
     }
 }
@@ -2899,19 +2968,29 @@ pub(crate) fn link_center(d: &Data, slot: i32, pol: Option<cp_fxc::slots::Pol>) 
     source_center(slot, uni)
 }
 
+/// La fenetre que parcourt ce qui mene d'abord un parametre : sa premiere
+/// source, sinon le pad. Aucune : rien ne le mene.
+pub(crate) fn first_window(d: &Data, ps: &PState) -> Option<(f64, f64)> {
+    let pad = &d.t.pad;
+    let c = match ps.srcs.first() {
+        Some(s) => link_center(d, s.slot, s.pol),
+        None => match (ps.x, ps.y) {
+            (true, true) => (pad.ax + pad.ay) / 2.0,
+            (true, false) => pad.ax,
+            _ => pad.ay,
+        },
+    };
+    ps.led()
+        .then(|| mod_window(ps.base, ps.span(0, pad.gesture_range), c))
+}
+
 /// Les anneaux d'un parametre : la fenetre de chaque source, ou celle du
 /// pad.
 pub(crate) fn rings_of(d: &Data, th: &Theme, ps: &PState, standby: bool) -> Vec<Ring> {
     let g = d.t.pad.gesture_range;
     let mut out = Vec::new();
     if ps.srcs.is_empty() {
-        if ps.sel && (ps.x || ps.y) {
-            let c = match (ps.x, ps.y) {
-                (true, true) => (d.t.pad.ax + d.t.pad.ay) / 2.0,
-                (true, false) => d.t.pad.ax,
-                _ => d.t.pad.ay,
-            };
-            let (lo, hi) = mod_window(ps.base, ps.span(0, g), c);
+        if let Some((lo, hi)) = first_window(d, ps) {
             out.push(Ring {
                 lo,
                 hi,
@@ -2984,8 +3063,10 @@ pub(crate) fn span_reach(d: &Data, ps: &PState, i: usize) -> (f64, f64, f64) {
 pub(crate) fn param_tip(d: &Data, p: &crate::ParamRow, ps: &PState, standby: bool) -> String {
     let mut t = p.name.clone();
     if ps.srcs.is_empty() {
-        if ps.sel {
-            t.push_str("\n(pad)");
+        if ps.pad_drives() {
+            t.push_str(&format!("\n{}", pad_line(d, ps)));
+        } else if ps.sel {
+            t.push_str("\n(tracked)");
         } else {
             t.push_str("\n(not tracked)");
         }
@@ -3006,7 +3087,7 @@ pub(crate) fn param_tip(d: &Data, p: &crate::ParamRow, ps: &PState, standby: boo
     if ps.inv {
         t.push_str("\n[INVERTED]");
     }
-    t.push_str("\nDrag: base · Alt+drag: depth · Shift: fine\nAlt+click: release the sources · Shift+click: bypass them");
+    t.push_str("\nDrag: base · Alt+drag: depth · Shift: fine\nAlt+click: release · Shift+click: bypass the sources");
     t
 }
 

@@ -93,7 +93,7 @@ impl App {
             .t
             .params
             .iter()
-            .filter(|(k, ps)| mine(k) && ((ps.sel && !ps.srcs.is_empty()) || ps.pad_drives()))
+            .filter(|(k, ps)| mine(k) && ps.led())
             .count();
         let sounds = self
             .fxc

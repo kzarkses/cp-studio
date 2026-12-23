@@ -107,7 +107,7 @@ pub(crate) fn encode_view(v: &View) -> String {
     let mut ls = v.layouts.clone();
     ls[v.layout_class.min(2)] = v.layout.clone();
     format!(
-        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={} snap={} osc={} seqopen={} patch={} ppos={} pexp={} bigtool={} biggrid={} bigsnap={} bigroot={}",
+        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} trail={} jumps={} snap={} osc={} seqopen={} patch={} ppos={} pexp={} bigtool={} biggrid={} bigsnap={} bigroot={}",
         ls[0].to_text(),
         ls[1].to_text(),
         ls[2].to_text(),
@@ -116,8 +116,6 @@ pub(crate) fn encode_view(v: &View) -> String {
         v.rack_fold as u8,
         v.show_values as u8,
         v.kb_open as u8,
-        v.left_w,
-        v.right_w,
         v.pad_trail as u8,
         v.pad_jumps as u8,
         v.seq_snap as u8,
@@ -277,8 +275,6 @@ pub(crate) fn decode_view(t: &str, v: &mut View) {
             "biggrid" => v.big.grid = (n as u8).min(cp_fxcview::big::GRIDS.len() as u8 - 1),
             "bigsnap" => v.big.snap = (n as u8).min(cp_fxcview::big::SNAPS - 1),
             "bigroot" => v.big.root = (n as u8).min(11),
-            "lw" if n > 100.0 => v.left_w = n,
-            "rw" if n > 100.0 => v.right_w = n,
             _ => {}
         }
     }
@@ -471,13 +467,11 @@ impl App {
         cp_fxcview::internal_key(c, &self.fxc_guids(), self.fxc.view.sel_slot, first)
     }
 
-    /// Des sources menent-elles ce parametre ?
-    fn fxc_modulated(&self, key: &str) -> bool {
-        self.fxc
-            .t
-            .params
-            .get(key)
-            .is_some_and(|p| p.sel && !p.srcs.is_empty())
+    /// Ce parametre est-il mene, par des sources ou par le pad ? Un geste
+    /// ecrit alors sa base ([`App::fxc_set_base`]) : le lien reecrirait le
+    /// parametre aussitot, le bouton ne tournerait pas.
+    fn fxc_led(&self, key: &str) -> bool {
+        self.fxc.t.params.get(key).is_some_and(PState::led)
     }
 
     /// Le neutre propre d'une source (sans polarite de lien) : celui que le
@@ -900,6 +894,11 @@ impl App {
                 if m.alt && !ps.srcs.is_empty() {
                     ps.srcs.clear();
                     self.fxc_changed();
+                } else if m.alt && ps.pad_drives() {
+                    // Sans source, c'est le pad qu'on relache (un reglage de
+                    // la Source n'a pas de nom a cliquer pour le quitter).
+                    ps.sel = false;
+                    self.fxc_changed();
                 } else if m.shift && !ps.srcs.is_empty() {
                     let all = ps.srcs.iter().all(|s| s.off);
                     for s in ps.srcs.iter_mut() {
@@ -1092,6 +1091,13 @@ impl App {
                     format!("{n} link(s) released")
                 });
             }
+            Ctl::JsToggle(panels::SRC, p) => {
+                if self.fxc_js_ready(panels::SRC).is_some() {
+                    let on = self.fxc_src_value(p) > 0.5;
+                    self.fxc_src_put(p, if on { 0.0 } else { 1.0 });
+                    self.fxc_read_values(true);
+                }
+            }
             Ctl::JsToggle(panel, p) => {
                 if let Some((t, fx)) = self.fxc_js_ready(panel) {
                     let v = self.r.xc_get_raw(t, fx, p).0;
@@ -1104,7 +1110,7 @@ impl App {
                     if panel == panels::SRC {
                         // Une liste de CP Source : le milieu de la case.
                         if let Some(v) = cp_source::enum_value(p, i.max(0) as usize) {
-                            self.r.xc_set(t, fx, p, v);
+                            self.fxc_src_put(p, v);
                         }
                     } else {
                         self.r.xc_set_raw(t, fx, p, i as f64);
@@ -1159,7 +1165,7 @@ impl App {
                 Ctl::Js(_, p) => k.ends_with(&format!("#{p}")),
                 _ => true,
             };
-            if own && self.fxc_modulated(&k) {
+            if own && self.fxc_led(&k) {
                 // Un reglage de forme : le bouton suit sa loi
                 // (`shapes::knob`), le lien parle le normalise de REAPER
                 // (lineaire sur la course du curseur).
@@ -1324,7 +1330,7 @@ impl App {
             // RATE ou TIME : le defaut depend du mode de la forme.
             Ctl::ShapeKnob(0) => {
                 let k = self.fxc_ikey(&Ctl::ShapeKnob(0));
-                if k.as_deref().is_some_and(|k| self.fxc_modulated(k)) {
+                if k.as_deref().is_some_and(|k| self.fxc_led(k)) {
                     let loops = self.sel_shape().is_none_or(|s| s.3.mode.loops());
                     let d = cp_shape::Shape::default();
                     let env = cp_shape::Preset::Adsr.shape();
@@ -1595,6 +1601,18 @@ impl App {
                 };
                 let read = self.fxc_read_norm(&k);
                 let ps = self.fxc.t.param_mut(&k);
+                if slot < 0 && ps.pad_drives() {
+                    // Deja sous le pad (ROLL) : l'axe s'ajoute, pas une
+                    // source de plus qui le jouerait deux fois.
+                    if slot == -1 {
+                        ps.x = true;
+                    } else {
+                        ps.y = true;
+                    }
+                    self.fxc_count("drop_internal");
+                    self.fxc_changed();
+                    return;
+                }
                 if !ps.sel && ps.srcs.is_empty() {
                     ps.base = read;
                     ps.x = false;
@@ -1737,6 +1755,8 @@ impl App {
         let ps = self.fxc.t.param_mut(key);
         match id {
             0 => return,
+            // Decocher : le pad le lache.
+            10..=12 if ps.pad_drives() && (ps.x, ps.y) == (id != 11, id != 10) => ps.sel = false,
             10..=12 => {
                 if !ps.sel && ps.srcs.is_empty() {
                     ps.base = read;
@@ -1929,7 +1949,7 @@ impl App {
                 }
             }
             c @ (Ctl::Js(..) | Ctl::ShapeKnob(_))
-                if self.fxc_ikey(&c).is_some_and(|k| self.fxc_modulated(&k)) =>
+                if self.fxc_ikey(&c).is_some_and(|k| self.fxc_led(&k)) =>
             {
                 if let Some(k) = self.fxc_ikey(&c) {
                     self.fxc_source_menu(&k, x, y);
@@ -1938,7 +1958,7 @@ impl App {
             Ctl::Macro(n)
                 if self
                     .fxc_ikey(&Ctl::Macro(n))
-                    .is_some_and(|k| self.fxc_modulated(&k)) =>
+                    .is_some_and(|k| self.fxc_led(&k)) =>
             {
                 if let Some(k) = self.fxc_ikey(&Ctl::Macro(n)) {
                     self.fxc_source_menu(&k, x, y);
@@ -2782,12 +2802,36 @@ impl App {
         self.fxc_refresh_js(FxKind::Seq);
     }
 
-    /// La valeur d'un reglage de CP Source : la sienne, ou son defaut tant
-    /// qu'elle n'est pas posee (un menu se lit avant que le choix la pose).
+    /// La cle du modele d'un reglage de CP Source, s'il est mene.
+    fn fxc_src_led(&self, fx: usize, p: usize) -> Option<String> {
+        let k = cp_fxc::model::pkey(&self.fxc.chain.fx.get(fx)?.guid, p);
+        self.fxc_led(&k).then_some(k)
+    }
+
+    /// La valeur d'un reglage de CP Source : la sienne (sa base, mene), ou
+    /// son defaut tant qu'elle n'est pas posee (un menu se lit avant que le
+    /// choix la pose).
     fn fxc_src_value(&self, p: usize) -> f64 {
         match self.fxc_js(panels::SRC) {
-            Some((t, fx)) => self.r.xc_get(t, fx, p),
+            Some((t, fx)) => match self.fxc_src_led(fx, p) {
+                Some(k) => self.fxc.t.params.get(&k).map_or(0.0, |ps| ps.base),
+                None => self.r.xc_get(t, fx, p),
+            },
             None => cp_source::PARAMS.get(p).map_or(0.0, |d| d.1),
+        }
+    }
+
+    /// Un choix de CP Source (une liste, un interrupteur) : ROLL met aussi
+    /// ceux-la sous le pad ou sous une forme, le choix devient leur base.
+    fn fxc_src_put(&mut self, p: usize, v: f64) {
+        let Some((t, fx)) = self.fxc_js_ready(panels::SRC) else {
+            return;
+        };
+        match self.fxc_src_led(fx, p) {
+            Some(k) => self.fxc_set_base(&k, v),
+            None => {
+                self.r.xc_set(t, fx, p, v);
+            }
         }
     }
 
@@ -2823,8 +2867,8 @@ impl App {
                 i @ 100..=111 => (sp::SCALE_ROOT, enum_value(sp::SCALE_ROOT, i as usize - 100)),
                 _ => return,
             };
-            if let (Some(v), Some((t, fx))) = (v, self.fxc_js_ready(panel)) {
-                self.r.xc_set(t, fx, pi, v);
+            if let Some(v) = v {
+                self.fxc_src_put(pi, v);
             }
             self.fxc_read_values(true);
             return;
@@ -2941,8 +2985,8 @@ impl App {
         let id = self.fxc_popup(x, y, &e);
         let (k, i) = ((id / 100) as usize, (id % 100) as usize);
         if let Some((pi, _)) = k.checked_sub(1).and_then(|k| ps.get(k)) {
-            if let (Some(v), Some((t, fx))) = (enum_value(*pi, i), self.fxc_js_ready(panels::SRC)) {
-                self.r.xc_set(t, fx, *pi, v);
+            if let Some(v) = enum_value(*pi, i) {
+                self.fxc_src_put(*pi, v);
                 self.fxc_read_values(true);
             }
         }

@@ -551,6 +551,12 @@ impl Layout {
         out
     }
 
+    /// Les deux voisins d'une couture a la meme taille (le double-clic),
+    /// chacun au moins a son minimum.
+    pub fn even_seam(&mut self, s: &Seam) {
+        self.drag_seam(s, s.start + s.both / 2.0);
+    }
+
     /// Une couture tiree jusqu'a `pos` (px, dans son axe) : les deux
     /// voisins se partagent leur place, chacun au moins a son minimum.
     pub fn drag_seam(&mut self, s: &Seam, pos: f32) {
@@ -747,6 +753,26 @@ mod tests {
         // Une vue etroite : les modulateurs gardent leur minimum.
         let s = l.solve(R::new(0.0, 0.0, 700.0, 880.0), &min, 28.0, 4.0);
         assert!(s.content_of("mods").unwrap().w >= 239.0);
+    }
+
+    #[test]
+    fn les_deux_voisins_d_une_couture_a_la_meme_taille() {
+        let r = R::new(0.0, 0.0, 1008.0, 400.0);
+        let mut l = Layout::from_text("row(1:tabs(a),5:tabs(b),2:tabs(c))").unwrap();
+        let w = |l: &Layout, p: &str| l.solve(r, &min, 28.0, 4.0).content_of(p).unwrap().w;
+        let c = w(&l, "c");
+        let seam = l.solve(r, &min, 28.0, 4.0).seams[0].clone();
+        l.even_seam(&seam);
+        assert!((w(&l, "a") - w(&l, "b")).abs() < 0.5, "{}", l.to_text());
+        assert!((w(&l, "c") - c).abs() < 0.5, "le troisieme ne bouge pas");
+        // La moitie ne suffit pas a l'un : il garde son minimum.
+        let r = R::new(0.0, 0.0, 404.0, 400.0);
+        let mut l = Layout::from_text("row(3:tabs(a),1:tabs(mods))").unwrap();
+        let s = l.solve(r, &min, 28.0, 4.0);
+        l.even_seam(&s.seams[0].clone());
+        let s = l.solve(r, &min, 28.0, 4.0);
+        assert!((s.content_of("mods").unwrap().w - 240.0).abs() < 0.5);
+        assert!((s.content_of("a").unwrap().w - 160.0).abs() < 0.5);
     }
 
     #[test]

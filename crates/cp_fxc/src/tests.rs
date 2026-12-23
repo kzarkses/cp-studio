@@ -498,6 +498,41 @@ fn only_the_14_bit_pair_of_the_global_bank_is_ours() {
     assert!(!owned(Some(FxKind::User), None));
 }
 
+/// Mene : par des sources ou par le pad. Suivi sans axe ni source, ou plus
+/// suivi, rien ne le mene.
+#[test]
+fn a_parameter_is_led_by_its_sources_or_by_the_pad() {
+    let ps = |sel: bool, x: bool, y: bool, src: bool| {
+        let mut p = PState {
+            sel,
+            x,
+            y,
+            ..PState::default()
+        };
+        if src {
+            p.srcs.push(Src::new(301, 0.5));
+        }
+        p
+    };
+    assert!(ps(true, true, false, false).led());
+    assert!(ps(true, false, true, false).led());
+    assert!(ps(true, false, false, true).led());
+    assert!(ps(true, true, true, true).led());
+    assert!(!ps(true, false, false, false).led());
+    assert!(!ps(false, true, true, false).led());
+    assert!(!ps(false, false, false, true).led());
+    // Ce que le plan lie est mene : la base est dans le lien, un geste
+    // l'ecrit la.
+    let k = pkey("{A}", 4);
+    for (x, y) in [(true, false), (false, true), (true, true)] {
+        let p = ps(true, x, y, false);
+        let pl = plan(&track_with(&k, p.clone()), &chain(), &Ctx::default());
+        assert_eq!(pl.links.len(), 1, "{x} {y}");
+        assert_eq!(pl.links[0].baseline, p.base);
+        assert!(p.led());
+    }
+}
+
 #[test]
 fn a_setting_of_an_internal_fx_is_a_destination() {
     // Une macro (l'entree du bridge) et un reglage de la banque, menes par
