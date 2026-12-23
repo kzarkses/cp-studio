@@ -368,14 +368,14 @@ impl Decimator {
 
 // ---------------------------------------------------------------------------
 // Le lissage des reglages : trois poles en cascade, critiques (ni
-// depassement, ni angle), 2 ms chacun. Une valeur qui ne bouge pas est
+// depassement, ni angle), 2,2 ms chacun. Une valeur qui ne bouge pas est
 // RECOPIEE, pas filtree. (La v0.3 en avait deux de 1,5 ms : la valeur partait
 // en angle, et un grand saut d'index de FM, de saturation ou de balance y
 // claquait. Le troisieme pole arrondit le depart ; l'angle, d'un tick au
-// suivant, est dix fois plus petit, le geste arrive 3 ms plus tard.)
+// suivant, est dix fois plus petit, le geste arrive 4 ms plus tard.)
 
 pub(crate) const TICK: usize = 32;
-const ZTAU: f64 = 0.002;
+const ZTAU: f64 = 0.0022;
 
 /// Le coefficient d'un pole pour 1..=32 echantillons (index = longueur).
 pub(crate) fn smooth_k(sr: f64) -> [f64; TICK + 1] {

@@ -72,6 +72,11 @@ const TAIL_S: f64 = 0.005;
 /// Le fondu de ce qui est pose : plus court que l'ecart entre deux ecritures
 /// d'un bouton qu'on tourne (16 ms), chacune a donc le sien.
 const XFADE_S: f64 = 0.012;
+/// LE SAUT : tant de reglages qui bougent d'autant au meme instant (un etat
+/// relu, un tirage) ne sont pas des boutons qu'on tourne. Lisses ensemble, ils
+/// passeraient par un son que personne n'a demande (la FM deja la, le filtre
+/// encore ouvert) ; l'ancien son se fond donc, entier, dans le neuf.
+const LEAP: (usize, f64) = (4, 0.1);
 const CLICK_S: f64 = 0.005;
 const FADE_IN_S: f64 = 0.001;
 const END_FADE_S: f64 = 0.002;
@@ -79,6 +84,9 @@ const RESTART_S: f64 = 0.005;
 /// La lecture neuve d'une note refrappee entre au temps de l'attaque, dans
 /// ces bornes : une attaque franche le reste, une attaque douce ne claque pas.
 const REENTER_S: [f64; 2] = [0.001, 0.005];
+/// Un temps de l'ampli tourne sous une note : son niveau rejoint la forme
+/// neuve en ce temps.
+const AMP_JOIN_S: f64 = 0.008;
 /// Un relacher plus court que `REL_SHORT_S[1]` arrondit son depart, tout
 /// entier (4 ms) sous `REL_SHORT_S[0]` : une chute de 1 ms coupe une note en
 /// un claquement. Au-dessus, la loi de la v0.3 au bit pres.
@@ -710,6 +718,15 @@ struct Shared<'a> {
     md: &'a ModRt,
 }
 
+/// Un cote du fondu : ce qui est pose, ses sons, ses reglages.
+#[derive(Clone, Copy)]
+struct Face<'a> {
+    st: &'a Structure,
+    samples: &'a [Option<Arc<Sample>>; LAYERS],
+    pr: &'a [f64; N_PARAMS],
+    sm: &'a [Smooth; N_SM],
+}
+
 /// Le moteur : ses voix, ses reglages, ses sons charges.
 pub struct Engine {
     sr: f64,
@@ -755,6 +772,12 @@ pub struct Engine {
     pending: [Option<Option<Arc<Sample>>>; LAYERS],
     samples: [Option<Arc<Sample>>; LAYERS],
     old_samples: [Option<Arc<Sample>>; LAYERS],
+    /// Les reglages au dernier tick, et si l'un a bouge depuis.
+    last: [f64; N_PARAMS],
+    touched: bool,
+    /// Ceux des ombres : elles suivent ce qui valait avant le fondu.
+    old_params: [f64; N_PARAMS],
+    old_sm: [Smooth; N_SM],
     tr: Transport,
     beats: f64,
     lock: bool,
@@ -822,6 +845,10 @@ impl Engine {
             pending: [None, None, None],
             samples: [None, None, None],
             old_samples: [None, None, None],
+            last: params,
+            touched: false,
+            old_params: params,
+            old_sm: [Smooth::default(); N_SM],
             tr: Transport::default(),
             beats: 0.0,
             lock: false,
@@ -889,6 +916,8 @@ impl Engine {
         self.end_cross();
         self.want = structure(&self.params);
         self.cur = self.want;
+        self.last = self.params;
+        self.touched = false;
         self.env_key = None;
         self.env_coefs();
         self.rfresh = true;
@@ -951,6 +980,7 @@ impl Engine {
             return;
         }
         self.params[i] = v;
+        self.touched = true;
         if let Some(d) = domain(i, v) {
             self.sm[i].set(d);
         }
@@ -1896,12 +1926,27 @@ impl Engine {
     // -----------------------------------------------------------------------
     // Ce qui est pose, et son fondu.
 
-    /// Ce qui est pose a change : tout de suite si rien ne sonne, sinon en
-    /// fondu. Appele quand il faut le savoir (un tick, une note) et pas a
+    /// Assez de reglages ont bouge d'assez, d'un coup ([`LEAP`]) ?
+    fn leaps(&self) -> bool {
+        let (count, by) = LEAP;
+        self.touched
+            && (0..N_PARAMS)
+                .filter(|&i| (self.params[i] - self.last[i]).abs() > by && domain(i, 0.0).is_some())
+                .count()
+                >= count
+    }
+
+    /// Ce qui est pose a change (ou tout a bouge) : tout de suite si rien ne
+    /// sonne, sinon en fondu. Ce qui bouge au meme instant change avec : les
+    /// ombres gardent l'ancienne valeur, les voix ont la neuve d'emblee, a
+    /// poids nul. Appele quand il faut le savoir (un tick, une note) et pas a
     /// chaque reglage : ce qui arrive ensemble change ensemble.
     fn restructure(&mut self) {
+        if self.xf < 1.0 {
+            return;
+        }
         let change = self.want != self.cur || self.pending.iter().any(|x| x.is_some());
-        if !change || self.xf < 1.0 {
+        if !change && !self.leaps() {
             return;
         }
         let sounding = self.voices.iter().any(|v| v.active);
@@ -1970,6 +2015,24 @@ impl Engine {
                         gr.len *= os as f32;
                     }
                 }
+            }
+        }
+        self.old_params = self.last;
+        self.old_sm = self.sm;
+        for i in 0..N_PARAMS {
+            if self.params[i] == self.last[i] {
+                continue;
+            }
+            if let Some(z) = domain(i, self.last[i]) {
+                self.old_sm[i].set(z);
+            }
+            // (Le niveau de sortie est sur la somme des deux ; un reglage que
+            // la modulation mene n'a qu'une base, pour les deux.)
+            if i != p::LEVEL
+                && !self.mrt.leads(i)
+                && let Some(z) = domain(i, self.params[i])
+            {
+                self.sm[i].snap(z);
             }
         }
         self.xf = 0.0;
@@ -2060,7 +2123,7 @@ impl Engine {
         if shape != self.ampc.shape {
             let old = std::mem::replace(&mut self.ampc.shape, shape);
             for v in self.voices.iter_mut().filter(|v| v.active) {
-                v.amp.reshape(&old, &self.ampc.shape, AMP_FIX_S * self.sr);
+                v.amp.reshape(&old, &self.ampc.shape, AMP_JOIN_S * self.sr);
             }
         }
     }
@@ -2253,6 +2316,17 @@ impl Engine {
         for s in self.sm.iter_mut() {
             s.tick(kk);
         }
+        if crossing {
+            for s in self.old_sm.iter_mut() {
+                s.tick(kk);
+            }
+            // La roue est un geste, pas un reglage : elle mene tout.
+            self.old_sm[BEND] = self.sm[BEND];
+        }
+        if self.touched {
+            self.touched = false;
+            self.last = self.params;
+        }
         // La modulation interne : une table qui attend se pose, les formes
         // globales avancent (meme sans voix : une boucle court toujours).
         self.mod_settle();
@@ -2274,9 +2348,15 @@ impl Engine {
             self.rfresh = true;
             return;
         }
-        let mut c = self.ctx(n, kk, &self.cur, &self.samples);
+        let face = Face {
+            st: &self.cur,
+            samples: &self.samples,
+            pr: &self.params,
+            sm: &self.sm,
+        };
+        let mut c = self.ctx(n, kk, face);
         let mut rn = [0.0; r::N];
-        self.ramps(&c, &mut rn);
+        self.ramps(&c, face.sm, &mut rn);
         if self.rfresh {
             self.rprev = rn;
             self.rprev_old = rn;
@@ -2288,20 +2368,23 @@ impl Engine {
         self.rfresh = false;
         self.level_pv = level_pv;
         if std::mem::take(&mut self.rstruct) {
-            for l in 0..LAYERS {
-                for i in (0..MAX_UNISON).flat_map(|u| [r::ug(l, u, 0), r::ug(l, u, 1)]) {
-                    self.rprev[i] = rn[i];
-                }
-                self.rprev[r::at(l, r::FM)] = rn[r::at(l, r::FM)];
-            }
+            let master = self.rprev[r::MASTER];
+            self.rprev = rn;
+            self.rprev[r::MASTER] = master;
         }
         c.x0 = x0;
         c.xd = (self.xf - x0) / n as f64;
         c.glide(&mut self.rprev, &rn, &self.mrt);
-        // Les ombres : les memes reglages, ce qui etait pose.
+        // Les ombres : ce qui valait avant.
         let ghost = crossing.then(|| {
-            let mut g = self.ctx(n, kk, &self.old, &self.old_samples);
-            self.ramps(&g, &mut rn);
+            let face = Face {
+                st: &self.old,
+                samples: &self.old_samples,
+                pr: &self.old_params,
+                sm: &self.old_sm,
+            };
+            let mut g = self.ctx(n, kk, face);
+            self.ramps(&g, face.sm, &mut rn);
             (g.x0, g.xd) = (c.x0, c.xd);
             g.glide(&mut self.rprev_old, &rn, &self.mrt);
             g
@@ -2336,19 +2419,17 @@ impl Engine {
         }
     }
 
-    /// Ce que les voix lisent pour le tick, avec ce qui est pose (`st`) et
-    /// ses sons.
-    fn ctx(
-        &self,
-        n: usize,
-        kk: f64,
-        st: &Structure,
-        samples: &[Option<Arc<Sample>>; LAYERS],
-    ) -> Ctx {
-        let pr = &self.params;
+    /// Ce que les voix d'un cote du fondu lisent pour le tick.
+    fn ctx(&self, n: usize, kk: f64, face: Face) -> Ctx {
+        let Face {
+            st,
+            samples,
+            pr,
+            sm,
+        } = face;
         let os = oversampling(st.aa);
         let rc = self.rc[os - 1];
-        let sm = |i: usize| self.sm[i].z;
+        let sm = |i: usize| sm[i].z;
         let glide = dh_s(pr[p::GLIDE]);
         let lay: [LayCtl; LAYERS] = std::array::from_fn(|l| {
             let q = |gi: usize| pr[layer_param(l, gi)];
@@ -2438,8 +2519,8 @@ impl Engine {
     }
 
     /// Les valeurs qui glissent, a la fin du tick.
-    fn ramps(&self, c: &Ctx, rn: &mut [f64; r::N]) {
-        let sm = |i: usize| self.sm[i].z;
+    fn ramps(&self, c: &Ctx, sm: &[Smooth; N_SM], rn: &mut [f64; r::N]) {
+        let sm = |i: usize| sm[i].z;
         for (l, lc) in c.lay.iter().enumerate() {
             let on = sm(layer_on(l));
             let level = on * sm(layer_param(l, g::LEVEL));

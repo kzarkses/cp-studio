@@ -152,6 +152,9 @@ enum Held {
 
 type Act = Box<dyn Fn(&mut Engine) + Send + Sync>;
 
+/// Une modulation posee : la table, ses profondeurs (route, -1..1).
+type Modu = (Table, Vec<(usize, f64)>);
+
 struct Case {
     name: String,
     vals: Vals,
@@ -159,11 +162,12 @@ struct Case {
     block: usize,
     /// Les echantillons avant le geste, en plus (la phase du son au geste).
     off: usize,
-    table: Option<(Table, Vec<(usize, f64)>)>,
+    table: Option<Modu>,
     /// Les gestes : leur instant (echantillons), ce qu'ils font.
     acts: Vec<(usize, Act)>,
-    /// Les valeurs de passage (un reglage continu) : leurs paliers comptent.
-    mids: Vec<Vals>,
+    /// Les sons de passage (un bouton qui parcourt sa course, une modulation
+    /// a son plus fort) : leurs paliers comptent.
+    mids: Vec<(Vals, Option<Modu>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -214,7 +218,7 @@ fn play(e: &mut Engine, held: Held) {
     }
 }
 
-fn start(c: &Case, vals: &Vals) -> Engine {
+fn start(c: &Case, vals: &Vals, table: &Option<Modu>) -> Engine {
     let mut vals = *vals;
     if matches!(c.held, Held::Fixed | Held::Keys) {
         vals[p::TRIGGER] = 0.75;
@@ -226,7 +230,7 @@ fn start(c: &Case, vals: &Vals) -> Engine {
     for l in 0..LAYERS {
         e.set_sample(l, Some(sounds()[0].clone()));
     }
-    if let Some((t, d)) = &c.table {
+    if let Some((t, d)) = table {
         e.set_mod_table(t);
         let mut ds = [0.5; modu::ROUTES];
         for &(k, v) in d {
@@ -257,19 +261,21 @@ impl Tape {
     }
 }
 
-/// Le palier d'un son tenu : (air, coude, crete).
-fn steady(c: &Case, vals: &Vals) -> [f64; 3] {
-    let mut e = start(c, vals);
+/// Le palier d'un son tenu : (air, coude, crete) ; module, sur un cycle
+/// entier de sa forme (3 Hz).
+fn steady(c: &Case, vals: &Vals, table: &Option<Modu>) -> [f64; 3] {
+    let mut e = start(c, vals, table);
+    let long = if table.is_some() { 4 * REF } else { REF };
     let mut t = Tape {
         l: Vec::new(),
         r: Vec::new(),
     };
-    t.run(&mut e, LEAD + REF, c.block);
-    Meter::new(&t.l, &t.r).top(LEAD, LEAD + REF)
+    t.run(&mut e, LEAD + long, c.block);
+    Meter::new(&t.l, &t.r).top(LEAD, LEAD + long)
 }
 
 fn judge(c: &Case) -> Row {
-    let mut e = start(c, &c.vals);
+    let mut e = start(c, &c.vals, &c.table);
     let mut t = Tape {
         l: Vec::new(),
         r: Vec::new(),
@@ -293,8 +299,8 @@ fn judge(c: &Case) -> Row {
     let tr = m.top(t0, end);
     let mut s = score(tr, refs);
     if s.0.max(s.1) > LIMIT && !c.mids.is_empty() {
-        for v in &c.mids {
-            refs = join(refs, steady(c, v));
+        for (v, t) in &c.mids {
+            refs = join(refs, steady(c, v, t));
         }
         s = score(tr, refs);
     }
@@ -494,7 +500,7 @@ fn param_cases(
                 off,
                 table: None,
                 acts: acts.into_iter().map(|(t, v)| (t, set(i, v))).collect(),
-                mids: mids.into_iter().map(with).collect(),
+                mids: mids.into_iter().map(|x| (with(x), None)).collect(),
             }
         })
         .collect()
@@ -536,6 +542,22 @@ fn param_bench(full: bool) -> Vec<Case> {
             None => {
                 bases.push(("sinus".into(), pure()));
                 bases.push(("sample".into(), solo(0, Mode::Sample)));
+                // Les temps de l'ampli : une note encore dans sa chute.
+                if AMP_ENV.contains(&i) {
+                    let mut v = pure();
+                    v[p::SUSTAIN] = 0.3;
+                    v[p::DECAY] = 0.6;
+                    v[p::ATTACK] = 0.1;
+                    bases.push(("chute".into(), v));
+                }
+                // La gamme : une couche calee, desaccordee.
+                if matches!(i, p::SCALE | p::SCALE_ROOT) {
+                    let mut v = pure();
+                    v[layer_x(0, x::SNAP)] = 1.0;
+                    v[p::SCALE] = ev(p::SCALE, 2);
+                    v[p::PITCH] = 0.5 + 1.0 / 48.0;
+                    bases.push(("calee".into(), v));
+                }
             }
         }
         for (tag, base) in &bases {
@@ -612,11 +634,7 @@ fn event_bench(full: bool) -> Vec<Case> {
     let blocks: &[usize] = if full { &[64, 128, 512] } else { &[64, 512] };
     let offs: &[usize] = if full { &[0, 55, 109, 271] } else { &[0, 109] };
     type Acts<'a> = &'a dyn Fn() -> Vec<(usize, Act)>;
-    let mut add = |name: &str,
-                   vals: Vals,
-                   held: Held,
-                   table: Option<(Table, Vec<(usize, f64)>)>,
-                   acts: Acts| {
+    let mut add = |name: &str, vals: Vals, held: Held, table: Option<Modu>, acts: Acts| {
         for &block in blocks {
             for &off in offs {
                 out.push(Case {
@@ -917,7 +935,8 @@ fn event_bench(full: bool) -> Vec<Case> {
     }
     let mut once = solo(0, Mode::Sample);
     once[p::LOOP] = 0.0;
-    once[p::LENGTH] = 0.17;
+    // (Il finit 17 ms apres le debut de la fenetre jugee.)
+    once[p::LENGTH] = 0.2083;
     add("un son qui finit", once, Held::One, None, &|| one(|_| {}));
     // Des grains lus jusqu'au bout du son.
     let mut edge = solo(0, Mode::Granular);
@@ -1108,9 +1127,85 @@ fn event_bench(full: bool) -> Vec<Case> {
             a
         },
     );
+    // D'un tirage a l'autre : chacun a son tour est un son d'avant et d'apres.
+    for c in out.iter_mut() {
+        if let Some(seed) = c.name.strip_prefix("d'un tirage a l'autre ") {
+            let seed: u64 = seed.parse().unwrap();
+            c.mids = (0..4).map(|k| (rolled(100 + seed + k), None)).collect();
+        }
+    }
+    // Une forme qui module a son plus fort : c'est le son du reglage, pas un
+    // claquement.
+    for c in out.iter_mut() {
+        if let Some((t, d)) = &c.table {
+            let mut at: Vec<f64> = d.iter().map(|x| x.1).collect();
+            if c.name.starts_with("sa profondeur") {
+                at.extend([1.0, -1.0]);
+            }
+            c.mids = at
+                .into_iter()
+                .map(|x| (c.vals, Some((t.clone(), vec![(0, x)]))))
+                .collect();
+        }
+    }
     out
 }
 
+/// LE GARDE : aucun geste ne depasse [`LIMIT`]. S'il tombe, le tableau dit
+/// lequel, ou, et de combien ; `click_report` donne tout le reste.
+#[test]
+fn nothing_clicks() {
+    let mut cases = param_bench(false);
+    cases.extend(event_bench(false));
+    let rows = bench(cases);
+    assert!(
+        rows.len() > 1000,
+        "le banc a perdu des gestes : {}",
+        rows.len()
+    );
+    let bad = rows.iter().filter(|r| r.worst() > LIMIT).count();
+    assert!(
+        bad == 0,
+        "{bad} gestes claquent (seuil {LIMIT} dB)\n{}",
+        table_text(&rows, bad + 5)
+    );
+}
+
+/// Le banc entend : un son coupe net, un saut, un angle ; et il laisse passer
+/// un fondu de 10 ms et un son qui devient brillant.
+#[test]
+fn the_bench_hears_a_click_and_lets_a_fade_pass() {
+    let n = 9600;
+    let tone = |i: usize, hz: f64| (i as f64 * hz / SR * std::f64::consts::TAU).sin() * 0.5;
+    let of = |f: &dyn Fn(usize) -> f64| {
+        let x: Vec<f32> = (0..n).map(|i| f(i) as f32).collect();
+        let m = Meter::new(&x, &x);
+        let refs = join(m.top(1280, 4096), m.top(8000, n));
+        let s = score(m.top(4096, 7680), refs);
+        s.0.max(s.1)
+    };
+    let at = 4800;
+    let cut = of(&|i| if i < at + 100 { tone(i, 110.0) } else { 0.0 });
+    let jump = of(&|i| tone(i, 110.0) * if i < at + 100 { 1.0 } else { 0.8 });
+    let fade = of(&|i| tone(i, 110.0) * (1.0 - (i.saturating_sub(at) as f64 / 480.0).min(1.0)));
+    let bright = of(&|i| {
+        let t = (i.saturating_sub(at) as f64 / 960.0).min(1.0);
+        tone(i, 110.0) + ease_(t) * 0.3 * tone(i, 12_000.0)
+    });
+    assert!(cut > 20.0 && jump > 6.0, "coupe {cut:.1}, saut {jump:.1}");
+    assert!(
+        fade < LIMIT && bright < LIMIT,
+        "fondu {fade:.1}, brillant {bright:.1}"
+    );
+}
+
+fn ease_(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Le tableau entier. `CLICKS_FULL=1` : les trois couches, toutes les facons
+/// de tenir, tous les blocs et toutes les phases (un quart d'heure) ;
+/// `CLICKS_ONLY=mot` : les gestes qui le portent ; `CLICKS_TOP=n` lignes.
 #[test]
 #[ignore]
 fn click_report() {

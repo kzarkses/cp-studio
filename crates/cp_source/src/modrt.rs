@@ -441,6 +441,11 @@ impl ModRt {
         }
     }
 
+    /// La modulation mene-t-elle ce reglage ?
+    pub fn leads(&self, i: usize) -> bool {
+        Dst::of(i).is_some_and(|d| self.dsts[..self.n_dsts].iter().any(|x| x.dst == d))
+    }
+
     /// Une route au moins joue.
     pub fn active(&self) -> bool {
         self.n_routes > 0
