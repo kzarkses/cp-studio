@@ -1200,6 +1200,7 @@ impl App {
                     PadF::WalkJitter => p.walk_jitter = v,
                     PadF::FigSpeed => p.fig_speed = 0.01 + v * 9.99,
                     PadF::FigSize => p.fig_size = 0.1 + v * 0.9,
+                    PadF::Slew => p.link_slew = (v * v * 2000.0).round() / 1000.0,
                 }
                 self.fxc_changed();
             }

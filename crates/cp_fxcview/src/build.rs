@@ -1891,6 +1891,18 @@ pub(crate) fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                 tip,
             );
         };
+        // Le glissement des liens, apres les boutons du mode.
+        let slew = |b: &mut B, i: usize, y: f32| {
+            knob(
+                b,
+                i,
+                y,
+                PadF::Slew,
+                "SLEW",
+                format!("{:.0} ms", p.link_slew * 1000.0),
+                "Slew: every modulated knob glides to its value",
+            );
+        };
         match p.nav {
             Nav::Manual => {
                 knob(
@@ -1911,6 +1923,7 @@ pub(crate) fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                     format!("{:.1}", p.max_speed),
                     "Top speed of the smoothed pad",
                 );
+                slew(b, 2, y);
                 y += kh;
             }
             Nav::Walk => {
@@ -1950,10 +1963,11 @@ pub(crate) fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                         format!("{:.2}", p.walk_jitter),
                         "Walk jitter: uneven steps",
                     );
-                    y += kh;
+                    slew(b, 2, y);
                 } else {
-                    y -= gap;
+                    slew(b, 0, y);
                 }
+                y += kh;
             }
             Nav::Figures => {
                 let cell = mh;
@@ -1986,6 +2000,7 @@ pub(crate) fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                     format!("{:.2}", p.fig_size),
                     "Figure size",
                 );
+                slew(b, 2, y);
                 y += kh;
             }
         }

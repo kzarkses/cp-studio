@@ -543,9 +543,11 @@ fn the_pad_knobs_share_their_law_with_roll() {
         PadF::FigSize,
     ] {
         let a = crate::pad_knob(f, &p);
-        let b = rollall::pad_get(&p, rollui::pad_k(f));
+        let b = rollall::pad_get(&p, rollui::pad_k(f).unwrap());
         assert!((a - b).abs() < 1e-12, "{f:?}");
     }
+    // Le glissement des liens : un bouton du pad, que ROLL laisse.
+    assert_eq!(rollui::pad_k(PadF::Slew), None);
 }
 
 #[test]

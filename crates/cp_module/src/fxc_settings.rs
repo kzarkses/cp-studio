@@ -24,10 +24,9 @@ pub(crate) const POP_ASK: u32 = 1;
 pub(crate) const POP_SETTINGS: u32 = 2;
 pub(crate) const POP_HELP: u32 = 3;
 
-/// Les sections, dans l'ordre du rail (Pad, Parameters...).
-pub(crate) const SECTION_PARAMS: usize = 1;
+/// Les sections, dans l'ordre du rail (Parameters...).
+pub(crate) const SECTION_PARAMS: usize = 0;
 
-const SLEW: u32 = 10;
 const HIDE: u32 = 30;
 const SHOW_HIDDEN: u32 = 31;
 const SHOW_VALUES: u32 = 32;
@@ -141,7 +140,6 @@ impl App {
             cur: self.fxc.roll.lfo_slots.clamp(1, 8) - 1,
         });
         insert.push(toggle(P_BYPASS, "Insert bypassed", post.bypass));
-        let slew = self.fxc.t.pad.link_slew;
         let words = self
             .fxc
             .hide_list
@@ -152,19 +150,6 @@ impl App {
             title: "Settings".into(),
             icon: Icon::Settings,
             sections: vec![
-                Section {
-                    label: "Pad".into(),
-                    icon: Icon::Crosshair,
-                    rows: vec![
-                        Row::Head("Motion".into()),
-                        slider(
-                            SLEW,
-                            "Slew",
-                            slew.clamp(0.0, 1.0),
-                            format!("{:.0} ms", slew * 1000.0),
-                        ),
-                    ],
-                },
                 Section {
                     label: "Parameters".into(),
                     icon: Icon::ListX,
@@ -233,10 +218,6 @@ impl App {
         }
         match out {
             Out::Closed => return,
-            Out::Slide { id: SLEW, v, .. } => {
-                self.fxc.t.pad.link_slew = (v * 1000.0).round() / 1000.0;
-                self.fxc_changed();
-            }
             Out::Seg(P_SLOTS, k) => {
                 self.fxc.roll.lfo_slots = k + 1;
                 self.fxc.prefs_dirty = true;

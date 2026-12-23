@@ -771,6 +771,8 @@ pub enum PadF {
     WalkJitter,
     FigSpeed,
     FigSize,
+    /// Le glissement des liens (0..2 s), dans tous les modes du pad.
+    Slew,
 }
 
 /// La position (0..1) du bouton d'un reglage du pad. Le module tient la loi
@@ -783,6 +785,7 @@ pub fn pad_knob(f: PadF, p: &cp_fxc::model::Pad) -> f64 {
         PadF::WalkJitter => p.walk_jitter,
         PadF::FigSpeed => (p.fig_speed - 0.01) / 9.99,
         PadF::FigSize => (p.fig_size - 0.1) / 0.9,
+        PadF::Slew => (p.link_slew / 2.0).clamp(0.0, 1.0).sqrt(),
     }
 }
 

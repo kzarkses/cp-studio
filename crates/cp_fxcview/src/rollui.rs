@@ -43,16 +43,18 @@ pub fn seq_knob(p: usize) -> bool {
     p == 4 || p == 9 || ((20..218).contains(&p) && (18..=21).contains(&((p - 20) % 22)))
 }
 
-/// Le bouton du pad d'un reglage du pad.
-pub fn pad_k(f: PadF) -> PadK {
-    match f {
+/// Le bouton du pad d'un reglage du pad ; aucun : ROLL ne le tire pas (le
+/// glissement des liens, qui les ralentirait tous d'un coup).
+pub fn pad_k(f: PadF) -> Option<PadK> {
+    Some(match f {
         PadF::Smooth => PadK::Smooth,
         PadF::MaxSpeed => PadK::MaxSpeed,
         PadF::WalkSpeed => PadK::WalkSpeed,
         PadF::WalkJitter => PadK::WalkJitter,
         PadF::FigSpeed => PadK::FigSpeed,
         PadF::FigSize => PadK::FigSize,
-    }
+        PadF::Slew => return None,
+    })
 }
 
 /// La cle ROLL du bouton d'un controle (`cp_fxc::rollall::key`) ; aucune :
@@ -64,7 +66,7 @@ pub fn roll_key(c: &Ctl, sel_slot: i32) -> Option<String> {
         Ctl::Js(SEQ, p) if seq_knob(*p) => key::seq(*p),
         Ctl::ShapeKnob(k) => key::shape(cp_fxc::slots::shapes::slot(sel_slot)?, ShapeK::of(*k)),
         Ctl::Macro(n) => key::mac(*n),
-        Ctl::PadField(f) => key::pad(pad_k(*f)),
+        Ctl::PadField(f) => key::pad(pad_k(*f)?),
         _ => return None,
     })
 }
