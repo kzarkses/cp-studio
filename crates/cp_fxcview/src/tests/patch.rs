@@ -642,6 +642,113 @@ fn the_depth_handle_sets_the_link_depth() {
     release(&mut v, px, py + 15.0);
 }
 
+/// Alt + clic enleve, deux fois de suite aussi (Windows dit alors double
+/// clic) : un cable par son trait ou sa poignee, l'effet ou le modulateur
+/// d'un noeud, les sources d'une entree ; un noeud du systeme reste.
+#[test]
+fn alt_click_removes_what_it_points_at() {
+    let w = mock_world();
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    let src = mock_source();
+    let d = Data {
+        source: Some(&src),
+        guids: mock_guids(),
+        ..data(&w, &p_)
+    };
+    let th = his_theme();
+    let mut v = patch_view();
+    v.layout(&d, &th, 1440.0, 880.0);
+    let alt = Mods {
+        alt: true,
+        ..none()
+    };
+    let erase = |v: &mut View, c: &Ctl, dbl: bool| {
+        let (x, y) = v.spot(c).unwrap_or_else(|| center(v, c));
+        let a = v.event(&Ev::Down {
+            x,
+            y,
+            b: Button::Left,
+            dbl,
+            mods: alt,
+        });
+        assert_eq!(v.event(&up(x, y, Button::Left, alt)), None, "{c:?}");
+        a
+    };
+    let k = pkey("{A}", 2);
+    let id = format!("m:{k}:212");
+    v.patch.sel = Some(Sel::Cable(id.clone()));
+    for dbl in [false, true] {
+        assert_eq!(
+            erase(&mut v, &Ctl::PatchHandle(id.clone()), dbl),
+            Some(Act::Click(Ctl::LinkRemove(k.clone(), 1), none()))
+        );
+    }
+    assert_eq!(v.patch.sel, None);
+    // Un axe du pad : la meme voie que Suppr.
+    let kx = pkey("{A}", 3);
+    assert_eq!(
+        erase(&mut v, &Ctl::PatchHandle(format!("x:{kx}")), false),
+        Some(Act::Click(Ctl::Chip(kx, 0), none()))
+    );
+    // Un cable audio ne se retire pas.
+    let audio = v
+        .patch
+        .graph
+        .cables
+        .iter()
+        .find(|c| c.kind == crate::patch::CKind::Audio)
+        .unwrap()
+        .id
+        .clone();
+    assert_eq!(
+        v.patch_down(0.0, 0.0, false, alt, &Ctl::PatchCable(audio)),
+        Some(None)
+    );
+    // Les noeuds : un effet, un modulateur ; la Source reste.
+    let node = |v: &View, f: &dyn Fn(&crate::patch::Kind) -> bool| {
+        let n = v.patch.graph.nodes.iter().find(|n| f(&n.kind)).unwrap();
+        Ctl::PatchNode(n.id.clone())
+    };
+    use crate::patch::Kind;
+    let fx = node(&v, &|k| matches!(k, Kind::Fx { guid, .. } if guid == "{A}"));
+    assert_eq!(
+        erase(&mut v, &fx, true),
+        Some(Act::Click(Ctl::FxVerb("{A}".into(), 6), none()))
+    );
+    let lfo = node(&v, &|k| {
+        matches!(
+            k,
+            Kind::Mod {
+                slot: Some(301),
+                ..
+            }
+        )
+    });
+    assert_eq!(
+        erase(&mut v, &lfo, true),
+        Some(Act::Click(Ctl::Tile(301), alt))
+    );
+    assert!(!v.big_open());
+    let source = node(&v, &|k| *k == Kind::Source);
+    assert_eq!(erase(&mut v, &source, true), None);
+    assert!(v.patch.on);
+    // L'entree d'un parametre : comme Alt + clic sur son bouton.
+    let Ctl::PatchNode(id) = &fx else {
+        unreachable!()
+    };
+    let n = v.patch.graph.node(id).unwrap();
+    let pi = n
+        .ports
+        .iter()
+        .position(|p| p.kind == crate::patch::PortKind::Param && p.key == k)
+        .unwrap();
+    let port = Ctl::PatchPort(n.id.clone(), pi as u16);
+    assert_eq!(
+        erase(&mut v, &port, false),
+        Some(Act::Click(Ctl::Knob(k), alt))
+    );
+}
+
 #[test]
 fn panels_and_patch_keep_their_state() {
     let w = mock_world();

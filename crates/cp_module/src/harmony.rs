@@ -45,7 +45,8 @@ use cp_ui::pop::KeyRoute;
 use cp_ui::{Button, Ev, Theme};
 
 use crate::gtab::{LOOK, selftest};
-use crate::{App, Place, SECTION, WinOp, hi16, lo16, mods, msg};
+use crate::modkey::mods_of;
+use crate::{App, Place, SECTION, WinOp, hi16, lo16, msg};
 
 const TITLE: &str = "Harmony";
 const IDENT: &str = "cp_studio_harmony";
@@ -1942,7 +1943,7 @@ impl App {
             return None;
         }
         let (x, y) = (lo16(m.lp), hi16(m.lp));
-        let md = mods();
+        let md = mods_of(m);
         match m.msg {
             WM_CP_FRAME => {
                 let dt = self.hmy.last_frame.elapsed().as_secs_f32();

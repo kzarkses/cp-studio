@@ -17,11 +17,15 @@
 //! - LES GESTES (ceux de la maquette), tous par `cp_shape::edit` : glisser
 //!   un point ; un clic dans le vide pose un point (cale sur GRID X et SNAP
 //!   Y) et le tire ; un losange courbe son segment (`bend`) ; double-clic
-//!   sur un losange : droit, puis marche (`cycle_seg`) ; Alt + clic : marche
-//!   <-> pente (`toggle_step`) ; double-clic sur un point : il part
-//!   (`delete_point`) ; l'etiquette SUSTAIN se tire (`sus_to`) ; BRUSH peint
-//!   des marches calees sur GRID X (`brush`, les cases sautees par une souris
-//!   rapide comprises) ; Maj : sans aimant ; retourner, effacer.
+//!   sur un losange : droit, puis marche (`cycle_seg`) ; double-clic sur un
+//!   point : il part (`delete_point`) ; l'etiquette SUSTAIN se tire
+//!   (`sus_to`) ; BRUSH peint des marches calees sur GRID X (`brush`, les
+//!   cases sautees par une souris rapide comprises) ; retourner, effacer.
+//!   LES MODIFICATEURS, ceux de toute la suite : Alt enleve (un point, une
+//!   courbure ; tire, la gomme : chaque point passe, un seul pas
+//!   d'annulation) ; Ctrl + tirer un point le copie, Ctrl + clic sur un
+//!   losange bascule marche <-> pente (`toggle_step`) ; Maj : sans aimant, et
+//!   fin sur une courbure ([`Aim`]).
 //! - L'ECRITURE : pendant un geste, les points vivent dans la vue (le
 //!   brouillon) : un mouvement de la souris ne fait que le changer et
 //!   marquer l'image. Le module le recoit une fois par image au plus
@@ -45,7 +49,7 @@ use cp_fxc::slots::{Band, band_of};
 use cp_gfx::path::{Path, pt};
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color, rgb};
-use cp_shape::edit::SnapY;
+use cp_shape::edit::{SAME_X, SnapY};
 use cp_shape::{Div, Mode, Seg, Shape, clamp01, snap_x, snap_y};
 use cp_ui::paint::{rline, rrect};
 use cp_ui::pop::{Entry, Out, Pop};
@@ -121,6 +125,66 @@ pub(crate) enum G {
     Sus,
     /// La derniere case peinte.
     Brush(Option<Cell>),
+    /// Ctrl + tirer un point : ou la souris l'a pris, sa copie (son rang)
+    /// des qu'elle s'en eloigne.
+    Copy((f32, f32), Option<usize>),
+    /// Alt : la gomme (sa derniere place a l'ecran).
+    Erase(f32, f32),
+}
+
+/// LA HAUTEUR QUE VISE UN LOSANGE TIRE : celle de la souris ; Maj, dix fois
+/// plus fin. L'appuyer ou la relacher en plein geste repart d'ou l'on est,
+/// comme un bouton tourne.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Aim {
+    /// De la souris a la hauteur visee, hors du fin.
+    off: f64,
+    /// Fin : la souris et la hauteur visee a son debut.
+    fine: Option<(f64, f64)>,
+}
+
+impl Aim {
+    /// Le losange (a la hauteur `y`) est pris, la souris a `m`.
+    pub fn new(m: f64, y: f64, fine: bool) -> Aim {
+        Aim {
+            off: 0.0,
+            fine: fine.then_some((m, y)),
+        }
+    }
+
+    /// La hauteur visee, la souris a `m` ; `lo..hi` : la course du segment
+    /// (au-dela, rien ne s'accumule).
+    pub fn at(&mut self, m: f64, fine: bool, lo: f64, hi: f64) -> f64 {
+        let y = match self.fine {
+            Some((m0, y0)) => y0 + (m - m0) * 0.1,
+            None => m + self.off,
+        };
+        if fine != self.fine.is_some() {
+            let y = y.clamp(lo.min(hi), hi.max(lo));
+            self.off = y - m;
+            self.fine = fine.then_some((m, y));
+        }
+        y
+    }
+}
+
+/// La souris s'est-elle assez eloignee de `from` pour tirer (4 px) ? Un clic
+/// qui tremble ne copie rien.
+pub(crate) fn pulled(from: (f32, f32), to: (f32, f32), scale: f32) -> bool {
+    (to.0 - from.0).hypot(to.1 - from.1) >= 4.0 * scale.max(0.1)
+}
+
+/// La distance (au carre) d'un point au trait `a`..`b` : la gomme d'une
+/// souris rapide n'oublie rien entre deux mouvements.
+pub(crate) fn off_line(q: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let l = dx * dx + dy * dy;
+    let t = if l > 0.0 {
+        (((q.0 - a.0) * dx + (q.1 - a.1) * dy) / l).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a.0 + dx * t - q.0).powi(2) + (a.1 + dy * t - q.1).powi(2)
 }
 
 /// La geometrie de l'image : la carte, le dessin, la forme dedans.
@@ -162,6 +226,8 @@ pub struct Big {
     /// ecrire.
     pub(crate) sent: Option<Instant>,
     pub(crate) unsent: bool,
+    /// Un losange tire : la hauteur qu'il vise.
+    aim: Aim,
     /// La derniere division vue (SYNC la reprend).
     pub(crate) last_div: Div,
     pub(crate) geo: Geo,
@@ -187,6 +253,7 @@ impl Default for Big {
             cell: None,
             sent: None,
             unsent: false,
+            aim: Aim::default(),
             last_div: Div::BAR,
             geo: Geo::default(),
             look: None,
@@ -1430,7 +1497,7 @@ pub(crate) fn shape_color(th: &Theme, slot: i32) -> Color {
 }
 
 /// Les gestes, en une infobulle (la maquette).
-pub const HELP: &str = "Click: a point (snapped to the grid) · drag: move it · double-click: remove it\nDiamond: bend · double-click a diamond: straight, then step · Alt+click: step ↔ slope\nSUSTAIN: drag its label · Shift: no snapping · BRUSH: paint steps";
+pub const HELP: &str = "Click: a point (snapped to the grid) · drag: move it · Ctrl+drag: copy it\nAlt+click: delete a point, straighten a curve · Alt+drag: erase\nDiamond: bend · double-click: straight, then step · Ctrl+click: step ↔ slope\nSUSTAIN: drag its label · Shift: no snapping, fine bend · BRUSH: paint steps";
 
 impl View {
     /// Le grand editeur est-il ouvert ?
@@ -1572,6 +1639,8 @@ impl View {
         let tk = Tokens::of(th);
         self.big.geo = geo(self, &tk, w, h);
         let grab = match self.drag {
+            // La gomme ne se dessine pas : elle ne refait rien en passant.
+            Some(Drag::Shape(G::Erase(..))) => None,
             Some(Drag::Shape(g)) => Some(g),
             _ => None,
         };
@@ -1595,7 +1664,7 @@ impl View {
         if self.big.key.as_ref() != Some(&key) {
             self.big.stamp += 1;
             let grab_pt = match grab {
-                Some(G::Point(i)) => Some(i),
+                Some(G::Point(i) | G::Copy(_, Some(i))) => Some(i),
                 _ => None,
             };
             let mut look = area_look(self.big.stamp, &key, &tk, grab_pt);
@@ -1763,12 +1832,33 @@ impl View {
     pub(crate) fn big_down(&mut self, x: f32, y: f32, dbl: bool, mods: Mods) -> Option<Act> {
         let base = self.big.shape.clone()?;
         let free = mods.shift;
+        let h = self.big_hit(&base, x, y);
+        // Avant l'outil et avant le double-clic : deux Alt + clic rapides en
+        // font un, et enlevent deux points.
+        if mods.alt {
+            return self.big_alt(base, h, x, y);
+        }
         if self.big.tool == Tool::Brush {
             self.big.sel = None;
             self.big_begin(base.clone(), base, G::Brush(None));
             return self.big_paint(x, y, free);
         }
-        let h = self.big_hit(&base, x, y);
+        if mods.ctrl {
+            match h {
+                Some(Hit::Pt(i)) => {
+                    self.big.sel = Some(i);
+                    self.big.hot = h;
+                    self.big_begin(base.clone(), base, G::Copy((x, y), None));
+                    return None;
+                }
+                Some(Hit::Crv(i)) => {
+                    let mut s = base;
+                    s.toggle_step(i);
+                    return self.big_commit(s);
+                }
+                _ => {}
+            }
+        }
         if dbl {
             match h {
                 Some(Hit::Pt(i)) => {
@@ -1795,13 +1885,12 @@ impl View {
                 self.big_begin(base.clone(), base, G::Point(i));
                 None
             }
-            Some(Hit::Crv(i)) if mods.alt => {
-                let mut s = base;
-                s.toggle_step(i);
-                self.big_commit(s)
-            }
             Some(Hit::Crv(i)) => {
                 self.big.hot = h;
+                let (_, my) = self.big_at(x, y);
+                let on = handle(&base, i, self.big.geo.plot, self.scale.max(0.1))
+                    .map_or(my, |(hx, hy, _)| self.big_at(hx, hy).1);
+                self.big.aim = Aim::new(my, on, free);
                 self.big_begin(base.clone(), base, G::Curve(i));
                 None
             }
@@ -1834,36 +1923,111 @@ impl View {
         }
     }
 
+    /// ALT ENLEVE : un point part (un bout reste, et rien ne se tire), un
+    /// losange redevient droit ; tenu, la gomme (dans le vide aussi) enleve
+    /// chaque point sur son passage.
+    fn big_alt(&mut self, base: Shape, h: Option<Hit>, x: f32, y: f32) -> Option<Act> {
+        let mut s = base.clone();
+        match h {
+            Some(Hit::Crv(i)) => {
+                s.set_seg(i, Seg::LINE);
+                return self.big_commit(s);
+            }
+            Some(Hit::Pt(i)) => {
+                if !s.delete_point(i) {
+                    return None;
+                }
+            }
+            Some(Hit::Sus) => return None,
+            None => {}
+        }
+        self.big.sel = None;
+        self.big.hot = None;
+        self.big.cell = None;
+        let gone = s != base;
+        self.big_begin(base, s, G::Erase(x, y));
+        if gone { self.big_write() } else { None }
+    }
+
+    /// La gomme passe de `a` a `b` (a l'ecran).
+    fn big_erase(&mut self, a: (f32, f32), b: (f32, f32)) -> Option<Act> {
+        let p = self.big.geo.plot;
+        let near = (9.0 * self.scale.max(0.1)).powi(2);
+        self.drag = Some(Drag::Shape(G::Erase(b.0, b.1)));
+        let draft = self.big.draft.as_mut()?;
+        let n = draft.len();
+        for i in (0..n).rev() {
+            let q = draft.points()[i];
+            let at = (p.x + p.w * q.x as f32, p.bottom() - p.h * q.y as f32);
+            if off_line(at, a, b) <= near {
+                draft.delete_point(i);
+            }
+        }
+        if draft.len() == n {
+            return None;
+        }
+        self.big_write()
+    }
+
+    /// Ctrl + tirer un point : sa copie suit la souris, le point reste. Sur
+    /// un point deja la (le sien d'abord), elle attend ou elle est.
+    fn big_copy(&mut self, from: (f32, f32), sx: f64, sy: f64) -> Option<Act> {
+        let mut s = self.big.start.clone()?;
+        let sx = clamp01(sx);
+        if s.points().iter().any(|q| (q.x - sx).abs() < SAME_X) {
+            return None;
+        }
+        let i = s.add_point(sx, sy)?;
+        if self.big.draft.as_ref() == Some(&s) {
+            return None;
+        }
+        self.big.draft = Some(s);
+        self.big.sel = Some(i);
+        self.big.hot = Some(Hit::Pt(i));
+        self.drag = Some(Drag::Shape(G::Copy(from, Some(i))));
+        self.big_write()
+    }
+
     /// La souris bouge pendant un geste du dessin.
     pub(crate) fn big_drag(&mut self, g: G, x: f32, y: f32, mods: Mods) -> Option<Act> {
         let free = mods.shift;
-        if let G::Brush(_) = g {
-            return self.big_paint(x, y, free);
+        match g {
+            G::Brush(_) => return self.big_paint(x, y, free),
+            G::Erase(x0, y0) => return self.big_erase((x0, y0), (x, y)),
+            _ => {}
         }
         let (fx, fy) = self.big_at(x, y);
         let (gn, snap) = (self.big.grid_n(), self.big.snap_y());
+        let (sx, sy) = if free {
+            (fx, fy)
+        } else {
+            (snap_x(fx, gn), snap_y(fy, &snap))
+        };
+        if let G::Copy(from, at) = g {
+            if at.is_none() && !pulled(from, (x, y), self.scale) {
+                return None;
+            }
+            return self.big_copy(from, sx, sy);
+        }
         let draft = self.big.draft.as_mut()?;
         let changed = match g {
             G::Point(i) => {
                 let before = draft.points().get(i).copied();
-                let (sx, sy) = if free {
-                    (fx, fy)
-                } else {
-                    (snap_x(fx, gn), snap_y(fy, &snap))
-                };
                 draft.move_point(i, sx, sy);
                 draft.points().get(i).copied() != before
             }
             G::Curve(i) => {
                 let before = draft.points().get(i).map(|p| p.seg);
-                draft.bend(i, fy);
+                let end = |k: usize| draft.points().get(k).map_or(0.0, |p| p.y);
+                let ty = self.big.aim.at(fy, free, end(i), end(i + 1));
+                draft.bend(i, ty);
                 draft.points().get(i).map(|p| p.seg) != before
             }
             G::Sus => {
                 let before = draft.sus;
                 draft.sus_to(fx) != before
             }
-            G::Brush(_) => false,
+            G::Brush(_) | G::Copy(..) | G::Erase(..) => false,
         };
         if !changed {
             return None;
@@ -1937,7 +2101,8 @@ impl View {
         c: &Ctl,
     ) -> Option<Option<Act>> {
         if !self.big.is_open() {
-            if let (Ctl::Tile(s), Button::Left, true) = (c, b, dbl) {
+            // Deux Alt + clic de suite enlevent deux tuiles.
+            if let (Ctl::Tile(s), Button::Left, true) = (c, b, dbl && !mods.alt) {
                 if matches!(band_of(*s), Some(Band::Shape(_))) {
                     let s = *s;
                     self.open_big(s);
@@ -1959,15 +2124,23 @@ impl View {
         }
     }
 
-    /// La souris du dessin (le module la pose a chaque survol).
-    pub fn big_pointer(&self) -> Pointer {
-        if self.big.tool == Tool::Brush {
-            return Pointer::NotePaint;
-        }
+    /// La souris du dessin (le module la pose a chaque survol) : ce que
+    /// ferait un geste ici, les touches comprises.
+    pub fn big_pointer(&self, m: Mods) -> Pointer {
         let g = match self.drag {
             Some(Drag::Shape(g)) => Some(g),
             _ => None,
         };
+        match (g, self.big.hot) {
+            (Some(G::Erase(..)), _) => return Pointer::NoteErase,
+            (Some(G::Copy(..)), _) => return Pointer::NoteCopy,
+            (None, _) if m.alt => return Pointer::NoteErase,
+            (None, Some(Hit::Pt(_))) if m.ctrl => return Pointer::NoteCopy,
+            _ => {}
+        }
+        if self.big.tool == Tool::Brush {
+            return Pointer::NotePaint;
+        }
         match (g, self.big.hot) {
             (Some(G::Point(_)), _) | (None, Some(Hit::Pt(_))) => Pointer::HandScroll,
             (Some(G::Curve(_)), _) | (None, Some(Hit::Crv(_))) => Pointer::ResizeNS,

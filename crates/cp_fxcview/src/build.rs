@@ -1796,7 +1796,7 @@ pub(crate) fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                         .collect()
                 },
             }),
-            "Drag: move the pad · right-drag: draw a zone · right-click: clear it",
+            "Drag: move the pad · Shift: fine · right-drag: draw a zone · Alt+click: clear it",
         );
         y += side + gap;
         // Les axes (la maquette) : des pilules de 22 px, 8 px dedans, un
@@ -3498,7 +3498,7 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             if t.idle {
                 "Not used yet · click: add this shape · drag its dot onto a knob"
             } else {
-                "Click: edit · drag the dot onto a knob · right-click: more"
+                "Click: edit · Alt+click: remove · drag the dot onto a knob · right-click: more"
             },
         );
         b.grip(

@@ -602,10 +602,10 @@ impl App {
         }
     }
 
-    /// Le menu d'une tuile : `slot` (un modulateur de la piste, une copie
-    /// d'un global) ou `id` (un global pas encore ici).
-    pub(crate) fn mods_menu(&mut self, slot: Option<i32>, id: Option<u32>, x: f32, y: f32) {
-        let Some(t) = self.fxc.tk else { return };
+    /// Le global derriere une tuile, et son nom ; `None` : rien ici (une
+    /// place vide).
+    fn mods_named(&self, slot: Option<i32>, id: Option<u32>) -> Option<(Option<u32>, String)> {
+        let t = self.fxc.tk?;
         let gid = id.or_else(|| {
             slot.and_then(shapes::slot)
                 .and_then(|n| self.mods_map(t).id_of(n as u8))
@@ -614,8 +614,37 @@ impl App {
             (Some(g), _) => self.fxc.mods.get(g).map(|m| m.name.clone()),
             (None, Some(s)) if self.mods_here(s) => Some(self.mods_name(s)),
             _ => None,
+        }?;
+        Some((gid, name))
+    }
+
+    /// Enleve le modulateur d'une tuile (« Remove » de son menu, Alt +
+    /// clic). Un global se retire de chaque piste qui s'en sert : il
+    /// demande d'abord.
+    pub(crate) fn mods_erase(&mut self, slot: Option<i32>, id: Option<u32>) {
+        match (self.mods_named(slot, id), slot) {
+            (Some((Some(g), name)), _) => {
+                let q = format!("Remove {name} from every track? Its links are released");
+                if self.fxc_confirm(&q, "Remove", true) {
+                    self.mods_delete(g);
+                }
+            }
+            // Une source de note sans lien n'a rien a rendre.
+            (Some((None, _)), Some(s))
+                if self.fxc.own.has(s) || !matches!(band_of(s), Some(Band::Note(_))) =>
+            {
+                self.mods_remove_own(s)
+            }
+            _ => {}
+        }
+    }
+
+    /// Le menu d'une tuile : `slot` (un modulateur de la piste, une copie
+    /// d'un global) ou `id` (un global pas encore ici).
+    pub(crate) fn mods_menu(&mut self, slot: Option<i32>, id: Option<u32>, x: f32, y: f32) {
+        let Some((gid, name)) = self.mods_named(slot, id) else {
+            return;
         };
-        let Some(name) = name else { return };
         let note = gid.is_none() && matches!(slot.and_then(band_of), Some(Band::Note(_)));
         let loops = slot
             .and_then(|s| self.fxc.mods_rows.iter().find(|m| m.slot == Some(s)))
@@ -658,17 +687,7 @@ impl App {
                     self.mods_make_global(n as u8);
                 }
             }
-            9 => match (gid, slot) {
-                (Some(g), _) => {
-                    // Un global se retire de chaque piste qui s'en sert.
-                    let q = format!("Remove {name} from every track? Its links are released");
-                    if self.fxc_confirm(&q, "Remove", true) {
-                        self.mods_delete(g);
-                    }
-                }
-                (None, Some(s)) => self.mods_remove_own(s),
-                _ => {}
-            },
+            9 => self.mods_erase(slot, id),
             i @ 10..=29 => {
                 if let Some(Band::Note(k)) = slot.and_then(band_of) {
                     self.fxc_in_one_step("WorkStation: note source", |app| {

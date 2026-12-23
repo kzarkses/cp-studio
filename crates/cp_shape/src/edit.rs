@@ -295,7 +295,7 @@ impl Shape {
         self.set_seg(i, seg)
     }
 
-    /// Alt + clic sur un losange : marche <-> pente (droite).
+    /// Ctrl + clic sur un losange : marche <-> pente (droite).
     pub fn toggle_step(&mut self, i: usize) -> bool {
         let Some(p) = self.points().get(i).copied() else {
             return false;

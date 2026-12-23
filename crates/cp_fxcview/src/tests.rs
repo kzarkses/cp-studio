@@ -3889,6 +3889,169 @@ fn painting_an_open_pitch_lane_lands_on_degrees() {
     );
 }
 
+/// Alt gomme les pas : une valeur revient a son defaut, un interrupteur
+/// s'eteint ; les pas qu'une souris rapide saute aussi, un seul geste, et
+/// la hauteur de la souris n'y fait rien.
+#[test]
+fn alt_erases_the_steps() {
+    let w = world();
+    let seq = mock_seq();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        seq: Some(&seq),
+        ..data(&w, &p)
+    };
+    let th = his_theme();
+    let mut v = seq_only();
+    let alt = Mods {
+        alt: true,
+        ..none()
+    };
+    let reset = |l: usize, k: usize| Act::Reset(Ctl::Js(panels::SEQ, panels::lane_base(l) + k));
+    // PITCH repliee, puis ouverte ; Alt deux fois de suite aussi.
+    for (open, dbl) in [(false, false), (true, false), (true, true)] {
+        if open && v.focused_lane().is_none() {
+            v.toggle_focus(1);
+        }
+        v.layout(&d, &th, 1000.0, 640.0);
+        let r = lane_rect(&v, 1);
+        let cw = r.w / 16.0;
+        let a = v.event(&Ev::Down {
+            x: r.x + cw * 2.5,
+            y: r.cy(),
+            b: Button::Left,
+            dbl,
+            mods: alt,
+        });
+        assert_eq!(a, Some(reset(1, 2)), "{open}");
+        assert_eq!(v.event(&mv(r.x + cw * 2.6, r.y + 2.0, alt)), None);
+        assert_eq!(
+            v.event(&mv(r.x + cw * 5.5, r.y + 2.0, alt)),
+            Some(reset(1, 5))
+        );
+        assert_eq!(v.take_pending(), vec![reset(1, 3), reset(1, 4)]);
+        assert_eq!(
+            v.event(&up(r.x + cw * 5.5, r.y, Button::Left, alt)),
+            Some(Act::End(Ctl::SeqLane(1)))
+        );
+    }
+    // Une voie a interrupteurs s'eteint, allumee ou non.
+    let r = lane_rect(&v, 0);
+    for k in 0..4u8 {
+        let x = r.x + r.w * (k as f32 + 0.5) / 16.0;
+        assert_eq!(
+            v.event(&down(x, r.cy(), Button::Left, alt)),
+            Some(Act::Step(Ctl::SeqLane(0), k, 0.0))
+        );
+        v.event(&up(x, r.cy(), Button::Left, alt));
+    }
+}
+
+/// Le pad : Shift part du point (sans saut) et va dix fois plus fin ; Alt
+/// enleve la zone. RANGE : Shift aussi.
+#[test]
+fn shift_is_fine_on_the_pad_and_alt_clears_its_zone() {
+    let mut w = world();
+    w.t.pad.x = 0.4;
+    w.t.pad.y = 0.6;
+    w.t.pad.gmin = 0.2;
+    w.t.pad.gmax = 0.8;
+    w.t.pad.zone = [0.0, 1.0, 0.0, 1.0];
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let th = his_theme();
+    let mut v = fx_view();
+    v.layout(&data(&w, &p), &th, 1500.0, 820.0);
+    let r = rect(&v, &Ctl::Pad);
+    let shift = Mods {
+        shift: true,
+        ..none()
+    };
+    let near = |a: Option<Act>, x: f64, y: f64| match a {
+        Some(Act::PadPress(a, b) | Act::PadDrag(a, b)) => {
+            assert!((a - x).abs() < 0.002 && (b - y).abs() < 0.002, "{a} {b}")
+        }
+        a => panic!("{a:?}"),
+    };
+    let (x, y) = (r.x + r.w * 0.1, r.y + r.h * 0.1);
+    near(v.event(&down(x, y, Button::Left, shift)), 0.4, 0.6);
+    let (x, y) = (x + r.w * 0.5, y + r.h * 0.5);
+    near(v.event(&mv(x, y, shift)), 0.45, 0.55);
+    // Shift relache en plein geste : il repart d'ici, a pleine vitesse.
+    near(v.event(&mv(x, y, none())), 0.45, 0.55);
+    near(v.event(&mv(x + r.w * 0.1, y, none())), 0.55, 0.55);
+    v.event(&up(x, y, Button::Left, none()));
+    // Sans zone, Alt vise comme d'habitude ; avec une zone, il l'enleve.
+    let alt = Mods {
+        alt: true,
+        ..none()
+    };
+    near(v.event(&down(x, y, Button::Left, alt)), 0.6, 0.4);
+    v.event(&up(x, y, Button::Left, alt));
+    w.t.pad.zone = [0.2, 0.5, 0.2, 0.5];
+    v.layout(&data(&w, &p), &th, 1500.0, 820.0);
+    assert_eq!(
+        v.event(&down(x, y, Button::Left, alt)),
+        Some(Act::Click(Ctl::ZoneClear, none()))
+    );
+    assert_eq!(v.event(&up(x, y, Button::Left, alt)), None);
+    // RANGE : le bout du bas, dix fois plus fin, sans saut.
+    let g = rect(&v, &Ctl::GRange);
+    let x = g.x + g.w * 0.2 + 1.0;
+    assert_eq!(v.event(&down(x, g.cy(), Button::Left, shift)), None);
+    match v.event(&mv(x + g.w * 0.5, g.cy(), shift)) {
+        Some(Act::Range(lo, hi)) => {
+            assert!((lo - 0.25).abs() < 1e-3 && (hi - 0.8).abs() < 1e-9, "{lo}")
+        }
+        a => panic!("{a:?}"),
+    }
+    v.event(&up(x, g.cy(), Button::Left, shift));
+    // Sans Shift, un appui a cote amene le bout sous la souris.
+    let x = g.x + g.w * 0.05;
+    v.event(&down(x, g.cy(), Button::Left, none()));
+    match v.event(&mv(x + 0.5, g.cy(), none())) {
+        Some(Act::Range(lo, _)) => assert!((lo - 0.05).abs() < 0.01, "{lo}"),
+        a => panic!("{a:?}"),
+    }
+}
+
+/// Deux Alt + clic de suite sur une tuile ou sa pastille : deux « enlever »
+/// pour le module, jamais le grand editeur.
+#[test]
+fn alt_clicks_on_tiles_never_open_the_editor() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let th = his_theme();
+    let mut v = fx_view();
+    v.layout(&d, &th, 1500.0, 820.0);
+    let alt = Mods {
+        alt: true,
+        ..none()
+    };
+    for c in [Ctl::Tile(301), Ctl::TileDot(301)] {
+        let r = rect(&v, &c);
+        let (x, y) = v.spot(&c).unwrap_or((r.cx(), r.cy()));
+        for dbl in [false, true] {
+            assert_eq!(
+                v.event(&Ev::Down {
+                    x,
+                    y,
+                    b: Button::Left,
+                    dbl,
+                    mods: alt,
+                }),
+                None
+            );
+            assert_eq!(
+                v.event(&up(x, y, Button::Left, alt)),
+                Some(Act::Click(Ctl::Tile(301), alt)),
+                "{c:?} {dbl}"
+            );
+            assert!(!v.big_open());
+        }
+    }
+}
+
 /// La molette sur un pas : un degre (PITCH), une unite (VEL), 1 % d'une
 /// voie continue (Shift : 0,1 %) ; les demi-crans s'additionnent.
 #[test]

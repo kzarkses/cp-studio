@@ -27,7 +27,8 @@ use cp_sys::win::{self, Hwnd, WinMsg};
 use cp_ui::{Button, Ev, Theme};
 
 use crate::gtab::{LOOK, selftest};
-use crate::{App, Place, SECTION, WinOp, hi16, lo16, mods, msg};
+use crate::modkey::mods_of;
+use crate::{App, Place, SECTION, WinOp, hi16, lo16, msg};
 
 pub(crate) const TITLE: &str = "WorkStation";
 pub(crate) const IDENT: &str = "cp_studio_fxconstellation";
@@ -1165,7 +1166,7 @@ impl App {
             return None;
         }
         let (x, y) = (lo16(m.lp), hi16(m.lp));
-        let md = mods();
+        let md = mods_of(m);
         match m.msg {
             WM_CP_FRAME => {
                 let shown = ui::is_shown(hwnd);
@@ -1260,8 +1261,8 @@ impl App {
                 let p = match over {
                     _ if seam.is_some() => seam?,
                     Ctl::DockHandle => self.fxc.view.tab_pointer(cx, cy),
-                    Ctl::ShapeArea => self.fxc.view.big_pointer(),
-                    Ctl::AmpWell => self.fxc.view.amp_pointer(),
+                    Ctl::ShapeArea => self.fxc.view.big_pointer(md),
+                    Ctl::AmpWell => self.fxc.view.amp_pointer(md),
                     Ctl::OscArea(_) => cp_ui::Pointer::ResizeWE,
                     Ctl::TileDot(_) | Ctl::HeadDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_) => {
                         cp_ui::Pointer::HandScroll

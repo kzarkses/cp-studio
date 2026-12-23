@@ -65,6 +65,7 @@ mod harmony;
 mod house;
 mod items;
 mod legacy;
+mod modkey;
 mod native;
 mod popwatch;
 mod sampler;
@@ -131,7 +132,15 @@ pub(crate) fn hi16(v: isize) -> f32 {
 }
 
 pub(crate) fn mods() -> Mods {
-    let m = ui::mods();
+    ui_mods(ui::mods())
+}
+
+/// Celles d'un geste de la souris : AltGr est Alt.
+pub(crate) fn hand_mods() -> Mods {
+    ui_mods(ui::mouse_mods())
+}
+
+fn ui_mods(m: ui::Mods) -> Mods {
     Mods {
         shift: m.shift,
         ctrl: m.ctrl,
@@ -515,6 +524,8 @@ pub(crate) struct App {
     cmd_smp_test: i32,
     cmd_hmy: i32,
     cmd_hmy_test: i32,
+    /// Alt et la barre de menus.
+    alt_key: modkey::AltKey,
     /// Harmony : accords, propositions, melodie, idees et morceau.
     hmy: harmony::HmPart,
     /// Les notes des claviers MIDI de ce battement (lues une fois,
@@ -1234,7 +1245,7 @@ impl App {
     fn mouse(&mut self, m: &WinMsg) -> Option<isize> {
         let hwnd = self.view.as_ref()?.hwnd;
         let (x, y) = (lo16(m.lp), hi16(m.lp));
-        let md = mods();
+        let md = hand_mods();
         let down = |b: Button, dbl: bool| Ev::Down {
             x,
             y,
@@ -1877,6 +1888,7 @@ impl Module for App {
             smp: sampler::SmPart::new(&r),
             cmd_hmy,
             cmd_hmy_test,
+            alt_key: modkey::AltKey::default(),
             hmy: harmony::HmPart::new(&r),
             midi_ev: Vec::new(),
             midi_on: false,
@@ -2331,6 +2343,9 @@ impl Module for App {
         // REAPER place une vue ancree : elle couvre aussi sa petite poignee
         // (la place est changee sur place ; le message suit son cours).
         self.grip_cover(m);
+        if let Some(r) = self.alt_key.see(m) {
+            return Some(r);
+        }
         // Un onglet tire : la souris est a sa vue, ses messages vont au
         // glisser.
         if let Some(r) = self.dock_drag_wnd(m) {

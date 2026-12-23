@@ -684,6 +684,15 @@ impl App {
                 return;
             }
         }
+        // ALT ENLEVE ce qu'on a pose (jamais une place vide).
+        if m.alt {
+            match c {
+                Ctl::Tile(s) => return self.mods_erase(Some(s), None),
+                Ctl::ModTile(id) => return self.mods_erase(None, Some(id)),
+                Ctl::SeqPattern(k) => return self.fxc_seq_request(3, k as u32),
+                _ => {}
+            }
+        }
         match c {
             Ctl::StartSynth => self.fxc_start(true),
             Ctl::StartFx => self.fxc_start(false),
@@ -793,6 +802,7 @@ impl App {
                     MenuEntry::Sep,
                     MenuEntry::off("Sources"),
                     g("Modulate", "Drag a dot onto a knob"),
+                    g("Remove", "Alt+click"),
                     g("Roll one axis", "Right-click the axis"),
                 ];
                 let (x, y) = self.fxc.view.mouse;
