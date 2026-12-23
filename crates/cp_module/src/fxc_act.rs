@@ -939,7 +939,7 @@ impl App {
             }
             Ctl::ModTile(id) => {
                 if let Some(s) = self.mods_place(id) {
-                    self.fxc.view.sel_slot = s as i32;
+                    self.fxc.view.sel_slot = cp_fxc::slots::shapes::code(s as usize);
                 }
             }
             Ctl::ModAdd(c) => {
