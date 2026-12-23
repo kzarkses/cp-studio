@@ -63,15 +63,15 @@ t_out = out_db;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_drive = t_drive; s_shape = t_shape; s_bias = t_bias;
-         s_ltone = t_ltone; s_out = t_out; s_mix = t_mix; );
-s_drive += (t_drive - s_drive) * sk;
-s_shape += (t_shape - s_shape) * sk;
-s_bias += (t_bias - s_bias) * sk;
-s_ltone += (t_ltone - s_ltone) * sk;
-s_out += (t_out - s_out) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_drive = u_drive = t_drive; s_shape = u_shape = t_shape; s_bias = u_bias = t_bias;
+         s_ltone = u_ltone = t_ltone; s_out = u_out = t_out; s_mix = u_mix = t_mix; );
+u_drive += (t_drive - u_drive) * sk; s_drive += (u_drive - s_drive) * sk;
+u_shape += (t_shape - u_shape) * sk; s_shape += (u_shape - s_shape) * sk;
+u_bias += (t_bias - u_bias) * sk; s_bias += (u_bias - s_bias) * sk;
+u_ltone += (t_ltone - u_ltone) * sk; s_ltone += (u_ltone - s_ltone) * sk;
+u_out += (t_out - u_out) * sk; s_out += (u_out - s_out) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 
 m = s_shape;
 n0 = max(0, 1 - m);

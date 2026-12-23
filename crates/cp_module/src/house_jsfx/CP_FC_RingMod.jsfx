@@ -30,6 +30,8 @@ out_pin:right output
 // ⚠ LE BIAS MANQUAIT : 0 % est la modulation en anneau (porteuse bipolaire,
 // l'entree disparait), 100 % la modulation d'amplitude (porteuse 0..1,
 // l'entree reste).
+// ⚠ UNE FREQUENCE QUI BOUGE AVANCE TOUS LES 16 ECHANTILLONS (2026-12-23), pas a
+// chaque bloc : le cran s'entendait. Immobile, elle ne coute rien.
 // ⚠ `phase_r` VALAIT TOUJOURS `phase_l` : la stereo ne faisait rien. Elle
 // desaccorde ici la porteuse droite.
 
@@ -37,6 +39,11 @@ out_pin:right output
 ext_noinit = 1;
 snap = 1;
 cl = 1; sl = 0; cr = 1; srr = 0;
+wl = wr = 0; wmv = 0; wtk = 0;
+
+function rot() (
+  cwl = cos(wl); swl = sin(wl); cwr = cos(wr); swr = sin(wr);
+);
 
 function sat(x) (
   x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
@@ -50,17 +57,20 @@ t_spread = spread / 100;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_lf = t_lf; s_shape = t_shape; s_bias = t_bias; s_spread = t_spread; s_mix = t_mix; );
-s_lf += (t_lf - s_lf) * sk;
-s_shape += (t_shape - s_shape) * sk;
-s_bias += (t_bias - s_bias) * sk;
-s_spread += (t_spread - s_spread) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_lf = u_lf = t_lf; s_shape = u_shape = t_shape; s_bias = u_bias = t_bias; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; );
+u_lf += (t_lf - u_lf) * sk; s_lf += (u_lf - s_lf) * sk;
+u_shape += (t_shape - u_shape) * sk; s_shape += (u_shape - s_shape) * sk;
+u_bias += (t_bias - u_bias) * sk; s_bias += (u_bias - s_bias) * sk;
+u_spread += (t_spread - u_spread) * sk; s_spread += (u_spread - s_spread) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 fl = min(exp(s_lf), 0.45 * srate);
 fr = min(fl * exp(s_spread * 0.05776226504666211), 0.45 * srate);   // +1 demi-ton
-wl = 2 * $pi * fl / srate; cwl = cos(wl); swl = sin(wl);
-wr = 2 * $pi * fr / srate; cwr = cos(wr); swr = sin(wr);
+nwl = 2 * $pi * fl / srate;
+nwr = 2 * $pi * fr / srate;
+nt = ceil(samplesblock / 16);
+wmv = !snap && abs(nwl - wl) + abs(nwr - wr) > 0.0000001;
+wmv ? ( wli = (nwl - wl) / nt; wri = (nwr - wr) / nt; wtk = 0; ) : ( wl = nwl; wr = nwr; rot(); );
 // renormalisation du vecteur, une fois par bloc
 nl = 1 / sqrt(cl * cl + sl * sl); cl *= nl; sl *= nl;
 nr = 1 / sqrt(cr * cr + srr * srr); cr *= nr; srr *= nr;
@@ -78,6 +88,7 @@ snap = 0;
 
 @sample
 k += ki; kn += kni; b += bi; mx += mxi; sh += shi;
+wmv ? ( wtk <= 0 ? ( wl += wli; wr += wri; rot(); wtk = 16; ); wtk -= 1; );
 t = cl * cwl - sl * swl; sl = sl * cwl + cl * swl; cl = t;
 t = cr * cwr - srr * swr; srr = srr * cwr + cr * swr; cr = t;
 // forme 0 = le sinus EXACT ; la saturation ne s'y melange qu'avec la forme

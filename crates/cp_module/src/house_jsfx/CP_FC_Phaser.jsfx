@@ -38,6 +38,9 @@ out_pin:right output
 // ⚠ LA TANGENTE SE CALCULE TOUS LES 16 ECHANTILLONS (`tick`), pas a chaque
 // echantillon : le coefficient suit une rampe lineaire entre deux points. Le
 // LFO ne bouge pas assez en 16 echantillons pour que ca s'entende.
+// ⚠ CENTER, DEPTH ET STEREO AVANCENT A CHAQUE `tick` (2026-12-23), pas a chaque
+// bloc : le pas de tout un bloc se faisait en 16 echantillons, et a 512 un saut
+// de Center craquait.
 
 @init
 ext_noinit = 1;
@@ -67,11 +70,12 @@ function apc(f) local(t) (
 function tick() local(lf, rf, k) (
   ph += s_rate * 16 / srate;
   ph >= 1 ? ph -= 1;
+  lcn += lcni; dpt += dpti; sprd += sprdi;
   lf = sin(2 * $pi * ph);
-  rf = sin(2 * $pi * (ph + s_spread * 0.5));
-  k = s_depth * 2.5 * 0.6931471805599453;     // +/- 2,5 octaves a 100 %
-  cli = (apc(s_center * exp(k * lf)) - cl) / 16;
-  cri = (apc(s_center * exp(k * rf)) - cr) / 16;
+  rf = sin(2 * $pi * (ph + sprd * 0.5));
+  k = dpt * 2.5 * 0.6931471805599453;     // +/- 2,5 octaves a 100 %
+  cli = (apc(exp(lcn + k * lf)) - cl) / 16;
+  cri = (apc(exp(lcn + k * rf)) - cr) / 16;
 );
 // La chaine d'une voie : `n` etages, prises paires ponderees par tw[].
 function chain(x, st, c, n) local(i, y, acc) (
@@ -96,17 +100,23 @@ t_spread = spread / 100;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_rate = t_rate; s_depth = t_depth; s_lcenter = t_lcenter; s_fb = t_fb;
-         s_stages = t_stages; s_spread = t_spread; s_mix = t_mix; );
-s_rate += (t_rate - s_rate) * sk;
-s_depth += (t_depth - s_depth) * sk;
-s_lcenter += (t_lcenter - s_lcenter) * sk;
-s_fb += (t_fb - s_fb) * sk;
-s_stages += (t_stages - s_stages) * sk;
-s_spread += (t_spread - s_spread) * sk;
-s_mix += (t_mix - s_mix) * sk;
-s_center = exp(s_lcenter);
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_rate = u_rate = t_rate; s_depth = u_depth = t_depth; s_lcenter = u_lcenter = t_lcenter; s_fb = u_fb = t_fb;
+         s_stages = u_stages = t_stages; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; );
+u_rate += (t_rate - u_rate) * sk; s_rate += (u_rate - s_rate) * sk;
+u_depth += (t_depth - u_depth) * sk; s_depth += (u_depth - s_depth) * sk;
+// le centre balaie six octaves : deux fois plus lentement que le reste
+skc = 1 - exp(-samplesblock / (0.025 * srate));
+u_lcenter += (t_lcenter - u_lcenter) * skc; s_lcenter += (u_lcenter - s_lcenter) * skc;
+u_fb += (t_fb - u_fb) * sk; s_fb += (u_fb - s_fb) * sk;
+u_stages += (t_stages - u_stages) * sk; s_stages += (u_stages - s_stages) * sk;
+u_spread += (t_spread - u_spread) * sk; s_spread += (u_spread - s_spread) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
+// ce que chaque `tick` du bloc ajoute
+nt = ceil(samplesblock / 16);
+snap ? ( lcn = s_lcenter; dpt = s_depth; sprd = s_spread; lcni = dpti = sprdi = 0; ) : (
+  lcni = (s_lcenter - lcn) / nt; dpti = (s_depth - dpt) / nt; sprdi = (s_spread - sprd) / nt;
+);
 
 // Les poids des six prises paires pour ce nombre d'etages.
 st2 = s_stages * 0.5;                // 1 .. 6

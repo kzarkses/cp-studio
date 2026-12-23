@@ -22,9 +22,13 @@ out_pin:right output
 // ============================================================================
 // Un peigne accorde, et une boucle bornee
 // ============================================================================
-// ⚠ LA FREQUENCE SE LISSE EN LOG, et le retard suit en rampe : un tirage la
-// fait GLISSER (un portamento, c'est ce qu'on attend d'un peigne qu'on module),
-// sans jamais sauter.
+// ⚠ LA FREQUENCE SE LISSE EN LOG, et le retard suit en rampe : une modulation
+// la fait GLISSER (un portamento, c'est ce qu'on attend d'un peigne qu'on
+// module), a moins d'un demi-echantillon par echantillon (`DMAX`).
+// ⚠ UN GRAND SAUT, LUI, SE CROISE (2026-12-23). Glisser de 20 a 5000 Hz
+// transpose tout ce que la boucle tient de huit octaves : elle le repliait, a
+// 35 dB au-dessus du regime etabli. Au-dela d'un demi-octave, une SECONDE
+// tete s'ouvre au nouveau retard et l'on croise les deux en 40 ms.
 // ⚠ L'ENTREE EST ATTENUEE de (1 - |fb|) / 2 + 0,5 : a 99 %, la resonance d'un
 // peigne vaut cent fois l'entree. La saturation de la boucle borne le reste.
 // ⚠ STEREO DESACCORDE LA VOIE DROITE (un demi-ton au plus) : deux peignes qui
@@ -37,6 +41,8 @@ N = ceil(srate / 20) + 8;
 bl = 0; br = N;
 memset(0, 0, 2 * N);
 wp = 0; ll = lr = 0; yl = yr = 0;
+DMAX = 0.5;
+xf = 0; crossing = 0; dl2 = dr2 = 3;
 
 function sat(x) (
   x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
@@ -59,13 +65,15 @@ t_spread = spread / 100;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_lf = t_lf; s_fb = t_fb; s_damp = t_damp; s_spread = t_spread; s_mix = t_mix; );
-s_lf += (t_lf - s_lf) * sk;
-s_fb += (t_fb - s_fb) * sk;
-s_damp += (t_damp - s_damp) * sk;
-s_spread += (t_spread - s_spread) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_lf = u_lf = t_lf; crossing = 0; s_fb = u_fb = t_fb; s_damp = u_damp = t_damp; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; );
+jump = !crossing && abs(t_lf - s_lf) > 0.35;
+jump ? s_lf = u_lf = t_lf;
+u_lf += (t_lf - u_lf) * sk; s_lf += (u_lf - s_lf) * sk;
+u_fb += (t_fb - u_fb) * sk; s_fb += (u_fb - s_fb) * sk;
+u_damp += (t_damp - u_damp) * sk; s_damp += (u_damp - s_damp) * sk;
+u_spread += (t_spread - u_spread) * sk; s_spread += (u_spread - s_spread) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 f0 = exp(s_lf);
 ndl = max(3, min(N - 8, srate / f0));
 ndr = max(3, min(N - 8, srate / (f0 * exp(s_spread * 0.05776226504666211))));
@@ -77,17 +85,31 @@ snap ? (
   dli = dri = fbi = lpi = gini = mxi = 0;
 ) : (
   isb = 1 / samplesblock;
-  dli = (ndl - dl) * isb; dri = (ndr - dr) * isb; fbi = (s_fb - fb) * isb;
+  jump ? ( dl2 = ndl; dr2 = ndr; crossing = 1; xf = 0; );
+  crossing ? dli = dri = 0 : (
+    dli = max(-DMAX, min(DMAX, (ndl - dl) * isb));
+    dri = max(-DMAX, min(DMAX, (ndr - dr) * isb));
+  );
+  fbi = (s_fb - fb) * isb;
   lpi = (nlp - lp) * isb; gini = (nin - gin) * isb; mxi = (s_mix - mx) * isb;
 );
 snap = 0;
+xfi = 1 / (0.040 * srate);
 abs(ll) < 0.00000000000000000001 ? ll = 0; abs(lr) < 0.00000000000000000001 ? lr = 0;
 
 @sample
 dl += dli; dr += dri; fb += fbi; lp += lpi; gin += gini; mx += mxi;
 dry0 = spl0; dry1 = spl1;
-ll += lp * (rd(bl, dl) - ll);
-lr += lp * (rd(br, dr) - lr);
+rl = rd(bl, dl); rr = rd(br, dr);
+crossing ? (
+  xf += xfi;
+  xw = xf >= 1 ? 1 : xf * xf * (3 - 2 * xf);
+  rl += xw * (rd(bl, dl2) - rl);
+  rr += xw * (rd(br, dr2) - rr);
+  xf >= 1 ? ( dl = dl2; dr = dr2; crossing = 0; );
+);
+ll += lp * (rl - ll);
+lr += lp * (rr - lr);
 yl = dry0 * gin + sat(fb * ll);
 yr = dry1 * gin + sat(fb * lr);
 bl[wp] = abs(yl) < 0.0000000000000000000000001 ? 0 : yl;

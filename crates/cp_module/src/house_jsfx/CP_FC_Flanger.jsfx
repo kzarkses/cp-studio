@@ -66,16 +66,16 @@ t_spread = spread / 100;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-sd = 1 - exp(-samplesblock / (0.100 * srate));
-snap ? ( s_rate = t_rate; s_depth = t_depth; s_delay = t_delay;
-         s_fb = t_fb; s_spread = t_spread; s_mix = t_mix; );
-s_rate += (t_rate - s_rate) * sk;
-s_depth += (t_depth - s_depth) * sk;
-s_delay += (t_delay - s_delay) * sd;
-s_fb += (t_fb - s_fb) * sk;
-s_spread += (t_spread - s_spread) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+sd = 1 - exp(-samplesblock / (0.05 * srate));
+snap ? ( s_rate = u_rate = t_rate; s_depth = u_depth = t_depth; s_delay = u_delay = t_delay;
+         s_fb = u_fb = t_fb; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; );
+u_rate += (t_rate - u_rate) * sk; s_rate += (u_rate - s_rate) * sk;
+u_depth += (t_depth - u_depth) * sk; s_depth += (u_depth - s_depth) * sk;
+u_delay += (t_delay - u_delay) * sd; s_delay += (u_delay - s_delay) * sd;
+u_fb += (t_fb - u_fb) * sk; s_fb += (u_fb - s_fb) * sk;
+u_spread += (t_spread - u_spread) * sk; s_spread += (u_spread - s_spread) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 
 nbase = s_delay * srate;
 namp = nbase * 0.9 * s_depth;

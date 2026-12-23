@@ -43,13 +43,13 @@ t_bal = balance / 100;
 t_bass = bassmono;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_width = t_width; s_mid = t_mid; s_side = t_side; s_bal = t_bal; s_bass = t_bass; );
-s_width += (t_width - s_width) * sk;
-s_mid += (t_mid - s_mid) * sk;
-s_side += (t_side - s_side) * sk;
-s_bal += (t_bal - s_bal) * sk;
-s_bass += (t_bass - s_bass) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_width = u_width = t_width; s_mid = u_mid = t_mid; s_side = u_side = t_side; s_bal = u_bal = t_bal; s_bass = u_bass = t_bass; );
+u_width += (t_width - u_width) * sk; s_width += (u_width - s_width) * sk;
+u_mid += (t_mid - u_mid) * sk; s_mid += (u_mid - s_mid) * sk;
+u_side += (t_side - u_side) * sk; s_side += (u_side - s_side) * sk;
+u_bal += (t_bal - u_bal) * sk; s_bal += (u_bal - s_bal) * sk;
+u_bass += (t_bass - u_bass) * sk; s_bass += (u_bass - s_bass) * sk;
 ngm = exp(s_mid * 0.1151292546497023);
 ngs = exp(s_side * 0.1151292546497023) * s_width;
 ngl = min(1, 1 - s_bal);

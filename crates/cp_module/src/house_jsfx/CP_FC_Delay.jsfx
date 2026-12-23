@@ -87,19 +87,19 @@ t_pp = pingpong / 100;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
 // Le temps vise, en echantillons : libre, ou au tempo de l'hote.
 bpm = tempo > 1 ? tempo : 120;
 bt = beats < 0 ? ts_num * 4 / max(1, ts_denom) : beats;
 ms = beats ? bt * 60000 / bpm : time_ms;
 td = max(2, min(N - 8, min(ms, 2000) * 0.001 * srate));
 
-snap ? ( s_fb = t_fb; s_ltone = t_ltone; s_llow = t_llow; s_pp = t_pp; s_mix = t_mix; );
-s_fb += (t_fb - s_fb) * sk;
-s_ltone += (t_ltone - s_ltone) * sk;
-s_llow += (t_llow - s_llow) * sk;
-s_pp += (t_pp - s_pp) * sk;
-s_mix += (t_mix - s_mix) * sk;
+snap ? ( s_fb = u_fb = t_fb; s_ltone = u_ltone = t_ltone; s_llow = u_llow = t_llow; s_pp = u_pp = t_pp; s_mix = u_mix = t_mix; );
+u_fb += (t_fb - u_fb) * sk; s_fb += (u_fb - s_fb) * sk;
+u_ltone += (t_ltone - u_ltone) * sk; s_ltone += (u_ltone - s_ltone) * sk;
+u_llow += (t_llow - u_llow) * sk; s_llow += (u_llow - s_llow) * sk;
+u_pp += (t_pp - u_pp) * sk; s_pp += (u_pp - s_pp) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 
 snap ? (
   da = td; db = td; xf = 0; crossing = 0; dai = 0;

@@ -79,16 +79,16 @@ t_width = width / 100;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-sz = 1 - exp(-samplesblock / (0.300 * srate));
-snap ? ( s_size = t_size; s_ldecay = t_ldecay; s_ldamp = t_ldamp; s_pre = t_pre;
-         s_width = t_width; s_mix = t_mix; );
-s_size += (t_size - s_size) * sz;
-s_ldecay += (t_ldecay - s_ldecay) * sk;
-s_ldamp += (t_ldamp - s_ldamp) * sk;
-s_pre += (t_pre - s_pre) * sz;
-s_width += (t_width - s_width) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+sz = 1 - exp(-samplesblock / (0.15 * srate));
+snap ? ( s_size = u_size = t_size; s_ldecay = u_ldecay = t_ldecay; s_ldamp = u_ldamp = t_ldamp; s_pre = u_pre = t_pre;
+         s_width = u_width = t_width; s_mix = u_mix = t_mix; );
+u_size += (t_size - u_size) * sz; s_size += (u_size - s_size) * sz;
+u_ldecay += (t_ldecay - u_ldecay) * sk; s_ldecay += (u_ldecay - s_ldecay) * sk;
+u_ldamp += (t_ldamp - u_ldamp) * sk; s_ldamp += (u_ldamp - s_ldamp) * sk;
+u_pre += (t_pre - u_pre) * sz; s_pre += (u_pre - s_pre) * sz;
+u_width += (t_width - u_width) * sk; s_width += (u_width - s_width) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 t60 = exp(s_ldecay);
 ad = 1 - exp(-2 * $pi * min(exp(s_ldamp), 0.45 * srate) / srate);
 isb = 1 / samplesblock;
@@ -109,11 +109,13 @@ snap ? ( pdd = npd; wd = s_width; mx = s_mix; pddi = wdi = mxi = 0; ) : (
   pddi = (npd - pdd) * isb; wdi = (s_width - wd) * isb; mxi = (s_mix - mx) * isb;
 );
 mi1 = 0.7 / srate; mi2 = 0.9 / srate;
-mamp = 0.0003 * srate * min(1, s_size * 2);
+// l'ampleur de cette modulation suit une rampe : c'est un retard
+namp = 0.0003 * srate * min(1, s_size * 2);
+snap ? ( mamp = namp; mampi = 0; ) : mampi = (namp - mamp) * isb;
 snap = 0;
 
 @sample
-pdd += pddi; wd += wdi; mx += mxi;
+pdd += pddi; wd += wdi; mx += mxi; mamp += mampi;
 dry0 = spl0; dry1 = spl1;
 // le pre-retard
 PD[pw] = (dry0 + dry1) * 0.5;

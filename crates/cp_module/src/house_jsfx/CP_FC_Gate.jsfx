@@ -32,6 +32,9 @@ out_pin:right output
 // -6 dB de plage. Le gain vise ferme EST la plage.
 // ⚠ UNE HYSTERESIS : il s'ouvre au seuil et se ferme quelques dB plus bas, sans
 // quoi un signal qui hesite autour du seuil fait battre le gate.
+// ⚠ LE GAIN PASSE PAR UN SECOND PASSE-BAS (0,7 ms, 2026-12-23) : celui de
+// l'attaque part d'un coup a sa pente la plus raide, et cette cassure s'entend
+// sur un son grave. Les bords gardent leur duree, sans leur angle.
 // ⚠ L'ATTAQUE NE DESCEND PAS SOUS 1 ms : plus vite, l'ouverture est un saut,
 // et c'est un claquement qu'un tirage pose sans le vouloir.
 
@@ -49,15 +52,15 @@ t_release = release;
 t_range = range;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_thresh = t_thresh; s_hyst = t_hyst; s_attack = t_attack;
-         s_hold = t_hold; s_release = t_release; s_range = t_range; );
-s_thresh += (t_thresh - s_thresh) * sk;
-s_hyst += (t_hyst - s_hyst) * sk;
-s_attack += (t_attack - s_attack) * sk;
-s_hold += (t_hold - s_hold) * sk;
-s_release += (t_release - s_release) * sk;
-s_range += (t_range - s_range) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_thresh = u_thresh = t_thresh; s_hyst = u_hyst = t_hyst; s_attack = u_attack = t_attack;
+         s_hold = u_hold = t_hold; s_release = u_release = t_release; s_range = u_range = t_range; );
+u_thresh += (t_thresh - u_thresh) * sk; s_thresh += (u_thresh - s_thresh) * sk;
+u_hyst += (t_hyst - u_hyst) * sk; s_hyst += (u_hyst - s_hyst) * sk;
+u_attack += (t_attack - u_attack) * sk; s_attack += (u_attack - s_attack) * sk;
+u_hold += (t_hold - u_hold) * sk; s_hold += (u_hold - s_hold) * sk;
+u_release += (t_release - u_release) * sk; s_release += (u_release - s_release) * sk;
+u_range += (t_range - u_range) * sk; s_range += (u_range - s_range) * sk;
 ae = 1 - exp(-1 / (0.001 * srate));
 po = exp(s_thresh * 0.2302585092994046);             // 10^(dB/10)
 pc = exp((s_thresh - s_hyst) * 0.2302585092994046);
@@ -65,7 +68,8 @@ aa = 1 - exp(-1 / (s_attack * 0.001 * srate));
 ar = 1 - exp(-1 / (s_release * 0.001 * srate));
 hs = s_hold * 0.001 * srate;
 fl = s_range <= -79.9 ? 0 : exp(s_range * 0.1151292546497023);
-snap ? ( g = open ? 1 : fl; );
+ak = 1 - exp(-1 / (0.0007 * srate));
+snap ? ( g = gs = open ? 1 : fl; );
 snap = 0;
 e2 < 0.000000000000000000000000000001 ? e2 = 0;
 
@@ -77,5 +81,6 @@ e2 > po ? ( open = 1; hc = hs; ) : (
 );
 tg = open ? 1 : fl;
 g += (tg - g) * (tg > g ? aa : ar);
-spl0 *= g;
-spl1 *= g;
+gs += (g - gs) * ak;
+spl0 *= gs;
+spl1 *= gs;

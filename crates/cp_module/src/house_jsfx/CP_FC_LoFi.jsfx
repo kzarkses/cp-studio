@@ -33,6 +33,9 @@ out_pin:right output
 // Le pleurage est un hasard LISSE (une cible nouvelle toutes les 0,4 s, passee
 // par deux passe-bas a 1 Hz) ; le scintillement une parabole a 7 Hz plus un
 // peu de hasard. Le craquement : de rares impulsions, chacune un clic bref.
+// ⚠ PLEURAGE, SCINTILLEMENT, SOUFFLE ET SATURATION SUIVENT UNE RAMPE
+// (2026-12-23) : un cran de Wow par bloc deplacait la tete de lecture d'un
+// coup, et tirer Age ou Drive craquait.
 
 @init
 ext_noinit = 1;
@@ -72,24 +75,24 @@ t_drive = drive / 100;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_age = t_age; s_wow = t_wow; s_flutter = t_flutter; s_hiss = t_hiss;
-         s_crackle = t_crackle; s_lbw = t_lbw; s_drive = t_drive; s_mix = t_mix; );
-s_age += (t_age - s_age) * sk;
-s_wow += (t_wow - s_wow) * sk;
-s_flutter += (t_flutter - s_flutter) * sk;
-s_hiss += (t_hiss - s_hiss) * sk;
-s_crackle += (t_crackle - s_crackle) * sk;
-s_lbw += (t_lbw - s_lbw) * sk;
-s_drive += (t_drive - s_drive) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_age = u_age = t_age; s_wow = u_wow = t_wow; s_flutter = u_flutter = t_flutter; s_hiss = u_hiss = t_hiss;
+         s_crackle = u_crackle = t_crackle; s_lbw = u_lbw = t_lbw; s_drive = u_drive = t_drive; s_mix = u_mix = t_mix; );
+u_age += (t_age - u_age) * sk; s_age += (u_age - s_age) * sk;
+u_wow += (t_wow - u_wow) * sk; s_wow += (u_wow - s_wow) * sk;
+u_flutter += (t_flutter - u_flutter) * sk; s_flutter += (u_flutter - s_flutter) * sk;
+u_hiss += (t_hiss - u_hiss) * sk; s_hiss += (u_hiss - s_hiss) * sk;
+u_crackle += (t_crackle - u_crackle) * sk; s_crackle += (u_crackle - s_crackle) * sk;
+u_lbw += (t_lbw - u_lbw) * sk; s_lbw += (u_lbw - s_lbw) * sk;
+u_drive += (t_drive - u_drive) * sk; s_drive += (u_drive - s_drive) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 agek = s_age;
-wowd = s_wow * agek * 0.003 * srate;              // jusqu'a 3 ms de pleurage
-flud = s_flutter * agek * 0.00025 * srate;        // jusqu'a 0,25 ms de scintillement
-hamp = s_hiss * agek * 0.03;
+nwow = s_wow * agek * 0.003 * srate;              // jusqu'a 3 ms de pleurage
+nflu = s_flutter * agek * 0.00025 * srate;        // jusqu'a 0,25 ms de scintillement
+nhamp = s_hiss * agek * 0.03;
 cprob = s_crackle * agek * 0.0006;
 camp = s_crackle * agek * 0.4;
-dr = s_drive * agek;
+ndr = s_drive * agek;
 // la bande : de 20 kHz (age 0) a Bandwidth (age 100), en log
 bw = min(0.45 * srate, exp(9.903487552536127 + agek * (s_lbw - 9.903487552536127)));
 g = tan($pi * bw / srate);
@@ -99,8 +102,13 @@ wa = 1 - exp(-2 * $pi * 1.0 / srate);
 ha = 1 - exp(-2 * $pi * 5000 / srate);
 fpi = 7 / srate;
 base = 0.004 * srate;
-snap ? ( a1 = na1; a2 = na2; a3 = na3; mx = s_mix; a1i = a2i = a3i = mxi = 0; ) : (
+snap ? (
+  a1 = na1; a2 = na2; a3 = na3; mx = s_mix; wowd = nwow; flud = nflu; hamp = nhamp; dr = ndr;
+  a1i = a2i = a3i = mxi = wowi = flui = hampi = dri = 0;
+) : (
   isb = 1 / samplesblock;
+  wowi = (nwow - wowd) * isb; flui = (nflu - flud) * isb;
+  hampi = (nhamp - hamp) * isb; dri = (ndr - dr) * isb;
   a1i = (na1 - a1) * isb; a2i = (na2 - a2) * isb; a3i = (na3 - a3) * isb;
   mxi = (s_mix - mx) * isb;
 );
@@ -111,6 +119,7 @@ abs(cl) < 0.00000000000000000001 ? cl = 0; abs(cr) < 0.00000000000000000001 ? cr
 
 @sample
 a1 += a1i; a2 += a2i; a3 += a3i; mx += mxi;
+wowd += wowi; flud += flui; hamp += hampi; dr += dri;
 dry0 = spl0; dry1 = spl1;
 bl[wp] = abs(dry0) < 0.0000000000000000000000001 ? 0 : dry0;
 br[wp] = abs(dry1) < 0.0000000000000000000000001 ? 0 : dry1;
@@ -131,7 +140,7 @@ ic1l = 2 * v1 - ic1l; ic2l = 2 * v2 - ic2l; xl = v2;
 v3 = xr - ic2r; v1 = a1 * ic1r + a2 * v3; v2 = ic2r + a2 * ic1r + a3 * v3;
 ic1r = 2 * v1 - ic1r; ic2r = 2 * v2 - ic2r; xr = v2;
 // le souffle, filtre
-hamp > 0 ? (
+hamp > 0.0000001 ? (
   hl += ha * ((rand(1) * 2 - 1) - hl); hr += ha * ((rand(1) * 2 - 1) - hr);
   xl += hl * hamp; xr += hr * hamp;
 );

@@ -33,11 +33,16 @@ out_pin:right output
 // source aleatoire lissee, c'est le role des LFO de FX Constellation.
 // ⚠ EN SYNCHRO, LA PHASE SE CALE SUR LE TRANSPORT : un bloc qui joue lit sa
 // phase dans `beat_position` ; a l'arret, elle avance au tempo.
+// ⚠ UNE PHASE QUI SAUTE NE CLAQUE PAS (2026-12-23) : le transport part, saute,
+// boucle, ou Sync change de division, et le volume sautait avec elle (un pas de
+// toute la profondeur). L'ecart entre l'ancien volume et le nouveau se garde
+// (`rdl`, `rdr`) et s'eteint en 10 ms, sans cassure de pente aux deux bouts.
 
 @init
 ext_noinit = 1;
 snap = 1;
 ph = 0;
+rt = 0; rw = 0; rdl = rdr = 0;      // le raccord : son temps, son poids, l'ecart
 
 function sat(x) (
   x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
@@ -45,6 +50,13 @@ function sat(x) (
 function psin(p) local(x) (
   x = p * 2 - 1;
   4 * x * (1 - abs(x));
+);
+// Le volume d'une voie a la phase `p`.
+function vol(p) local(x) (
+  p -= floor(p);
+  x = psin(p);
+  x += sh * (sat(k * x) * kn - x);
+  1 - dp * (1 - x) * 0.5;
 );
 
 @slider
@@ -63,20 +75,30 @@ t_shape = shape / 100;
 t_spread = spread / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_lrate = t_lrate; s_depth = t_depth; s_shape = t_shape; s_spread = t_spread; );
-s_lrate += (t_lrate - s_lrate) * sk;
-s_depth += (t_depth - s_depth) * sk;
-s_shape += (t_shape - s_shape) * sk;
-s_spread += (t_spread - s_spread) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_lrate = u_lrate = t_lrate; s_depth = u_depth = t_depth; s_shape = u_shape = t_shape; s_spread = u_spread = t_spread; );
+u_lrate += (t_lrate - u_lrate) * sk; s_lrate += (u_lrate - s_lrate) * sk;
+u_depth += (t_depth - u_depth) * sk; s_depth += (u_depth - s_depth) * sk;
+u_shape += (t_shape - u_shape) * sk; s_shape += (u_shape - s_shape) * sk;
+u_spread += (t_spread - u_spread) * sk; s_spread += (u_spread - s_spread) * sk;
 bpm = tempo > 1 ? tempo : 120;
 bt = beats < 0 ? ts_num * 4 / max(1, ts_denom) : beats;
 beats ? (
   phi = bpm / 60 / bt / srate;
-  (play_state & 1) ? ( c = beat_position / bt; ph = c - floor(c); );
+  (play_state & 1) ? (
+    c = beat_position / bt; c -= floor(c);
+    e = c - ph; e -= floor(e + 0.5);
+    abs(e) > 0.00001 && !snap ? (
+      rdl = rdl * rw + vol(ph) - vol(c);
+      rdr = rdr * rw + vol(ph + off) - vol(c + off);
+      rt = rw = 1;
+    );
+    ph = c;
+  );
 ) : (
   phi = exp(s_lrate) / srate;
 );
+rti = 1 / (0.010 * srate);
 nk = 1 + 5 * s_shape;
 nn = 1 / sat(nk);
 snap ? (
@@ -97,5 +119,11 @@ pr = ph + off; pr >= 1 ? pr -= 1;
 xl = psin(ph); xr = psin(pr);
 yl = xl + sh * (sat(k * xl) * kn - xl);
 yr = xr + sh * (sat(k * xr) * kn - xr);
-spl0 *= 1 - dp * (1 - yl) * 0.5;
-spl1 *= 1 - dp * (1 - yr) * 0.5;
+yl = 1 - dp * (1 - yl) * 0.5;
+yr = 1 - dp * (1 - yr) * 0.5;
+rt > 0 ? (
+  rt = max(0, rt - rti); rw = rt * rt * (3 - 2 * rt);
+  yl += rdl * rw; yr += rdr * rw;
+);
+spl0 *= yl;
+spl1 *= yr;

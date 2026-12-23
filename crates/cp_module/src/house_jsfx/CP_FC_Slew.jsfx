@@ -34,11 +34,11 @@ t_lfall = log(fall);
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_lrise = t_lrise; s_lfall = t_lfall; s_mix = t_mix; );
-s_lrise += (t_lrise - s_lrise) * sk;
-s_lfall += (t_lfall - s_lfall) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_lrise = u_lrise = t_lrise; s_lfall = u_lfall = t_lfall; s_mix = u_mix = t_mix; );
+u_lrise += (t_lrise - u_lrise) * sk; s_lrise += (u_lrise - s_lrise) * sk;
+u_lfall += (t_lfall - u_lfall) * sk; s_lfall += (u_lfall - s_lfall) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 nu = 2 / (exp(s_lrise) * 0.001 * srate);
 nd = 2 / (exp(s_lfall) * 0.001 * srate);
 snap ? (

@@ -46,9 +46,9 @@ sync == 4 ? beats = 2 : sync == 5 ? beats = -1 : beats = 0;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? s_mix = t_mix;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? s_mix = u_mix = t_mix;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 bpm = tempo > 1 ? tempo : 120;
 bt = beats < 0 ? ts_num * 4 / max(1, ts_denom) : beats;
 ms = beats ? bt * 60000 / bpm : time_ms;

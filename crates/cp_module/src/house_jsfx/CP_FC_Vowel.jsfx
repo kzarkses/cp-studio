@@ -76,17 +76,17 @@ t_reso = reso / 100;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_vowel = t_vowel; s_shift = t_shift; s_reso = t_reso; s_mix = t_mix; );
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_vowel = u_vowel = t_vowel; s_shift = u_shift = t_shift; s_reso = u_reso = t_reso; s_mix = u_mix = t_mix; );
 // ⚠ LES FORMANTS ET LEUR FINESSE GLISSENT SUR 60 ms, pas 25 : un passe-bande
 // etroit garde beaucoup d'energie dans son etat, et l'elargir d'un coup la
 // rend en une fois (x 3,7 mesure sur un saut de 99 a 22 % pendant que les
 // formants bougeaient d'une octave). Plus lentement, elle se rend en douceur.
-sglide = 1 - exp(-samplesblock / (0.060 * srate));
-s_vowel += (t_vowel - s_vowel) * sglide;
-s_shift += (t_shift - s_shift) * sglide;
-s_reso += (t_reso - s_reso) * sglide;
-s_mix += (t_mix - s_mix) * sk;
+sglide = 1 - exp(-samplesblock / (0.03 * srate));
+u_vowel += (t_vowel - u_vowel) * sglide; s_vowel += (u_vowel - s_vowel) * sglide;
+u_shift += (t_shift - u_shift) * sglide; s_shift += (u_shift - s_shift) * sglide;
+u_reso += (t_reso - u_reso) * sglide; s_reso += (u_reso - s_reso) * sglide;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 i0 = min(3, floor(s_vowel));
 fr = s_vowel - i0;
 sf = exp(s_shift * 0.05776226504666211);

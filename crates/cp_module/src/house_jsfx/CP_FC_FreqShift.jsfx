@@ -28,6 +28,8 @@ out_pin:right output
 // avant d'etre ecrit. Le signal analytique est multiplie par la rotation
 // e^(j.2.pi.f.t) d'un oscillateur exact (renormalise au bloc) ; on garde la
 // partie reelle. Un decalage negatif tourne a l'envers, sans cas particulier.
+// ⚠ UN DECALAGE QUI BOUGE AVANCE TOUS LES 16 ECHANTILLONS (2026-12-23), pas a
+// chaque bloc : le cran s'entendait. Immobile, il ne coute rien.
 // ⚠ LA BOUCLE PASSE PAR UNE SATURATION : un decalage reinjecte monte en spirale.
 
 @init
@@ -38,11 +40,15 @@ memset(H, 0, 64);
 dl = dr = 0;         // le retard d'un echantillon de la premiere chaine
 cl = 1; sl = 0; cr = 1; sr2 = 0;
 yl = yr = 0;
+wl = wr = 0; wmv = 0; wtk = 0;
 A1 = 0.6923878 ^ 2; A2 = 0.9360654322959 ^ 2; A3 = 0.9882295226860 ^ 2; A4 = 0.9987488452737 ^ 2;
 B1 = 0.4021921162426 ^ 2; B2 = 0.8561710882420 ^ 2; B3 = 0.9722909545651 ^ 2; B4 = 0.9952884791278 ^ 2;
 
 function sat(x) (
   x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
+);
+function rot() (
+  cwl = cos(wl); swl = sin(wl); cwr = cos(wr); swr = sin(wr);
 );
 function ap2(x, st, c2) local(y) (
   y = c2 * (x + st[3]) - st[1];
@@ -66,16 +72,19 @@ t_spread = spread / 100;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_shift = t_shift; s_fb = t_fb; s_spread = t_spread; s_mix = t_mix; );
-s_shift += (t_shift - s_shift) * sk;
-s_fb += (t_fb - s_fb) * sk;
-s_spread += (t_spread - s_spread) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_shift = u_shift = t_shift; s_fb = u_fb = t_fb; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; );
+u_shift += (t_shift - u_shift) * sk; s_shift += (u_shift - s_shift) * sk;
+u_fb += (t_fb - u_fb) * sk; s_fb += (u_fb - s_fb) * sk;
+u_spread += (t_spread - u_spread) * sk; s_spread += (u_spread - s_spread) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 fL = s_shift;
 fR = s_shift * (1 - 2 * s_spread);
-w = 2 * $pi * fL / srate; cwl = cos(w); swl = sin(w);
-w = 2 * $pi * fR / srate; cwr = cos(w); swr = sin(w);
+nwl = 2 * $pi * fL / srate;
+nwr = 2 * $pi * fR / srate;
+nt = ceil(samplesblock / 16);
+wmv = !snap && abs(nwl - wl) + abs(nwr - wr) > 0.0000001;
+wmv ? ( wli = (nwl - wl) / nt; wri = (nwr - wr) / nt; wtk = 0; ) : ( wl = nwl; wr = nwr; rot(); );
 n = 1 / sqrt(cl * cl + sl * sl); cl *= n; sl *= n;
 n = 1 / sqrt(cr * cr + sr2 * sr2); cr *= n; sr2 *= n;
 snap ? ( fb = s_fb; mx = s_mix; fbi = mxi = 0; ) : (
@@ -88,6 +97,7 @@ abs(dl) < 0.00000000000000000001 ? dl = 0; abs(dr) < 0.00000000000000000001 ? dr
 
 @sample
 fb += fbi; mx += mxi;
+wmv ? ( wtk <= 0 ? ( wl += wli; wr += wri; rot(); wtk = 16; ); wtk -= 1; );
 t = cl * cwl - sl * swl; sl = sl * cwl + cl * swl; cl = t;
 t = cr * cwr - sr2 * swr; sr2 = sr2 * cwr + cr * swr; cr = t;
 dry0 = spl0; dry1 = spl1;
