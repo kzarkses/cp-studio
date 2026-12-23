@@ -19,7 +19,8 @@ use cp_transport::{
 use cp_ui::{Button, Ev, Icon, Theme};
 
 use crate::items::{self, ItemCfg};
-use crate::{App, Place, SECTION, hi16, lo16, mods, msg};
+use crate::modkey::mods_of;
+use crate::{App, Place, SECTION, hi16, lo16, msg};
 
 const TITLE: &str = "CP Transport";
 const IDENT: &str = "cp_studio_transport";
@@ -1618,7 +1619,7 @@ impl App {
             return None;
         }
         let (x, y) = (lo16(m.lp), hi16(m.lp));
-        let md = mods();
+        let md = mods_of(m);
         let ev = match m.msg {
             cp_abi::WM_CP_FRAME => {
                 self.transport_on_frame();

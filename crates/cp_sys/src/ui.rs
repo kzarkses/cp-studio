@@ -705,6 +705,21 @@ pub fn mods() -> Mods {
     }
 }
 
+/// Les memes pour la souris : AltGr y est Alt. Windows l'annonce comme Ctrl
+/// gauche + Alt droit, et « Alt supprime » y devenait « Ctrl copie ».
+pub fn mouse_mods() -> Mods {
+    // SAFETY: aucune precondition.
+    let down = |vk: i32| unsafe { GetKeyState(vk) } < 0;
+    without_altgr(mods(), down(0xA5), down(0xA3))
+}
+
+fn without_altgr(m: Mods, right_alt: bool, right_ctrl: bool) -> Mods {
+    Mods {
+        ctrl: m.ctrl && (!right_alt || right_ctrl),
+        ..m
+    }
+}
+
 /// La touche `vk` est tenue, ou qu'aille le clavier (une ecoute « tant que
 /// la touche est tenue » se termine meme si son relachement va ailleurs).
 pub fn key_held(vk: u32) -> bool {
@@ -1051,4 +1066,24 @@ pub fn resend_size(h: Hwnd) {
     let lp = (((hh as isize) & 0xFFFF) << 16) | ((w as isize) & 0xFFFF);
     // SAFETY: message standard, sans pointeur ; fil principal.
     unsafe { SendMessageW2(h.raw(), WM_SIZE, kind, lp) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn altgr_est_alt_pour_la_souris() {
+        let m = |ctrl, alt| Mods {
+            ctrl,
+            alt,
+            ..Mods::default()
+        };
+        // AltGr seul : Ctrl gauche (celui que Windows invente) + Alt droit.
+        assert_eq!(without_altgr(m(true, true), true, false), m(false, true));
+        // Ctrl + Alt gauche, ou Ctrl droit avec AltGr : les deux sont voulus.
+        assert_eq!(without_altgr(m(true, true), false, false), m(true, true));
+        assert_eq!(without_altgr(m(true, true), true, true), m(true, true));
+        assert_eq!(without_altgr(m(true, false), false, false), m(true, false));
+    }
 }
