@@ -1926,14 +1926,45 @@ fn each_roll_axis_has_its_dial() {
 /// REAPER dit une base a quatre decimales : la notre, si elle s'y arrondit.
 #[test]
 fn a_base_read_back_keeps_its_decimals() {
-    use crate::links::exact_base;
+    use crate::links::{Unit, exact_base};
     use crate::slots::shapes;
     let p = shapes::p(1, cp_shape::jsfx::Field::Rate);
-    let slow = shapes::norm(p, 0.045);
-    assert_eq!(exact_base(0.0, [slow]), slow);
-    assert!((shapes::raw(p, exact_base(0.0, [slow])) - 0.045).abs() < 1e-9);
-    assert_eq!(exact_base(0.1235, [0.7, 0.123456789]), 0.123456789);
+    let (lo, hi) = cp_shape::jsfx::Field::Rate.range();
+    let u = Unit::new(lo, hi, (lo + hi) / 2.0);
+    let slow = shapes::norm(p, 0.045_67);
+    assert!((u.raw(slow) - 0.045_67).abs() < 1e-9);
+    assert_eq!(exact_base(0.0457, &u, [slow]), slow);
+    let one = Unit::ONE;
+    assert_eq!(exact_base(0.1235, &one, [0.7, 0.123456789]), 0.123456789);
     // Changee ailleurs : la lecture a raison.
-    assert_eq!(exact_base(0.77, [0.5, 0.123]), 0.77);
-    assert_eq!(exact_base(0.77, []), 0.77);
+    assert_eq!(exact_base(0.77, &one, [0.5, 0.123]), 0.77);
+    assert_eq!(exact_base(0.77, &one, []), 0.77);
+    assert_eq!(exact_base(30.0, &Unit::new(0.0, 100.0, 50.0), [0.4]), 0.3);
+}
+
+/// La base d'un lien s'ecrit dans l'unite du reglage (les bornes que REAPER
+/// a dites, et ce qu'il a joue, le 2026-12-24).
+#[test]
+fn a_base_is_written_in_the_unit_of_its_knob() {
+    use crate::links::Unit;
+    for (lo, hi, mid, raw) in [
+        (0.0, 100.0, 50.0, 40.0),
+        (-50.0, 50.0, 0.0, -10.0),
+        (0.0, 1.0, 0.5, 0.4),
+        // Un gain de ReaEQ : 0 dB au milieu du bouton.
+        (0.0, 4.0, 1.0, 0.8),
+        (0.0, 1.0, 0.25, 0.2),
+        // A l'envers, et sans milieu.
+        (100.0, 0.0, 50.0, 60.0),
+        (0.0, 10.0, 0.0, 4.0),
+    ] {
+        let u = Unit::new(lo, hi, mid);
+        assert!((u.raw(0.4) - raw).abs() < 1e-9, "{u:?} {}", u.raw(0.4));
+        for k in 0..=20 {
+            let v = k as f64 / 20.0;
+            assert!((u.norm(u.raw(v)) - v).abs() < 1e-9, "{u:?} {v}");
+        }
+    }
+    assert_eq!(Unit::new(0.0, 0.0, 0.0), Unit::ONE);
+    assert_eq!(Unit::new(f64::NAN, 1.0, 0.0), Unit::ONE);
 }

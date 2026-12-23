@@ -396,12 +396,7 @@ impl App {
                 Some(b) => {
                     let nb = shapes::norm(p, v);
                     if (b - nb).abs() > 1e-8 {
-                        r.xc_set_cfg(
-                            t,
-                            fx,
-                            &format!("param.{p}.mod.baseline"),
-                            &format!("{nb:.9}"),
-                        );
+                        self.fxc_put_base(t, fx, p, nb);
                         // Le modele de la piste montree suit son lien.
                         if let Some(k) = guid.as_ref().map(|g| pkey(g, p)) {
                             if let Some(ps) = self.fxc.t.params.get_mut(&k) {

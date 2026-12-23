@@ -428,12 +428,7 @@ impl App {
         self.fxc.t.param_mut(key).base = v;
         if let Some((t, fx, p)) = self.fxc_loc(key) {
             if linked {
-                self.r.xc_set_cfg(
-                    t,
-                    fx,
-                    &format!("param.{p}.mod.baseline"),
-                    &format!("{v:.9}"),
-                );
+                self.fxc_put_base(t, fx, p, v);
                 self.fxc.seen_base.insert(key.to_string(), v);
             } else {
                 self.r.xc_set(t, fx, p, v);

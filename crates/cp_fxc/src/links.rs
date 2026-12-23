@@ -1000,11 +1000,68 @@ pub fn depth_reach(
 /// tombait a 0,01 Hz quand son lien partait. `known` : ce que nous savons
 /// avoir ecrit ; le premier que la lecture confirme, sinon la lecture (un
 /// autre l'a changee).
-pub fn exact_base(read: f64, known: impl IntoIterator<Item = f64>) -> f64 {
+///
+/// `read` : tel que REAPER le dit, dans l'unite du reglage (`u`) ; le reste
+/// est normalise.
+pub fn exact_base(read: f64, u: &Unit, known: impl IntoIterator<Item = f64>) -> f64 {
     let mut known = known.into_iter();
     known
-        .find(|k| (k - read).abs() <= 0.000_051)
-        .unwrap_or(read)
+        .find(|k| (u.raw(*k) - read).abs() <= 0.000_051)
+        .unwrap_or(u.norm(read))
+}
+
+/// L'UNITE D'UN REGLAGE : ses bornes et son milieu, comme REAPER les dit
+/// (`TrackFX_GetParamEx`).
+///
+/// ⚠ LA BASE D'UN LIEN (`mod.baseline`) S'ECRIT DANS CETTE UNITE, pas en
+/// 0..1 : un Mix de 0 a 100 dont la base s'ecrivait `0.4` etait mene autour de
+/// 0,4 %, et plus rien ne s'entendait a portee nulle (mesure du 2026-12-24,
+/// huit formes de curseur, ReaComp, ReaDelay, ReaEQ). La portee, elle, est
+/// une part de la course. Le modele et la vue ne parlent que normalise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Unit {
+    pub lo: f64,
+    pub hi: f64,
+    /// La valeur a mi-course (0 dB, pour un gain de ReaEQ).
+    pub mid: f64,
+}
+
+impl Unit {
+    pub const ONE: Unit = Unit {
+        lo: 0.0,
+        hi: 1.0,
+        mid: 0.5,
+    };
+
+    pub fn new(lo: f64, hi: f64, mid: f64) -> Unit {
+        if !(lo.is_finite() && hi.is_finite()) || (hi - lo).abs() < 1e-12 {
+            return Unit::ONE;
+        }
+        let inside = (mid - lo) * (hi - mid) > 0.0;
+        let mid = if inside { mid } else { (lo + hi) / 2.0 };
+        Unit { lo, hi, mid }
+    }
+
+    /// 0..1 vers l'unite du reglage.
+    pub fn raw(&self, v: f64) -> f64 {
+        let v = v.clamp(0.0, 1.0) * 2.0;
+        if v < 1.0 {
+            self.lo + v * (self.mid - self.lo)
+        } else {
+            self.mid + (v - 1.0) * (self.hi - self.mid)
+        }
+    }
+
+    /// L'unite du reglage vers 0..1.
+    pub fn norm(&self, x: f64) -> f64 {
+        let v = (x - self.lo) / (self.mid - self.lo);
+        let v = if v < 1.0 {
+            v / 2.0
+        } else {
+            0.5 + (x - self.mid) / (self.hi - self.mid) / 2.0
+        };
+        v.clamp(0.0, 1.0)
+    }
 }
 
 /// Le genre d'un lien existant : a nous (on peut le relacher) ou a

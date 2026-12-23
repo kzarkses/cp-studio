@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use cp_fxc::adopt::{ReadLink, adopt};
 use cp_fxc::jsfx::Slider;
-use cp_fxc::links::{Chain, ChainFx, Ctx, LSrc, Link, Raw, plan};
+use cp_fxc::links::{Chain, ChainFx, Ctx, LSrc, Link, Raw, Unit, plan};
 use cp_fxc::model::{Nav, pkey, split_pkey};
 use cp_fxc::order::{Held, MixWrites, Put, bus_now, link_puts, mix_writes};
 use cp_fxc::slots::{
@@ -1493,7 +1493,25 @@ impl App {
     // L'adoption
     // -----------------------------------------------------------------------
 
-    /// La base que porte un lien ([`cp_fxc::links::exact_base`]).
+    /// L'unite d'un reglage ([`cp_fxc::links::Unit`]).
+    fn fxc_unit(&self, t: Tk, fx: usize, p: usize) -> Unit {
+        let (lo, hi, mid) = self.r.xc_span(t, fx, p);
+        Unit::new(lo, hi, mid)
+    }
+
+    /// ECRIT LA BASE d'un lien, donnee en 0..1. ⚠ Le seul endroit qui
+    /// l'ecrive : REAPER l'attend dans l'unite du reglage.
+    pub(crate) fn fxc_put_base(&self, t: Tk, fx: usize, p: usize, v: f64) {
+        let v = self.fxc_unit(t, fx, p).raw(v);
+        self.r.xc_set_cfg(
+            t,
+            fx,
+            &format!("param.{p}.mod.baseline"),
+            &format!("{v:.9}"),
+        );
+    }
+
+    /// La base que porte un lien, en 0..1 ([`cp_fxc::links::exact_base`]).
     pub(crate) fn fxc_base(&self, t: Tk, fx: usize, p: usize) -> Option<f64> {
         let read = parse(self.r.xc_cfg(t, fx, &format!("param.{p}.mod.baseline")))?;
         let f = self.fxc.chain.fx.get(fx).filter(|_| self.fxc.tk == Some(t));
@@ -1503,6 +1521,7 @@ impl App {
         let seen = k.and_then(|k| self.fxc.seen_base.get(k)).copied();
         Some(cp_fxc::links::exact_base(
             read,
+            &self.fxc_unit(t, fx, p),
             model.into_iter().chain(seen),
         ))
     }
@@ -1679,7 +1698,7 @@ impl App {
                 }
                 Put::Offset(v) => set("plink.offset", &format!("{v:.9}")),
                 Put::Scale(v) => set("plink.scale", &format!("{v:.9}")),
-                Put::Baseline(v) => set("mod.baseline", &format!("{v:.9}")),
+                Put::Baseline(v) => self.fxc_put_base(t, l.fx, l.param, v),
                 Put::On => {
                     set("mod.active", "1");
                     set("plink.active", "1");
@@ -1792,8 +1811,7 @@ impl App {
             // Changee de moins que REAPER n'en dit : ecrite quand meme.
             let near = self.fxc.seen_base.get(k);
             if same && near.is_some_and(|s| (s - l.baseline).abs() > 1e-9) {
-                let v = format!("{:.9}", l.baseline);
-                r.xc_set_cfg(t, l.fx, &format!("param.{}.mod.baseline", l.param), &v);
+                self.fxc_put_base(t, l.fx, l.param, l.baseline);
             }
             self.fxc.seen_base.insert(k.clone(), l.baseline);
         }

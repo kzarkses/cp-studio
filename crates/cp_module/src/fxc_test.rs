@@ -1077,6 +1077,35 @@ impl App {
         // Le « + » laisse sa place a l'ampli et pose la forme 2.
         self.mods_add(cp_fxc::mods::Cat::Shape);
         out.push(("plus", self.fxc.own.has(302)));
+        // LA BASE D'UN LIEN, TELLE QUE REAPER LA JOUE : le Mix (0 a 100) de la
+        // reverbe a 40 %, portee nulle ; puis une portee, qui tourne autour.
+        const MIX: usize = 5;
+        const REVERB: &str = "JS:CP FX Constellation/CP_FC_Reverb.jsfx";
+        let rv = r.xc_fx_add(t, REVERB, None);
+        self.fxc_sync_tick(false);
+        let (mut still, mut swing) = (-1.0, (1.0f64, 0.0f64));
+        if let Some(h) = rv {
+            let k = pkey(&r.xc_fx_guid(t, h).unwrap_or_default(), MIX);
+            let ps = self.fxc.t.param_mut(&k);
+            (ps.base, ps.range) = (0.4, 0.0);
+            let _ = ps.add_source(302);
+            self.fxc_apply();
+            let at = || r.xc_get(t, h, MIX);
+            selftest_wait(|| at() != 0.25 && (at() - 0.4).abs() < 2e-3);
+            still = at();
+            self.fxc.t.param_mut(&k).range = 0.2;
+            self.fxc_apply();
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                swing = (swing.0.min(at()), swing.1.max(at()));
+            }
+        }
+        out.push(("base", (still - 0.4).abs() < 2e-3));
+        out.push((
+            "around",
+            swing.0 > 0.19 && swing.1 < 0.61 && swing.1 - swing.0 > 0.02,
+        ));
         // CHORDS : une suite, ecrite, relue ; puis la tonique change.
         click(self, Ctl::SeqAdd);
         self.fxc_sync_tick(false);
@@ -1090,6 +1119,7 @@ impl App {
                 Chord::new(5, SEV, 8),
                 Chord {
                     alt: -1,
+                    inv: 2,
                     ..Chord::new(6, TRI, 8)
                 },
             ],
@@ -1131,10 +1161,12 @@ impl App {
             .map(|(k, v)| format!("{k}={}", *v as u8))
             .collect();
         format!(
-            "ampsrc {} {} mouse={}",
+            "ampsrc {} {} mouse={} mix={still:.3}/{:.3}..{:.3}",
             if ok { "OK" } else { "FAIL" },
             list.join(" "),
-            mouse as u8
+            mouse as u8,
+            swing.0,
+            swing.1
         )
     }
 
@@ -2034,6 +2066,7 @@ impl App {
         let ours = |a: &App| a.fxc_owned(&a.fxc_cur(t, sfx, RESO)) as u8;
         // La base que le lien porte dans REAPER.
         let held = |r: &cp_sys::reaper::Reaper| {
+            // (CP Source ne connait que 0..1 : l'unite est la meme)
             r.xc_cfg(t, sfx, &format!("param.{RESO}.mod.baseline"))
                 .and_then(|s| s.trim().parse::<f64>().ok())
                 .unwrap_or(-1.0)

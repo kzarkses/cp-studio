@@ -374,6 +374,19 @@ impl Reaper {
         (v, lo, hi)
     }
 
+    /// Les bornes et le milieu d'un reglage, dans son unite (celle ou
+    /// s'ecrit la base d'un lien).
+    pub fn xc_span(&self, t: Tk, fx: usize, k: usize) -> (f64, f64, f64) {
+        type F = unsafe extern "C" fn(P, i32, i32, *mut f64, *mut f64, *mut f64) -> f64;
+        let (Some(p), Some(f)) = (self.xp(t), self.xf::<F>(c"TrackFX_GetParamEx")) else {
+            return (0.0, 1.0, 0.5);
+        };
+        let (mut lo, mut hi, mut mid) = (0.0, 1.0, 0.5);
+        // SAFETY: piste vivante ; trois f64 a nous.
+        unsafe { f(p, fx as i32, k as i32, &mut lo, &mut hi, &mut mid) };
+        (lo, hi, mid)
+    }
+
     /// Ecrit la valeur brute.
     pub fn xc_set_raw(&self, t: Tk, fx: usize, k: usize, v: f64) -> bool {
         type F = unsafe extern "C" fn(P, i32, i32, f64) -> bool;
