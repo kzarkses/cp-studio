@@ -51,11 +51,11 @@ t_inv = invert;
 
 @block
 // Lissage au bloc, ~25 ms quelle que soit la taille du bloc.
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_gain = t_gain; s_pan = t_pan; s_width = t_width; );
-s_gain += (t_gain - s_gain) * sk;
-s_pan += (t_pan - s_pan) * sk;
-s_width += (t_width - s_width) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_gain = u_gain = t_gain; s_pan = u_pan = t_pan; s_width = u_width = t_width; );
+u_gain += (t_gain - u_gain) * sk; s_gain += (u_gain - s_gain) * sk;
+u_pan += (t_pan - u_pan) * sk; s_pan += (u_pan - s_pan) * sk;
+u_width += (t_width - u_width) * sk; s_width += (u_width - s_width) * sk;
 
 g = exp(s_gain * 0.1151292546497023);          // 10^(dB/20)
 // Balance : la voie opposee descend, celle du cote ne monte jamais.

@@ -27,6 +27,8 @@ out_pin:right output
 // qu'il traverse la ligne -- et le gain y descend avec une attaque qui en fait
 // 95 % en L. Les 5 % restants, un ecretage au plafond les prend : la sortie ne
 // depasse JAMAIS le plafond, c'est la seule promesse d'un limiteur.
+// ⚠ LE PLAFOND VOYAGE AVEC LE SON (2026-12-23) : un plafond qui descend
+// ecretait ce qui etait deja dans la ligne, calcule pour l'ancien.
 // ⚠ L'ANTICIPATION EST DECLAREE (`pdc_delay`) : REAPER recale la piste, et le
 // limiteur ne decale rien de ce qui joue a cote.
 
@@ -38,8 +40,8 @@ pdc_delay = L;
 pdc_bot_ch = 0;
 pdc_top_ch = 2;
 N = L + 4;
-bl = 0; br = N;
-memset(0, 0, 2 * N);
+bl = 0; br = N; bc = 2 * N;
+memset(0, 0, 3 * N);
 wp = 0;
 g = 1; h = 1; hc = 0;
 aa = 1 - exp(-3 / L);
@@ -50,15 +52,15 @@ t_ceil = ceil_db;
 t_lrel = log(release);
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_in = t_in; s_ceil = t_ceil; s_lrel = t_lrel; );
-s_in += (t_in - s_in) * sk;
-s_ceil += (t_ceil - s_ceil) * sk;
-s_lrel += (t_lrel - s_lrel) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_in = u_in = t_in; s_ceil = u_ceil = t_ceil; s_lrel = u_lrel = t_lrel; );
+u_in += (t_in - u_in) * sk; s_in += (u_in - s_in) * sk;
+u_ceil += (t_ceil - u_ceil) * sk; s_ceil += (u_ceil - s_ceil) * sk;
+u_lrel += (t_lrel - u_lrel) * sk; s_lrel += (u_lrel - s_lrel) * sk;
 ngin = exp(s_in * 0.1151292546497023);
 nc = exp(s_ceil * 0.1151292546497023);
 ar = 1 - exp(-1 / (exp(s_lrel) * 0.001 * srate));
-snap ? ( gin = ngin; c = nc; gini = ci = 0; ) : (
+snap ? ( gin = ngin; c = nc; gini = ci = 0; memset(bc, nc, N); ) : (
   isb = 1 / samplesblock;
   gini = (ngin - gin) * isb; ci = (nc - c) * isb;
 );
@@ -74,7 +76,8 @@ gt <= h ? ( h = gt; hc = L; ) : ( hc > 0 ? hc -= 1 : h = gt; );
 g += (h - g) * (h < g ? aa : ar);
 rp = wp - L; rp < 0 ? rp += N;
 y0 = bl[rp] * g; y1 = br[rp] * g;
-bl[wp] = x0; br[wp] = x1;
+cd = bc[rp];
+bl[wp] = x0; br[wp] = x1; bc[wp] = c;
 wp += 1; wp >= N ? wp = 0;
-spl0 = max(-c, min(c, y0));
-spl1 = max(-c, min(c, y1));
+spl0 = max(-cd, min(cd, y0));
+spl1 = max(-cd, min(cd, y1));

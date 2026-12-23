@@ -36,6 +36,9 @@ out_pin:right output
 // Toutes les Size / Density, un grain part : position = la tete, moins un
 // ecart aleatoire (Spray), vitesse = Pitch, place stereo aleatoire (Stereo).
 // Huit voix au plus ; une fenetre de Hann lue dans une table.
+// ⚠ L'ECRITURE S'ARRETE ET REPREND EN FONDU (8 ms, 2026-12-23) : coupee net,
+// elle laissait dans le tampon un saut entre l'avant et l'apres, que chaque
+// grain rejouait en le traversant. Le niveau de sortie, lui, suit une rampe.
 // ⚠ UN GRAIN NE LIT JAMAIS PLUS LOIN QUE L'ECRITURE : son depart est retenu
 // assez loin derriere pour qu'a sa vitesse, il finisse avant de la rattraper.
 
@@ -49,7 +52,7 @@ WT = VB + 80;             // la fenetre : 1025 points
 memset(0, 0, 2 * N);
 memset(VB, 0, 64);
 j = 0; loop(1025, WT[j] = 0.5 - 0.5 * cos(2 * $pi * j / 1024); j += 1;);
-wp = 0; wabs = 0; hp = 0; tc = 0;
+wp = 0; wabs = 0; hp = 0; tc = 0; rg = 1;
 
 function soft(y) local(a) (
   a = abs(y);
@@ -84,33 +87,38 @@ t_spread = spread / 100;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_freeze = t_freeze; s_lsize = t_lsize; s_density = t_density; s_pitch = t_pitch;
-         s_spray = t_spray; s_spread = t_spread; s_mix = t_mix; );
-s_freeze += (t_freeze - s_freeze) * sk;
-s_lsize += (t_lsize - s_lsize) * sk;
-s_density += (t_density - s_density) * sk;
-s_pitch += (t_pitch - s_pitch) * sk;
-s_spray += (t_spray - s_spray) * sk;
-s_spread += (t_spread - s_spread) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_freeze = u_freeze = t_freeze; s_lsize = u_lsize = t_lsize; s_density = u_density = t_density; s_pitch = u_pitch = t_pitch;
+         s_spray = u_spray = t_spray; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; );
+u_freeze += (t_freeze - u_freeze) * sk; s_freeze += (u_freeze - s_freeze) * sk;
+u_lsize += (t_lsize - u_lsize) * sk; s_lsize += (u_lsize - s_lsize) * sk;
+u_density += (t_density - u_density) * sk; s_density += (u_density - s_density) * sk;
+u_pitch += (t_pitch - u_pitch) * sk; s_pitch += (u_pitch - s_pitch) * sk;
+u_spray += (t_spray - u_spray) * sk; s_spray += (u_spray - s_spray) * sk;
+u_spread += (t_spread - u_spread) * sk; s_spread += (u_spread - s_spread) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 gsz = max(64, floor(exp(s_lsize) * 0.001 * srate));
 rate = exp(s_pitch * 0.05776226504666211);
 tint = gsz / max(1, s_density);
 hspeed = 1 - s_freeze;
 rec = s_freeze < 0.999;
-oscale = 1.41 / sqrt(max(1, s_density));
-snap ? ( hp = wabs - gsz * max(1, rate) - 64; mx = s_mix; mxi = 0; ) : (
-  mxi = (s_mix - mx) / samplesblock;
+nosc = 1.41 / sqrt(max(1, s_density));
+rgi = 1 / (0.008 * srate);
+snap ? (
+  hp = wabs - gsz * max(1, rate) - 64; mx = s_mix; oscale = nosc; mxi = osci = 0; rg = rec;
+) : (
+  mxi = (s_mix - mx) / samplesblock; osci = (nosc - oscale) / samplesblock;
 );
 snap = 0;
 
 @sample
-mx += mxi;
+mx += mxi; oscale += osci;
 dry0 = spl0; dry1 = spl1;
-rec ? (
-  bl[wp] = abs(dry0) < 0.0000000000000000000000001 ? 0 : dry0;
-  br[wp] = abs(dry1) < 0.0000000000000000000000001 ? 0 : dry1;
+rg = rec ? min(1, rg + rgi) : max(0, rg - rgi);
+rg > 0 ? (
+  rw = rg * rg * (3 - 2 * rg);
+  bl[wp] = abs(dry0) < 0.0000000000000000000000001 ? 0 : dry0 * rw;
+  br[wp] = abs(dry1) < 0.0000000000000000000000001 ? 0 : dry1 * rw;
   wp += 1; wp >= N ? wp = 0;
   wabs += 1;
 );

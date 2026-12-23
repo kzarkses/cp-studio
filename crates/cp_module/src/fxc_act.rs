@@ -2458,7 +2458,7 @@ impl App {
             0 => self.r.xc_fx_float(t, fx, true),
             1 => {
                 let on = self.r.xc_fx_enabled(t, fx);
-                self.r.xc_fx_set_enabled(t, fx, !on);
+                self.fxc_bypass(t, fx, !on);
                 self.fxc_read_values(true);
             }
             2 => {
@@ -2504,13 +2504,21 @@ impl App {
         }
     }
 
+    /// Contourne un effet ou le rallume, sans marche, en un pas d'annulation.
+    pub(crate) fn fxc_bypass(&mut self, t: Tk, fx: usize, on: bool) {
+        let r = self.r;
+        r.xc_undo(if on { "Enable FX" } else { "Bypass FX" }, || {
+            crate::fxc_soft::switch(&r, t, &[(fx, on)]);
+        });
+    }
+
     /// Retire un effet de la chaine (le x d'un device) : un pas
     /// d'annulation, les liens des autres recales.
     fn fxc_remove_fx(&mut self, t: Tk, fx: usize) {
         let r = self.r;
         r.xc_undo_begin();
         let snap = self.fxc_snapshot_links(t);
-        r.xc_fx_delete(t, fx);
+        crate::fxc_soft::delete(&r, t, fx);
         self.fxc_repair_links(t, &snap);
         r.xc_undo_end("Remove FX");
         self.fxc_count("fx_remove");
@@ -2667,11 +2675,12 @@ impl App {
         self.fxc_roll_mod(&s, &pool, &on);
         if on(Axis::Bypass) {
             let en = roll::bypass(fxs.len(), s.bypass_pct, &mut self.fxc.rng);
-            for (g, e) in fxs.iter().zip(en) {
-                if let Some(fx) = self.fxc.chain.index_of(g) {
-                    self.r.xc_fx_set_enabled(t, fx, e);
-                }
-            }
+            let set: Vec<(usize, bool)> = fxs
+                .iter()
+                .zip(en)
+                .filter_map(|(g, e)| Some((self.fxc.chain.index_of(g)?, e)))
+                .collect();
+            crate::fxc_soft::switch(&self.r, t, &set);
         }
         if on(Axis::Order) && fxs.len() > 1 {
             self.fxc_shuffle(&fxs);
@@ -3313,7 +3322,13 @@ impl App {
             None => Vec::new(),
         };
         let t0 = std::time::Instant::now();
-        if !r.xc_set_chunk(t, &cp_fxc::chain::with_chain(&chunk, &inner)) {
+        // Le texte de la piste, lu avant le fondu, porte son volume.
+        let vol = crate::fxc_soft::fade_out(&r, t);
+        let ok = r.xc_set_chunk(t, &cp_fxc::chain::with_chain(&chunk, &inner));
+        if let Some(v) = vol {
+            r.xc_set_track_value(t, "D_VOL", v);
+        }
+        if !ok {
             return false;
         }
         for k in PRESET_KEYS {
@@ -3636,6 +3651,7 @@ impl App {
         let r = self.r;
         r.xc_undo_begin();
         let mute = r.xc_track_value(t, "B_MUTE");
+        let vol = crate::fxc_soft::fade_out(&r, t);
         r.xc_set_track_value(t, "B_MUTE", 1.0);
         // Les effets de l'utilisateur partent (les internes restent).
         let snap = self.fxc_snapshot_links(t);
@@ -3757,6 +3773,9 @@ impl App {
             r.xc_set_raw(t, b, bridge::X_POS, p.pad.x);
             r.xc_set_raw(t, b, bridge::Y_POS, p.pad.y);
         }
+        if let Some(v) = vol {
+            r.xc_set_track_value(t, "D_VOL", v);
+        }
         r.xc_set_track_value(t, "B_MUTE", mute);
         self.fxc.preset = Some(p);
         self.fxc.preset_modified = false;
@@ -3877,9 +3896,10 @@ impl App {
             .and_then(|i| self.fxc.chain.fx.get(i))
             .cloned();
         let mut missing = Vec::new();
+        let mut set = Vec::new();
         for (n, by) in &s.fx {
             match labels.iter().position(|l| l.as_deref() == Some(n.as_str())) {
-                Some(i) => r.xc_fx_set_enabled(t, i, !by),
+                Some(i) => set.push((i, !by)),
                 // Un snapshot d'avant rangeait CP Source avec les effets de
                 // l'utilisateur : elle n'y manque pas (ses liens reviennent
                 // plus bas ; son contournement, comme celui du Sound Gen,
@@ -3888,6 +3908,7 @@ impl App {
                 None => missing.push(n.clone()),
             }
         }
+        crate::fxc_soft::switch(&r, t, &set);
         for (fi, f) in self.fxc.chain.fx.clone().iter().enumerate() {
             let Some(label) = labels.get(fi).cloned().flatten() else {
                 continue;

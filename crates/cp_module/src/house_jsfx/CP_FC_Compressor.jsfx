@@ -46,7 +46,9 @@ import CP_FC_View.jsfx-inc
 // echantillons) : un log et une exponentielle par 8 echantillons, jamais par
 // echantillon.
 // ⚠ LE MAKEUP EST CONTINU (il etait un interrupteur de 28,5 dB, sans rampe), et
-// il s'arrete a +12 dB : un tirage qui pose le seuil a 0 dB ne comprime rien, et
+// il avance a chaque tick, comme le seuil, le rapport et le genou (2026-12-23 :
+// le pas d'un bloc se faisait en 8 echantillons, et une attaque de 0,1 ms le
+// laissait passer tel quel), et il s'arrete a +12 dB : un tirage qui pose le seuil a 0 dB ne comprime rien, et
 // +24 dB de makeup sur un signal intact sortaient a +21 dBFS.
 
 @init
@@ -57,18 +59,19 @@ CTL = 8;
 
 // Ce que le gain doit valoir pour ce niveau, en dB (genou doux).
 function computer(lev) local(over, w) (
-  over = lev - s_thresh;
-  w = s_knee;
+  over = lev - th;
+  w = kw;
   2 * over < -w ? 0 :
-  (w > 0 && 2 * abs(over) <= w) ? (1 / s_ratio - 1) * (over + w * 0.5) * (over + w * 0.5) / (2 * w) :
-  (1 / s_ratio - 1) * over;
+  (w > 0 && 2 * abs(over) <= w) ? (1 / ra - 1) * (over + w * 0.5) * (over + w * 0.5) / (2 * w) :
+  (1 / ra - 1) * over;
 );
 function tick() local(lev, t, a) (
   lev = 10 * log10(e2 + 0.000000000000000000000000000001);
   t = computer(lev);
   a = t < gr ? aa : ar;
   gr += (t - gr) * a;
-  gi = (exp((gr + s_makeup) * 0.1151292546497023) - g) / CTL;
+  mk += mki; th += thi; ra += rai; kw += kwi;
+  gi = (exp((gr + mk) * 0.1151292546497023) - g) / CTL;
 );
 
 // Les cibles, depuis les curseurs. Appelee par @slider ET en tete de @block :
@@ -109,23 +112,26 @@ comp_targets();
 
 @block
 comp_targets();
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_thresh = t_thresh; s_ratio = t_ratio; s_attack = t_attack;
-         s_release = t_release; s_knee = t_knee; s_makeup = t_makeup; s_mix = t_mix; );
-s_thresh += (t_thresh - s_thresh) * sk;
-s_ratio += (t_ratio - s_ratio) * sk;
-s_attack += (t_attack - s_attack) * sk;
-s_release += (t_release - s_release) * sk;
-s_knee += (t_knee - s_knee) * sk;
-s_makeup += (t_makeup - s_makeup) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_thresh = u_thresh = t_thresh; s_ratio = u_ratio = t_ratio; s_attack = u_attack = t_attack;
+         s_release = u_release = t_release; s_knee = u_knee = t_knee; s_makeup = u_makeup = t_makeup; s_mix = u_mix = t_mix; );
+u_thresh += (t_thresh - u_thresh) * sk; s_thresh += (u_thresh - s_thresh) * sk;
+u_ratio += (t_ratio - u_ratio) * sk; s_ratio += (u_ratio - s_ratio) * sk;
+u_attack += (t_attack - u_attack) * sk; s_attack += (u_attack - s_attack) * sk;
+u_release += (t_release - u_release) * sk; s_release += (u_release - s_release) * sk;
+u_knee += (t_knee - u_knee) * sk; s_knee += (u_knee - s_knee) * sk;
+u_makeup += (t_makeup - u_makeup) * sk; s_makeup += (u_makeup - s_makeup) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 // coefficients par TICK de controle
 aa = 1 - exp(-CTL / (s_attack * 0.001 * srate));
 ar = 1 - exp(-CTL / (s_release * 0.001 * srate));
 ae = 1 - exp(-1 / (0.005 * srate));
 snap ? (
-  g = exp(s_makeup * 0.1151292546497023); gi = 0; mx = s_mix; mxi = 0;
+  g = exp(s_makeup * 0.1151292546497023); gi = 0; mx = s_mix; mxi = 0; mk = s_makeup; th = s_thresh; ra = s_ratio; kw = s_knee; mki = thi = rai = kwi = 0;
 ) : (
+  nt = ceil(samplesblock / CTL);
+  mki = (s_makeup - mk) / nt; thi = (s_thresh - th) / nt;
+  rai = (s_ratio - ra) / nt; kwi = (s_knee - kw) / nt;
   mxi = (s_mix - mx) / samplesblock;
 );
 snap = 0;

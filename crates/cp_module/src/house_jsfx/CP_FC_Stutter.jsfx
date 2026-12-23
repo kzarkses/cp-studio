@@ -32,6 +32,8 @@ out_pin:right output
 // grain se relit plus vite ou plus lentement, en boucle sur lui-meme).
 // ⚠ CHAQUE GRAIN REJOUE A SES BORDS ARRONDIS (2 ms) : sans eux, relire depuis
 // le debut d'un grain est un saut a chaque repetition.
+// ⚠ ON N'ECRIT PLUS PENDANT QU'ON REPETE (2026-12-23) : seize noires durent plus
+// que le tampon, et la tete d'ecriture repassait sur le grain qu'on relisait.
 // ⚠ LE RETOUR AU DIRECT SE CROISE (2 ms), dans les deux sens.
 
 @init
@@ -72,12 +74,12 @@ t_pitch = pitch;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_chance = t_chance; s_decay = t_decay; s_pitch = t_pitch; s_mix = t_mix; );
-s_chance += (t_chance - s_chance) * sk;
-s_decay += (t_decay - s_decay) * sk;
-s_pitch += (t_pitch - s_pitch) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_chance = u_chance = t_chance; s_decay = u_decay = t_decay; s_pitch = u_pitch = t_pitch; s_mix = u_mix = t_mix; );
+u_chance += (t_chance - u_chance) * sk; s_chance += (u_chance - s_chance) * sk;
+u_decay += (t_decay - u_decay) * sk; s_decay += (u_decay - s_decay) * sk;
+u_pitch += (t_pitch - u_pitch) * sk; s_pitch += (u_pitch - s_pitch) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 bpm = tempo > 1 ? tempo : 120;
 bar = ts_num * 4 / max(1, ts_denom);
 IVB = ib > 0 ? ib : -ib * bar;
@@ -92,8 +94,12 @@ snap = 0;
 @sample
 mx += mxi;
 dry0 = spl0; dry1 = spl1;
-bl[wp] = abs(dry0) < 0.0000000000000000000000001 ? 0 : dry0;
-br[wp] = abs(dry1) < 0.0000000000000000000000001 ? 0 : dry1;
+// la capture (et quatre cases de plus, que l'interpolation lit au bout)
+rec = !stut || gi == 0 || (gi == 1 && gk < 4);
+rec ? (
+  bl[wp] = abs(dry0) < 0.0000000000000000000000001 ? 0 : dry0;
+  br[wp] = abs(dry1) < 0.0000000000000000000000001 ? 0 : dry1;
+);
 
 k = floor(pos / IVB);
 k != lastk ? (
@@ -131,6 +137,6 @@ wr += wt > wr ? min(xs, wt - wr) : -min(xs, wr - wt);
 ol = dry0 + wr * (yl - dry0);
 orr = dry1 + wr * (yr - dry1);
 pos += pinc;
-wp += 1; wp >= N ? wp = 0;
+rec ? ( wp += 1; wp >= N ? wp = 0; );
 spl0 = dry0 + mx * (ol - dry0);
 spl1 = dry1 + mx * (orr - dry1);

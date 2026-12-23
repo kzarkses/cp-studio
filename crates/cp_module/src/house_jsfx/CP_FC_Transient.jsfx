@@ -45,13 +45,13 @@ t_out = out_db;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_att = t_att; s_sus = t_sus; s_speed = t_speed; s_out = t_out; s_mix = t_mix; );
-s_att += (t_att - s_att) * sk;
-s_sus += (t_sus - s_sus) * sk;
-s_speed += (t_speed - s_speed) * sk;
-s_out += (t_out - s_out) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_att = u_att = t_att; s_sus = u_sus = t_sus; s_speed = u_speed = t_speed; s_out = u_out = t_out; s_mix = u_mix = t_mix; );
+u_att += (t_att - u_att) * sk; s_att += (u_att - s_att) * sk;
+u_sus += (t_sus - u_sus) * sk; s_sus += (u_sus - s_sus) * sk;
+u_speed += (t_speed - u_speed) * sk; s_speed += (u_speed - s_speed) * sk;
+u_out += (t_out - u_out) * sk; s_out += (u_out - s_out) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 q = 0.001 * srate;
 afa = 1 - exp(-1 / (0.5 * q));                            // l'attaque rapide
 fre = 1 - exp(-1 / (20 * q));                             // le relachement commun

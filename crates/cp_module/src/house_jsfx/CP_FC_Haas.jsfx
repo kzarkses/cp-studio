@@ -23,7 +23,8 @@ out_pin:right output
 // ⚠ PAS DE LISTE « Left / Right » : un tirage dessus sauterait d'un cote a
 // l'autre. Channel -100 retarde la gauche, +100 la droite, 0 aucune ; entre
 // les deux, le retard du cote choisi est proportionnel. Le retard glisse sur
-// 50 ms : il bouge une hauteur, juste assez pour ne pas claquer.
+// 50 ms : il bouge une hauteur, juste assez pour ne pas claquer, et jamais de
+// plus d'un quart d'echantillon par echantillon (une tierce majeure).
 // ⚠ SOUS DEUX ECHANTILLONS, ON NE LIT PAS LA LIGNE : l'interpolation cubique a
 // besoin de deux echantillons derriere la tete, donc on melange l'entree
 // directe et la lecture a 2. Le retard nul est l'entree elle-meme.
@@ -56,11 +57,11 @@ t_side = side / 100;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.050 * srate));
-snap ? ( s_delay = t_delay; s_side = t_side; s_mix = t_mix; );
-s_delay += (t_delay - s_delay) * sk;
-s_side += (t_side - s_side) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.025 * srate));
+snap ? ( s_delay = u_delay = t_delay; s_side = u_side = t_side; s_mix = u_mix = t_mix; );
+u_delay += (t_delay - u_delay) * sk; s_delay += (u_delay - s_delay) * sk;
+u_side += (t_side - u_side) * sk; s_side += (u_side - s_side) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 DLEN = s_delay * srate;
 ndl = max(0, -s_side) * DLEN;
 ndr = max(0, s_side) * DLEN;
@@ -68,7 +69,9 @@ snap ? (
   dl = ndl; dr = ndr; mx = s_mix; dli = dri = mxi = 0;
 ) : (
   isb = 1 / samplesblock;
-  dli = (ndl - dl) * isb; dri = (ndr - dr) * isb; mxi = (s_mix - mx) * isb;
+  dli = max(-0.25, min(0.25, (ndl - dl) * isb));
+  dri = max(-0.25, min(0.25, (ndr - dr) * isb));
+  mxi = (s_mix - mx) * isb;
 );
 snap = 0;
 

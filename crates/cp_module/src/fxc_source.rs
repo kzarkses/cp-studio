@@ -161,7 +161,7 @@ impl App {
             return;
         };
         let on = self.r.xc_fx_enabled(t, fx);
-        self.r.xc_fx_set_enabled(t, fx, !on);
+        self.fxc_bypass(t, fx, !on);
         self.fxc_read_values(true);
     }
 

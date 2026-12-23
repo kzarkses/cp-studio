@@ -668,7 +668,9 @@ impl App {
                     self.fxb_real(i),
                 ) {
                     r.undo_begin();
-                    r.fx_set_enabled(&g, k, !f.on);
+                    if let Some(t) = r.xc_track(&g) {
+                        crate::fxc_soft::switch(&r, t, &[(k, !f.on)]);
+                    }
                     r.undo_end("CP FX Browser: bypass FX", -1);
                 }
                 self.fxb_sync_chain();
@@ -676,7 +678,9 @@ impl App {
             Act::FxDelete(i) => {
                 if let (Some(g), Some(k)) = (self.fxb.track.clone(), self.fxb_real(i)) {
                     r.undo_begin();
-                    r.fx_remove(&g, k);
+                    if let Some(t) = r.xc_track(&g) {
+                        crate::fxc_soft::delete(&r, t, k);
+                    }
                     r.undo_end("CP FX Browser: delete FX", -1);
                 }
                 self.fxb_sync_chain();

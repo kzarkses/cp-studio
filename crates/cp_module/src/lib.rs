@@ -53,6 +53,7 @@ mod fxc_roll;
 mod fxc_settings;
 mod fxc_shapes;
 mod fxc_smooth;
+mod fxc_soft;
 mod fxc_source;
 mod fxc_srcamp;
 mod fxc_srcmod;

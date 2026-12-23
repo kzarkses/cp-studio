@@ -57,13 +57,13 @@ t_spread = spread / 100;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_drive = t_drive; s_ltone = t_ltone; s_bias = t_bias; s_spread = t_spread; s_mix = t_mix; );
-s_drive += (t_drive - s_drive) * sk;
-s_ltone += (t_ltone - s_ltone) * sk;
-s_bias += (t_bias - s_bias) * sk;
-s_spread += (t_spread - s_spread) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_drive = u_drive = t_drive; s_ltone = u_ltone = t_ltone; s_bias = u_bias = t_bias; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; );
+u_drive += (t_drive - u_drive) * sk; s_drive += (u_drive - s_drive) * sk;
+u_ltone += (t_ltone - u_ltone) * sk; s_ltone += (u_ltone - s_ltone) * sk;
+u_bias += (t_bias - u_bias) * sk; s_bias += (u_bias - s_bias) * sk;
+u_spread += (t_spread - u_spread) * sk; s_spread += (u_spread - s_spread) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 na = 1 - exp(-2 * $pi * min(exp(s_ltone), 0.45 * srate) / srate);
 base = 0.0025 * srate;
 ndev = s_drive * 0.002 * srate;

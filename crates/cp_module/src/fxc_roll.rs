@@ -290,14 +290,11 @@ impl App {
         self.fxc_snapshot_shapes(t, &changed);
         // La chaine : les contournements, puis l'ordre du pool.
         let (_, fxs) = self.fxc_pool();
-        for g in &fxs {
-            if let Some(i) = self.fxc.chain.index_of(g) {
-                let on = !snap.bypassed.contains(g);
-                if self.r.xc_fx_enabled(t, i) != on {
-                    self.r.xc_fx_set_enabled(t, i, on);
-                }
-            }
-        }
+        let set: Vec<(usize, bool)> = fxs
+            .iter()
+            .filter_map(|g| Some((self.fxc.chain.index_of(g)?, !snap.bypassed.contains(g))))
+            .collect();
+        crate::fxc_soft::switch(&self.r, t, &set);
         let mut order: Vec<String> = snap
             .order
             .iter()

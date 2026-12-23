@@ -34,13 +34,15 @@ out_pin:right output
 // premier pas joue toujours (des que Density > 0) : le motif garde son appui.
 // ⚠ UN NOUVEAU MOTIF NE PREND EFFET QU'AU PAS SUIVANT, et chaque bord passe
 // par l'attaque et le relachement : aucun reglage ne coupe un son net.
+// ⚠ ET UN SECOND PASSE-BAS (0,7 ms, 2026-12-23) arrondit le depart de chaque
+// bord, que l'attaque prend d'un coup a sa pente la plus raide.
 // ⚠ EN LECTURE, LE PAS SE LIT DANS `beat_position` ; a l'arret, l'horloge
 // avance au tempo, et le gate continue de battre.
 
 @init
 ext_noinit = 1;
 snap = 1;
-g = 1; last = -1; on = 1; pos = 0;
+g = gs = 1; last = -1; on = 1; pos = 0;
 
 // La valeur fixe d'un pas : un hache, pas un tirage (rejouable a l'identique).
 function hash(k) local(x) (
@@ -60,16 +62,17 @@ t_release = release;
 t_depth = depth / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_dens = t_dens; s_gate = t_gate; s_attack = t_attack;
-         s_release = t_release; s_depth = t_depth; );
-s_dens += (t_dens - s_dens) * sk;
-s_gate += (t_gate - s_gate) * sk;
-s_attack += (t_attack - s_attack) * sk;
-s_release += (t_release - s_release) * sk;
-s_depth += (t_depth - s_depth) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_dens = u_dens = t_dens; s_gate = u_gate = t_gate; s_attack = u_attack = t_attack;
+         s_release = u_release = t_release; s_depth = u_depth = t_depth; );
+u_dens += (t_dens - u_dens) * sk; s_dens += (u_dens - s_dens) * sk;
+u_gate += (t_gate - u_gate) * sk; s_gate += (u_gate - s_gate) * sk;
+u_attack += (t_attack - u_attack) * sk; s_attack += (u_attack - s_attack) * sk;
+u_release += (t_release - u_release) * sk; s_release += (u_release - s_release) * sk;
+u_depth += (t_depth - u_depth) * sk; s_depth += (u_depth - s_depth) * sk;
 aa = 1 - exp(-1 / (s_attack * 0.001 * srate));
 ar = 1 - exp(-1 / (s_release * 0.001 * srate));
+ak = 1 - exp(-1 / (0.0007 * srate));
 bpm = tempo > 1 ? tempo : 120;
 pinc = bpm / 60 / srate;
 (play_state & 1) ? pos = beat_position;
@@ -86,6 +89,7 @@ idx != last ? (
 );
 tg = (on && fr < s_gate) ? 1 : 1 - s_depth;
 g += (tg - g) * (tg > g ? aa : ar);
+gs += (g - gs) * ak;
 pos += pinc;
-spl0 *= g;
-spl1 *= g;
+spl0 *= gs;
+spl1 *= gs;

@@ -63,13 +63,13 @@ t_mix = mix / 100;
 t_smooth = smooth / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_bits = t_bits; s_lrate = t_lrate; s_jit = t_jit; s_mix = t_mix; s_smooth = t_smooth; );
-s_bits += (t_bits - s_bits) * sk;
-s_lrate += (t_lrate - s_lrate) * sk;
-s_jit += (t_jit - s_jit) * sk;
-s_mix += (t_mix - s_mix) * sk;
-s_smooth += (t_smooth - s_smooth) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_bits = u_bits = t_bits; s_lrate = u_lrate = t_lrate; s_jit = u_jit = t_jit; s_mix = u_mix = t_mix; s_smooth = u_smooth = t_smooth; );
+u_bits += (t_bits - u_bits) * sk; s_bits += (u_bits - s_bits) * sk;
+u_lrate += (t_lrate - u_lrate) * sk; s_lrate += (u_lrate - s_lrate) * sk;
+u_jit += (t_jit - u_jit) * sk; s_jit += (u_jit - s_jit) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
+u_smooth += (t_smooth - u_smooth) * sk; s_smooth += (u_smooth - s_smooth) * sk;
 q = exp((s_bits - 1) * 0.6931471805599453);
 iq = 1 / q;
 step = min(1, exp(s_lrate) / srate);

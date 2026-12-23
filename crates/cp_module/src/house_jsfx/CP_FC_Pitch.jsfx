@@ -54,20 +54,22 @@ t_lwin = log(window);
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_semi = t_semi; s_lwin = t_lwin; s_mix = t_mix; );
-s_semi += (t_semi - s_semi) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_semi = u_semi = t_semi; s_lwin = u_lwin = t_lwin; s_mix = u_mix = t_mix; );
+u_semi += (t_semi - u_semi) * sk; s_semi += (u_semi - s_semi) * sk;
 // la fenetre glisse sur 100 ms ET suit une rampe : les deux tetes lisent a
-// phase x W, et un W qui saute d'un bloc a l'autre fait sauter leurs lectures
-s_lwin += (t_lwin - s_lwin) * (1 - exp(-samplesblock / (0.100 * srate)));
-s_mix += (t_mix - s_mix) * sk;
+// phase x W, et un W qui saute d'un bloc a l'autre fait sauter leurs lectures.
+// Sa vitesse est bornee : 150 -> 20 ms jouait la fin de la fenetre a 4 fois la
+// vitesse du son.
+u_lwin += (t_lwin - u_lwin) * (1 - exp(-samplesblock / (0.05 * srate))); s_lwin += (u_lwin - s_lwin) * (1 - exp(-samplesblock / (0.05 * srate)));
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 ratio = exp(s_semi * 0.05776226504666211);
 nW = min(N - 16, exp(s_lwin) * 0.001 * srate);
 dph = (1 - ratio) / nW;
 still = abs(s_semi) < 0.0005;
 pull = 1 / srate;
 snap ? ( mx = s_mix; W = nW; mxi = Wi = 0; ) : (
-  mxi = (s_mix - mx) / samplesblock; Wi = (nW - W) / samplesblock;
+  mxi = (s_mix - mx) / samplesblock; Wi = max(-0.25, min(0.25, (nW - W) / samplesblock));
 );
 snap = 0;
 

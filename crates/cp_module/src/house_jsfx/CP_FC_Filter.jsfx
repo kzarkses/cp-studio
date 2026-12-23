@@ -103,13 +103,13 @@ filter_targets();
 
 @block
 filter_targets();
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_lf = t_lf; s_res = t_res; s_morph = t_morph; s_drive = t_drive; s_mix = t_mix; );
-s_lf += (t_lf - s_lf) * sk;
-s_res += (t_res - s_res) * sk;
-s_morph += (t_morph - s_morph) * sk;
-s_drive += (t_drive - s_drive) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_lf = u_lf = t_lf; s_res = u_res = t_res; s_morph = u_morph = t_morph; s_drive = u_drive = t_drive; s_mix = u_mix = t_mix; );
+u_lf += (t_lf - u_lf) * sk; s_lf += (u_lf - s_lf) * sk;
+u_res += (t_res - u_res) * sk; s_res += (u_res - s_res) * sk;
+u_morph += (t_morph - u_morph) * sk; s_morph += (u_morph - s_morph) * sk;
+u_drive += (t_drive - u_drive) * sk; s_drive += (u_drive - s_drive) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 
 fc = min(exp(s_lf), 0.45 * srate);
 g = tan($pi * fc / srate);

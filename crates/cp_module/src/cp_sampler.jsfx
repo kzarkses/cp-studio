@@ -326,10 +326,11 @@ ext_noinit = 1;
 NP = 16;            // pads
 NPP = 15;           // parametres par pad
 S0 = 5;             // le premier parametre du premier pad
-NV = 32;            // voix
+POLY = 32;          // notes a la fois
+NV = 48;            // voix : les autres finissent de s'eteindre
 PT = 0;             // l'etat des pads : 16 champs par pad
 VT = 1024;          // les voix : VSZ champs par voix
-VSZ = 28;
+VSZ = 30;
 MB = 4096;          // un message MIDI recu
 PLEN = 512;         // un chemin : 512 codes de caracteres
 PW = 8192;          // les chemins VOULUS (boite, etat), PLEN par pad
@@ -337,6 +338,8 @@ PC = PW + 16 * 512; // les chemins CHARGES (ou en route)
 PAD0 = 1048576;     // la matiere des pads
 PADMEM = 2000000;   // par pad : ~21 s de stereo a 48 kHz
 CHUNK = 65536;      // lus par bloc
+TMIN = 0.005 * srate; // un niveau ne tombe jamais plus vite (5 ms)
+RCD = 1 / (0.003 * srate); // le raccord d'un depart au milieu (3 ms)
 zs_first != 1 ? (
   memset(0, 0, PAD0);
   loading_pad = -1;
@@ -397,6 +400,13 @@ function pad_kill(p) local(v o) (
     (o[0] && o[1] == p) ? fast_release(o);
     v += 1;
   );
+);
+
+// Une voix lit-elle encore la matiere du pad p ?
+function pad_sounds(p) local(v o n) (
+  v = 0; n = 0;
+  loop(NV, o = VT + v * VSZ; (o[0] && o[1] == p) ? n = 1; v += 1; );
+  n;
 );
 
 // Le pad p doit se (re)charger depuis son chemin voulu (vide : il se vide).
@@ -466,7 +476,8 @@ function load_step() local(p o h n nch sr got) (
       p += 1;
     );
   );
-  loading_pad >= 0 ? (
+  // Ses voix s'eteignent (5 ms) : sa matiere ne s'ecrase pas avant.
+  (loading_pad >= 0 && !pad_sounds(loading_pad)) ? (
     o = PT + loading_pad * 16;
     o[4] == 1 ? (
       path_str(#ld_path, PC + loading_pad * PLEN);
@@ -502,7 +513,7 @@ function load_step() local(p o h n nch sr got) (
 );
 
 // Une voix pour le pad p, au decalage ofs du bloc.
-function start_voice(p ofs note vel) local(v o q best bage ch fr a b t fl dir rate g pan att dec) (
+function start_voice(p ofs note vel) local(v o q best bage ch fr a b t fl dir rate g pan att dec n) (
   // L'etouffement : les autres voix du meme groupe s'eteignent.
   ch = ps(p, 12);
   ch > 0 ? (
@@ -513,12 +524,24 @@ function start_voice(p ofs note vel) local(v o q best bage ch fr a b t fl dir ra
       v += 1;
     );
   );
-  // Une voix libre, sinon la plus ancienne.
-  best = -1; v = 0;
-  loop(NV, o = VT + v * VSZ; (!o[0] && best < 0) ? best = v; v += 1; );
-  best < 0 ? (
-    bage = age_ctr + 1; v = 0;
-    loop(NV, o = VT + v * VSZ; o[20] < bage ? ( bage = o[20]; best = v; ); v += 1; );
+  // Trop de notes : la plus ancienne s'eteint en 5 ms, dans sa voix.
+  n = 0; best = -1; bage = age_ctr + 1; v = 0;
+  loop(NV,
+    o = VT + v * VSZ;
+    (o[0] && !o[22] && !(o[24] >= 0 && o[25])) ? (
+      n += 1;
+      o[20] < bage ? ( bage = o[20]; best = v; );
+    );
+    v += 1;
+  );
+  n >= POLY ? release_at(VT + best * VSZ, ofs, 1);
+  // Une voix libre ; sinon la plus basse de celles qui s'eteignent.
+  best = -1; bage = 2; v = 0;
+  loop(NV,
+    o = VT + v * VSZ;
+    t = o[0] ? (o[22] ? o[9] : 1.5) : -1;
+    t < bage ? ( bage = t; best = v; );
+    v += 1;
   );
   q = PT + p * 16;
   o = VT + best * VSZ;
@@ -539,25 +562,31 @@ function start_voice(p ofs note vel) local(v o q best bage ch fr a b t fl dir ra
   o[7] = g * min(1, 1 - pan);
   o[8] = g * min(1, 1 + pan);
   att = ps(p, 8) * srate / 1000;
-  o[9] = att > 1 ? 0 : 1;
-  o[10] = att > 1 ? 1 : 2;
-  o[11] = att > 1 ? 1 / att : 1;
   o[13] = ps(p, 10);
   dec = ps(p, 9) * srate / 1000;
-  o[12] = dec > 1 ? (1 - o[13]) / dec : 1;
+  // Ni attaque ni chute : le son part a son palier.
+  o[9] = att > 1 ? 0 : dec > 1 ? 1 : o[13];
+  o[10] = att > 1 ? 1 : 2;
+  o[11] = att > 1 ? 1 / att : 1;
+  o[12] = (1 - o[13]) / max(dec, TMIN);
   o[14] = 0;
-  o[15] = max(1, ps(p, 11) * srate / 1000);
+  o[15] = max(TMIN, ps(p, 11) * srate / 1000);
   o[16] = ofs;
   o[17] = (fl & 4) ? 1 : 0;
   o[18] = ((fl & 2) || o[17]) ? 1 : 0;
   o[19] = ps(p, 13);
   age_ctr += 1; o[20] = age_ctr;
   // La fin de la plage : un one-shot s'eteint sur son release, un son tenu
-  // sur 2 ms (jamais un clic).
-  o[21] = o[18] ? 0.002 * srate : o[15];
+  // en 5 ms (jamais un clic).
+  o[21] = o[18] ? TMIN : o[15];
   o[22] = 0;
   o[23] = q[2];
   o[24] = -1; o[25] = 0;
+  // UN DEPART AU MILIEU DU SON (Start, ou a l'envers) part d'une marche :
+  // l'ecart se retranche puis s'efface en 3 ms. L'attaque du son reste
+  // entiere. Le debut d'un fichier est le sien : il part tel quel.
+  o[28] = 0;
+  o[29] = att < TMIN && (dir < 0 || a > 0);
 );
 
 function note_on(ofs note vel) local(p o any_solo lo hi fl) (
@@ -634,9 +663,12 @@ loop(NP,
   bp += 1;
 );
 bnew = -1; bage = -1; bv = 0;
+// @sample ne regarde que les voix qui jouent : aucune ne nait hors d'ici.
+vtop = 0;
 loop(NV,
   bo = VT + bv * VSZ;
   bo[0] ? (
+    vtop = bv + 1;
     ba |= 2 ^ bo[1];
     bo[20] > bage ? ( bage = bo[20]; bnew = bv; );
   );
@@ -661,7 +693,7 @@ slider251 = mb_seen;
 
 @sample
 sv = 0;
-loop(NV,
+loop(vtop,
   so = VT + sv * VSZ;
   so[0] ? (
     // Un relacher date tombe a son echantillon.
@@ -689,6 +721,12 @@ loop(NV,
           sx0 = sb[si0 + 1]; sx1 = sb[si1 + 1]; sx2 = sb[si2 + 1]; sx3 = sb[si3 + 1];
           syr = sx1 + 0.5 * sf * (sx2 - sx0 + sf * (2 * sx0 - 5 * sx1 + 4 * sx2 - sx3 + sf * (3 * (sx1 - sx2) + sx3 - sx0)));
         ) : ( syr = syl; );
+        so[29] ? ( so[29] = 0; so[26] = syl; so[27] = syr; so[28] = 1; );
+        so[28] > 0 ? (
+          sw = so[28] * so[28] * (3 - 2 * so[28]);
+          syl -= so[26] * sw; syr -= so[27] * sw;
+          so[28] -= RCD;
+        );
         // La fin de la plage : une rampe jusqu'a zero (pas de clic).
         sg = so[9];
         so[17] ? 0 : (

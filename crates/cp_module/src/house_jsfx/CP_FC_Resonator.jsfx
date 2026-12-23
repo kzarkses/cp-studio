@@ -32,6 +32,12 @@ out_pin:right output
 // ⚠ LA DUREE EST UN T60, PAS UN FEEDBACK : g = 10^(-3 D / (T60 fs)) depend du
 // retard D de chaque peigne, donc une note grave et une note aigue s'eteignent
 // dans le meme temps. Decay va de 50 ms a 10 s.
+// ⚠ UNE NOTE QUI SAUTE DE PLUS D'UNE QUINTE SE CROISE (2026-12-23) : glisser
+// transpose tout ce que la boucle tient, et une montee de plusieurs octaves le
+// repliait. Les quatre peignes ouvrent une seconde tete au nouveau retard, et
+// l'on croise en 40 ms (les gains de boucle suivent) ; une petite montee
+// glisse, comme avant. Et la place stereo des voix et l'amortissement suivent
+// une rampe : ils montaient en escalier, un cran par bloc.
 // ⚠ L'ENTREE EST ATTENUEE DE (1 - g) : la resonance d'un peigne vaut 1 / (1 - g),
 // et a 10 s elle depasserait 2000. La boucle sature, la sortie passe par un
 // limiteur doux.
@@ -47,12 +53,14 @@ CH[12] = 0; CH[13] = 3; CH[14] = 7; CH[15] = 12;
 CH[16] = 0; CH[17] = 5; CH[18] = 7; CH[19] = 12;
 CH[20] = 0; CH[21] = 4; CH[22] = 7; CH[23] = 10;
 CH[24] = 0; CH[25] = 3; CH[26] = 7; CH[27] = 10;
-VD = 32;   // par voix : retard, retard vise, rampe, gain de boucle, rampe, gin, rampe, etat
+VD = 32;   // par voix : retard, rampe, gain de boucle, rampe, gin, rampe, etat, seconde tete
 NB = ceil(srate / 30) + 8;
 VBUF = 128;
 memset(VBUF, 0, 4 * NB);
 memset(VD, 0, 40);
 wp = 0;
+DMAX = 0.5;
+xf = 0; crossing = 0;
 
 function sat(x) (
   x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
@@ -80,19 +88,22 @@ t_spread = spread / 100;
 t_mix = mix / 100;
 
 @block
-sk = 1 - exp(-samplesblock / (0.025 * srate));
-snap ? ( s_note = t_note; s_chord = t_chord; s_decay = t_decay; s_damp = t_damp;
-         s_spread = t_spread; s_mix = t_mix; );
-s_note += (t_note - s_note) * sk;
-s_chord += (t_chord - s_chord) * sk;
-s_decay += (t_decay - s_decay) * sk;
-s_damp += (t_damp - s_damp) * sk;
-s_spread += (t_spread - s_spread) * sk;
-s_mix += (t_mix - s_mix) * sk;
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_note = u_note = t_note; s_chord = u_chord = t_chord; s_decay = u_decay = t_decay; s_damp = u_damp = t_damp;
+         s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; );
+jump = !crossing && abs(t_note - s_note) > 7;
+jump ? s_note = u_note = t_note;
+u_note += (t_note - u_note) * sk; s_note += (u_note - s_note) * sk;
+u_chord += (t_chord - u_chord) * sk; s_chord += (u_chord - s_chord) * sk;
+u_decay += (t_decay - u_decay) * sk; s_decay += (u_decay - s_decay) * sk;
+u_damp += (t_damp - u_damp) * sk; s_damp += (u_damp - s_damp) * sk;
+u_spread += (t_spread - u_spread) * sk; s_spread += (u_spread - s_spread) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
 c0 = min(5, floor(s_chord));
 fr = s_chord - c0;
 t60 = 0.05 * exp(s_decay * 5.298317366548036);         // 50 ms .. 10 s
 isb = 1 / samplesblock;
+gsb = crossing || jump ? isb * sk : isb;
 v = 0;
 loop(4,
   semi = CH[c0 * 4 + v] + fr * (CH[(c0 + 1) * 4 + v] - CH[c0 * 4 + v]);
@@ -101,34 +112,44 @@ loop(4,
   gfb = exp(-6.907755278982137 * d / (t60 * srate));
   gi = 1 - gfb;
   o = VD + v * 8;
+  jump ? o[7] = d;
   snap ? ( o[0] = d; o[1] = 0; o[2] = gfb; o[3] = 0; o[4] = gi; o[5] = 0; ) : (
-    o[1] = (d - o[0]) * isb; o[3] = (gfb - o[2]) * isb; o[5] = (gi - o[4]) * isb;
+    o[1] = crossing || jump ? 0 : max(-DMAX, min(DMAX, (d - o[0]) * isb));
+    o[3] = (gfb - o[2]) * gsb; o[5] = (gi - o[4]) * gsb;
   );
   abs(o[6]) < 0.00000000000000000001 ? o[6] = 0;
   v += 1;
 );
-lpk = 1 - 0.9 * s_damp;
+jump ? ( crossing = 1; xf = 0; );
+xfi = 1 / (0.040 * srate);
+nlp = 1 - 0.9 * s_damp;
 // la stereo : voix 1 et 3 a gauche, 2 et 4 a droite, plus ou moins
-p1 = 0.5 + 0.5 * s_spread; p2 = 0.5 - 0.5 * s_spread;
-snap ? ( mx = s_mix; mxi = 0; ) : mxi = (s_mix - mx) * isb;
+np = 0.5 + 0.5 * s_spread;
+snap ? ( mx = s_mix; p1 = np; lpk = nlp; mxi = p1i = lpi = 0; ) : (
+  mxi = (s_mix - mx) * isb; p1i = (np - p1) * isb; lpi = (nlp - lpk) * isb;
+);
 snap = 0;
 
 @sample
-mx += mxi;
+mx += mxi; p1 += p1i; p2 = 1 - p1; lpk += lpi;
 dry0 = spl0; dry1 = spl1;
 x = (dry0 + dry1) * 0.5;
 yl = yr = 0;
+crossing ? ( xf += xfi; xw = xf >= 1 ? 1 : xf * xf * (3 - 2 * xf); );
 v = 0;
 loop(4,
   o = VD + v * 8;
   o[0] += o[1]; o[2] += o[3]; o[4] += o[5];
   b = VBUF + v * NB;
-  o[6] += lpk * (rd(b, o[0]) - o[6]);
+  z = rd(b, o[0]);
+  crossing ? ( z += xw * (rd(b, o[7]) - z); xf >= 1 ? o[0] = o[7]; );
+  o[6] += lpk * (z - o[6]);
   y = x * o[4] + sat(o[2] * o[6]);
   b[wp] = abs(y) < 0.0000000000000000000000001 ? 0 : y;
   (v & 1) ? ( yl += y * p2; yr += y * p1; ) : ( yl += y * p1; yr += y * p2; );
   v += 1;
 );
+crossing && xf >= 1 ? crossing = 0;
 wp += 1; wp >= NB ? wp = 0;
 yl = soft(yl * 2); yr = soft(yr * 2);
 spl0 = dry0 + mx * (yl - dry0);
