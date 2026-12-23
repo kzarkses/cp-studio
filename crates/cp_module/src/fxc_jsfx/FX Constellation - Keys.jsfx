@@ -18,12 +18,12 @@ slider4:ky_chan=1<1,16,1>Channel
 
 @init
 ext_noinit = 1;
-// Sans @serialize, REAPER remet les variables a zero avant chaque @init :
-// aucune note ne sonne. Un gate range tenu dans le projet ne joue rien au
-// chargement (il n'y a pas d'arete) ; sa fin enverra quand meme une fin de
-// note, sans danger.
-kg_prev = ky_gate > 0.5;
-kn_prev = floor(ky_note + 0.5);
+// ⚠ @init PASSE AU PREMIER BLOC, APRES L'APPUI qui a pose cet effet (une
+// carte a gros blocs : a chaque fois) : la touche deja tenue est une note
+// neuve. Seul un gate range tenu dans le projet ne joue rien au chargement :
+// @serialize le dit (`ky_ld`), le premier bloc le prend sans arete.
+kg_prev = 0;
+kn_prev = -1;
 ky_on = 0;  // la note qui sonne + 1 (0 : aucune)
 ky_ch = 0;  // son canal (0..15)
 
@@ -32,6 +32,7 @@ kg = ky_gate > 0.5;
 kn = max(0, min(127, floor(ky_note + 0.5)));
 kv = max(1, min(127, floor(ky_vel + 0.5)));
 ch = max(0, min(15, floor(ky_chan + 0.5) - 1));
+ky_ld ? ( ky_ld = 0; kg_prev = kg; kn_prev = kn; );
 kg ? (
   (kg_prev < 0.5) || (kn != kn_prev) ? (
     ky_on > 0 ? midisend(0, 0x80 | ky_ch, ky_on - 1, 0);
@@ -51,4 +52,15 @@ kg_prev = kg;
 kn_prev = kn;
 while (midirecv(mo, m1, m2, m3)) (
   midisend(mo, m1, m2, m3);
+);
+
+@serialize
+// Lu (un projet, une piste, une annulation), jamais pour un effet neuf.
+ky_mk = 7401;
+file_avail(0) >= 0 ? (
+  ky_mk = 0;
+  file_var(0, ky_mk);
+  ky_mk == 7401 ? ( ky_ld = 1; );
+) : (
+  file_var(0, ky_mk);
 );
