@@ -9,14 +9,17 @@
 //! Notes voit la note), un preset qui la rend telle quelle. Enfin Init : une
 //! piste chargee de tout (un son, une forme sur CP Source et un lien sur son
 //! lien, l'ampli dessine, un pattern, ROLL, PATCH), Init la rend neuve,
-//! Init refait ne change rien, Ctrl+Z rend tout.
+//! Init refait ne change rien, Ctrl+Z rend tout. Et une piste neuve ou l'on
+//! tire, a la souris, le point d'une forme qui n'existe pas encore, celui de
+//! la tete de son editeur et celui d'une source de note : chaque lacher pose
+//! ce qu'il faut et le lie, en un pas d'annulation.
 
 use cp_fxc::convert::{SG_DEFAULTS, sg_to_source, sgi};
 use cp_fxc::model::pkey;
 use cp_fxc::slots::{FxKind, bridge, kbd, mix, notes, sg, shapes};
 use cp_fxcview::{Act, Ctl, panels};
 use cp_sys::fxc::Tk;
-use cp_ui::Mods;
+use cp_ui::{Button, Ev, Mods};
 
 use crate::{App, Place, SECTION};
 
@@ -164,6 +167,7 @@ impl App {
             "shape_live_b" => self.fxc_selftest_shape_live(1),
             "shape_live_c" => self.fxc_selftest_shape_live(2),
             "shape_live_d" => self.fxc_selftest_shape_live(3),
+            "idle" => self.fxc_selftest_idle(),
             "src_check" => match (self.fxc.tk, self.fxc_source_fx()) {
                 (Some(t), Some(fx)) => {
                     // Poser la Source montre son onglet : la suite du test
@@ -1511,5 +1515,149 @@ impl App {
             }
             _ => format!("slive d undone={:.3}", out(&r)),
         }
+    }
+
+    /// Le point `from` tire sur `to`, a la souris (la vraie disposition de la
+    /// fenetre). L'un des deux cache (une petite fenetre, le meme groupe
+    /// d'onglets) : le lacher seul, et faux.
+    fn fxc_selftest_drag(&mut self, from: Ctl, to: Ctl) -> bool {
+        self.fxc.view.mark_full();
+        self.fxc_render(true);
+        let v = &self.fxc.view;
+        let (Some((x0, y0)), Some((x1, y1))) = (v.spot(&from), v.spot(&to)) else {
+            if let Ctl::TileDot(s) | Ctl::HeadDot(s) = from {
+                self.fxc_act(Act::Drop(s, to));
+            }
+            return false;
+        };
+        let (b, mods) = (Button::Left, Mods::default());
+        self.fxc_feed(Ev::Down {
+            x: x0,
+            y: y0,
+            b,
+            dbl: false,
+            mods,
+        });
+        self.fxc_feed(Ev::Move { x: x1, y: y1, mods });
+        self.fxc_feed(Ev::Up {
+            x: x1,
+            y: y1,
+            b,
+            mods,
+        });
+        true
+    }
+
+    /// UNE PISTE NEUVE, CE QU'ELLE MONTRE SANS L'AVOIR : quatre formes vides
+    /// et les quatre sources de note, sans un effet ni une cle. Le point de
+    /// la forme 3 tire sur ReaEQ la fait naitre et la lie ; la forme 2 nait
+    /// d'un clic, et se lie par la tete de son editeur ; VEL pose le JSFX
+    /// Notes. Un pas d'annulation chacun ; Ctrl+Z rend la piste nue.
+    fn fxc_selftest_idle(&mut self) -> String {
+        use cp_fxc::mods::{TRACK_KEY, TrackMods};
+        const BARE: &str = "CPC test: bare track";
+        let r = self.r;
+        let prev = (self.fxc.tk, self.fxc.guid.clone());
+        let Some(t) = r.xc_insert_track_end() else {
+            return "idle FAIL no_track".into();
+        };
+        r.xc_set_track_name(t, TRACK);
+        if r.xc_fx_add(t, "ReaEQ", None).is_none() {
+            return "idle FAIL ReaEQ".into();
+        }
+        let eq = r.xc_fx_guid(t, 0).unwrap_or_default();
+        if self.fxc.win.is_none() {
+            self.fxc_open();
+        }
+        let patch = std::mem::replace(&mut self.fxc.view.patch.on, false);
+        self.fxc_arrive(Some(t), r.xc_guid(t).unwrap_or_default());
+        self.fxc.view.show_panel("mods");
+        self.fxc.view.rack_tab = 0;
+        self.fxc.view.scroll.fill(0.0);
+        self.fxc_sync_tick(false);
+        self.fxc.view.mark_full();
+        self.fxc_render(true);
+        let own = |r: &cp_sys::reaper::Reaper| {
+            TrackMods::from_text(&r.xc_track_ext(t, TRACK_KEY).unwrap_or_default())
+        };
+        let named = |r: &cp_sys::reaper::Reaper, slot: i32, name: &str| {
+            own(r).list.iter().any(|m| m.slot == slot && m.name == name)
+        };
+        let bare = |a: &App| {
+            r.xc_fx_count(t) == 1
+                && own(&r).shape_count() == 0
+                && a.fxc.t.tracked_count() == 0
+                && (0..3).all(|p| a.fxc_test_link(t, 0, p).is_none())
+        };
+        // Montrees, elles ne coutent rien.
+        let shown = [301, 302, 303, 304, 231, 232, 233, 234].iter().all(|s| {
+            let c = Ctl::TileDot(*s);
+            self.fxc.view.items().iter().any(|i| i.ctl == c)
+        });
+        let free = bare(self);
+        self.fxc.view.show_panel("fx");
+        r.xc_undo_point(BARE);
+        let k = |p: usize| Ctl::Knob(pkey(&eq, p));
+        let link = |a: &App, p: usize| {
+            let fx = a.fxc.chain.index_of(&eq)?;
+            a.fxc_test_link(t, fx, p)
+        };
+        let on = |a: &App, n: usize| {
+            a.fxc
+                .chain
+                .find(FxKind::Shapes)
+                .is_some_and(|h| r.xc_get_raw(t, h, shapes::p(n, shapes::Field::On)).0 > 0.5)
+        };
+        let out = |a: &App, n: usize| {
+            let h = a.fxc.chain.find(FxKind::Shapes)?;
+            Some((h as i64, shapes::out(n) as i64))
+        };
+        let label = |r: &cp_sys::reaper::Reaper| r.xc_undo_label().replace(' ', "_");
+        // La forme 3, vide : son point sur le premier parametre.
+        let mut mouse = self.fxc_selftest_drag(Ctl::TileDot(303), k(0)) as u8;
+        let l0 = label(&r);
+        let born = named(&r, 303, "Shape 3") && own(&r).shape_count() == 1 && on(self, 3);
+        let tile = out(self, 3).is_some() && link(self, 0) == out(self, 3);
+        // La forme 2 : un clic la fait naitre dans SA place, son editeur
+        // s'ouvre ; le point de sa tete sur le deuxieme parametre.
+        self.fxc_act(Act::Click(Ctl::Tile(302), Mods::default()));
+        let click = named(&r, 302, "Shape 2") && self.fxc.view.sel_slot == 302;
+        let l1 = label(&r);
+        mouse += self.fxc_selftest_drag(Ctl::HeadDot(302), k(1)) as u8;
+        let head = out(self, 2).is_some() && link(self, 1) == out(self, 2);
+        // VEL, sans le JSFX Notes : il se pose, le troisieme parametre le lit.
+        let no_notes = self.fxc.chain.find(FxKind::Notes).is_none();
+        mouse += self.fxc_selftest_drag(Ctl::TileDot(232), k(2)) as u8;
+        let l2 = label(&r);
+        let nfx = self.fxc.chain.find(FxKind::Notes);
+        // (232 : sa deuxieme sortie)
+        let note = no_notes && nfx.is_some() && link(self, 2) == nfx.map(|n| (n as i64, 1));
+        // 40029 : annuler, un pas par geste (quatre gestes).
+        let mut steps = 0;
+        while steps < 8 && r.xc_undo_label() != BARE {
+            r.main_on_command(40029);
+            steps += 1;
+        }
+        self.fxc_reload_if_changed();
+        self.fxc_scan_chain();
+        self.own_load();
+        self.mods_refresh_rows();
+        self.fxc_sync_tick(false);
+        let undone = bare(self) && self.mods_idle(303);
+        // La suite du test garde sa piste.
+        self.fxc.view.patch.on = patch;
+        self.fxc_arrive(prev.0, prev.1);
+        self.fxc_sync_tick(false);
+        format!(
+            "idle shown={} free={} born={} tile={} click={} head={} note={} steps={steps} undone={} mouse={mouse} l0={l0} l1={l1} l2={l2}",
+            shown as u8,
+            free as u8,
+            born as u8,
+            tile as u8,
+            click as u8,
+            head as u8,
+            note as u8,
+            undone as u8,
+        )
     }
 }

@@ -2485,6 +2485,16 @@ impl View {
         }
     }
 
+    /// Un endroit ou la souris touche ce controle ; `None` : cache, ou hors
+    /// de sa zone qui defile.
+    pub fn spot(&self, c: &Ctl) -> Option<(f32, f32)> {
+        self.items
+            .iter()
+            .filter(|i| &i.ctl == c)
+            .map(|i| (i.r.cx(), i.r.cy()))
+            .find(|&(x, y)| self.hit(x, y) == *c)
+    }
+
     fn rect_of(&self, c: &Ctl) -> Option<R> {
         self.items.iter().rev().find(|i| &i.ctl == c).map(|i| i.r)
     }
