@@ -2298,8 +2298,10 @@ impl SelfTest {
                 act("src_preset");
                 let st = out();
                 self.say(
-                    field(&st, "chain") == "1" && field(&st, "values") == "1",
-                    format!("CP Source : un preset enregistre puis rappele rend la meme chaine et les memes valeurs ({st})"),
+                    field(&st, "chain") == "1"
+                        && field(&st, "values") == "1"
+                        && field(&st, "fm") == "1",
+                    format!("CP Source : la FM se regle (source, type) ; un preset enregistre puis rappele rend la meme chaine et les memes valeurs ({st})"),
                 );
                 self.keys_step = 38;
                 self.ui_at = Some(Instant::now());
@@ -3136,6 +3138,10 @@ impl SelfTest {
                 self.say(
                     field("items") >= 1 && field("notes") >= 8,
                     format!("Session : Arrange Rec ecrit ce qui a joue dans l'arrangement ; {st}"),
+                );
+                self.say(
+                    field("scene") == 1,
+                    "Session : une scene supprimee revient entiere par Ctrl+Z".to_string(),
                 );
                 // L'arrangement sous une colonne qui joue : une piste a item
                 // (mode normal), une autre deja en lanes fixes (deux lanes,

@@ -3396,10 +3396,23 @@ impl App {
                 .and_then(|t| t.items.first())
                 .and_then(|it| r.ed_notes(&it.guid))
                 .map_or(0, |n| n.len());
+            // Alt + clic sur une scene : elle part avec ses clips ; Ctrl+Z la
+            // rend entiere.
+            let ids = |a: &App| -> Vec<(String, usize, u64)> {
+                let c = a.ses.ses.cells.iter();
+                let mut v: Vec<_> = c.map(|((g, s), c)| (g.clone(), *s, c.id)).collect();
+                v.sort();
+                v
+            };
+            let was = (self.ses.ses.scenes, ids(self));
+            self.ses_act(Act::DeleteScene(0));
+            let gone = !was.1.is_empty() && !ids(self).iter().any(|c| was.1[0].2 == c.2);
+            self.ses_act(Act::UndoErase);
+            let scene = gone && was == (self.ses.ses.scenes, ids(self));
             r.ext_set(
                 SECTION,
                 "selftest_session",
-                &format!("arr_done items={items} notes={notes}"),
+                &format!("arr_done items={items} notes={notes} scene={}", scene as u8),
                 false,
             );
             return;

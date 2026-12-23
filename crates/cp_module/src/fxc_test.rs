@@ -680,6 +680,19 @@ impl App {
             }
             v
         };
+        // La FM de A, comme son menu la regle : par le bruit, en anneau (le
+        // preset la garde avec le reste).
+        let mut fm = false;
+        if let Some(s) = self.fxc_source_fx() {
+            let (from, ty) = (cp_source::fm_from(0), cp_source::fm_type(0));
+            self.fxc_act(Act::Click(
+                Ctl::JsSet(panels::SRC, from, 3),
+                Mods::default(),
+            ));
+            self.fxc_act(Act::Click(Ctl::JsSet(panels::SRC, ty, 3), Mods::default()));
+            fm = cp_source::FmFrom::of(r.xc_get(t, s, from)) == cp_source::FmFrom::Noise
+                && cp_source::FmType::of(r.xc_get(t, s, ty)) == cp_source::FmType::Ring;
+        }
         let before_fx = names(&r);
         let before = values(self);
         self.fxc_save_preset(PRESET_SRC);
@@ -702,9 +715,10 @@ impl App {
         let same_values = before.len() == after.len() && !before.is_empty() && bad.is_empty();
         self.fxc.view.show_panel("fx");
         format!(
-            "spre chain={} values={} n={} bad={}",
+            "spre chain={} values={} fm={} n={} bad={}",
             same_chain as u8,
             same_values as u8,
+            fm as u8,
             before.len(),
             if bad.is_empty() {
                 "-".to_string()
