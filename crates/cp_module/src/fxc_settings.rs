@@ -4,15 +4,13 @@
 //! suite ; le panneau se reconstruit de l'etat.
 //!
 //! - Pad : le slew des sorties du pad.
-//! - ROLL : ce qu'il tire (combien de parametres, portees, bases, bypass,
-//!   modulation, X/Y exclusif, les modulateurs).
+//!   (ROLL n'y est pas : chaque axe porte son reglage, `cp_fxcview::axisui`.)
 //! - Parameters : les mots qui cachent un parametre (une liste a cocher, un
 //!   mot a ajouter ; plus un champ de texte a virgules), montrer les caches,
 //!   les valeurs.
 //! - After insert : la post-insertion du navigateur d'effets.
 //! - Window : la place, rester sur la piste, suivre la maitre.
 
-use cp_fxc::roll::Settings;
 use cp_fxcview::Ctl;
 use cp_fxlist::PostParams;
 use cp_ui::Icon;
@@ -26,20 +24,10 @@ pub(crate) const POP_ASK: u32 = 1;
 pub(crate) const POP_SETTINGS: u32 = 2;
 pub(crate) const POP_HELP: u32 = 3;
 
-/// Les sections, dans l'ordre du rail (Pad, ROLL, Parameters...).
-pub(crate) const SECTION_ROLL: usize = 1;
-pub(crate) const SECTION_PARAMS: usize = 2;
+/// Les sections, dans l'ordre du rail (Pad, Parameters...).
+pub(crate) const SECTION_PARAMS: usize = 1;
 
 const SLEW: u32 = 10;
-const R_COUNT: u32 = 20;
-const R_RANGE: u32 = 21;
-const R_BASE: u32 = 22;
-const R_INT: u32 = 23;
-const R_BYP: u32 = 24;
-const R_MOD: u32 = 25;
-const R_EXCL: u32 = 26;
-const R_SLOTS: u32 = 27;
-const R_RAND: u32 = 28;
 const HIDE: u32 = 30;
 const SHOW_HIDDEN: u32 = 31;
 const SHOW_VALUES: u32 = 32;
@@ -48,19 +36,13 @@ const P_N: u32 = 41;
 const P_CHIPS: u32 = 42;
 const P_BYPASS: u32 = 43;
 const P_MODS: u32 = 44;
+const P_SLOTS: u32 = 45;
 const W_PLACE: u32 = 50;
 const W_LOCK: u32 = 51;
 const W_MASTER: u32 = 52;
 
-/// ROLL tire de 1 a 40 parametres.
-const MAX_TRACKED: f64 = 40.0;
-
 fn pct(v: f64) -> String {
     format!("{:.0} %", v * 100.0)
-}
-
-fn span(a: f64, b: f64) -> String {
-    format!("{a:.2} – {b:.2}")
 }
 
 fn toggle(id: u32, label: &str, on: bool) -> Row {
@@ -78,72 +60,6 @@ fn slider(id: u32, label: &str, v: f64, text: String) -> Row {
         v,
         text,
     }
-}
-
-fn range(id: u32, label: &str, lo: f64, hi: f64, text: String) -> Row {
-    Row::Range {
-        id,
-        label: label.into(),
-        lo,
-        hi,
-        text,
-    }
-}
-
-fn count_of(n: f64) -> usize {
-    (1.0 + (n * (MAX_TRACKED - 1.0)).round()) as usize
-}
-
-fn norm_of(n: usize) -> f64 {
-    (n.max(1) as f64 - 1.0) / (MAX_TRACKED - 1.0)
-}
-
-fn roll_rows(s: &Settings) -> Vec<Row> {
-    vec![
-        Row::Head("What ROLL draws".into()),
-        range(
-            R_COUNT,
-            "Parameters tracked",
-            norm_of(s.random_min),
-            norm_of(s.random_max),
-            format!("{} – {}", s.random_min, s.random_max),
-        ),
-        range(
-            R_RANGE,
-            "Range span",
-            s.range_min,
-            s.range_max,
-            span(s.range_min, s.range_max),
-        ),
-        range(
-            R_BASE,
-            "Base span",
-            s.base_min,
-            s.base_max,
-            span(s.base_min, s.base_max),
-        ),
-        slider(R_INT, "Intensity", s.intensity, pct(s.intensity)),
-        slider(R_BYP, "Bypass", s.bypass_pct, pct(s.bypass_pct)),
-        slider(R_MOD, "Modulated", s.mod_prob, pct(s.mod_prob)),
-        toggle(R_EXCL, "Exclusive X / Y", s.exclusive_xy),
-        Row::Head("Modulators".into()),
-        Row::Seg {
-            id: R_SLOTS,
-            label: "Slots".into(),
-            opts: (1..=8).map(|n| n.to_string()).collect(),
-            cur: s.lfo_slots.clamp(1, 8) - 1,
-        },
-        Row::Chips {
-            id: R_RAND,
-            label: "Randomize".into(),
-            chips: vec![
-                ("Shape".into(), s.lfo_shape),
-                ("Rate".into(), s.lfo_rate),
-                ("Sync".into(), s.lfo_sync),
-                ("Phase".into(), s.lfo_phase),
-            ],
-        },
-    ]
 }
 
 impl App {
@@ -218,6 +134,12 @@ impl App {
             ],
         });
         insert.push(slider(P_MODS, "Modulated", post.mods, pct(post.mods)));
+        insert.push(Row::Seg {
+            id: P_SLOTS,
+            label: "Shapes used".into(),
+            opts: (1..=8).map(|n| n.to_string()).collect(),
+            cur: self.fxc.roll.lfo_slots.clamp(1, 8) - 1,
+        });
         insert.push(toggle(P_BYPASS, "Insert bypassed", post.bypass));
         let slew = self.fxc.t.pad.link_slew;
         let words = self
@@ -242,11 +164,6 @@ impl App {
                             format!("{:.0} ms", slew * 1000.0),
                         ),
                     ],
-                },
-                Section {
-                    label: "ROLL".into(),
-                    icon: Icon::Dices,
-                    rows: roll_rows(&self.fxc.roll),
                 },
                 Section {
                     label: "Parameters".into(),
@@ -314,57 +231,17 @@ impl App {
         if let Some(i) = self.fxc.view.pop.as_ref().and_then(|p| p.section()) {
             self.fxc.settings_section = i;
         }
-        let r = &mut self.fxc.roll;
-        let mut roll = true;
         match out {
             Out::Closed => return,
             Out::Slide { id: SLEW, v, .. } => {
                 self.fxc.t.pad.link_slew = (v * 1000.0).round() / 1000.0;
                 self.fxc_changed();
-                roll = false;
             }
-            Out::Range {
-                id: R_COUNT,
-                lo,
-                hi,
-                ..
-            } => {
-                r.random_min = count_of(lo);
-                r.random_max = count_of(hi).max(r.random_min);
+            Out::Seg(P_SLOTS, k) => {
+                self.fxc.roll.lfo_slots = k + 1;
+                self.fxc.prefs_dirty = true;
             }
-            Out::Range {
-                id: R_RANGE,
-                lo,
-                hi,
-                ..
-            } => {
-                r.range_min = (lo * 100.0).round() / 100.0;
-                r.range_max = (hi * 100.0).round() / 100.0;
-            }
-            Out::Range {
-                id: R_BASE, lo, hi, ..
-            } => {
-                r.base_min = (lo * 100.0).round() / 100.0;
-                r.base_max = (hi * 100.0).round() / 100.0;
-            }
-            Out::Slide { id: R_INT, v, .. } => r.intensity = (v * 100.0).round() / 100.0,
-            Out::Slide { id: R_BYP, v, .. } => r.bypass_pct = (v * 100.0).round() / 100.0,
-            Out::Slide { id: R_MOD, v, .. } => r.mod_prob = (v * 100.0).round() / 100.0,
-            Out::Toggle(R_EXCL) => r.exclusive_xy = !r.exclusive_xy,
-            Out::Seg(R_SLOTS, k) => r.lfo_slots = k + 1,
-            Out::Chip(R_RAND, k) => match k {
-                0 => r.lfo_shape = !r.lfo_shape,
-                1 => r.lfo_rate = !r.lfo_rate,
-                2 => r.lfo_sync = !r.lfo_sync,
-                _ => r.lfo_phase = !r.lfo_phase,
-            },
-            other => {
-                roll = false;
-                self.fxc_settings_other(other);
-            }
-        }
-        if roll {
-            self.fxc.prefs_dirty = true;
+            other => self.fxc_settings_other(other),
         }
         let p = self.fxc_settings_panel();
         if let Some(pop) = self.fxc.view.pop.as_mut() {
@@ -473,17 +350,6 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn the_tracked_count_goes_both_ways() {
-        for n in [1usize, 3, 8, 20, 40] {
-            assert_eq!(count_of(norm_of(n)), n);
-        }
-        assert_eq!(count_of(0.0), 1);
-        assert_eq!(count_of(1.0), 40);
-    }
-
     #[test]
     fn a_word_off_stays_in_the_list_and_hides_nothing() {
         let l = crate::fxc::hide_list("MIDI, CC,!mix,,!");

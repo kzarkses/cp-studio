@@ -16,6 +16,7 @@ use super::*;
 use crate::panels::SRC;
 
 mod amp;
+mod axis;
 mod big;
 mod device;
 mod fxpopup;

@@ -18,6 +18,7 @@
 //! ```
 
 pub mod amp;
+pub mod axisui;
 pub mod big;
 mod build;
 mod damage;
@@ -840,6 +841,8 @@ pub enum Act {
     /// Revenir au tirage `i` de l'histoire (son instantane, un pas
     /// d'annulation).
     RollBack(usize),
+    /// Tirer un axe de ROLL seul, tout de suite (son rang dans `AXES`).
+    RollAxis(u8),
     /// Le grand editeur ecrit la forme `slot` : ses points et son point
     /// SUSTAIN (par `cp_shape::edit`) ; `true` : la fin d'un geste, le pas
     /// d'annulation (sinon une ecriture du geste en cours, que le son suit).
@@ -1043,7 +1046,11 @@ enum Drag {
     RollSlide {
         what: rollui::Slide,
         r: R,
+        /// Maj a l'appui : fin et relatif (x et valeur de depart).
+        fine: Option<(f32, f64)>,
     },
+    /// La pastille d'un axe de ROLL, tiree : son reglage.
+    Axis(axisui::AxisDrag),
     /// La poignee d'un device : son effet, d'ou, sa colonne.
     Grip {
         guid: String,
@@ -2149,6 +2156,9 @@ impl View {
         let c = self.hit(x, y);
         // ROLL partout : ses popovers prennent l'appui ; un clic droit sur un
         // bouton ouvre son menu.
+        if let Some(a) = self.axis_press(&c, x, y, b, dbl, mods) {
+            return a;
+        }
         if let Some(a) = self.roll_down(&c, x, y, b) {
             return a;
         }
@@ -2913,7 +2923,8 @@ impl View {
                 self.mark();
                 Some(Act::Changed)
             }
-            Drag::RollSlide { what, r } => self.roll_slide(what, r, x),
+            Drag::RollSlide { what, r, fine } => self.roll_slide(what, r, x, fine),
+            Drag::Axis(g) => self.axis_drag(g, x, y, mods),
         }
     }
 
@@ -3054,6 +3065,8 @@ impl View {
             }
             Some(Drag::Key(n)) => Some(Act::Note(n, false)),
             Some(Drag::RollSlide { .. }) => Some(Act::Changed),
+            Some(Drag::Axis(g)) if g.moved => Some(Act::Changed),
+            Some(Drag::Axis(g)) => Some(Act::Click(Ctl::RollAxis(g.axis), mods)),
             Some(Drag::Press { ctl, mods }) => {
                 let here = self.hit(x, y);
                 // Une rangee de la palette lachee sur le champ : comme un

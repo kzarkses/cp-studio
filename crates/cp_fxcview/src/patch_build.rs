@@ -11,7 +11,7 @@ use cp_gfx::Color;
 use cp_gfx::text::Align;
 use cp_ui::{Icon, Theme, Tokens};
 
-use crate::build::{B, Chip, F, Look, Shade, Tone, src_color};
+use crate::build::{B, F, Look, Shade, Tone, src_color};
 use crate::patch::{
     CKind, FIELD, Graph, HEAD, House, INSPECT, Kind, Node, PALETTE, PalAct, PortKind, Quad, Sel,
     ZONES, midi_blue, pct,
@@ -1274,21 +1274,14 @@ fn node_items(b: &mut B, v: &View, d: &Data, g: &Graph, i: usize, lt: &Lit) {
                 ),
             );
             let aw = (n.w - 12.0 - 3.0 * 3.0) / 4.0;
-            for (k, a) in AXES.iter().enumerate() {
-                b.chip_k(
-                    at(
-                        6.0 + (aw + 3.0) * (k % 4) as f32,
-                        56.0 + 21.0 * (k / 4) as f32,
-                        aw,
-                        18.0,
-                    ),
-                    Ctl::RollAxis(k as u8),
-                    a.chip(),
-                    d.roll.armed[k],
-                    true,
-                    Chip::Axis,
-                    &format!("{} — click to arm", a.tip()),
+            for k in 0..AXES.len() {
+                let r = at(
+                    6.0 + (aw + 3.0) * (k % 4) as f32,
+                    56.0 + 21.0 * (k / 4) as f32,
+                    aw,
+                    18.0,
                 );
+                crate::axisui::chip(b, v, d, r, k);
             }
         }
     }
@@ -1908,7 +1901,7 @@ fn insp_body(
                     None
                 }
                 Kind::Roll => {
-                    own(b, &|b, ir| roll_body(b, d, g, ir), content);
+                    own(b, &|b, ir| roll_body(b, v, d, g, ir), content);
                     None
                 }
                 Kind::Midi | Kind::Keys => {
@@ -2067,7 +2060,7 @@ fn notes_body(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
 
 /// ROLL : le bouton, ses huit axes, ce qu'il tire (une puce par parametre :
 /// un clic choisit son noeud).
-fn roll_body(b: &mut B, d: &Data, g: &Graph, r: R) -> f32 {
+fn roll_body(b: &mut B, v: &View, d: &Data, g: &Graph, r: R) -> f32 {
     let tk = b.tk;
     let h = tk.h.md;
     let rw = tk.s(90.0);
@@ -2082,17 +2075,9 @@ fn roll_body(b: &mut B, d: &Data, g: &Graph, r: R) -> f32 {
         "Roll every armed axis now",
     );
     let mut x = r.x + rw + tk.sp.x8;
-    let aw = tk.s(30.0);
-    for (k, a) in AXES.iter().enumerate() {
-        b.chip_k(
-            R::new(x, r.y, aw, h),
-            Ctl::RollAxis(k as u8),
-            a.chip(),
-            d.roll.armed[k],
-            true,
-            Chip::Axis,
-            &format!("{} — click to arm", a.tip()),
-        );
+    let aw = tk.s(56.0);
+    for k in 0..AXES.len() {
+        crate::axisui::chip(b, v, d, R::new(x, r.y, aw, h), k);
         x += aw + tk.sp.x3;
     }
     let mut y = r.y + h + tk.sp.x6;

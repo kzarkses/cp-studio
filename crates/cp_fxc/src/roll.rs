@@ -126,6 +126,19 @@ impl Axis {
             Axis::Mods => "Modulators: link knobs to the track's shapes",
         }
     }
+    /// Son nom, dans l'en-tete de sa carte.
+    pub fn name(self) -> &'static str {
+        match self {
+            Axis::Params => "Params",
+            Axis::Bases => "Bases",
+            Axis::Ranges => "Ranges",
+            Axis::Xy => "X / Y",
+            Axis::Invert => "Invert",
+            Axis::Bypass => "Bypass",
+            Axis::Order => "Order",
+            Axis::Mods => "Modulators",
+        }
+    }
     pub fn key(self) -> &'static str {
         match self {
             Axis::Params => "params",
@@ -215,6 +228,126 @@ impl Settings {
     }
     pub fn armed_count(&self) -> usize {
         self.armed.iter().filter(|&&a| a).count()
+    }
+
+    /// Le reglage d'un axe, sur sa pastille : deux bornes (P : combien de
+    /// parametres ; B, R : l'etendue des tirages) ou une part (BY, MO) ;
+    /// aucun : l'axe se tire sans reglage (N, OR) ou n'a qu'un choix (XY).
+    pub fn dial(&self, a: Axis) -> Option<Dial> {
+        let n = |v: usize| (v.clamp(1, TRACK_MAX) - 1) as f64 / (TRACK_MAX - 1) as f64;
+        match a {
+            Axis::Params => Some(Dial::Span(n(self.random_min), n(self.random_max))),
+            Axis::Bases => Some(Dial::Span(self.base_min, self.base_max)),
+            Axis::Ranges => Some(Dial::Span(self.range_min, self.range_max)),
+            Axis::Bypass => Some(Dial::Part(self.bypass_pct)),
+            Axis::Mods => Some(Dial::Part(self.mod_prob)),
+            Axis::Xy | Axis::Invert | Axis::Order => None,
+        }
+    }
+
+    /// Pose le reglage d'un axe (les bornes dans l'ordre, au centieme ; P :
+    /// au parametre pres). Une part ne lit que `hi`.
+    pub fn set_dial(&mut self, a: Axis, lo: f64, hi: f64) {
+        let c = |v: f64| (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        let (lo, hi) = (lo.min(hi), hi);
+        let n = |v: f64| 1 + (v.clamp(0.0, 1.0) * (TRACK_MAX - 1) as f64).round() as usize;
+        match a {
+            Axis::Params => (self.random_min, self.random_max) = (n(lo), n(hi)),
+            Axis::Bases => (self.base_min, self.base_max) = (c(lo), c(hi)),
+            Axis::Ranges => (self.range_min, self.range_max) = (c(lo), c(hi)),
+            Axis::Bypass => self.bypass_pct = c(hi),
+            Axis::Mods => self.mod_prob = c(hi),
+            Axis::Xy | Axis::Invert | Axis::Order => {}
+        }
+    }
+
+    /// Le reglage d'un axe comme au premier jour (MO : la part que son
+    /// armement pose).
+    pub fn reset_dial(&mut self, a: Axis) {
+        match Settings::default().dial(a) {
+            Some(Dial::Span(lo, hi)) => self.set_dial(a, lo, hi),
+            Some(Dial::Part(v)) => {
+                let v = if a == Axis::Mods { MODS_FIRST } else { v };
+                self.set_dial(a, v, v);
+            }
+            None => {}
+        }
+    }
+
+    /// Ce que la pastille d'un axe ecrit : « 3–8 », « 20–80 », « 30 % ».
+    pub fn dial_text(&self, a: Axis) -> String {
+        let p = |v: f64| format!("{:.0}", v * 100.0);
+        match (a, self.dial(a)) {
+            (Axis::Params, _) if self.random_min == self.random_max => self.random_max.to_string(),
+            (Axis::Params, _) => format!("{}–{}", self.random_min, self.random_max),
+            (_, Some(Dial::Span(lo, hi))) => format!("{}–{}", p(lo), p(hi)),
+            (_, Some(Dial::Part(v))) => format!("{} %", p(v)),
+            _ => String::new(),
+        }
+    }
+
+    /// Arme ou desarme un axe. MO arme a 0 % ne lierait rien : il prend sa
+    /// premiere part.
+    pub fn arm(&mut self, a: Axis, on: bool) {
+        if let Some(i) = AXES.iter().position(|x| *x == a) {
+            self.armed[i] = on;
+        }
+        if on && a == Axis::Mods && self.mod_prob <= 0.0 {
+            self.mod_prob = MODS_FIRST;
+        }
+    }
+}
+
+/// P tire de 1 a 40 parametres.
+pub const TRACK_MAX: usize = 40;
+/// La part que MO prend quand on l'arme sans l'avoir reglee.
+pub const MODS_FIRST: f64 = 0.25;
+
+/// Le reglage d'un axe de ROLL (0..1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Dial {
+    /// Deux bornes.
+    Span(f64, f64),
+    /// Une part.
+    Part(f64),
+}
+
+/// Un geste sur la pastille d'un axe ou dans sa carte.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AxisOp {
+    /// Arme, ou desarme.
+    Arm(Axis),
+    /// Lui seul.
+    Only(Axis),
+    /// Tous.
+    All,
+    /// Son reglage (une part ne lit que la seconde borne).
+    Dial(Axis, f64, f64),
+    Reset(Axis),
+    /// XY : un parametre suit X ou Y, jamais les deux.
+    Exclusive,
+    /// MO : ce qui se tire d'une forme neuve (0 forme, 1 vitesse, 2
+    /// division, 3 phase).
+    Shape(u8),
+}
+
+impl AxisOp {
+    pub fn apply(&self, s: &mut Settings) {
+        match *self {
+            AxisOp::Arm(a) => s.arm(a, !s.is_armed(a)),
+            AxisOp::Only(a) => {
+                s.armed = [false; 8];
+                s.arm(a, true);
+            }
+            AxisOp::All => AXES.iter().for_each(|a| s.arm(*a, true)),
+            AxisOp::Dial(a, lo, hi) => s.set_dial(a, lo, hi),
+            AxisOp::Reset(a) => s.reset_dial(a),
+            AxisOp::Exclusive => s.exclusive_xy = !s.exclusive_xy,
+            AxisOp::Shape(0) => s.lfo_shape = !s.lfo_shape,
+            AxisOp::Shape(1) => s.lfo_rate = !s.lfo_rate,
+            AxisOp::Shape(2) => s.lfo_sync = !s.lfo_sync,
+            AxisOp::Shape(_) => s.lfo_phase = !s.lfo_phase,
+        }
     }
 }
 

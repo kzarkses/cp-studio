@@ -1879,3 +1879,46 @@ fn mo_rolls_shapes_of_the_track() {
     );
     assert_eq!(sh.sync, Some(cp_shape::Div::BAR));
 }
+
+/// Le reglage de chaque axe de ROLL se lit et se pose sur sa pastille.
+#[test]
+fn each_roll_axis_has_its_dial() {
+    use crate::roll::{AXES, Axis, AxisOp, Dial, Settings};
+    let mut s = Settings::default();
+    // P : combien de parametres, de 1 a 40.
+    s.set_dial(Axis::Params, 0.0, 1.0);
+    assert_eq!((s.random_min, s.random_max), (1, 40));
+    assert_eq!(s.dial(Axis::Params), Some(Dial::Span(0.0, 1.0)));
+    assert_eq!(s.dial_text(Axis::Params), "1–40");
+    s.reset_dial(Axis::Params);
+    assert_eq!((s.random_min, s.random_max), (3, 8));
+    // Une borne basse ne passe pas la haute.
+    s.set_dial(Axis::Ranges, 0.8, 0.5);
+    assert_eq!((s.range_min, s.range_max), (0.5, 0.5));
+    // Une part.
+    AxisOp::Dial(Axis::Bypass, 0.0, 0.426).apply(&mut s);
+    assert_eq!(s.dial_text(Axis::Bypass), "43 %");
+    // Tout tour complet : lire puis poser ne change rien.
+    for a in AXES {
+        let before = s.clone();
+        match s.dial(a) {
+            Some(Dial::Span(lo, hi)) => s.set_dial(a, lo, hi),
+            Some(Dial::Part(v)) => s.set_dial(a, v, v),
+            None => {}
+        }
+        assert_eq!(s, before, "{a:?}");
+    }
+    // MO arme a 0 % prend sa premiere part ; deja regle, il la garde.
+    assert_eq!(s.mod_prob, 0.0);
+    AxisOp::Arm(Axis::Mods).apply(&mut s);
+    assert!(s.is_armed(Axis::Mods));
+    assert_eq!(s.mod_prob, 0.25);
+    s.set_dial(Axis::Mods, 0.0, 0.6);
+    AxisOp::Arm(Axis::Mods).apply(&mut s);
+    AxisOp::Arm(Axis::Mods).apply(&mut s);
+    assert_eq!(s.mod_prob, 0.6);
+    AxisOp::Only(Axis::Order).apply(&mut s);
+    assert_eq!(s.armed_count(), 1);
+    AxisOp::All.apply(&mut s);
+    assert_eq!(s.armed_count(), 8);
+}

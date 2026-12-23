@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use cp_shape::{Div, Shape};
 
 use crate::model::{Pad, Track};
-use crate::roll::{AXES, Axis, Rng, Settings};
+use crate::roll::{Axis, Rng, Settings};
 use crate::slots::shapes::{Field, from_knob, knob};
 
 // ---------------------------------------------------------------------------
@@ -247,12 +247,6 @@ impl Mode {
 pub const COUNTS: [usize; 5] = [2, 4, 8, 16, 0];
 
 impl Settings {
-    fn arm(&mut self, a: Axis, on: bool) {
-        if let Some(i) = AXES.iter().position(|&x| x == a) {
-            self.armed[i] = on;
-        }
-    }
-
     /// Une zone allumee. Effects est l'axe B ; Chain, l'un de OR ou BY.
     pub fn area_on(&self, a: Area) -> bool {
         match a {
@@ -1455,6 +1449,8 @@ pub enum Op {
     Mode(Mode),
     Preset(Preset),
     LockTouched,
+    /// La pastille d'un axe, ou sa carte.
+    Axis(crate::roll::AxisOp),
 }
 
 /// Ce qu'un changement touche : la piste (son etat se garde avec elle) ou
@@ -1535,6 +1531,10 @@ pub fn apply(op: &Op, t: &mut Track, s: &mut Settings) -> Changed {
         }
         Op::LockTouched => {
             s.lock_touched = !s.lock_touched;
+            Changed::Settings
+        }
+        Op::Axis(o) => {
+            o.apply(s);
             Changed::Settings
         }
     }

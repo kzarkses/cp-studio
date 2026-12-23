@@ -351,7 +351,7 @@ impl App {
             }
         } else if on(Axis::Mods) {
             // « Modulated » a 0 (son defaut) : MO ne lie rien, et le dit.
-            self.fxc_say("MO: Modulated is 0 % (Settings, ROLL)");
+            self.fxc_say("MO is at 0 %: drag its button");
         }
         if on(Axis::Xy) {
             roll::xy(&mut self.fxc.t, pool, s.exclusive_xy, &mut self.fxc.rng);

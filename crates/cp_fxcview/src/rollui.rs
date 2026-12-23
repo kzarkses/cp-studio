@@ -418,6 +418,10 @@ pub struct RollUi {
     pub settings: bool,
     /// L'intensite a l'image d'avant (le curseur part d'elle).
     intensity: f64,
+    /// La carte d'un axe (`axisui`), et le reglage de chacun a l'image
+    /// d'avant (le geste part de lui).
+    pub axis: Option<crate::axisui::AxisCard>,
+    pub(crate) dials: [Option<cp_fxc::roll::Dial>; 8],
 }
 
 /// Un curseur tire (`Drag::RollSlide`).
@@ -430,10 +434,16 @@ pub enum Slide {
     },
     Amount,
     Intensity,
+    /// Le reglage d'un axe (0 sa borne basse, 1 la haute, 2 sa part).
+    Axis {
+        a: cp_fxc::roll::Axis,
+        which: u8,
+        other: f64,
+    },
 }
 
 /// La position (0..1) d'un point sur un curseur horizontal.
-fn along(r: R, x: f32) -> f64 {
+pub(crate) fn along(r: R, x: f32) -> f64 {
     ((x - r.x) / r.w.max(1.0)).clamp(0.0, 1.0) as f64
 }
 
@@ -478,6 +488,10 @@ impl View {
     /// Ferme ce qui est ouvert (le menu d'abord) ; vrai s'il y avait
     /// quelque chose.
     pub(crate) fn roll_close(&mut self) -> bool {
+        if self.roll.axis.take().is_some() {
+            self.mark();
+            return true;
+        }
         if self.roll.menu.take().is_some() {
             self.mark();
             return true;
@@ -492,8 +506,10 @@ impl View {
     /// Avant l'image : ce que le menu doit savoir du modele.
     pub(crate) fn roll_prepare(&mut self, d: &Data) {
         self.roll.intensity = d.roll.intensity;
+        self.roll.dials = cp_fxc::roll::AXES.map(|a| d.roll.dial(a));
         if d.track.is_none() {
             self.roll.menu = None;
+            self.roll.axis = None;
             return;
         }
         let sel = self.sel_slot;
@@ -523,6 +539,12 @@ impl View {
             .is_some_and(|m| !self.items.iter().any(|i| i.ctl == m.ctl));
         if gone {
             self.roll.menu = None;
+            self.mark();
+        }
+        let gone =
+            |c: crate::axisui::AxisCard| !self.items.iter().any(|i| i.ctl == Ctl::RollAxis(c.axis));
+        if self.roll.axis.is_some_and(gone) {
+            self.roll.axis = None;
             self.mark();
         }
     }
@@ -618,6 +640,7 @@ impl View {
                 self.drag = Some(Drag::RollSlide {
                     what: Slide::Range { which, other },
                     r,
+                    fine: None,
                 });
                 Some(range_op(&m.key, which, other, t))
             }
@@ -626,6 +649,7 @@ impl View {
                 self.drag = Some(Drag::RollSlide {
                     what: Slide::Amount,
                     r,
+                    fine: None,
                 });
                 Some(Act::Roll(Op::Amount {
                     key: m.key,
@@ -677,6 +701,7 @@ impl View {
                 self.drag = Some(Drag::RollSlide {
                     what: Slide::Intensity,
                     r,
+                    fine: None,
                 });
                 Op::Intensity(along(r, x))
             }
@@ -701,9 +726,19 @@ impl View {
         Some(Act::Roll(op))
     }
 
-    /// Un curseur de ROLL tire.
-    pub(crate) fn roll_slide(&mut self, what: Slide, r: R, x: f32) -> Option<Act> {
-        let t = along(r, x);
+    /// Un curseur de ROLL tire ; `fine` (Maj a l'appui) : relatif et dix
+    /// fois plus fin, depuis (x, valeur).
+    pub(crate) fn roll_slide(
+        &mut self,
+        what: Slide,
+        r: R,
+        x: f32,
+        fine: Option<(f32, f64)>,
+    ) -> Option<Act> {
+        let t = match fine {
+            Some((x0, v0)) => (v0 + ((x - x0) / r.w.max(1.0)) as f64 * 0.1).clamp(0.0, 1.0),
+            None => along(r, x),
+        };
         Some(match what {
             Slide::Range { which, other } => {
                 let k = self.roll.menu.as_ref()?.key.clone();
@@ -714,6 +749,7 @@ impl View {
                 v: t,
             }),
             Slide::Intensity => Act::Roll(Op::Intensity(t)),
+            Slide::Axis { a, which, other } => crate::axisui::dial_op(a, which, other, t),
         })
     }
 }
@@ -837,9 +873,18 @@ pub enum RLook {
     },
     /// Le pied du popover : « Each ROLL is one undo step », Ctrl+Z.
     Foot,
+    /// La pastille d'un axe (`axisui`) : son nom, son reglage ecrit et trace,
+    /// armee, sa carte ouverte.
+    Axis {
+        label: &'static str,
+        value: String,
+        dial: Option<cp_fxc::roll::Dial>,
+        on: bool,
+        lit: bool,
+    },
 }
 
-fn roll_item(b: &mut B, r: R, ctl: Ctl, l: RLook, tip: &str) {
+pub(crate) fn roll_item(b: &mut B, r: R, ctl: Ctl, l: RLook, tip: &str) {
     b.push(r, ctl, Look::Roll(Box::new(l)), tip);
 }
 
@@ -1251,6 +1296,15 @@ pub(crate) fn draw(
                 }
             }
         }
+        RLook::Axis {
+            label,
+            value,
+            dial,
+            on,
+            lit,
+        } => {
+            crate::axisui::draw_chip(cv, text, tk, r, hov, label, value, *dial, *on, *lit);
+        }
         RLook::TextBtn(label) => {
             if hov {
                 rrect(cv, r.x, r.y, r.w, r.h, tk.r.cell, c.raised);
@@ -1634,22 +1688,15 @@ pub(crate) fn pad_area(b: &mut B, v: &View, d: &Data, ix: f32, iw: f32, y: f32) 
     // Les huit axes, en deux rangees de quatre.
     let ag = tk.sp.x3;
     let aw = ((iw - 3.0 * ag) / 4.0).floor();
-    let ah = tk.h.md;
-    for (i, a) in cp_fxc::roll::AXES.iter().enumerate() {
-        b.chip_k(
-            R::new(
-                ix + (aw + ag) * (i % 4) as f32,
-                y + (ah + ag) * (i / 4) as f32,
-                aw,
-                ah,
-            ),
-            Ctl::RollAxis(i as u8),
-            a.chip(),
-            d.roll.armed[i],
-            true,
-            Chip::Axis,
-            &format!("{} — click to arm, right-click: roll it now, arm", a.tip()),
+    let ah = tk.s(26.0);
+    for i in 0..cp_fxc::roll::AXES.len() {
+        let r = R::new(
+            ix + (aw + ag) * (i % 4) as f32,
+            y + (ah + ag) * (i / 4) as f32,
+            aw,
+            ah,
         );
+        crate::axisui::chip(b, v, d, r, i);
     }
     y += 2.0 * ah + ag + gap;
     // Le resume de la portee : un clic ouvre les reglages.
@@ -1749,6 +1796,9 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
     }
     if let Some(m) = &v.roll.menu {
         knob_menu(b, v, d, m, w, h);
+    }
+    if let Some(m) = &v.roll.axis {
+        crate::axisui::card(b, d, m, w, h);
     }
 }
 

@@ -561,6 +561,11 @@ impl App {
             }
             Act::Roll(op) => self.fxc_roll_op(&op),
             Act::RollBack(i) => self.fxc_roll_back(i),
+            Act::RollAxis(i) => {
+                if let Some(&a) = AXES.get(i as usize) {
+                    self.fxc_roll(Some(a));
+                }
+            }
             Act::Reset(c) => self.fxc_reset(c),
             Act::Drop(slot, c) => self.fxc_drop(slot, c),
             Act::MapToggle(c) => self.fxc_map_toggle(c),
@@ -824,9 +829,9 @@ impl App {
             }
             Ctl::Roll => self.fxc_roll(None),
             Ctl::RollAxis(i) => {
-                let i = i as usize;
-                self.fxc.roll.armed[i] = !self.fxc.roll.armed[i];
-                self.fxc.prefs_dirty = true;
+                if let Some(&a) = AXES.get(i as usize) {
+                    self.fxc_roll_op(&rollall::Op::Axis(roll::AxisOp::Arm(a)));
+                }
             }
             Ctl::MacroDot(n) => self.fxc.view.sel_slot = 210 + n as i32,
             Ctl::Tab(i) => {
@@ -1915,37 +1920,6 @@ impl App {
                     2 => self.fxc.view.open_roll_settings(),
                     i @ 10..=12 => {
                         rollall::PRESETS[(i - 10) as usize].apply(&mut self.fxc.roll);
-                        self.fxc.prefs_dirty = true;
-                    }
-                    _ => {}
-                }
-            }
-            Ctl::RollAxis(i) => {
-                let Some(&a) = AXES.get(i as usize) else {
-                    return;
-                };
-                let armed = self.fxc.roll.armed[i as usize];
-                let e = vec![
-                    MenuEntry::item(1, "Roll this axis now"),
-                    MenuEntry::check(2, "Armed (rolled by ROLL)", armed),
-                    MenuEntry::Sep,
-                    MenuEntry::item(3, "Arm only this axis"),
-                    MenuEntry::item(4, "Arm every axis"),
-                ];
-                match self.fxc_popup(x, y, &e) {
-                    1 => self.fxc_roll(Some(a)),
-                    2 => {
-                        self.fxc.roll.armed[i as usize] = !armed;
-                        self.fxc.prefs_dirty = true;
-                    }
-                    3 => {
-                        for (k, v) in self.fxc.roll.armed.iter_mut().enumerate() {
-                            *v = k == i as usize;
-                        }
-                        self.fxc.prefs_dirty = true;
-                    }
-                    4 => {
-                        self.fxc.roll.armed = [true; 8];
                         self.fxc.prefs_dirty = true;
                     }
                     _ => {}

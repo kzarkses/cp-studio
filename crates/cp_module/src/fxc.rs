@@ -367,7 +367,7 @@ impl CPart {
             hide_list: hide_list(&hide_src),
             ask: Default::default(),
             follow_master: r.ext_get(SECTION, "fxc_follow_master").as_deref() == Some("1"),
-            settings_section: crate::fxc_settings::SECTION_ROLL,
+            settings_section: crate::fxc_settings::SECTION_PARAMS,
             show_hidden: r.ext_get(SECTION, "fxc_show_hidden").as_deref() == Some("1"),
             last_frame: None,
             anim_until: None,
