@@ -6,8 +6,8 @@
 //!
 //! - AltGr : Windows l'annonce Ctrl + Alt. Pour la souris c'est Alt, tout
 //!   court ; pour le clavier rien ne change (AltGr ecrit des caracteres).
-//!   L'editeur et la Session, ou Ctrl + Alt a un sens a lui (celui de
-//!   REAPER : une ligne de notes, armer cette piste seule), le gardent.
+//!   L'editeur, Guitar Tab et la Session, ou Ctrl + Alt a un sens a lui
+//!   (celui de REAPER : une ligne de notes, cette piste seule), le gardent.
 //! - Alt relache seul ouvre la barre de menus : Windows ne sait pas que
 //!   nous avons pris le clic ou la molette entre les deux. Le relachement
 //!   qui suit un geste est donc a nous.

@@ -156,7 +156,7 @@ impl App {
         self.last_mods = md;
         if let Some(w) = self.gt.win.as_ref().map(|w| w.hwnd) {
             if let Some((x, y)) = Self::mouse_over(w) {
-                ui::set_pointer(self.gt.arr.pointer(x, y, crate::hand_mods()));
+                ui::set_pointer(self.gt.arr.pointer(x, y, md));
                 return;
             }
         }

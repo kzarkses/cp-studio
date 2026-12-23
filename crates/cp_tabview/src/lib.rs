@@ -225,6 +225,9 @@ pub struct Synth {
     pub mono: bool,
 }
 
+/// Les defauts du synthe (ceux de son effet) : timbre, tenue en secondes.
+const SYNTH_DEFAULTS: [f32; 2] = [0.55, 1.2];
+
 /// Les couches d'une piste.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
@@ -835,6 +838,11 @@ pub enum Act {
         idx: usize,
         on: bool,
     },
+    /// Enlever un effet de la guitare (Alt + clic, son menu).
+    FxDelete {
+        t: usize,
+        idx: usize,
+    },
     /// Ajouter un effet a la guitare (le navigateur d'effets).
     FxAdd {
         t: usize,
@@ -1237,6 +1245,8 @@ pub struct Arr {
     pub(crate) boxes: Vec<HBox>,
     pub(crate) hover: Hit,
     drag: Option<Drag>,
+    /// Un curseur du panneau tenu avec Maj : la souris et sa place alors.
+    slide_from: Option<(f32, f32)>,
     /// Le premier chiffre d'une case tapee (pour « 12 »), et quand.
     digit: Option<(i32, Instant)>,
     /// La selection retenue par cles (GUID de l'item, cle de la note) pour
@@ -1517,6 +1527,7 @@ impl Arr {
             boxes: Vec::new(),
             hover: Hit::None,
             drag: None,
+            slide_from: None,
             digit: None,
             sel_key: None,
             dirty: true,
@@ -2265,17 +2276,32 @@ impl Arr {
     // Les gestes
     // -----------------------------------------------------------------------
 
-    fn slider_value(&self, k: u8, x: f32, synth: bool) -> f32 {
+    /// La place d'un curseur du panneau (0..1), la souris en `x`. Maj
+    /// (`fine`) : dix fois plus fin, depuis `cur`, sa place d'avant : il ne
+    /// saute pas.
+    fn slide(&mut self, x: f32, fine: bool, cur: f32) -> f32 {
         let l = self.lay;
         let x0 = l.panel_x + draw::SLIDER_X * self.scale;
         let w = (l.w - x0 - draw::SLIDER_R * self.scale).max(10.0);
-        let _ = (k, synth);
-        ((x - x0) / w).clamp(0.0, 1.0)
+        let p = if fine {
+            let (xa, pa) = *self.slide_from.get_or_insert((x, cur));
+            pa + (x - xa) / w * 0.1
+        } else {
+            self.slide_from = None;
+            (x - x0) / w
+        };
+        p.clamp(0.0, 1.0)
     }
 
-    fn set_slider(&mut self, k: u8, x: f32) -> Option<Act> {
-        let tv = self.slider_value(k, x, false);
+    fn set_slider(&mut self, k: u8, x: f32, fine: bool) -> Option<Act> {
         let (t, i) = self.sel_item()?;
+        let d = &self.item(t, i)?.detect;
+        let cur = match k {
+            0 => (d.onset - 0.05) / 0.9,
+            1 => (d.frame - 0.05) / 0.9,
+            _ => ((d.min_ms - 20.0) / 380.0) as f32,
+        };
+        let tv = self.slide(x, fine, cur);
         let range = self.range;
         let it = self.item_mut(t, i)?;
         // Les seuils de 0,05 a 0,95 au centieme ; la note la plus courte de
@@ -2290,9 +2316,14 @@ impl Arr {
         Some(Act::Detect { t, i, range })
     }
 
-    fn set_synth_slider(&mut self, k: u8, x: f32) -> Option<Act> {
-        let tv = self.slider_value(k, x, true);
+    fn set_synth_slider(&mut self, k: u8, x: f32, fine: bool) -> Option<Act> {
         let t = self.sel_track()?;
+        let sy = self.tracks.get(t)?.head.synth.as_ref()?;
+        let cur = match k {
+            1 => sy.tone,
+            _ => (sy.sustain - 0.1) / 5.9,
+        };
+        let tv = self.slide(x, fine, cur);
         let sy = self.tracks.get_mut(t)?.head.synth.as_mut()?;
         let v = match k {
             1 => {
@@ -2621,8 +2652,10 @@ impl Arr {
                         self.dirty = true;
                         return None;
                     }
-                    Some(Drag::Slider(k)) => return self.set_slider(k, x),
-                    Some(Drag::SynthSlider(k)) => return self.set_synth_slider(k, x),
+                    Some(Drag::Slider(k)) => return self.set_slider(k, x, mods.shift),
+                    Some(Drag::SynthSlider(k)) => {
+                        return self.set_synth_slider(k, x, mods.shift);
+                    }
                     Some(Drag::Fader {
                         t,
                         tab,
@@ -3164,6 +3197,11 @@ impl Arr {
                     i: Some(i),
                     n: None,
                 }));
+                // Alt l'enleve ; le double-clic aussi, c'est son defaut.
+                if dbl || mods.alt {
+                    let len = 0.0;
+                    return Some(Act::FadeItem { t, i, fade_in, len });
+                }
                 let it = self.item(t, i)?;
                 let len = if fade_in { it.fade_in } else { it.fade_out };
                 self.drag = Some(Drag::Fade { t, i, fade_in, len });
@@ -3175,6 +3213,11 @@ impl Arr {
                     i: Some(i),
                     n: None,
                 }));
+                // Alt + clic : la prise s'en va, par son audio seulement (son
+                // MIDI vient d'elle).
+                if mods.alt && lane == Lane::Audio {
+                    return Some(Act::DeleteItem { t, i });
+                }
                 if dbl && lane == Lane::Midi {
                     return Some(Act::OpenMidi { t, i });
                 }
@@ -3215,6 +3258,10 @@ impl Arr {
             Hit::Ruler => {
                 let q = self.cursor_q(x, mods);
                 self.range = None;
+                // Alt : la plage seule s'en va, comme dans l'editeur.
+                if mods.alt {
+                    return None;
+                }
                 self.drag = Some(Drag::Range { q0: q });
                 Some(Act::Seek(q))
             }
@@ -3253,12 +3300,18 @@ impl Arr {
             | Hit::PgFit(_)
             | Hit::PgExport(_) => None,
             Hit::Fx(t) => Some(Act::TrackFx { t }),
-            Hit::FxRow(k) => {
+            Hit::FxRow(k) if mods.alt => {
+                let t = self.sel_track()?;
+                let idx = self.tracks.get(t)?.head.fx.get(k)?.idx;
+                Some(Act::FxDelete { t, idx })
+            }
+            Hit::FxRow(k) if !mods.shift && !mods.ctrl => {
                 let t = self.sel_track()?;
                 let idx = self.tracks.get(t)?.head.fx.get(k)?.idx;
                 Some(Act::FxOpen { t, idx })
             }
-            Hit::FxPower(k) => {
+            // Son interrupteur ; Maj ou Ctrl sur sa rangee aussi.
+            Hit::FxPower(k) | Hit::FxRow(k) => {
                 let t = self.sel_track()?;
                 // Montre tout de suite ; la relecture de REAPER confirmera.
                 let f = self.tracks.get_mut(t)?.head.fx.get_mut(k)?;
@@ -3364,11 +3417,23 @@ impl Arr {
             }
             Hit::Slider(k) => {
                 self.drag = Some(Drag::Slider(k));
-                self.set_slider(k, x)
+                self.slide_from = None;
+                self.set_slider(k, x, mods.shift)
+            }
+            Hit::SynthSlider(k) if dbl => {
+                let t = self.sel_track()?;
+                let sy = self.tracks.get_mut(t)?.head.synth.as_mut()?;
+                let v = SYNTH_DEFAULTS[(k != 1) as usize];
+                match k {
+                    1 => sy.tone = v,
+                    _ => sy.sustain = v,
+                }
+                Some(Act::Synth { t, p: k, v })
             }
             Hit::SynthSlider(k) => {
                 self.drag = Some(Drag::SynthSlider(k));
-                self.set_synth_slider(k, x)
+                self.slide_from = None;
+                self.set_synth_slider(k, x, mods.shift)
             }
             Hit::SynthMono => {
                 let t = self.sel_track()?;
@@ -3734,7 +3799,10 @@ impl Arr {
                         "{}\nDrag: move (Shift: no snap, Ctrl: copy) \u{00b7} double-click: editor",
                         it.name
                     ),
-                    Lane::Audio => format!("{}\nDrag: move (Shift: no snap, Ctrl: copy)", it.name),
+                    Lane::Audio => format!(
+                        "{}\nDrag: move (Shift: no snap, Ctrl: copy) \u{00b7} Alt+click: delete",
+                        it.name
+                    ),
                     _ => it.name.clone(),
                 }
             }
@@ -3771,7 +3839,10 @@ impl Arr {
             Hit::FxRow(k) => {
                 let t = self.sel_track()?;
                 let f = self.tracks.get(t)?.head.fx.get(k)?;
-                format!("{}\nClick: open \u{00b7} right-click: more", f.name)
+                format!(
+                    "{}\nClick: open \u{00b7} Shift: bypass \u{00b7} Alt: remove \u{00b7} right-click: more",
+                    f.name
+                )
             }
             Hit::FxPower(_) => "On / bypass".into(),
             Hit::FxAdd => "Add an effect to this guitar".into(),

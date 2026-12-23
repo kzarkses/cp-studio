@@ -1227,7 +1227,9 @@ impl Arr {
         match *ev {
             Ev::Move { x, y, mods } => {
                 match self.drag {
-                    Some(Drag::PgSlider(k)) => return Some(self.pages_slider(k, x)),
+                    Some(Drag::PgSlider(k)) => {
+                        return Some(self.pages_slider(k, x, mods.shift));
+                    }
                     Some(Drag::PgGrip { x0, .. }) => {
                         if let Some(Drag::PgGrip { dx, .. }) = self.drag.as_mut() {
                             *dx = x - x0;
@@ -1351,7 +1353,8 @@ impl Arr {
                     return None;
                 }
                 let pg = self.pages.as_mut()?;
-                if mods.ctrl {
+                // Une feuille n'a qu'un zoom : Maj et Ctrl le font tous deux.
+                if mods.ctrl || mods.shift {
                     let (pw, _, _) = {
                         let setup = self.tracks.get(t)?.head.page.clone();
                         let pg = self.pages.as_ref()?;
@@ -1374,7 +1377,9 @@ impl Arr {
                         | Hit::PgCheck(_)
                         | Hit::PgSlider(_)
                         | Hit::PgAuto
-                        | Hit::PgText(_) => return Some(self.pages_panel_down(h, x, y)),
+                        | Hit::PgText(_) => {
+                            return Some(self.pages_panel_down(h, x, y, dbl, mods));
+                        }
                         Hit::PgGuitar | Hit::PgZoom(_) | Hit::PgFit(_) | Hit::PgExport(_) => {
                             return Some(self.pages_bar_down(h));
                         }
@@ -1511,6 +1516,24 @@ impl Arr {
         mods: Mods,
     ) -> Option<Act> {
         match h {
+            // Alt + clic efface, avant le double-clic (deux de suite) : la
+            // note seule, le texte ; un reglage revient a celui du moteur.
+            PHit::Note { key, .. } if mods.alt => {
+                if self.pages.as_ref()?.compact() {
+                    return None;
+                }
+                self.pages_pick(&[key], Pick::Replace);
+                self.delete_chosen()
+            }
+            PHit::Text { i } if mods.alt => self.pages_drop_text(t, i),
+            PHit::Bar { m, .. } if dbl || mods.alt => self.page_done(t, |s| {
+                s.set_width(m - 1, 1.0);
+                s.set_width(m, 1.0);
+            }),
+            PHit::Space { p, k } if dbl || mods.alt => {
+                let key = self.pages.as_ref()?.sys(p, k)?.key;
+                self.page_done(t, |s| s.set_space(key, 0.0))
+            }
             PHit::Note { key, .. } if dbl => {
                 // Retour aux pistes, la note choisie.
                 let found = self
@@ -2085,20 +2108,24 @@ impl Arr {
             0x47 if any && !m.ctrl => Some(self.pages_arrange(t, !m.shift)),
             vk::DELETE | vk::BACK if text.is_some() => {
                 let i = text?;
-                if let Some(pg) = self.pages.as_mut() {
-                    pg.text_sel = None;
-                }
-                Some(self.page_done(t, |s| {
-                    if i < s.texts.len() {
-                        s.texts.remove(i);
-                    }
-                }))
+                Some(self.pages_drop_text(t, i))
             }
             vk::DELETE | vk::BACK if any && !self.pages.as_ref()?.compact() => {
                 Some(self.delete_chosen())
             }
             _ => None,
         }
+    }
+
+    fn pages_drop_text(&mut self, t: usize, i: usize) -> Option<Act> {
+        if let Some(pg) = self.pages.as_mut() {
+            pg.text_sel = None;
+        }
+        self.page_done(t, |s| {
+            if i < s.texts.len() {
+                s.texts.remove(i);
+            }
+        })
     }
 
     /// Les touches que le mode Pages prend (en plus de celles de la vue).
@@ -2487,7 +2514,14 @@ impl Arr {
     }
 
     /// Un clic dans le panneau de la page (ses cibles sont dans `boxes`).
-    pub(crate) fn pages_panel_down(&mut self, h: Hit, x: f32, y: f32) -> Option<Act> {
+    pub(crate) fn pages_panel_down(
+        &mut self,
+        h: Hit,
+        x: f32,
+        y: f32,
+        dbl: bool,
+        mods: Mods,
+    ) -> Option<Act> {
         let t = self.pages.as_ref()?.t;
         match h {
             Hit::PgSeg { g, v } => self.page_done(t, |s| match g {
@@ -2518,10 +2552,19 @@ impl Arr {
                 _ => s.per_line = v,
             }),
             Hit::PgCheck(_) => self.page_done(t, |s| s.repeats = !s.repeats),
+            Hit::PgSlider(k) if dbl => {
+                let d = PageSetup::default();
+                self.page_done(t, |s| match k {
+                    0 => s.size = d.size,
+                    1 => s.margin = d.margin,
+                    _ => s.spacing = d.spacing,
+                })
+            }
             Hit::PgSlider(k) => {
                 self.pages_begin();
                 self.drag = Some(Drag::PgSlider(k));
-                self.pages_slider(k, x)
+                self.slide_from = None;
+                self.pages_slider(k, x, mods.shift)
             }
             Hit::PgAuto => self.page_done(t, PageSetup::clear_layout),
             Hit::PgText(which) => Some(Act::PageText { t, which, x, y }),
@@ -2530,9 +2573,15 @@ impl Arr {
     }
 
     /// Un curseur du panneau de la page, la souris a `x`.
-    pub(crate) fn pages_slider(&mut self, k: u8, x: f32) -> Option<Act> {
+    pub(crate) fn pages_slider(&mut self, k: u8, x: f32, fine: bool) -> Option<Act> {
         let t = self.pages.as_ref()?.t;
-        let v = self.slider_value(k, x, false);
+        let s = &self.tracks.get(t)?.head.page;
+        let cur = match k {
+            0 => (s.size - 0.5) / 1.1,
+            1 => (s.margin - 5.0) / 30.0,
+            _ => (s.spacing - 0.3) / 3.7,
+        };
+        let v = self.slide(x, fine, cur);
         self.page_changed(t, |s| match k {
             0 => s.size = ((0.5 + v * 1.1) * 20.0).round() / 20.0,
             1 => s.margin = (5.0 + v * 30.0).round(),
