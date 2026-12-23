@@ -12,7 +12,7 @@
 //! Init refait ne change rien, Ctrl+Z rend tout.
 
 use cp_fxc::convert::{SG_DEFAULTS, sg_to_source, sgi};
-use cp_fxc::model::pkey;
+use cp_fxc::model::{PState, pkey};
 use cp_fxc::slots::{FxKind, bridge, kbd, mix, notes, sg, shapes};
 use cp_fxcview::{Act, Ctl, panels};
 use cp_sys::fxc::Tk;
@@ -164,6 +164,10 @@ impl App {
             "shape_live_b" => self.fxc_selftest_shape_live(1),
             "shape_live_c" => self.fxc_selftest_shape_live(2),
             "shape_live_d" => self.fxc_selftest_shape_live(3),
+            "pad_knob_a" => self.fxc_selftest_pad_knob(0),
+            "pad_knob_b" => self.fxc_selftest_pad_knob(1),
+            "pad_knob_c" => self.fxc_selftest_pad_knob(2),
+            "pad_knob_d" => self.fxc_selftest_pad_knob(3),
             "src_check" => match (self.fxc.tk, self.fxc_source_fx()) {
                 (Some(t), Some(fx)) => {
                     // Poser la Source montre son onglet : la suite du test
@@ -606,12 +610,7 @@ impl App {
             if let Some(s) = a.fxc_source_fx() {
                 let g = a.fxc.chain.fx[s].guid.clone();
                 for p in (0..cp_source::N_PARAMS).filter(|&p| cp_source::is_saved(p)) {
-                    let led = a
-                        .fxc
-                        .t
-                        .params
-                        .get(&pkey(&g, p))
-                        .is_some_and(|ps| ps.sel && !ps.srcs.is_empty());
+                    let led = a.fxc.t.params.get(&pkey(&g, p)).is_some_and(PState::led);
                     if !led {
                         v.push((p, a.r.xc_get(t, s, p)));
                     }
@@ -1510,6 +1509,124 @@ impl App {
                 format!("slive c played={played:.3} label={label}")
             }
             _ => format!("slive d undone={:.3}", out(&r)),
+        }
+    }
+
+    /// UN BOUTON DE LA SOURCE SOUS LE PAD, comme ROLL l'y met (`rollmod::xy`),
+    /// en quatre pas :
+    /// 0. RESO part sous un axe du pad : son lien est pose ;
+    /// 1. la fenetre l'habille (son anneau) ; il se tourne a 0,8 : sa base,
+    ///    et celle du lien ;
+    /// 2. le pad bouge : la base tient, la valeur jouee est la base et la
+    ///    course ; Alt+clic le relache ;
+    /// 3. le reglage a garde la base tournee ; il revient a son defaut.
+    fn fxc_selftest_pad_knob(&mut self, step: u8) -> String {
+        use cp_fxc::roll::Settings;
+        use cp_fxc::rollall::{Area, key};
+        use cp_source::p::RESO;
+        let r = self.r;
+        let Some((t, sfx)) = self.fxc_selftest_init_track() else {
+            return "pknob src=0".into();
+        };
+        let c = Ctl::Js(panels::SRC, RESO);
+        let k = pkey(&self.fxc.chain.fx[sfx].guid, RESO);
+        let ours = |a: &App| a.fxc_owned(&a.fxc_cur(t, sfx, RESO)) as u8;
+        // La base que le lien porte dans REAPER.
+        let held = |r: &cp_sys::reaper::Reaper| {
+            r.xc_cfg(t, sfx, &format!("param.{RESO}.mod.baseline"))
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .unwrap_or(-1.0)
+        };
+        let base = |a: &App| a.fxc.t.params.get(&k).map_or(-1.0, |p| p.base);
+        let live = |a: &App| a.fxc.source.as_ref().map_or(-1.0, |j| j.n(RESO));
+        match step {
+            0 => {
+                let mut w = self.fxc_roll_world();
+                w.knobs.retain(|x| x.key == key::src(RESO));
+                let mut s = Settings {
+                    random_min: 1,
+                    random_max: 1,
+                    range_min: 0.4,
+                    range_max: 0.4,
+                    ..Settings::default()
+                };
+                s.set_area(Area::Src, true);
+                let ctx = self.fxc_roll_ctx();
+                let v = self.fxc_read_norm(&k);
+                self.fxc.t.pad.nav_on = false;
+                let (ax, ay) = (self.fxc.t.pad.ax, self.fxc.t.pad.ay);
+                self.fxc_pad_to(ax, ay);
+                let on =
+                    cp_fxc::rollmod::xy(&mut self.fxc.t, &w, &s, &ctx, &mut self.fxc.rng, &|_| v);
+                self.fxc_ensure_bridge();
+                self.fxc_changed();
+                self.fxc_sync_tick(false);
+                self.fxc_sync_tick(false);
+                let pad = self.fxc.t.params.get(&k).is_some_and(PState::pad_drives);
+                format!(
+                    "pknob a on={} pad={} link={}",
+                    on.len(),
+                    pad as u8,
+                    ours(self)
+                )
+            }
+            1 => {
+                if self.fxc.win.is_none() {
+                    self.fxc_open();
+                }
+                let open = std::mem::replace(&mut self.fxc.view.src_open, 0xff);
+                self.fxc.view.show_panel("source");
+                self.fxc.view.mark_full();
+                self.fxc_render(true);
+                let ring = self.fxc.view.items().iter().any(|i| {
+                    i.ctl == c
+                        && matches!(&i.look, cp_fxcview::Look::Knob { rings, .. } if !rings.is_empty())
+                });
+                self.fxc.view.src_open = open;
+                self.fxc.view.show_panel("fx");
+                self.fxc_act(Act::Value(c.clone(), 0.8));
+                self.fxc_act(Act::End(c));
+                self.fxc_sync_tick(false);
+                format!(
+                    "pknob b ring={} base={:.3} held={:.3} link={}",
+                    ring as u8,
+                    base(self),
+                    held(&r),
+                    ours(self)
+                )
+            }
+            2 => {
+                let pad = self.fxc.t.pad.clone();
+                self.fxc_pad_to(pad.ax - 0.3, pad.ay - 0.3);
+                self.fxc_sync_tick(false);
+                self.fxc_frame_sources();
+                let want = self.fxc.t.params.get(&k).map_or(-1.0, |ps| {
+                    let span = ps.span(0, pad.gesture_range);
+                    cp_fxc::pad::pad_value(ps.base, span, ps.x, ps.y, &self.fxc.t.pad)
+                });
+                let line = format!(
+                    "pknob c base={:.3} held={:.3} live={:.3} want={want:.3} read={:.3}",
+                    base(self),
+                    held(&r),
+                    live(self),
+                    r.xc_get(t, sfx, RESO)
+                );
+                self.fxc_pad_to(pad.ax, pad.ay);
+                self.fxc_act(Act::Click(
+                    c,
+                    Mods {
+                        alt: true,
+                        ..Mods::default()
+                    },
+                ));
+                self.fxc_sync_tick(false);
+                format!("{line} released={}", 1 - ours(self))
+            }
+            _ => {
+                let kept = r.xc_get(t, sfx, RESO);
+                self.fxc_act(Act::Reset(c));
+                format!("pknob d kept={kept:.3}")
+            }
         }
     }
 }

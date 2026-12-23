@@ -226,7 +226,8 @@ pub struct Data<'a> {
     pub morph: Option<f64>,
     pub roll: &'a Settings,
     pub links: usize,
-    pub modulated: usize,
+    /// Les parametres menes, par une source ou par le pad (`PState::led`).
+    pub led: usize,
     /// La valeur vive de chaque source (0..1).
     pub src: &'a BTreeMap<i32, f64>,
     pub msg: Option<&'a str>,

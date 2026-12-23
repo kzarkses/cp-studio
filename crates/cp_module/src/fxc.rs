@@ -863,11 +863,7 @@ impl App {
             }
         };
         let morph = (p.t.morph_a.is_some() && p.t.morph_b.is_some()).then_some(p.morph);
-        let modulated =
-            p.t.params
-                .values()
-                .filter(|s| s.sel && !s.srcs.is_empty())
-                .count();
+        let led = p.t.params.values().filter(|s| s.led()).count();
         let d = Data {
             track: name.as_deref(),
             track_guid: &p.guid,
@@ -897,7 +893,7 @@ impl App {
             morph,
             roll: &p.roll,
             links: p.plan.links.len(),
-            modulated,
+            led,
             src: &p.src,
             msg: msg.as_deref(),
             kb_note: p.kb_note,

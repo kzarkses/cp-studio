@@ -1263,14 +1263,7 @@ impl App {
                 && (ps.x || ps.y)
                 && ps.srcs.len() < 4
             {
-                let dx = pad.x - pad.ax;
-                let dy = pad.y - pad.ay;
-                let d = match (ps.x, ps.y) {
-                    (true, true) => (dx + dy) / 2.0,
-                    (true, false) => dx,
-                    _ => dy,
-                };
-                sum += ps.span(0, g) * d;
+                sum += ps.span(0, g) * cp_fxc::pad::pad_delta(ps.x, ps.y, pad);
             }
             sum = sum.clamp(-1.0, 1.0);
         }

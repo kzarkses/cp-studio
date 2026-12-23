@@ -794,7 +794,7 @@ fn the_well_shrinks_gracefully() {
     }
 }
 
-/// UN BOUTON MENE PAR UNE SOURCE : le puits montre sa base (la valeur lue
+/// UN BOUTON MENE (une source, le pad) : le puits montre sa base (la valeur lue
 /// est modulee), comme le bouton.
 #[test]
 fn a_modulated_knob_shapes_the_well_by_its_base() {
@@ -811,12 +811,15 @@ fn a_modulated_knob_shapes_the_well_by_its_base() {
     let mut a = Amp::new();
     a.j.norm[p::ATTACK] = 0.1;
     let mut v = source_view();
-    let d = Data {
-        modulated: 1,
-        ..a.data(&w, &p_)
-    };
-    v.layout(&d, &his_theme(), W, H);
     let mut k = a.knobs();
     k.set(Stage::Atk, 0.5);
+    v.layout(&a.data(&w, &p_), &his_theme(), W, H);
+    assert_eq!(look(&v).shape, srcamp::shape(&k, None, Tempo::default()));
+    // Le pad le mene : pareil.
+    let ps = w.t.params.get_mut(&pkey("{SRC}", p::ATTACK)).unwrap();
+    ps.srcs.clear();
+    assert!(ps.pad_drives());
+    let p_ = plan(&w.t, &chain(), &Ctx::default());
+    v.layout(&a.data(&w, &p_), &his_theme(), W, H);
     assert_eq!(look(&v).shape, srcamp::shape(&k, None, Tempo::default()));
 }

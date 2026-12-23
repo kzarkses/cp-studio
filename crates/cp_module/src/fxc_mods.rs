@@ -81,7 +81,7 @@ impl App {
 
     /// La forme d'un slot telle qu'elle joue : ses points (gardes), ses
     /// reglages et son interrupteur (lus du JSFX de la piste montree). Un
-    /// reglage que des sources menent rend SA BASE (celle du modele), pas la
+    /// reglage mene (des sources, le pad) rend SA BASE (celle du modele), pas la
     /// valeur menee que le curseur porte a cet instant : une forme reecrite
     /// (un point tire, 25 fois par seconde) recrivait sinon cette valeur
     /// perimee dans le curseur mene, et la table de CP Source changeait a
@@ -102,7 +102,7 @@ impl App {
                 .t
                 .params
                 .get(&cp_fxc::model::pkey(guid?, p))
-                .filter(|ps| ps.sel && !ps.srcs.is_empty())?;
+                .filter(|ps| ps.led())?;
             Some(shapes::raw(p, ps.base))
         };
         let s = cp_shape::jsfx::read(points_from, |f| {

@@ -29,13 +29,12 @@
 //! sur toute la largeur, les boutons, la queue).
 
 use cp_fxc::house::{self, Kind, Tail};
-use cp_fxc::links::mod_window;
 use cp_fxc::model::pkey;
 use cp_gfx::text::Align;
 use cp_ui::Icon;
 
 use crate::build::{
-    B, Chip, F, Look, Shade, Tone, knob_depth, link_center, param_tip, rings_of, src_color,
+    B, Chip, F, Look, Shade, Tone, first_window, knob_depth, param_tip, rings_of, src_color,
 };
 use crate::devdisp::{self, In, MAXP};
 use crate::{Ctl, Data, FxRow, ParamRow, R, View};
@@ -156,10 +155,7 @@ fn mod_band(d: &Data, f: &FxRow, kind: Kind) -> Option<(f32, f32)> {
         Kind::Comb => |n: f64| (n * 250f64.ln() / 1000f64.ln()) as f32,
         _ => return None,
     };
-    let ps = d.t.params.get(&pkey(&f.guid, 0)).filter(|p| p.sel)?;
-    let s = ps.srcs.first()?;
-    let c = link_center(d, s.slot, s.pol);
-    let (lo, hi) = mod_window(ps.base, ps.span(0, d.t.pad.gesture_range), c);
+    let (lo, hi) = first_window(d, d.t.params.get(&pkey(&f.guid, 0))?)?;
     Some((to_x(lo), to_x(hi)))
 }
 

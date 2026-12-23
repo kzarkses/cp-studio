@@ -195,6 +195,15 @@ impl PState {
     pub fn pad_drives(&self) -> bool {
         self.sel && self.srcs.is_empty() && (self.x || self.y)
     }
+
+    /// Quelque chose mene ce parametre : ses sources, ou le pad. Sa valeur
+    /// lue est alors celle que le lien joue ; ce qui est a lui est sa base :
+    /// un geste l'ecrit (le lien reecrirait le parametre), un bouton la
+    /// montre. A demander partout ou « module » compte ; « des sources »
+    /// seulement (leur liste, leurs montants) : `srcs`.
+    pub fn led(&self) -> bool {
+        self.sel && (!self.srcs.is_empty() || self.x || self.y)
+    }
 }
 
 /// Le mouvement du pad.

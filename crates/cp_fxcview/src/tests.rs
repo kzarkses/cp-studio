@@ -234,7 +234,7 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
         morph: None,
         roll: &w.roll,
         links: 3,
-        modulated: 1,
+        led: w.t.params.values().filter(|p| p.led()).count(),
         src: &w.src,
         msg: None,
         kb_note: None,
@@ -2733,6 +2733,132 @@ fn a_modulated_source_knob_and_its_drawing_follow_every_frame() {
     let dmg = v.damage().expect("une partie seulement");
     let area: f32 = dmg.iter().map(|r| r.w * r.h).sum();
     assert!(area < 0.3 * 1500.0 * 820.0, "{area} {dmg:?}");
+}
+
+/// UN BOUTON DE LA SOURCE SOUS LE PAD (ROLL les y met) : il montre sa base,
+/// l'anneau de sa course, le point que le pad joue, et dit quel axe le mene ;
+/// un geste et la molette partent de la base, pas de la valeur jouee.
+#[test]
+fn a_source_knob_under_the_pad_is_dressed_and_turns_from_its_base() {
+    use cp_source::{PARAMS, layer_param, p};
+    let mut w = world();
+    let follow = |t: &mut Track, key: String, x: bool| {
+        t.params.insert(
+            key,
+            PState {
+                sel: true,
+                base: 0.5,
+                range: 0.4,
+                x,
+                y: !x,
+                ..PState::default()
+            },
+        );
+    };
+    let pitch = layer_param(0, cp_source::g::PITCH);
+    follow(&mut w.t, pkey("{SRC}", p::CUTOFF), true);
+    follow(&mut w.t, pkey("{SRC}", cp_source::link_target(pitch)), true);
+    follow(
+        &mut w.t,
+        pkey("{BR}", cp_fxc::slots::bridge::MACRO_IN),
+        false,
+    );
+    (w.t.pad.x, w.t.pad.y) = (0.9, 0.3);
+    let pl = plan(&w.t, &chain(), &Ctx::default());
+    let mut src = Js {
+        raw: PARAMS.iter().map(|(_, v)| *v).collect(),
+        norm: PARAMS.iter().map(|(_, v)| *v).collect(),
+        enabled: true,
+    };
+    // Ce que le module pose dans la copie : la valeur jouee.
+    let played = 0.5 + 0.4 * (0.9 - 0.5);
+    src.norm[p::CUTOFF] = played;
+    src.raw[p::CUTOFF] = played;
+    let guids = Guids {
+        source: Some("{SRC}".into()),
+        bridge: Some("{BR}".into()),
+        ..Guids::default()
+    };
+    let d = Data {
+        source: Some(&src),
+        guids: guids.clone(),
+        ..data(&w, &pl)
+    };
+    let th = Theme::dark(1.0);
+    let mut v = fx_view();
+    v.show_panel("source");
+    v.src_open = 0xff;
+    Bench::new(1500, 820).shot(&mut v, &d, "source_pad");
+    v.layout(&d, &th, 1500.0, 820.0);
+    let item = |v: &View, c: &Ctl| {
+        let i = v.items().iter().rev().find(|i| &i.ctl == c).unwrap();
+        match &i.look {
+            Look::Knob { v, rings, live, .. } => (*v, rings.clone(), *live, i.tip.clone(), i.r),
+            other => panic!("{other:?}"),
+        }
+    };
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} {b}");
+    let cut = Ctl::Js(SRC, p::CUTOFF);
+    let (kv, rings, live, tip, r) = item(&v, &cut);
+    near(kv, 0.5);
+    near(live.unwrap(), played);
+    assert_eq!(rings.len(), 1);
+    near(rings[0].lo, 0.3);
+    near(rings[0].hi, 0.7);
+    assert!(tip.contains("Pad X  +40 %"), "{tip}");
+    assert!(tip.contains("release") && !tip.contains("bypass"), "{tip}");
+    // Le geste et la molette, depuis la base.
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    let a = v.event(&mv(r.cx(), r.cy() - 25.0, none()));
+    match a {
+        Some(Act::Value(c, x)) => {
+            assert_eq!(c, cut);
+            near(x, 0.6);
+        }
+        other => panic!("{other:?}"),
+    }
+    v.event(&up(r.cx(), r.cy() - 25.0, Button::Left, none()));
+    match v.event(&Ev::Wheel {
+        x: r.cx(),
+        y: r.cy(),
+        dx: 0.0,
+        dy: 1.0,
+        mods: none(),
+    }) {
+        Some(Act::Value(c, x)) => {
+            assert_eq!(c, cut);
+            near(x, 0.52);
+        }
+        other => panic!("{other:?}"),
+    }
+    // PITCH, mene par son PITCH MOD (deux fois plus large) : autour de sa
+    // propre valeur, a son echelle.
+    let (kv, rings, live, _, _) = item(&v, &Ctl::Js(SRC, pitch));
+    near(kv, PARAMS[pitch].1);
+    near(rings[0].hi - rings[0].lo, 0.8);
+    near(live.unwrap(), kv + 0.8 * 0.4);
+    // Une macro sous l'axe Y.
+    v.show_panel("macros");
+    v.layout(&d, &th, 1500.0, 820.0);
+    let (kv, _, live, tip, _) = item(&v, &Ctl::Macro(1));
+    near(kv, 0.5);
+    near(live.unwrap(), 0.5 + 0.4 * (0.3 - 0.5));
+    assert!(tip.contains("Pad Y"), "{tip}");
+    // Plus suivi : le bouton redevient celui de sa valeur, nu.
+    w.t.params.get_mut(&pkey("{SRC}", p::CUTOFF)).unwrap().sel = false;
+    let d = Data {
+        source: Some(&src),
+        guids,
+        ..data(&w, &pl)
+    };
+    v.show_panel("source");
+    v.layout(&d, &th, 1500.0, 820.0);
+    let (kv, rings, live, tip, _) = item(&v, &cut);
+    near(kv, played);
+    assert!(
+        rings.is_empty() && live.is_none() && !tip.contains("Pad X"),
+        "{tip}"
+    );
 }
 
 /// Deux reglages de CP Source menes par un LFO (CUTOFF, ATTACK), l'onglet

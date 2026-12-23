@@ -907,7 +907,7 @@ pub fn remap_sg_model(
         let Some(ps) = params.remove(&k) else {
             continue;
         };
-        let led = (ps.sel && !ps.srcs.is_empty()) || ps.pad_drives();
+        let led = ps.led();
         if !led {
             continue;
         }
@@ -925,7 +925,7 @@ pub fn remap_sg_model(
         };
         let moved = sg_remap_state(&ps, i, base(tgt));
         match params.get_mut(&dest) {
-            Some(have) if have.sel && (!have.srcs.is_empty() || have.pad_drives()) => {
+            Some(have) if have.led() => {
                 for (r, s) in moved.srcs.iter().enumerate() {
                     if have.srcs.len() >= MAX_SOURCES {
                         break;

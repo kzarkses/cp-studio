@@ -146,8 +146,9 @@ pub(crate) fn key_of(v: &View, d: &Data, c: &Ctl) -> Option<String> {
     }
 }
 
-/// Le parametre, s'il est mene par des sources.
-fn led<'a>(d: &'a Data, key: &str) -> Option<&'a PState> {
+/// Le parametre, si des sources le menent : la fenetre et les puces parlent
+/// d'elles (leurs montants) ; le pad seul n'y a rien a montrer.
+fn sourced<'a>(d: &'a Data, key: &str) -> Option<&'a PState> {
     d.t.params.get(key).filter(|p| p.sel && !p.srcs.is_empty())
 }
 
@@ -196,8 +197,7 @@ fn names(d: &Data, items: &[Item], c: &Ctl, key: &str) -> (String, String) {
 }
 
 /// La valeur jouee (normalisee) : celle que le module a lue pour un effet ;
-/// sinon la base et ce que chaque source y ajoute a l'instant (son montant
-/// module compris).
+/// sinon calculee du modele ([`crate::build::live_of`]).
 fn live_of(d: &Data, ctl: &Ctl, key: &str, ps: &PState) -> f64 {
     if let Ctl::Knob(_) = ctl {
         if let Some(p) =
@@ -208,17 +208,7 @@ fn live_of(d: &Data, ctl: &Ctl, key: &str, ps: &PState) -> f64 {
             return p.live;
         }
     }
-    let mut sum = 0.0;
-    for (i, s) in ps.srcs.iter().enumerate() {
-        if s.off {
-            continue;
-        }
-        if let Some(sv) = d.src.get(&s.slot) {
-            let (_, _, now) = span_reach(d, ps, i);
-            sum += now * (sv - link_center(d, s.slot, s.pol));
-        }
-    }
-    (ps.base + sum).clamp(0.0, 1.0)
+    crate::build::live_of(d, key, ps)
 }
 
 /// RANGE d'un parametre.
@@ -460,7 +450,7 @@ impl View {
             Look::ModCard { tray: false, .. } => Some(i.r),
             _ => None,
         });
-        let vals = led(d, &mp.key).map(|ps| {
+        let vals = sourced(d, &mp.key).map(|ps| {
             let (lo, hi) = range_of(d, th, ps).ends();
             [ps.base, live_of(d, &mp.ctl, &mp.key, ps), lo, hi]
         });
@@ -781,7 +771,7 @@ fn popover(b: &mut B, v: &View, d: &Data, mp: &ModPop, w: f32, h: f32) {
     let Some(kr) = anchor(&b.items, &mp.ctl) else {
         return;
     };
-    let Some(ps) = led(d, &mp.key) else {
+    let Some(ps) = sourced(d, &mp.key) else {
         return;
     };
     let th = b.th;
@@ -1103,7 +1093,7 @@ fn tray(b: &mut B, v: &View, d: &Data, knob: &Ctl, w: f32) {
     let Some(key) = key_of(v, d, knob) else {
         return;
     };
-    let Some(ps) = led(d, &key) else {
+    let Some(ps) = sourced(d, &key) else {
         return;
     };
     let tk = b.tk;

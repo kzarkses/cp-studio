@@ -452,7 +452,7 @@ pub fn internal_capture(t: &Track, fx: &Internals) -> BTreeMap<(String, usize), 
     let mut out = BTreeMap::new();
     for (k, ps) in &t.params {
         // Mene : une source, ou le pad seul sur un axe.
-        let led = (ps.sel && !ps.srcs.is_empty()) || ps.pad_drives();
+        let led = ps.led();
         if !led {
             continue;
         }

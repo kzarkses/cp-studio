@@ -224,8 +224,8 @@ pub struct AmpView {
     stamp: Cell<u64>,
 }
 
-/// Ce que la bande lit de la piste : les boutons (ceux qu'une source mene :
-/// leur base), Level, Click, Vel, le tempo, l'ampli dessine.
+/// Ce que la bande lit de la piste : les boutons (ceux qu'une source ou le
+/// pad mene : leur base), Level, Click, Vel, le tempo, l'ampli dessine.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Input {
     pub knobs: Knobs,
@@ -238,15 +238,15 @@ pub(crate) struct Input {
 }
 
 /// La valeur d'un reglage de CP Source telle que la bande la montre : sa
-/// base s'il est mene par une source (la valeur lue est modulee). Sans
+/// base s'il est mene (une source, le pad : la valeur lue est modulee). Sans
 /// allocation : la cle du modele s'ecrit sur la pile.
 fn base(d: &Data, j: &Js, i: usize) -> f64 {
-    if d.modulated > 0 {
+    if d.led > 0 {
         if let Some(g) = d.guids.source.as_deref() {
             let mut buf = [0u8; 128];
             if let Some(ps) = key_in(&mut buf, g, i)
                 .and_then(|k| d.t.params.get(k))
-                .filter(|ps| ps.sel && !ps.srcs.is_empty())
+                .filter(|ps| ps.led())
             {
                 return ps.base;
             }

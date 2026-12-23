@@ -4,7 +4,6 @@
 //! toujours (la carte d'un effet, la Source, le sequenceur, l'editeur d'un
 //! modulateur, le pad, les macros, le clavier).
 
-use cp_fxc::links::mod_window;
 use cp_fxc::mods::{self, Cat};
 use cp_fxc::roll::AXES;
 use cp_fxc::slots::{Band, band_of};
@@ -1479,12 +1478,11 @@ fn response(d: &Data, f: &crate::FxRow, h: House) -> Look {
                 .collect();
             // La bande que la modulation parcourt (la coupure menee).
             let key = cp_fxc::model::pkey(&f.guid, 0);
-            let band = d.t.params.get(&key).filter(|p| p.sel).and_then(|ps| {
-                let s = ps.srcs.first()?;
-                let c = crate::build::link_center(d, s.slot, s.pol);
-                let (lo, hi) = mod_window(ps.base, ps.span(0, d.t.pad.gesture_range), c);
-                Some((lo as f32, hi as f32))
-            });
+            let band =
+                d.t.params
+                    .get(&key)
+                    .and_then(|ps| crate::build::first_window(d, ps))
+                    .map(|(lo, hi)| (lo as f32, hi as f32));
             Look::Response {
                 line,
                 band,
