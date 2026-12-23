@@ -1,15 +1,15 @@
-//! L'onglet Source : CP Source, toujours (le design v0.3,
-//! `SourceView.dc.html`). Une rangee du haut (ON, le mode de la couche
-//! choisie, son son, « + Layer », « CP Source », la corbeille), puis des
-//! bandes empilees : PLAY (comment le son se joue), GEN A, B, C (les
-//! couches), FILTER, AMP. Chaque bande : sa tete (nom, sous-titre), son
-//! dessin (le seul qui s'etire), ses boutons, puis ses interrupteurs et ses
-//! menus en rangees. La meme matiere se range selon la place :
+//! L'onglet Source : CP Source, toujours. Une rangee du haut (ON, la gamme,
+//! le choix des deux largeurs, la corbeille), puis PLAY (comment le son se
+//! joue), les trois oscillateurs ([`crate::osc`], la maquette `Osc.dc.html` :
+//! toujours la, d'une taille fixe), FILTER, AMP. Une bande : sa tete (nom,
+//! sous-titre), son dessin (le seul qui s'etire), ses boutons, puis ses
+//! interrupteurs et ses menus en rangees. PLAY, FILTER et AMP se rangent
+//! selon la place :
 //! - en bandes par defaut (une bande qui deborde passe a la ligne, comme une
 //!   boite flexible : le dessin seul sur sa ligne s'etire) ;
 //! - en accordeon quand la hauteur manque (les bandes fermees en une ligne
 //!   qui resume ; un clic sur une tete l'ouvre ou la ferme) ;
-//! - empilee quand la zone est etroite (le dessin dessus, les boutons
+//! - empilees quand la zone est etroite (le dessin dessus, les boutons
 //!   dessous).
 //!
 //! Chaque controle tient un reglage du plugin (0..1) par les `Ctl` communs
@@ -24,8 +24,8 @@ use cp_gfx::text::Align;
 use cp_source::{
     AMP_SYNC_NAMES, ANTI_ALIAS_NAMES, GATE_SYNC_NAMES, LAYERS, Mode, PARAMS, SCALE_NAMES,
     Wavetable, cutoff_hz, dh_s, enum_index, env_steps, fine_ct, g, gate_duty, gate_hz, gen_of,
-    grain_ms, layer_on, layer_param, layer_x, note_name, note_of, p, pitch_st, poly_of, time_s,
-    unison_of, x, x_of, xfade_ms,
+    grain_ms, layer_param, layer_x, note_name, note_of, p, pitch_st, poly_of, time_s, unison_of, x,
+    x_of, xfade_ms,
 };
 
 use crate::build::Item;
@@ -131,18 +131,10 @@ struct Band {
     id: u8,
     name: String,
     sub: &'static str,
-    layer: Option<usize>,
     disp: Disp,
     knobs: Vec<Knob>,
     rows: Vec<Vec<Cell>>,
     values: String,
-}
-
-/// Les couches presentes : A toujours, B et C allumees.
-pub(crate) fn layers_on(j: &Js) -> Vec<usize> {
-    (0..LAYERS)
-        .filter(|&l| layer_on(l).is_none_or(|i| j.n(i) >= 0.5))
-        .collect()
 }
 
 /// Les reglages de CP Source quand elle n'est pas sur la piste : ses
@@ -199,7 +191,7 @@ fn db(gain: f64) -> String {
 /// La valeur lisible d'un bouton : les formats de la maquette
 /// (`Knob.dc.html`) sur les vraies lois de CP Source. Un temps de l'AMP
 /// cale au tempo se dit en pas de sa division.
-fn val(j: &Js, i: usize) -> String {
+pub(crate) fn val(j: &Js, i: usize) -> String {
     val_at(j, i, j.n(i))
 }
 
@@ -283,25 +275,43 @@ fn hash(i: u32) -> f32 {
     (i.wrapping_mul(2_654_435_761) >> 16) as f32 / 65535.0 * 2.0 - 1.0
 }
 
-/// Deux cycles de la forme qui se transforme (comme le moteur, sans
-/// l'adoucissement des bords) et son bruit : de 6 a 294, 24 de part et
-/// d'autre du milieu.
-fn osc_line(shape: f64, noise: f64) -> Vec<(f32, f32)> {
+/// La forme qui se transforme a la phase `q` : sinus, triangle, scie, carre
+/// (comme le moteur, sans l'adoucissement des bords).
+pub(crate) fn morph(q: f64, shape: f64) -> f64 {
+    let ph = q.rem_euclid(1.0);
     let s = shape.clamp(0.0, 1.0) * 3.0;
-    let n = noise.clamp(0.0, 1.0) as f32;
-    (0..=128u32)
+    let sine = || (std::f64::consts::TAU * ph).sin();
+    let tri = || 1.0 - 4.0 * (ph - 0.5).abs();
+    let saw = || 2.0 * ph - 1.0;
+    let mix = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    match s {
+        s if s < 1.0 => mix(sine(), tri(), s),
+        s if s < 2.0 => mix(tri(), saw(), s - 1.0),
+        s => mix(saw(), if ph < 0.5 { 1.0 } else { -1.0 }, s - 2.0),
+    }
+}
+
+/// La table d'ondes a la phase `q`, gauchie.
+pub(crate) fn table_at(q: f64, pos: f64, warp: f64) -> f64 {
+    let ph = q.rem_euclid(1.0);
+    let pw = if warp > 0.0 {
+        ph.powf(1.0 + 3.0 * warp)
+    } else {
+        ph
+    };
+    table().at(pw, pos) as f64
+}
+
+/// Deux cycles d'un oscillateur, sa FM comprise, et son bruit : de 6 a 294,
+/// 24 de part et d'autre du milieu.
+fn osc_line(j: &Js, l: usize) -> Vec<(f32, f32)> {
+    let shape = j.n(layer_param(l, g::SHAPE));
+    let n = j.n(layer_x(l, x::NOISE)).clamp(0.0, 1.0) as f32;
+    const N: u32 = 192;
+    (0..=N)
         .map(|i| {
-            let t = i as f64 / 128.0;
-            let ph = (t * 2.0).fract();
-            let sine = (std::f64::consts::TAU * ph).sin();
-            let tri = 1.0 - 4.0 * (ph - 0.5).abs();
-            let saw = 2.0 * ph - 1.0;
-            let sq = if ph < 0.5 { 1.0 } else { -1.0 };
-            let w = match s {
-                x if x < 1.0 => sine + (tri - sine) * x,
-                x if x < 2.0 => tri + (saw - tri) * (x - 1.0),
-                x => saw + (sq - saw) * (x - 2.0),
-            } as f32;
+            let t = i as f64 / N as f64;
+            let w = morph(2.0 * t + crate::osc::fm_phase(j, l, 2.0 * t), shape) as f32;
             let w = w * (1.0 - n) + hash(i) * n;
             (bx(6.0 + 288.0 * t as f32), by(30.0 - 24.0 * w))
         })
@@ -309,22 +319,18 @@ fn osc_line(shape: f64, noise: f64) -> Vec<(f32, f32)> {
 }
 
 /// Une image de la table d'ondes, en perspective (la maquette : la `f`-ieme
-/// decalee vers la droite et de 4 vers le haut ; toutes dans la boite).
-fn wt_frame(f: f32, pos: f64, warp: f64) -> Vec<(f32, f32)> {
-    let t = table();
-    (0..=40)
+/// decalee vers la droite et de 4 vers le haut ; toutes dans la boite) ;
+/// `fm` : la phase que la FM ajoute.
+fn wt_frame(f: f32, pos: f64, warp: f64, fm: &dyn Fn(f64) -> f64) -> Vec<(f32, f32)> {
+    const N: u32 = 64;
+    (0..=N)
         .map(|i| {
-            let ph = i as f64 / 40.0;
-            let pw = if warp > 0.0 {
-                ph.powf(1.0 + 3.0 * warp)
-            } else {
-                ph
-            };
-            let x0 = 24.0 + 17.0 * f;
+            let ph = i as f64 / N as f64;
+            let x0 = 14.0 + 17.0 * f;
             let y0 = 44.0 - 4.0 * f;
             (
-                bx(x0 + 140.0 * ph as f32),
-                by(y0 - 12.0 * t.at(pw, pos).clamp(-1.0, 1.0)),
+                bx(x0 + 154.0 * ph as f32),
+                by(y0 - 12.0 * (table_at(ph + fm(ph), pos, warp) as f32).clamp(-1.0, 1.0)),
             )
         })
         .collect()
@@ -344,21 +350,25 @@ fn bars_of(wave: &[f32], n: usize) -> Vec<f32> {
         .collect()
 }
 
-fn gen_disp(j: &Js, l: usize, mode: Mode, wave: &[f32]) -> Disp {
+pub(crate) fn gen_disp(j: &Js, l: usize, mode: Mode, wave: &[f32]) -> Disp {
     let q = |gi: usize| j.n(layer_param(l, gi));
     let xv = |k: usize| j.n(layer_x(l, k));
     let mut d = Disp::default();
     match mode {
-        Mode::Osc => d.line = osc_line(q(g::SHAPE), xv(x::NOISE)),
+        Mode::Osc => {
+            d.dim = vec![vec![(0.0, 0.5), (1.0, 0.5)]];
+            d.line = osc_line(j, l);
+        }
         Mode::Wavetable => {
             let (pos, warp) = (q(g::POSITION), q(g::WARP));
             let cur = pos as f32 * 7.0;
             for f in (0..8).rev() {
                 if (f as f32 - cur).abs() >= 0.5 {
-                    d.dim.push(wt_frame(f as f32, f as f64 / 7.0, 0.0));
+                    d.dim
+                        .push(wt_frame(f as f32, f as f64 / 7.0, 0.0, &|_| 0.0));
                 }
             }
-            d.line = wt_frame(cur, pos, warp);
+            d.line = wt_frame(cur, pos, warp, &|t| crate::osc::fm_phase(j, l, t));
         }
         Mode::Sample => {
             d.bars = bars_of(wave, 90);
@@ -368,9 +378,7 @@ fn gen_disp(j: &Js, l: usize, mode: Mode, wave: &[f32]) -> Disp {
             d.marks = vec![(s, 0.0, 1.0), (e, 0.0, 1.0)];
             if q(g::LOOP) >= 0.5 {
                 let (ls, le) = (xv(x::LOOP_START) as f32, xv(x::LOOP_END) as f32);
-                for t in [ls, le] {
-                    d.marks.push((s + (e - s) * t, by(52.0), 1.0));
-                }
+                crate::osc::loop_lines(&mut d, s, e, ls, le, xv(x::XFADE) as f32);
             }
         }
         Mode::Granular => {
@@ -507,7 +515,6 @@ fn play_band(j: &Js) -> Band {
             id: band::PLAY,
             name: "PLAY".into(),
             sub: "notes",
-            layer: None,
             disp: play_disp(j, false),
             // Vel est dans l'AMP (la note douce s'y dessine).
             knobs: vec![
@@ -556,7 +563,6 @@ fn play_band(j: &Js) -> Band {
             id: band::PLAY,
             name: "PLAY".into(),
             sub: "drone",
-            layer: None,
             disp: play_disp(j, true),
             // En Keys, la hauteur vient des notes jouees : pas de bouton Note.
             knobs: if keys {
@@ -616,125 +622,6 @@ fn play_band(j: &Js) -> Band {
     }
 }
 
-fn gen_band(j: &Js, l: usize, many: bool, wave: &[f32]) -> Band {
-    let q = |gi: usize| layer_param(l, gi);
-    let xk = |k: usize| layer_x(l, k);
-    let mode = Mode::of(j.n(q(g::MODE)));
-    let follow = on(j, xk(x::FOLLOW));
-    let mut knobs: Vec<Knob> = match mode {
-        Mode::Osc => vec![kn(q(g::SHAPE), "Shape")],
-        Mode::Wavetable => vec![kn(q(g::POSITION), "Pos"), kn(q(g::WARP), "Warp")],
-        Mode::Sample => vec![kn(q(g::START), "Start"), kn(q(g::LENGTH), "Length")],
-        Mode::Granular => vec![
-            kn(q(g::POSITION), "Pos"),
-            kn(q(g::SIZE), "Size"),
-            kn(q(g::DENSITY), "Density"),
-            kn(q(g::SPRAY), "Spray"),
-        ],
-    };
-    knobs.push(kb(q(g::PITCH), "Pitch"));
-    knobs.push(kb(xk(x::FINE), "Fine"));
-    // Sans KEY, la note fixe est « Base » (en SAMPLE, elle est la racine).
-    if !follow && mode != Mode::Sample {
-        knobs.push(kn(xk(x::BASE), "Base"));
-    }
-    if matches!(mode, Mode::Osc | Mode::Wavetable) {
-        knobs.push(kn(q(g::DETUNE), "Detune"));
-        knobs.push(kn(q(g::VOICES), "Unison"));
-        // Les secondaires n'apparaissent que lorsqu'ils agissent.
-        if unison_of(j.n(q(g::VOICES))) > 1 {
-            knobs.push(kn(xk(x::SPREAD), "Spread"));
-        }
-        knobs.push(kn(xk(x::NOISE), "Noise"));
-        if j.n(xk(x::NOISE)) > 0.01 {
-            knobs.push(kb(xk(x::COLOR), "Color"));
-        }
-        knobs.push(kn(xk(x::FM), "FM"));
-    }
-    if mode == Mode::Sample {
-        knobs.push(kn(xk(x::BASE), "Base"));
-        knobs.push(kn(xk(x::LOOP_START), "Loop S"));
-        knobs.push(kn(xk(x::LOOP_END), "Loop E"));
-        knobs.push(kn(xk(x::XFADE), "X-Fade"));
-    }
-    knobs.push(kb(xk(x::PAN), "Pan"));
-    if many {
-        knobs.push(kn(q(g::LEVEL), "Level"));
-    }
-    let rev = || Cell::Toggle {
-        ctl: Ctl::JsToggle(SRC, xk(x::REVERSE)),
-        label: "REV",
-        on: on(j, xk(x::REVERSE)),
-        tip: "Reversed",
-    };
-    let mut rows = Vec::new();
-    match mode {
-        Mode::Sample => rows.push(vec![
-            Cell::Toggle {
-                ctl: Ctl::JsToggle(SRC, q(g::LOOP)),
-                label: "LOOP",
-                on: on(j, q(g::LOOP)),
-                tip: "Loop the region while the note is held",
-            },
-            rev(),
-        ]),
-        Mode::Granular => rows.push(vec![rev()]),
-        _ => {}
-    }
-    let snap = on(j, xk(x::SNAP));
-    let mut row = vec![Cell::Toggle {
-        ctl: Ctl::JsToggle(SRC, xk(x::SNAP)),
-        label: "SNAP",
-        on: snap,
-        tip: "Snap the pitch to the scale",
-    }];
-    if snap {
-        let sc = idx(j, p::SCALE).min(SCALE_NAMES.len() - 1);
-        let root = cp_source::ROOT_NAMES[idx(j, p::SCALE_ROOT).min(11)];
-        row.push(Cell::Menu {
-            ctl: Ctl::JsMenu(SRC, p::SCALE),
-            label: match sc {
-                0 => "Scale".into(),
-                1 => "Chromatic".into(),
-                _ => format!("{root} {}", SCALE_NAMES[sc]),
-            },
-            tip: "The scale and its root (every layer)",
-        });
-    }
-    row.push(Cell::Toggle {
-        ctl: Ctl::JsToggle(SRC, xk(x::FOLLOW)),
-        label: "KEY",
-        on: follow,
-        tip: "Follow the note played (otherwise: the base note)",
-    });
-    rows.push(row);
-    let values = knobs
-        .iter()
-        .take(2)
-        .map(|k| format!("{} {}", k.label, val(j, k.p)))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    Band {
-        id: band::GEN + l as u8,
-        name: if many {
-            format!("GEN {}", ["A", "B", "C"][l])
-        } else {
-            "GEN".into()
-        },
-        sub: match mode {
-            Mode::Osc => "oscillator",
-            Mode::Wavetable => "wavetable",
-            Mode::Sample => "sample",
-            Mode::Granular => "granular",
-        },
-        layer: Some(l),
-        disp: gen_disp(j, l, mode, wave),
-        knobs,
-        rows,
-        values,
-    }
-}
-
 fn filter_band(j: &Js) -> Band {
     let t = idx(j, p::FILTER_TYPE);
     const FT: [&str; 6] = ["LP", "24", "BP", "HP", "NT", "OFF"];
@@ -770,7 +657,6 @@ fn filter_band(j: &Js) -> Band {
             "notch",
             "no filter",
         ][t.min(5)],
-        layer: None,
         disp: filter_disp(j),
         knobs: vec![
             kn(p::CUTOFF, "Cutoff"),
@@ -851,7 +737,6 @@ fn amp_band(j: &Js, d: &Data) -> Band {
         id: band::AMP,
         name: "AMP".into(),
         sub: "envelope",
-        layer: None,
         disp: amp_disp(j, d),
         knobs: AMP_KNOBS.iter().map(|(i, l, _)| kn(*i, l)).collect(),
         rows: vec![amp_cells(j)],
@@ -865,44 +750,36 @@ fn amp_band(j: &Js, d: &Data) -> Band {
     }
 }
 
-fn bands(j: &Js, d: &Data) -> Vec<Band> {
-    let present = layers_on(j);
-    let many = present.len() > 1;
-    let mut out = vec![play_band(j)];
-    for l in present {
-        out.push(gen_band(j, l, many, d.source_waves[l]));
-    }
-    out.push(filter_band(j));
-    out.push(amp_band(j, d));
-    out
-}
-
-/// Le resume des bandes de la Source (le noeud de PATCH) : chaque couche,
-/// FILTER et AMP, leur sous-titre court et leur petit dessin.
+/// Le resume de la Source (le noeud de PATCH) : chaque oscillateur qui
+/// s'entend, FILTER et AMP, leur sous-titre court et leur petit dessin.
 pub(crate) fn summary(d: &Data) -> Vec<(String, &'static str, Disp)> {
     let def = defaults();
     let j = d.source.unwrap_or(&def);
-    bands(j, d)
+    let mut out: Vec<(String, &'static str, Disp)> = crate::osc::heard(j)
         .into_iter()
-        .filter(|b| b.id != band::PLAY)
-        .map(|b| {
-            let sub = match b.sub {
-                "oscillator" => "osc",
-                "wavetable" => "wave",
-                "granular" => "grain",
-                "low-pass" => "LP 12",
-                "low-pass 24" => "LP 24",
-                "band-pass" => "BP",
-                "high-pass" => "HP",
-                "no filter" => "off",
-                "envelope" => "env",
-                s => s,
-            };
-            let mut disp = b.disp;
-            disp.small = true;
-            (b.name, sub, disp)
+        .map(|l| {
+            let mode = Mode::of(j.n(layer_param(l, g::MODE)));
+            (
+                format!("OSC {}", ["A", "B", "C"][l]),
+                match mode {
+                    Mode::Osc => "osc",
+                    Mode::Wavetable => "wave",
+                    Mode::Sample => "sample",
+                    Mode::Granular => "grain",
+                },
+                gen_disp(j, l, mode, d.source_waves[l]),
+            )
         })
-        .collect()
+        .collect();
+    let f = filter_band(j);
+    let sub = ["LP 12", "LP 24", "BP", "HP", "notch", "off"][idx(j, p::FILTER_TYPE).min(5)];
+    out.push((f.name, sub, f.disp));
+    let a = amp_band(j, d);
+    out.push((a.name, "env", a.disp));
+    for o in &mut out {
+        o.2.small = true;
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -924,8 +801,7 @@ struct M {
     /// La colonne de tete : 64 ; une ligne de 10 px : 13.
     head_w: f32,
     line: f32,
-    /// Le dessin : 160 de base, 56 de haut (empile : 72 pour une couche,
-    /// 44 sinon).
+    /// Le dessin : 160 de base, 56 de haut (empile : 44).
     disp_w: f32,
     disp_h: f32,
 }
@@ -1009,16 +885,12 @@ struct Geo {
     tail: (f32, f32),
 }
 
-/// La tete en colonne : (chevron de 10), nom, sous-titre, (x de 16) ; 4 px
-/// entre.
-fn head_h(b: &B, m: &M, bd: &Band, chev: bool) -> f32 {
+/// La tete en colonne : (chevron de 10), nom, sous-titre ; 4 px entre.
+fn head_h(b: &B, m: &M, chev: bool) -> f32 {
     let g4 = b.tk.sp.x4;
     let mut h = m.line + g4 + m.line;
     if chev {
         h += b.s(10.0) + g4;
-    }
-    if bd.layer.is_some_and(|l| l > 0) {
-        h += g4 + b.s(16.0);
     }
     h
 }
@@ -1041,7 +913,7 @@ fn row_geo(b: &B, m: &M, bd: &Band, w: f32, chev: bool, disp_h: f32) -> Geo {
     let (tw, th) = tail_size(b, m, &bd.rows);
     let (kw, kh, per) = knob_block(m, bd.knobs.len(), inner);
     let tucked = tuck(m, bd.knobs.len(), per, inner, (tw, th));
-    let hh = head_h(b, m, bd, chev);
+    let hh = head_h(b, m, chev);
     // (largeur de base, hauteur, s'etire)
     let mut parts = vec![
         (m.head_w, hh, false),
@@ -1117,11 +989,7 @@ fn stack_geo(b: &B, m: &M, bd: &Band, w: f32, extra: f32) -> Geo {
     let hh = b.s(16.0);
     let head = R::new(x0, y, inner, hh);
     y += hh + m.gap;
-    let dh = if bd.layer.is_some() {
-        b.s(72.0)
-    } else {
-        b.s(44.0)
-    } + extra;
+    let dh = b.s(44.0) + extra;
     let disp = R::new(x0, y, inner, dh);
     y += dh + m.gap;
     let (_, kh, per) = knob_block(m, bd.knobs.len(), inner);
@@ -1152,21 +1020,18 @@ fn stack_geo(b: &B, m: &M, bd: &Band, w: f32, extra: f32) -> Geo {
 }
 
 /// La tete d'une bande (nom, sous-titre, chevron, x) et sa cible.
-fn place_head(b: &mut B, bd: &Band, r: R, row: bool, chev: Option<bool>, ctl: Ctl, sel: bool) {
+fn place_head(b: &mut B, bd: &Band, r: R, row: bool, chev: Option<bool>, ctl: Ctl) {
     let tk = b.tk;
     let c = tk.c;
     if ctl != Ctl::None {
         b.push(r, ctl, Look::Panel(Shade::Nothing), "");
     }
-    let name_c = if sel { c.accent } else { c.bright };
     let g4 = tk.sp.x4;
     let nw = tk.text_w(F::Band, &bd.name).ceil() + 2.0;
     let sw = tk.text_w(F::Small, bd.sub).ceil() + 2.0;
     let cs = b.s(10.0);
-    let xs = b.s(16.0);
-    let off = bd.layer.filter(|&l| l > 0);
     if row {
-        // En ligne : (chevron) nom sous-titre (x).
+        // En ligne : (chevron) nom sous-titre.
         let mut x = r.x;
         let cy = r.cy();
         if let Some(open) = chev {
@@ -1189,7 +1054,7 @@ fn place_head(b: &mut B, bd: &Band, r: R, row: bool, chev: Option<bool>, ctl: Ct
             R::new(x, r.y, nw, r.h),
             &bd.name,
             F::Band,
-            name_c,
+            c.bright,
             Align::Left,
         );
         x += nw + g4;
@@ -1200,22 +1065,9 @@ fn place_head(b: &mut B, bd: &Band, r: R, row: bool, chev: Option<bool>, ctl: Ct
             c.dim,
             Align::Left,
         );
-        x += sw + g4;
-        if let Some(l) = off {
-            b.button_ex(
-                R::new(x, (cy - xs / 2.0).round(), xs, xs),
-                Ctl::SourceLayerOff(l as u8),
-                "",
-                Some(cp_ui::Icon::X),
-                false,
-                true,
-                Tone::Quiet,
-                "Switch this layer off",
-            );
-        }
         return;
     }
-    // En colonne (64 px) : (chevron), le nom, le sous-titre, (x).
+    // En colonne (64 px) : (chevron), le nom, le sous-titre.
     let line = b.s(13.0);
     let mut y = r.y;
     if let Some(open) = chev {
@@ -1238,7 +1090,7 @@ fn place_head(b: &mut B, bd: &Band, r: R, row: bool, chev: Option<bool>, ctl: Ct
         R::new(r.x, y, r.w, line),
         &bd.name,
         F::Band,
-        name_c,
+        c.bright,
         Align::Left,
     );
     y += line + g4;
@@ -1249,19 +1101,6 @@ fn place_head(b: &mut B, bd: &Band, r: R, row: bool, chev: Option<bool>, ctl: Ct
         c.dim,
         Align::Left,
     );
-    y += line + g4;
-    if let Some(l) = off {
-        b.button_ex(
-            R::new(r.x, y, xs, xs),
-            Ctl::SourceLayerOff(l as u8),
-            "",
-            Some(cp_ui::Icon::X),
-            false,
-            true,
-            Tone::Quiet,
-            "Switch this layer off",
-        );
-    }
 }
 
 /// Les boutons d'une bande, `per` par rangee.
@@ -1340,9 +1179,9 @@ fn place_rows(b: &mut B, m: &M, bd: &Band, x: f32, y: f32) {
     }
 }
 
-/// La rangee du haut : ON, le mode de la couche choisie, son son ; a
-/// droite, « + Layer », la corbeille. Rend son bas.
-fn top_row(b: &mut B, d: &Data, j: &Js, r: R, sel: usize, n_layers: usize) -> f32 {
+/// La rangee du haut : ON, la gamme de SNAP (la meme pour les trois) ; a
+/// droite, les deux largeurs, la corbeille. Rend son bas.
+fn top_row(b: &mut B, d: &Data, j: &Js, r: R, cards: bool) -> f32 {
     let tk = b.tk;
     let bh = tk.h.md;
     let g4 = tk.sp.x4;
@@ -1362,76 +1201,34 @@ fn top_row(b: &mut B, d: &Data, j: &Js, r: R, sel: usize, n_layers: usize) -> f3
             "The Source is not on this track yet: any change here puts it there"
         },
     );
-    let mi = layer_param(sel, g::MODE);
-    let mode = Mode::of(j.n(mi));
-    let labels = ["OSC", "WAVE", "SAMPLE", "GRAIN"];
-    let ws = b.seg_widths(&labels, F::Seg, 10.0);
-    let sr = fl.place(ws.iter().sum());
-    b.seg_at(
-        sr.x,
-        sr.y,
-        bh,
-        &labels.map(|l| (None, l)),
-        &ws,
-        Mode::ALL.iter().position(|m| *m == mode).unwrap_or(0),
-        |i| Ctl::JsSet(SRC, mi, i as i32),
-        &[
-            "Oscillator: one shape that morphs",
-            "Wavetable: eight shapes, glide from one to the next",
-            "Sample: the sound played at the note's pitch",
-            "Granular: grains of the sound",
-        ],
-        F::Seg,
-    );
-    if matches!(mode, Mode::Sample | Mode::Granular) {
-        let name = d.source_samples.get(sel).copied().unwrap_or("");
-        let name = if name.is_empty() { "Drop a WAV" } else { name };
-        let cw = (tk.inset.field_x
-            + tk.icon.md as f32
-            + tk.sp.x6
-            + tk.text_w(F::Label, name)
-            + tk.inset.field_x
-            + 2.0)
-            .ceil()
-            .min(b.s(200.0));
-        b.push(
-            fl.place(cw),
-            Ctl::SourceSample(sel as u8),
-            Look::Sample {
-                name: name.to_string(),
-            },
-            "The sound of this layer: drop a WAV here, or click to take the file selected in the browser",
-        );
-    }
-    // A droite : + Layer, la corbeille (tout est a nous : l'ecran ne nomme
-    // pas le plugin).
-    let lw = if n_layers < LAYERS {
-        b.chip_w_pad("+ Layer", F::Label, 8.0)
-    } else {
-        0.0
+    let sc = idx(j, p::SCALE).min(SCALE_NAMES.len() - 1);
+    let root = cp_source::ROOT_NAMES[idx(j, p::SCALE_ROOT).min(11)];
+    let scale = match sc {
+        0 => "Scale".into(),
+        1 => "Chromatic".into(),
+        _ => format!("{root} {}", SCALE_NAMES[sc]),
     };
-    let trash = if present { bh } else { 0.0 };
-    let both = if lw > 0.0 && trash > 0.0 { g4 } else { 0.0 };
-    let rw = lw + both + trash;
-    let (mut x, y) = if fl.room() >= rw {
+    let mw = b.menu_w(&scale);
+    b.menu(
+        fl.place(mw),
+        Ctl::JsMenu(SRC, p::SCALE),
+        &scale,
+        false,
+        true,
+        "The scale and its root, for every SNAP",
+    );
+    let lw = b.s(56.0);
+    let trash = if present { g4 + bh } else { 0.0 };
+    let rw = lw + trash;
+    let (x, y) = if fl.room() >= rw {
         (r.right() - rw, fl.y)
     } else {
         (r.right() - rw, fl.bottom() + g4)
     };
-    if lw > 0.0 {
-        b.chip(
-            R::new(x, y, lw, bh),
-            Ctl::SourceLayerAdd,
-            "+ Layer",
-            false,
-            true,
-            "Add a layer: up to three sounds on top of each other",
-        );
-        x += lw + g4;
-    }
+    crate::osc::layout_seg(b, x, y, bh, cards);
     if present {
         b.button_ex(
-            R::new(x, y, bh, bh),
+            R::new(r.right() - bh, y, bh, bh),
             Ctl::SourceRemove,
             "",
             Some(cp_ui::Icon::Trash),
@@ -1459,18 +1256,13 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         }
     };
     let r = r.inset(tk.inset.panel);
-    let present = layers_on(j);
-    let sel = present
-        .iter()
-        .copied()
-        .find(|&l| l == v.src_layer as usize)
-        .unwrap_or(0);
-    let many = present.len() > 1;
-    let mut y = top_row(b, d, j, r, sel, present.len()) + tk.sp.x4;
-    let all = bands(j, d);
+    let osc = crate::osc::plan(b, r.w, v.osc_cards);
+    let mut y = top_row(b, d, j, r, osc.cards) + tk.sp.x4;
+    let all = [play_band(j), filter_band(j), amp_band(j, d)];
     let m = metrics(b);
     let gap = tk.sp.x4;
-    let n = all.len() as f32;
+    // Les oscillateurs gardent leur taille : le reste se partage la place.
+    let gaps = gap * all.len() as f32 + osc.total;
     let avail = r.bottom() - y;
     // La bande AMP a sa disposition (`amp_geo`), la meme partout.
     let is_amp = |bd: &Band| bd.id == band::AMP;
@@ -1481,7 +1273,7 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             false => row_geo(b, &m, bd, r.w, false, m.disp_h).h,
         })
         .sum::<f32>()
-        + gap * (n - 1.0);
+        + gaps;
     let stacked: f32 = all
         .iter()
         .map(|bd| match is_amp(bd) {
@@ -1489,7 +1281,7 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             false => stack_geo(b, &m, bd, r.w, 0.0).h,
         })
         .sum::<f32>()
-        + gap * (n - 1.0);
+        + gaps;
     let how = arrange(th, r.w, avail, rows, stacked);
     let is_open = |bd: &Band| how != Arrange::Accordion || v.src_open & (1 << bd.id) != 0;
     // La place en trop va aux dessins des bandes ouvertes (jamais entre les
@@ -1509,7 +1301,7 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                     }
                 })
                 .sum::<f32>()
-                + gap * (n - 1.0)
+                + gaps
         }
     };
     let n_open = all.iter().filter(|bd| is_open(bd)).count().max(1) as f32;
@@ -1525,14 +1317,13 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         0.0
     };
     for bd in &all {
-        let is_sel = bd.layer == Some(sel) && many;
-        let gen_ctl = if bd.layer.is_some() && many {
-            Ctl::SourceBand(bd.id)
-        } else {
-            Ctl::None
-        };
+        // Les oscillateurs, entre PLAY et FILTER.
+        if bd.id == band::FILTER {
+            crate::osc::place(b, d, j, R::new(r.x, y, r.w, osc.total), &osc);
+            y += osc.total + gap;
+        }
         if !is_open(bd) {
-            y += closed_line(b, bd, r, y, is_sel) + gap;
+            y += closed_line(b, bd, r, y) + gap;
             continue;
         }
         if is_amp(bd) {
@@ -1541,12 +1332,12 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             continue;
         }
         let (geo, row, chev, ctl) = match how {
-            Arrange::Stack => (stack_geo(b, &m, bd, r.w, extra), true, None, gen_ctl),
+            Arrange::Stack => (stack_geo(b, &m, bd, r.w, extra), true, None, Ctl::None),
             Arrange::Bands => (
                 row_geo(b, &m, bd, r.w, false, m.disp_h + extra),
                 false,
                 None,
-                gen_ctl,
+                Ctl::None,
             ),
             Arrange::Accordion => (
                 row_geo(b, &m, bd, r.w, true, m.disp_h + extra),
@@ -1556,11 +1347,8 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             ),
         };
         let at = |q: R| R::new(r.x + q.x, y + q.y, q.w, q.h);
-        b.panel(
-            R::new(r.x, y, r.w, geo.h),
-            if is_sel { Shade::Lit } else { Shade::Well },
-        );
-        place_head(b, bd, at(geo.head), row, chev, ctl, is_sel);
+        b.panel(R::new(r.x, y, r.w, geo.h), Shade::Well);
+        place_head(b, bd, at(geo.head), row, chev, ctl);
         b.push(
             at(geo.disp),
             Ctl::None,
@@ -1864,7 +1652,6 @@ fn row_band(rows: Vec<Vec<Cell>>) -> Band {
         id: band::AMP,
         name: String::new(),
         sub: "",
-        layer: None,
         disp: Disp::default(),
         knobs: Vec::new(),
         rows,
@@ -1874,14 +1661,14 @@ fn row_band(rows: Vec<Vec<Cell>>) -> Band {
 
 /// Une bande fermee de l'accordeon : une ligne (24 px) qui resume : le
 /// chevron, le nom, le sous-titre, un petit dessin, les valeurs a droite.
-fn closed_line(b: &mut B, bd: &Band, r: R, y: f32, sel: bool) -> f32 {
+fn closed_line(b: &mut B, bd: &Band, r: R, y: f32) -> f32 {
     let tk = b.tk;
     let lh = b.s(24.0);
     let lr = R::new(r.x, y, r.w, lh);
     b.push(
         lr,
         Ctl::SourceFold(bd.id),
-        Look::Panel(if sel { Shade::Lit } else { Shade::Well }),
+        Look::Panel(Shade::Well),
         "Open this band",
     );
     let inner = R::new(
@@ -1899,12 +1686,7 @@ fn closed_line(b: &mut B, bd: &Band, r: R, y: f32, sel: bool) -> f32 {
         + g4
         + tk.text_w(F::Small, bd.sub).ceil()
         + 2.0
-        + g4
-        + if bd.layer.is_some_and(|l| l > 0) {
-            b.s(16.0) + g4
-        } else {
-            0.0
-        };
+        + g4;
     place_head(
         b,
         bd,
@@ -1912,7 +1694,6 @@ fn closed_line(b: &mut B, bd: &Band, r: R, y: f32, sel: bool) -> f32 {
         true,
         Some(false),
         Ctl::None,
-        sel,
     );
     let mut x = inner.x + head_w;
     let sw = b.s(80.0);

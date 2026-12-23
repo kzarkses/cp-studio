@@ -732,11 +732,12 @@ impl Engine {
     }
 
     /// Les reglages du plugin, compares un par un : seuls ceux qui ont bouge
-    /// passent par [`Engine::set_param`] (les sorties et les boites aux
-    /// lettres ne sont pas des entrees).
+    /// passent par [`Engine::set_param`] (les sorties, les boites aux
+    /// lettres et la modulation interne ne sont pas des entrees d'ici).
     pub fn sync(&mut self, vals: &[f64]) {
         for (i, &v) in vals.iter().take(N_PARAMS).enumerate() {
-            if !crate::is_output(i) && !crate::is_mailbox(i) && v != self.params[i] {
+            let ours = crate::is_output(i) || crate::is_mailbox(i) || modu::owns(i);
+            if !ours && v != self.params[i] {
                 self.set_param(i, v);
             }
         }
@@ -746,7 +747,7 @@ impl Engine {
     /// `process`) : sa cible de lissage, un front de HOLD, un changement de
     /// mode ou de structure.
     pub fn set_param(&mut self, i: usize, v: f64) {
-        if i >= N_PARAMS || crate::is_output(i) {
+        if i >= N_PARAMS || crate::is_output(i) || modu::owns(i) {
             return;
         }
         let v = if v.is_finite() {
@@ -860,6 +861,13 @@ impl Engine {
     /// Les sorties a la fin du dernier bloc (les reglages 125..127).
     pub fn outputs(&self) -> Outputs {
         self.out
+    }
+
+    /// La phase de l'oscillateur de la couche `l`, voix 0 (tests : une
+    /// couche qui ne sert a rien ne tourne pas).
+    #[cfg(test)]
+    pub(crate) fn phase_of(&self, l: usize) -> f64 {
+        self.voices[0].lay[l].ph[0]
     }
 
     /// Les traines qui s'eteignent encore (tests).
@@ -1754,10 +1762,7 @@ impl Engine {
             return 1.0;
         }
         let sum: f64 = (0..LAYERS)
-            .map(|l| {
-                let on = layer_on(l).map_or(1.0, |i| self.sm[i].z);
-                on * self.sm[layer_param(l, g::LEVEL)].z
-            })
+            .map(|l| self.sm[layer_on(l)].z * self.sm[layer_param(l, g::LEVEL)].z)
             .sum();
         if sum > 1.0 { 1.0 / sum } else { 1.0 }
     }
@@ -2178,7 +2183,7 @@ impl Engine {
     fn ramps(&self, c: &Ctx, rn: &mut [f64; r::N]) {
         let sm = |i: usize| self.sm[i].z;
         for (l, lc) in c.lay.iter().enumerate() {
-            let on = layer_on(l).map_or(1.0, sm);
+            let on = sm(layer_on(l));
             let level = on * sm(layer_param(l, g::LEVEL));
             let pan = 2.0 * sm(layer_x(l, x::PAN)) - 1.0;
             let bl = if pan <= 0.0 { 1.0 } else { 1.0 - pan };
@@ -2307,8 +2312,8 @@ fn is_structural(i: usize) -> bool {
 }
 
 /// La valeur que lisse le lisseur d'un reglage (`None` : pas lisse). Pitch
-/// se lisse en demi-tons (ses pas glissent), la FM en tours, B On et C On
-/// en 0/1 (une couche entre et sort en fondu).
+/// se lisse en demi-tons (ses pas glissent), la FM en tours, l'allumage
+/// d'une couche en 0/1 (elle entre et sort en fondu).
 fn domain(i: usize, v: f64) -> Option<f64> {
     if let Some((_, gi)) = crate::gen_of(i) {
         return match gi {
@@ -2327,7 +2332,7 @@ fn domain(i: usize, v: f64) -> Option<f64> {
         };
     }
     match i {
-        p::B_ON | p::C_ON => Some(if v >= 0.5 { 1.0 } else { 0.0 }),
+        p::A_ON | p::B_ON | p::C_ON => Some(if v >= 0.5 { 1.0 } else { 0.0 }),
         p::CUTOFF
         | p::RESO
         | p::DRIVE

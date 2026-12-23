@@ -346,7 +346,9 @@ impl App {
         // sa base) se relit encore a son ancienne valeur. La meme valeur
         // ecrite ne change rien (un Init refait non plus).
         for (p, v) in init::source_defaults() {
-            r.xc_set(t, fx, p, v);
+            if crate::fxc_source::source_knows(&r, t, fx, p) {
+                r.xc_set(t, fx, p, v);
+            }
         }
         let sounding: Vec<usize> = (0..LAYERS)
             .filter(|&l| {

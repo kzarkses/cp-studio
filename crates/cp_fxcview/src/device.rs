@@ -789,10 +789,7 @@ fn knob(b: &mut B, v: &View, d: &Data, m: &M, dv: &Dev, j: usize, r: R, hit: boo
     } else {
         row.live
     };
-    let hover_slot = match &v.hover {
-        Ctl::Tile(s) | Ctl::TileDot(s) => Some(*s),
-        _ => v.carry.map(|c| c.0),
-    };
+    let hover_slot = v.hover.source().or(v.carry.map(|c| c.0));
     let hl = hover_slot
         .filter(|s| ps.srcs.iter().any(|x| x.slot == *s))
         .map(|s| src_color(th, s));
@@ -812,6 +809,7 @@ fn knob(b: &mut B, v: &View, d: &Data, m: &M, dv: &Dev, j: usize, r: R, hit: boo
             hl,
             size: m.ks,
             dim: !dv.f.enabled || !hit,
+            face: crate::osc::Face::Dial,
         },
         &param_tip(d, row, &ps, standby),
     );

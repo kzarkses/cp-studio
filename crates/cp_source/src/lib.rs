@@ -25,7 +25,10 @@
 //! Chaque reglage est un nombre de 0 a 1 ([`PARAMS`]) : le plugin les expose
 //! tels quels a REAPER, la WorkStation et ses modulateurs les menent. Les
 //! rangs 0 a 55 sont ceux de la v0.2 (meme sens, meme nom : le nom est la cle
-//! de l'etat) ; la v0.3 ajoute 56 a 127 ([`p`], [`x`], [`layer_x`]).
+//! de l'etat) ; la v0.3 ajoute 56 a 127 ([`p`], [`x`], [`layer_x`]), la
+//! modulation interne 128 a 160 ([`modu`]), puis ce qui est venu apres
+//! (161 : l'allumage de la couche A, [`layer_on`]). Un reglage neuf se pose A
+//! LA FIN : les automations et les liens de REAPER tiennent les rangs.
 //! - Une liste se lit `floor(v * N)` (bornee) et s'ecrit au centre de sa case
 //!   `(i + 0.5) / N` ([`bins`], [`enum_value`]) ; un interrupteur est vrai a
 //!   partir de 0,5 ([`is_toggle`]).
@@ -68,6 +71,8 @@ mod wavetable;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_layers;
 #[cfg(test)]
 mod tests_mod;
 #[cfg(test)]
@@ -121,8 +126,10 @@ impl Mode {
 /// Les couches qui se superposent.
 pub const LAYERS: usize = 3;
 
-/// Les reglages, tous de 0 a 1 (leur sens : [`PARAMS`]).
-pub const N_PARAMS: usize = 128;
+/// Les reglages du plugin, tous de 0 a 1 (leur sens : [`PARAMS`]).
+pub const N_PARAMS: usize = 162;
+/// Ceux du son d'avant la modulation interne : les rangs 0 a 127.
+const N_SOUND: usize = 128;
 
 /// La note MIDI 60 (do 4) en valeur de reglage : le defaut de « Drone Note »
 /// et de « Base ».
@@ -132,9 +139,31 @@ const GATE_4HZ: f64 = 0.6962360309717192;
 
 /// (nom court, defaut) de chaque reglage, dans l'ordre de leur numero. Le nom
 /// est la cle de l'etat du plugin : on n'en renomme jamais un.
-pub const PARAMS: [(&str, f64); N_PARAMS] = [
+pub const PARAMS: [(&str, f64); N_PARAMS] = {
+    let mut out = [("", 0.0); N_PARAMS];
+    let mut i = 0;
+    while i < N_SOUND {
+        out[i] = SOUND[i];
+        i += 1;
+    }
+    // La modulation interne : la boite de sa table, ses profondeurs (0,5 :
+    // aucune).
+    while i < modu::END {
+        out[i] = (
+            modu::NAMES[i - modu::MAILBOX],
+            if i == modu::MAILBOX { 0.0 } else { 0.5 },
+        );
+        i += 1;
+    }
+    out[p::A_ON] = ("A On", 1.0);
+    out
+};
+
+// (Shape a 0 : chaque couche nait en SINUS. Il naissait a 0,5 avant le 23
+// decembre 2026 ; un etat ecrit tout ce qu'il garde, il porte donc le sien.)
+const SOUND: [(&str, f64); N_SOUND] = [
     ("Mode", 0.0),
-    ("Shape", 0.5),
+    ("Shape", 0.0),
     ("Detune", 0.2),
     ("Voices", 0.0),
     ("Pitch", 0.5),
@@ -159,7 +188,7 @@ pub const PARAMS: [(&str, f64); N_PARAMS] = [
     ("A Level", 1.0),
     ("B On", 0.0),
     ("B Mode", 0.0),
-    ("B Shape", 0.5),
+    ("B Shape", 0.0),
     ("B Detune", 0.2),
     ("B Voices", 0.0),
     ("B Pitch", 0.5),
@@ -175,7 +204,7 @@ pub const PARAMS: [(&str, f64); N_PARAMS] = [
     ("Sample B", 0.0),
     ("C On", 0.0),
     ("C Mode", 0.0),
-    ("C Shape", 0.5),
+    ("C Shape", 0.0),
     ("C Detune", 0.2),
     ("C Voices", 0.0),
     ("C Pitch", 0.5),
@@ -377,6 +406,12 @@ pub mod p {
     pub const PEAK_OUT: usize = 126;
     /// Les voix actives / 16.
     pub const VOICES_OUT: usize = 127;
+
+    // APRES LA MODULATION INTERNE (128..160, [`super::modu`])
+    /// L'allumage de la couche A (B et C ont le leur dans leur bloc) : venu
+    /// en dernier, allume par defaut. Un interrupteur : ni ROLL ni une
+    /// source ne le mene.
+    pub const A_ON: usize = 161;
 }
 
 /// Les reglages d'une couche (son generateur), par leur place dans son bloc.
@@ -454,12 +489,14 @@ pub const fn layer_x(layer: usize, k: usize) -> usize {
     p::LAYER_X + x::COUNT * layer + k
 }
 
-/// Le reglage qui allume la couche (A joue toujours).
-pub const fn layer_on(layer: usize) -> Option<usize> {
+/// Le reglage qui allume la couche. Eteinte, elle ne s'entend plus mais
+/// module encore celle d'avant (B vers A, C vers B : la FM se prend avant
+/// le niveau).
+pub const fn layer_on(layer: usize) -> usize {
     match layer {
-        0 => None,
-        1 => Some(p::B_ON),
-        _ => Some(p::C_ON),
+        0 => p::A_ON,
+        1 => p::B_ON,
+        _ => p::C_ON,
     }
 }
 
@@ -589,7 +626,7 @@ pub fn is_toggle(i: usize) -> bool {
     }
     matches!(
         i,
-        p::B_ON | p::C_ON | p::LEGATO | p::GATE | p::HOLD | p::AUTO_GAIN
+        p::A_ON | p::B_ON | p::C_ON | p::LEGATO | p::GATE | p::HOLD | p::AUTO_GAIN
     )
 }
 
@@ -632,10 +669,12 @@ pub fn is_gesture(i: usize) -> bool {
     i == p::HOLD
 }
 
-/// Ce que l'etat du plugin garde : tout sauf les boites aux lettres (les
-/// chemins voyagent a part), les sorties et les gestes.
+/// Ce que l'etat garde du SON : tout sauf les boites aux lettres (les
+/// chemins voyagent a part), les sorties, les gestes et la modulation
+/// interne (128..160 : le plugin range lui-meme sa table et ses profondeurs,
+/// le module les refait du plan).
 pub fn is_saved(i: usize) -> bool {
-    i < N_PARAMS && !is_mailbox(i) && !is_output(i) && !is_gesture(i)
+    i < N_PARAMS && !is_mailbox(i) && !is_output(i) && !is_gesture(i) && !modu::owns(i)
 }
 
 /// Un reglage de l'utilisateur : montre, enregistre, tire au sort (ROLL),
@@ -647,10 +686,11 @@ pub fn is_user(i: usize) -> bool {
 }
 
 /// Un reglage qu'un lien de modulation (REAPER) peut mener : tout
-/// [`is_saved`]. Une modulation de PITCH se pose sur [`link_target`]. Ceux
-/// que la modulation interne sait mener a l'echantillon : [`modu::is_dst`].
+/// [`is_saved`], sauf l'allumage de A. Une modulation de PITCH se pose sur
+/// [`link_target`]. Ceux que la modulation interne sait mener a
+/// l'echantillon : [`modu::is_dst`].
 pub fn is_modulable(i: usize) -> bool {
-    is_saved(i)
+    is_saved(i) && i != p::A_ON
 }
 
 /// Ou atterrit une modulation posee sur ce reglage : PITCH (demi-tons
@@ -822,7 +862,7 @@ pub fn param_text(i: usize, v: f64) -> String {
     match i {
         p::CUTOFF => format!("{:.0} Hz", cutoff_hz(v)),
         p::ATTACK | p::DECAY | p::RELEASE => format!("{:.0} ms", time_s(v) * 1000.0),
-        p::B_ON | p::C_ON | p::LEGATO | p::GATE | p::HOLD | p::AUTO_GAIN => on_off(v),
+        p::A_ON | p::B_ON | p::C_ON | p::LEGATO | p::GATE | p::HOLD | p::AUTO_GAIN => on_off(v),
         p::POLY => match poly_of(v) {
             1 => "Mono".to_string(),
             n => format!("{n}"),

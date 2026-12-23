@@ -12,10 +12,30 @@ use crate::dsp::{self, CUT_OCT, Decimator, GTable, Rng, Smooth, TICK, Tables};
 use crate::sample::Sample;
 use crate::wavetable::{self, WtMips};
 use crate::{
-    LAYERS, MAX_GRAINS, MAX_UNISON, MAX_VOICES, Mode, N_PARAMS, bend_range_st, bin, dh_s, fm_turns,
-    g, gate_duty, gate_hz, gate_sync_beats, grain_ms, layer_on, layer_param, layer_x, note_of, p,
-    pitch_mod_st, pitch_st, poly_of, time_s, unison_of, x, xfade_ms,
+    LAYERS, MAX_GRAINS, MAX_UNISON, MAX_VOICES, Mode, bend_range_st, bin, dh_s, fm_turns, g,
+    gate_duty, gate_hz, gate_sync_beats, grain_ms, layer_param, layer_x, note_of, p, pitch_mod_st,
+    pitch_st, poly_of, time_s, unison_of, x, xfade_ms,
 };
+
+/// SA TABLE, figee avec lui (la v0.2 lit la meme) : 128 reglages, chaque
+/// couche a la forme 0,5, et A qui joue toujours. Celle du moteur courant
+/// change sans que l'oracle bouge.
+pub const N_PARAMS: usize = 128;
+
+pub fn defaults() -> [f64; N_PARAMS] {
+    std::array::from_fn(|i| match crate::gen_of(i) {
+        Some((_, g::SHAPE)) => 0.5,
+        _ => crate::PARAMS[i].1,
+    })
+}
+
+pub const fn layer_on(layer: usize) -> Option<usize> {
+    match layer {
+        0 => None,
+        1 => Some(p::B_ON),
+        _ => Some(p::C_ON),
+    }
+}
 
 const TAILS: usize = 16;
 const SLOTS: usize = MAX_VOICES + TAILS;
@@ -558,7 +578,7 @@ impl Engine03 {
     /// tables).
     pub fn new(sr: f64) -> Engine03 {
         let sr = sr.max(8000.0);
-        let params = crate::defaults();
+        let params = defaults();
         let mut e = Engine03 {
             sr,
             params,

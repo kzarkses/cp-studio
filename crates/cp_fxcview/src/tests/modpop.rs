@@ -74,7 +74,7 @@ fn source_view() -> View {
 }
 
 const W: f32 = 1500.0;
-const H: f32 = 820.0;
+const H: f32 = 1400.0;
 
 fn click_at(v: &mut View, x: f32, y: f32) -> [Option<Act>; 2] {
     [
@@ -529,6 +529,7 @@ fn a_carried_dot_shows_one_chip_per_modulation() {
     assert!(chips(&v).is_empty());
     // Ce que le module en fait : le chemin des liens sur liens, une voie
     // du Mod Mix qui lit Shape 2 et vise l'entree de Shape 1.
+    // (Une Source sans table : avec elle, le lien va a l'interieur.)
     let ch = Chain {
         fx: vec![
             ChainFx {
@@ -547,7 +548,7 @@ fn a_carried_dot_shows_one_chip_per_modulation() {
                 guid: "{SRC}".into(),
                 name: "CLAPi: CP Source (CP Studio)".into(),
                 kind: Some(fx_kind("CLAPi: CP Source (CP Studio)")),
-                nparams: cp_source::PARAMS.len(),
+                nparams: cp_source::modu::MAILBOX,
             },
         ],
     };
@@ -678,7 +679,7 @@ fn the_open_popover_repaints_exactly() {
         .dmods
         .push(cp_fxc::model::Src::new(302, 0.5));
     let p = plan(&w.t, &chain(), &Ctx::default());
-    let mut b = Bench::new(1100, 640);
+    let mut b = Bench::new(1100, 1300);
     b.th = his_theme();
     let mut v = View::new();
     v.src_open = 0xff;
@@ -789,7 +790,7 @@ fn it_opens_in_every_panel() {
 fn the_modpop_boards() {
     let (mut w, src) = mock();
     let p = plan(&w.t, &chain(), &Ctx::default());
-    let mut b = Bench::new(1100, 660);
+    let mut b = Bench::new(1100, 1300);
     b.th = his_theme();
     let mut v = View::new();
     v.src_open = 0xff;
@@ -841,7 +842,7 @@ fn the_modpop_boards() {
     click_at(&mut v, r.cx(), r.cy());
     b.shot(&mut v, &d, "modpop_c");
     // En grand (echelle 2) : le bouton, son anneau qui respire, la fenetre.
-    let mut big = Bench::new(2200, 1320);
+    let mut big = Bench::new(2200, 2600);
     big.th = his_theme();
     big.th.scale = 2.0;
     let mut v2 = View::new();
@@ -944,7 +945,7 @@ fn a_link_shown_twice_answers_where_it_is_pressed() {
         ..data(&w, &p)
     };
     let th = Theme::dark(1.0);
-    let (fw, fh) = (1100.0, 660.0);
+    let (fw, fh) = (1100.0, 1300.0);
     let mut v = View::new();
     v.src_open = 0xff;
     v.show_panel("mods");

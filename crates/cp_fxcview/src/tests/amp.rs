@@ -68,7 +68,7 @@ fn source_view() -> View {
 }
 
 const W: f32 = 962.0;
-const H: f32 = 480.0;
+const H: f32 = 760.0;
 
 fn well(v: &View) -> R {
     rect(v, &Ctl::AmpWell)
@@ -701,11 +701,11 @@ fn the_well_is_cached_and_repaints_only_itself() {
     // La WorkStation entiere (le puits n'en est qu'une part).
     let mut v = View::new();
     let th = his_theme();
-    let lay = |v: &mut View, a: &Amp| v.layout(&a.data(&w, &p_), &th, 1440.0, 900.0);
+    let lay = |v: &mut View, a: &Amp| v.layout(&a.data(&w, &p_), &th, 1440.0, 1700.0);
     lay(&mut v, &a);
     v.show_panel("source");
     v.src_open = 1 << band::AMP;
-    let mut b = Bench::new(1440, 900);
+    let mut b = Bench::new(1440, 1700);
     b.th = his_theme();
     b.shot(&mut v, &a.data(&w, &p_), "amp_cache");
     let l1 = look(&v);

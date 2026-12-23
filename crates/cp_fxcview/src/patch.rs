@@ -143,7 +143,7 @@ pub struct Port {
 pub struct ParamLine {
     pub key: String,
     pub name: String,
-    /// La bande de la Source (« GEN A », « FILTER »), vide ailleurs.
+    /// La bande de la Source (« OSC A », « FILTER »), vide ailleurs.
     pub prefix: String,
     /// Suivi par le pad : 0 X, 1 Y.
     pub pad: Option<u8>,
@@ -633,7 +633,7 @@ fn source_line(name: &str, p: usize) -> (String, String) {
             .strip_prefix(["A ", "B ", "C "][l.min(2)])
             .unwrap_or(name);
         return (
-            format!("GEN {}", ["A", "B", "C"][l.min(2)]),
+            format!("OSC {}", ["A", "B", "C"][l.min(2)]),
             short.to_string(),
         );
     }

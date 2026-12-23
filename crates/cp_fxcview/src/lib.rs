@@ -25,6 +25,7 @@ mod devdisp;
 pub mod device;
 mod draw;
 pub mod modpop;
+mod osc;
 pub mod panels;
 pub mod patch;
 mod patch_build;
@@ -36,11 +37,6 @@ mod start;
 
 pub use source::{band, band_layer};
 pub use start::Blank;
-
-/// Les couches presentes de CP Source (A toujours, B et C allumees).
-pub fn source_layers(j: &Js) -> Vec<usize> {
-    source::layers_on(j)
-}
 
 /// La colonne et l'effet sous un point (voir [`View::drop_place`]) : la
 /// colonne sous le point, puis le premier en-tete d'effet de cette colonne
@@ -436,6 +432,17 @@ pub fn internal_key(c: &Ctl, g: &Guids, sel_slot: i32, first: impl Into<First>) 
     }
 }
 
+impl Ctl {
+    /// Le modulateur que ce controle montre (sa tuile, son point, la tete de
+    /// son editeur) : le survoler allume les boutons qu'il mene.
+    pub(crate) fn source(&self) -> Option<i32> {
+        match self {
+            Ctl::Tile(s) | Ctl::TileDot(s) | Ctl::HeadDot(s) => Some(*s),
+            _ => None,
+        }
+    }
+}
+
 /// Une source peut-elle moduler ce reglage ? (Jamais ses propres reglages :
 /// une forme ne mene pas sa vitesse.)
 pub fn self_source(c: &Ctl, slot: i32, sel_slot: i32) -> bool {
@@ -545,6 +552,9 @@ pub enum Ctl {
     Fold,
     Tile(i32),
     TileDot(i32),
+    /// Le point de la tete d'un editeur de modulateur (le panneau, PATCH, le
+    /// grand editeur) : il se tire sur un bouton comme celui de sa tuile.
+    HeadDot(i32),
     /// L'interrupteur du modulateur choisi (une forme : son curseur « On » ;
     /// une source sans slot : tous ses liens).
     SlotOn,
@@ -633,10 +643,16 @@ pub enum Ctl {
     /// Le son d'une couche de CP Source : le fichier choisi dans le
     /// navigateur.
     SourceSample(u8),
-    /// Allumer la couche suivante de CP Source.
-    SourceLayerAdd,
-    /// Eteindre une couche (B ou C).
-    SourceLayerOff(u8),
+    /// L'affichage d'un oscillateur (0 A, 1 B, 2 C) : il se tire.
+    OscArea(u8),
+    /// Une onde a cote de Shape (la couche ; 0 sinus, 1 triangle, 2 scie,
+    /// 3 carre).
+    OscWave(u8, u8),
+    /// Les deux largeurs des oscillateurs (vrai : une carte chacun).
+    OscCards(bool),
+    /// Allumer ou eteindre une couche (A, B ou C : le bouton de chaque
+    /// oscillateur).
+    SourceLayerSwitch(u8),
     /// La tete d'une bande de la Source ([`band`]) : choisir sa couche. La
     /// vue s'en charge (le module recoit `Act::Changed`).
     SourceBand(u8),
@@ -681,8 +697,8 @@ pub enum Ctl {
     /// Un global du projet sans copie sur cette piste : un clic l'y pose.
     ModTile(u32),
     /// Le « + » d'une categorie (`cp_fxc::mods::Cat::index`) : une forme
-    /// (« Shape n », un sinus en boucle), une source de note (un menu s'il en
-    /// manque plusieurs), une forme globale.
+    /// (« Shape n », un sinus en boucle), une forme globale ; une source de
+    /// note (la palette de PATCH : un menu s'il en manque plusieurs).
     ModAdd(u8),
     /// Le globe de l'editeur : rendre globale la boucle choisie, ou la rendre
     /// a cette piste.
@@ -777,6 +793,8 @@ pub enum Act {
     Menu(Ctl, f32, f32),
     /// Une valeur 0..1 (bouton tourne, curseur).
     Value(Ctl, f64),
+    /// Plusieurs reglages d'un meme geste (le debut d'un son et sa longueur).
+    Values(Vec<(Ctl, f64)>),
     /// Une profondeur signee (Alt + glisser sur un bouton module).
     Depth(Ctl, f64),
     /// La fin d'un geste sur ce controle.
@@ -837,6 +855,19 @@ pub enum KeyUse {
     NotMine,
 }
 
+/// Ce que fait un point qu'on relache sans l'avoir tire.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Tap {
+    /// Le point d'une tete : sa source est deja choisie (un clic ne ferme pas
+    /// l'editeur qu'on regarde).
+    Nothing,
+    /// La source se choisit, comme par un clic sur sa tuile.
+    Pick,
+    /// Le second clic d'un double : le grand editeur de la forme, comme sur
+    /// sa tuile (au relachement : un second appui peut encore tirer).
+    Expand,
+}
+
 /// Le geste en cours.
 #[derive(Clone, Debug, PartialEq)]
 enum Drag {
@@ -891,12 +922,15 @@ enum Drag {
         x1: f32,
         y1: f32,
     },
+    /// L'affichage d'un oscillateur.
+    Osc(osc::AreaDrag),
     /// Une pastille de source qu'on tire.
     Source {
         slot: i32,
         x0: f32,
         y0: f32,
         moved: bool,
+        tap: Tap,
     },
     /// Des pas peints (voie de sequenceur ou pas d'un slot STEP).
     Paint {
@@ -1071,9 +1105,9 @@ pub struct View {
     /// Les bandes de la Source ouvertes quand elle se range en accordeon
     /// (un bit par bande, [`band`]).
     pub src_open: u8,
-    /// La couche de la Source choisie (le mode et le son du haut sont les
-    /// siens).
-    pub src_layer: u8,
+    /// Les oscillateurs en cartes (une petite largeur chacun) plutot qu'en
+    /// lignes.
+    pub osc_cards: bool,
     /// La recherche des parametres, et si elle a le clavier.
     pub search: cp_ui::TextField,
     pub search_focus: bool,
@@ -1203,8 +1237,8 @@ impl View {
             drop_preview: None,
             show_values: true,
             kb_open: false,
-            src_open: 1 << band::GEN,
-            src_layer: 0,
+            src_open: 0,
+            osc_cards: false,
             search: cp_ui::TextField::default(),
             search_focus: false,
             show_hidden: false,
@@ -1327,6 +1361,7 @@ impl View {
         self.amp.hold_v = None;
         self.patch.link = None;
         self.tray = None;
+        self.big_back();
         self.pending.extend(a);
         self.mark();
     }
@@ -1354,7 +1389,6 @@ impl View {
         self.drop_preview = None;
         self.map = false;
         self.sel_slot = 0;
-        self.src_layer = 0;
         self.dev.sel = None;
         self.dev.grip = None;
         self.patch.sel = None;
@@ -1548,6 +1582,7 @@ impl View {
             Some(Drag::Knob { ctl, .. })
             | Some(Drag::Fader { ctl, .. })
             | Some(Drag::Paint { ctl, .. }) => ctl == c,
+            Some(Drag::Osc(d)) => self.osc_turns(d, c),
             Some(Drag::Pad { .. }) => *c == Ctl::Pad,
             _ => false,
         }
@@ -1948,6 +1983,8 @@ impl View {
         }
         if self.carry.take().is_some() {
             self.drag = None;
+            self.tray = None;
+            self.big_back();
         } else if self.map {
             self.map = false;
         } else {
@@ -2157,11 +2194,8 @@ impl View {
         // Une pastille qu'on porte (clic, deplacement, clic) se pose ici.
         if let Some((slot, _, _)) = self.carry {
             if b == Button::Left {
-                self.carry = None;
                 self.drag = None;
-                self.tray = None;
-                self.mark();
-                return self.drop_ctl(c).map(|c| Act::Drop(slot, c));
+                return self.drop_carried(slot, c);
             }
         }
         if b == Button::Right && self.patch.on {
@@ -2200,6 +2234,9 @@ impl View {
                 // l'effet ; une case de sa queue, celui de son parametre.
                 Ctl::FxGrip(g) | Ctl::DevBand(g) => Some(Act::Menu(Ctl::FxHead(g), x, y)),
                 Ctl::FxSet(k, _) => Some(Act::Menu(Ctl::Knob(k), x, y)),
+                // Le point d'une source, sur sa tuile ou dans la tete de son
+                // editeur : le menu de sa tuile.
+                Ctl::TileDot(s) | Ctl::HeadDot(s) => Some(Act::Menu(Ctl::Tile(s), x, y)),
                 c => Some(Act::Menu(c, x, y)),
             };
         }
@@ -2292,9 +2329,9 @@ impl View {
                 let (px, py) = pad_point(r, x, y);
                 Some(Act::PadPress(px, py))
             }
-            (c @ (Ctl::TileDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_)), _) => {
+            (c @ (Ctl::TileDot(_) | Ctl::HeadDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_)), _) => {
                 let slot = match c {
-                    Ctl::TileDot(s) => *s,
+                    Ctl::TileDot(s) | Ctl::HeadDot(s) => *s,
                     Ctl::MacroDot(n) => 210 + *n as i32,
                     Ctl::AxisDot(0) => -1,
                     _ => -2,
@@ -2304,6 +2341,15 @@ impl View {
                     x0: x,
                     y0: y,
                     moved: false,
+                    tap: match c {
+                        Ctl::TileDot(s) | Ctl::HeadDot(s)
+                            if dbl && cp_fxc::slots::shapes::slot(*s).is_some() =>
+                        {
+                            Tap::Expand
+                        }
+                        Ctl::HeadDot(_) => Tap::Nothing,
+                        _ => Tap::Pick,
+                    },
                 });
                 None
             }
@@ -2342,6 +2388,7 @@ impl View {
                 });
                 None
             }
+            (Ctl::OscArea(l), _) => self.osc_down(*l as usize, x, dbl, mods),
             (Ctl::FxGrip(g), _) => {
                 let pool = device::pool_of(&self.items, g).unwrap_or((0.0, w));
                 self.drag = Some(Drag::Grip {
@@ -2479,6 +2526,16 @@ impl View {
                 None
             }
         }
+    }
+
+    /// Un endroit ou la souris touche ce controle ; `None` : cache, ou hors
+    /// de sa zone qui defile.
+    pub fn spot(&self, c: &Ctl) -> Option<(f32, f32)> {
+        self.items
+            .iter()
+            .filter(|i| &i.ctl == c)
+            .map(|i| (i.r.cx(), i.r.cy()))
+            .find(|&(x, y)| self.hit(x, y) == *c)
     }
 
     fn rect_of(&self, c: &Ctl) -> Option<R> {
@@ -2635,6 +2692,7 @@ impl View {
                     Some(Act::Value(ctl, v))
                 }
             }
+            Drag::Osc(dg) => self.osc_move(dg, x, mods),
             Drag::Fader {
                 ctl,
                 r,
@@ -2701,15 +2759,20 @@ impl View {
                 x0,
                 y0,
                 moved,
+                tap,
             } => {
                 if !moved && (x - x0).abs() + (y - y0).abs() < 4.0 {
                     return None;
+                }
+                if !moved {
+                    self.big_away();
                 }
                 self.drag = Some(Drag::Source {
                     slot,
                     x0,
                     y0,
                     moved: true,
+                    tap,
                 });
                 self.carry = Some((slot, x, y));
                 self.hover = self.hit(x, y);
@@ -2878,12 +2941,15 @@ impl View {
                     Some(Act::Click(ctl, mods))
                 } else if self.map && self.linkable(&ctl) {
                     Some(Act::MapToggle(ctl))
+                } else if let Some(a) = self.key_back(&ctl) {
+                    Some(a)
                 } else {
                     // Un clic sur un bouton module : sa fenetre.
                     self.modpop_click(&ctl);
                     None
                 }
             }
+            Some(Drag::Osc(dg)) => self.osc_up(&dg),
             Some(Drag::Fader { ctl, .. }) => Some(Act::End(ctl)),
             Some(Drag::Range { .. }) => Some(Act::End(Ctl::GRange)),
             Some(Drag::Pad { .. }) => Some(Act::PadRelease),
@@ -2895,10 +2961,20 @@ impl View {
                 self.mark();
                 Some(Act::Zone([xa, xb, ya, yb]))
             }
-            Some(Drag::Source { slot, moved, .. }) => {
+            Some(Drag::Source {
+                slot, moved, tap, ..
+            }) => {
                 if !moved {
-                    // Un clic sur une pastille : la source se choisit.
                     self.carry = None;
+                    match tap {
+                        Tap::Expand if !self.big_open() => {
+                            self.open_big(slot);
+                            return Some(Act::Changed);
+                        }
+                        Tap::Expand | Tap::Nothing => return None,
+                        Tap::Pick => {}
+                    }
+                    // Un clic sur une pastille : la source se choisit.
                     return Some(Act::Click(
                         match slot {
                             -1 => Ctl::AxisDot(0),
@@ -2909,11 +2985,8 @@ impl View {
                         mods,
                     ));
                 }
-                self.carry = None;
-                self.tray = None;
-                self.mark();
                 let c = self.hit(x, y);
-                self.drop_ctl(c).map(|c| Act::Drop(slot, c))
+                self.drop_carried(slot, c)
             }
             Some(Drag::LSeam { .. }) => {
                 self.mark();
@@ -3074,17 +3147,8 @@ impl View {
     /// ouvrir une bande) ; vrai si c'en etait un.
     fn source_click(&mut self, c: &Ctl) -> bool {
         match *c {
-            Ctl::SourceBand(id) => {
-                if let Some(l) = band_layer(id) {
-                    self.src_layer = l as u8;
-                }
-            }
-            Ctl::SourceFold(id) => {
-                if let Some(l) = band_layer(id) {
-                    self.src_layer = l as u8;
-                }
-                self.src_open ^= 1 << id.min(7);
-            }
+            Ctl::OscCards(on) => self.osc_cards = on,
+            Ctl::SourceFold(id) => self.src_open ^= 1 << id.min(7),
             Ctl::SourceOpen(id) => {
                 self.src_open |= 1 << id.min(7);
                 self.show_panel("source");
@@ -3169,7 +3233,19 @@ impl View {
         }) = self.look_of(&c).cloned()
         {
             // Shift : fin, comme partout (Ctrl l'est aussi, l'ancien geste).
-            let k: f64 = if mods.shift || mods.ctrl { 0.005 } else { 0.02 };
+            let fine = mods.shift || mods.ctrl;
+            let k: f64 = if fine { 0.005 } else { 0.02 };
+            let k = match osc::notch(&c) {
+                // Un reglage par pas : un pas par cran.
+                Some((q, f)) if !mods.alt && !self.map => {
+                    if fine {
+                        f
+                    } else {
+                        q
+                    }
+                }
+                _ => k,
+            };
             if mods.alt || self.map {
                 return Some(Act::Depth(c, (depth + dy as f64 * k).clamp(-1.0, 1.0)));
             }

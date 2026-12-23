@@ -8,13 +8,14 @@
 use cp_shape::{Clock, Mode, Point, Preset, Runner, Shape, amp};
 
 use crate::modu::{self, ROUTES, Route, SLOTS, Table, To};
-use crate::v03::Engine03;
+use crate::tests::rich;
+use crate::v03::{self, Engine03};
 use crate::*;
 
 const SR: f64 = 48000.0;
 
 fn engine(f: impl FnOnce(&mut [f64; N_PARAMS])) -> Engine {
-    let mut vals = defaults();
+    let mut vals = rich();
     f(&mut vals);
     let mut e = Engine::new(SR);
     e.init_params(&vals);
@@ -22,10 +23,11 @@ fn engine(f: impl FnOnce(&mut [f64; N_PARAMS])) -> Engine {
 }
 
 fn engine03(f: impl FnOnce(&mut [f64; N_PARAMS])) -> Engine03 {
-    let mut vals = defaults();
+    let mut vals = rich();
     f(&mut vals);
     let mut e = Engine03::new(SR);
-    e.init_params(&vals);
+    // Sa table s'arrete avant la modulation interne et l'allumage de A.
+    e.init_params(vals[..v03::N_PARAMS].try_into().unwrap());
     e
 }
 

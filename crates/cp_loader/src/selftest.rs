@@ -2575,6 +2575,61 @@ impl SelfTest {
                     (kept - 0.8).abs() < 0.002,
                     format!("Bouton sous le pad : relache, le reglage garde sa base ({st})"),
                 );
+                self.keys_step = 48;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // Une piste neuve : ses quatre formes vides et ses sources de
+            // note se tirent sur un bouton, ce qu'il faut nait au lacher.
+            48 => {
+                if t < 0.4 {
+                    return false;
+                }
+                act("idle");
+                let st = out();
+                let checks = [
+                    ("shown", "1", "quatre formes et quatre notes montrees"),
+                    ("free", "1", "montrees, elles ne posent rien sur la piste"),
+                    (
+                        "born",
+                        "1",
+                        "le point de la forme 3 la fait naitre, allumee, dans sa place",
+                    ),
+                    ("tile", "1", "le bouton lit la forme 3"),
+                    (
+                        "click",
+                        "1",
+                        "un clic sur la forme 2 la fait naitre et la choisit",
+                    ),
+                    (
+                        "head",
+                        "1",
+                        "le point de la tete de l'editeur lie la forme 2",
+                    ),
+                    ("note", "1", "VEL tire sur un bouton pose le JSFX Notes"),
+                    ("l0", "WorkStation:_link", "le lacher, un pas d'annulation"),
+                    (
+                        "l1",
+                        "WorkStation:_add_shape",
+                        "le clic, un pas d'annulation",
+                    ),
+                    (
+                        "l2",
+                        "WorkStation:_link",
+                        "la source de note, un pas d'annulation",
+                    ),
+                    ("steps", "4", "quatre gestes, quatre Ctrl+Z"),
+                    ("undone", "1", "Ctrl+Z rend la piste nue"),
+                ];
+                for (k, want, what) in checks {
+                    self.say(
+                        field(&st, k) == want,
+                        format!("Modulateurs : {what} ({k}={})", field(&st, k)),
+                    );
+                }
+                // (mouse : combien des trois points tires a la souris ; les
+                // autres, caches par la disposition, par le lacher seul)
+                self.say(true, format!("Modulateurs : {st}"));
                 self.keys_step = 49;
                 self.ui_at = Some(Instant::now());
                 false

@@ -10,9 +10,10 @@
 
 use std::sync::Arc;
 
+use crate::v03::{N_PARAMS, defaults, layer_on};
 use crate::{
-    LAYERS, MAX_GRAINS, MAX_UNISON, MAX_VOICES, Mode, N_PARAMS, Sample, Wavetable, cutoff_hz, g,
-    grain_ms, layer_on, layer_param, p, pitch_st, time_s, unison_of,
+    LAYERS, MAX_GRAINS, MAX_UNISON, MAX_VOICES, Mode, Sample, Wavetable, cutoff_hz, g, grain_ms,
+    layer_param, p, pitch_st, time_s, unison_of,
 };
 
 /// Les 56 reglages de la v0.2.
@@ -300,9 +301,7 @@ pub struct Engine02 {
 impl Engine02 {
     pub fn new(sr: f64) -> Engine02 {
         let mut params = [0.0; N_PARAMS];
-        for (i, (_, d)) in crate::PARAMS.iter().enumerate().take(N02) {
-            params[i] = *d;
-        }
+        params[..N02].copy_from_slice(&defaults()[..N02]);
         Engine02 {
             sr: sr.max(8000.0),
             params,

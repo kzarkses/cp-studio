@@ -14,7 +14,7 @@
 //! | les formes globales du projet | jamais touchees (seule la copie de la piste part) |
 //! | le JSFX Notes, le Mod Mix, la banque d'avant | retires : plus rien ne les demande (refuse : contournes ou remis) |
 //! | le JSFX Keys | garde, ses curseurs a leur defaut ([`slider_writes`]) |
-//! | CP Source | gardee (l'instrument) et allumee ; chaque reglage a son defaut ([`source_defaults`] : une couche, OSC, l'ampli ADSR) ; ses sons retires (`cp_source::mailbox::NONE`) ; l'ampli dessine oublie ; sa table de modulation vide, ses 32 profondeurs neutres ([`crate::srcmod::build`] d'un plan vide) |
+//! | CP Source | gardee (l'instrument) et allumee ; chaque reglage a son defaut ([`source_defaults`] : la couche A en sinus, B et C eteintes et en sinus, l'ampli ADSR) ; ses sons retires (`cp_source::mailbox::NONE`) ; l'ampli dessine oublie ; sa table de modulation vide, ses 32 profondeurs neutres ([`crate::srcmod::build`] d'un plan vide) |
 //! | le sequenceur | garde et allume ; ses curseurs a leur defaut, un seul pattern ([`seq_reset_patterns`]) ; sa voie ouverte se ferme |
 //! | le bridge | garde ; les macros a leur defaut, le pad au centre |
 //! | les reglages de ROLL (portee, intensite, nombre, mode, « Lock what I touched ») | gardes : des preferences, pas la piste |
@@ -155,7 +155,7 @@ mod tests {
     use crate::rollall::Knob;
     use crate::slots::{FxKind, bridge};
     use crate::store;
-    use cp_source::{Mode, g, layer_param, mailbox, modu, p as sp};
+    use cp_source::{LAYERS, Mode, g, layer_on, layer_param, mailbox, modu, p as sp};
 
     /// Les cles videes : chaque cle de piste des modulateurs, de l'ampli et
     /// des effets ranges, une fois ; jamais l'etat, les effets gardes ni les
@@ -265,7 +265,7 @@ mod tests {
                 fx(FxKind::Seq, "{SEQ}", 230),
                 fx(FxKind::Notes, "{NOTES}", notes::COUNT),
                 fx(FxKind::Shapes, "{SHAPES}", crate::slots::shapes::COUNT),
-                fx(FxKind::Source, "{SRC}", modu::ALL),
+                fx(FxKind::Source, "{SRC}", cp_source::N_PARAMS),
                 fx(FxKind::Bridge, "{BR}", bridge::COUNT),
             ],
         };
@@ -295,7 +295,8 @@ mod tests {
     /// LES DEFAUTS DE CP SOURCE : une Source deja neuve ne recoit rien ;
     /// une Source tournee partout recoit chaque reglage garde (et HOLD),
     /// jamais une boite aux lettres ni une sortie ; une fois ecrits, une
-    /// couche (A), en OSC, l'ampli ADSR, en notes.
+    /// couche sinus (A), B et C eteintes et sinus aussi, l'ampli ADSR, en
+    /// notes.
     #[test]
     fn the_source_goes_back_to_its_defaults() {
         let d = cp_source::defaults();
@@ -322,8 +323,11 @@ mod tests {
             v[*i] = *x;
         }
         assert!(source_writes(&|i| v[i]).is_empty(), "idempotent");
-        assert_eq!(Mode::of(v[layer_param(0, g::MODE)]), Mode::Osc);
-        assert!(v[sp::B_ON] < 0.5 && v[sp::C_ON] < 0.5);
+        for l in 0..LAYERS {
+            assert_eq!(Mode::of(v[layer_param(l, g::MODE)]), Mode::Osc, "{l}");
+            assert_eq!(v[layer_param(l, g::SHAPE)], 0.0, "couche {l} en sinus");
+            assert_eq!(v[layer_on(l)] >= 0.5, l == 0, "couche {l}");
+        }
         assert_eq!(v[sp::HOLD], 0.0);
         assert_eq!(cp_source::enum_index(sp::TRIGGER, v[sp::TRIGGER]), Some(0));
         for st in crate::srcamp::Stage::ALL {

@@ -1198,3 +1198,70 @@ fn a_gesture_repaints_only_what_it_changes() {
         same_as_full(&mut b, &v, &format!("{name} : relache"));
     }
 }
+
+/// Le point de sa tete se tire aussi : le grand editeur s'efface (les boutons
+/// sont dessous), et ne revient que si rien n'est pose.
+#[test]
+fn its_dot_drags_onto_the_knobs_behind_it() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let th = his_theme();
+    let mut v = opened(&d, 302);
+    let k = Ctl::Knob(pkey("{A}", 1));
+    let kr = rect(&v, &k);
+    let dot = rect(&v, &Ctl::HeadDot(302));
+    assert!(dot.w >= 16.0 && dot.h >= 16.0 && v.big.geo.card.has(dot.x, dot.y));
+    assert_eq!(v.hit(dot.x + 1.0, dot.y + 1.0), Ctl::HeadDot(302));
+    // Un clic, un double : il reste.
+    let a = double_click(&mut v, dot.cx(), dot.cy(), none());
+    assert_eq!(a, [None, None, None, None]);
+    assert!(v.big_open());
+    // Tire et pose sur un bouton (sans meme attendre une image) : il reste
+    // ferme, et un geste d'apres ne le rouvre pas.
+    press(&mut v, dot.cx(), dot.cy(), none());
+    v.event(&mv(kr.cx(), kr.cy(), none()));
+    assert!(v.carrying() && !v.big_open());
+    assert_eq!(v.hover, k);
+    assert_eq!(
+        release(&mut v, kr.cx(), kr.cy()),
+        Some(Act::Drop(302, k.clone()))
+    );
+    v.layout(&d, &th, W, H);
+    assert!(!v.big_open());
+    let t = rect(&v, &Ctl::TileDot(301));
+    press(&mut v, t.cx(), t.cy(), none());
+    v.event(&mv(5.0, 5.0, none()));
+    v.cancel();
+    assert!(!v.big_open());
+    // Pose a cote de tout, Echap, la souris perdue : il revient.
+    for how in 0..3 {
+        v.open_big(302);
+        v.layout(&d, &th, W, H);
+        press(&mut v, dot.cx(), dot.cy(), none());
+        v.event(&mv(kr.cx(), kr.cy(), none()));
+        v.layout(&d, &th, W, H);
+        assert!(!v.big_open());
+        match how {
+            0 => {
+                let own = rect(&v, &Ctl::ShapeKnob(1));
+                v.event(&mv(own.cx(), own.cy(), none()));
+                release(&mut v, own.cx(), own.cy());
+            }
+            1 => {
+                v.key(vk::ESCAPE, none());
+            }
+            _ => v.cancel(),
+        }
+        assert_eq!((v.big.slot, v.carrying()), (302, false), "{how}");
+        v.close_big();
+    }
+    // L'ampli de CP Source n'est pas une source : son point ne se tire pas.
+    let mut v = opened(&d, crate::amp::AMP_SLOT);
+    v.layout(&d, &th, W, H);
+    assert!(
+        !v.items()
+            .iter()
+            .any(|i| i.ctl == Ctl::HeadDot(crate::amp::AMP_SLOT))
+    );
+}

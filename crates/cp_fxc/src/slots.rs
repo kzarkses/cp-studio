@@ -798,9 +798,12 @@ pub fn is_source(name: &str) -> bool {
 /// tous ceux du son, sauf les boites aux lettres de ses sons (une valeur
 /// menee ferait charger un autre son ; l'onglet Source ne les montre pas) ;
 /// jamais ceux de la modulation interne (la table, les profondeurs : le
-/// module les ecrit).
+/// module les ecrit), ni l'allumage de la couche A.
 pub fn source_modulable(p: usize) -> bool {
-    p < cp_source::N_PARAMS && cp_source::mailbox::layer_of(p).is_none()
+    p < cp_source::N_PARAMS
+        && cp_source::mailbox::layer_of(p).is_none()
+        && !cp_source::modu::owns(p)
+        && p != cp_source::p::A_ON
 }
 
 /// Le nom court d'un effet : sans « VST3: », sans parentheses, 25 signes.

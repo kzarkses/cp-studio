@@ -1264,7 +1264,8 @@ impl App {
                     Ctl::DockHandle => self.fxc.view.tab_pointer(cx, cy),
                     Ctl::ShapeArea => self.fxc.view.big_pointer(),
                     Ctl::AmpWell => self.fxc.view.amp_pointer(),
-                    Ctl::TileDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_) => {
+                    Ctl::OscArea(_) => cp_ui::Pointer::ResizeWE,
+                    Ctl::TileDot(_) | Ctl::HeadDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_) => {
                         cp_ui::Pointer::HandScroll
                     }
                     _ => return None,
@@ -1400,9 +1401,13 @@ impl App {
                 Some(0)
             }
             cp_sys::shell::WM_DROPFILES => {
-                let (files, _, _) = cp_sys::shell::take_drop(m.wp);
+                let (files, x, y) = cp_sys::shell::take_drop(m.wp);
                 if let Some(f) = files.into_iter().next() {
-                    self.fxc_source_load(&f);
+                    // Sur un oscillateur : a lui.
+                    match self.fxc.view.osc_at(x as f32, y as f32) {
+                        Some(l) => self.fxc_source_load_into(l, &f),
+                        None => self.fxc_source_load(&f),
+                    }
                 }
                 Some(0)
             }

@@ -90,7 +90,7 @@ impl Area {
     pub fn tip(self) -> &'static str {
         match self {
             Area::Fx => "The knobs of our effects and the tracked params of other effects",
-            Area::Src => "The Source: its GEN, FILTER, AMP and PLAY bands",
+            Area::Src => "The Source: its OSC, FILTER, AMP and PLAY bands",
             Area::Seq => "The sequencer: its lane knobs, and the steps themselves",
             Area::Shp => "The shapes: their points, their speed, their settings",
             Area::Mac => "The eight macros",
@@ -148,7 +148,7 @@ impl Sub {
 
     pub fn label(self) -> &'static str {
         match self {
-            Sub::Gen => "GEN",
+            Sub::Gen => "OSC",
             Sub::Filter => "FILTER",
             Sub::Amp => "AMP",
             Sub::Play => "PLAY",
@@ -164,7 +164,7 @@ impl Sub {
 
     pub fn tip(self) -> &'static str {
         match self {
-            Sub::Gen => "The GEN layers A-C",
+            Sub::Gen => "The oscillators A, B, C",
             Sub::Filter => "The FILTER band",
             Sub::Amp => "The AMP envelope",
             Sub::Play => "The PLAY band: voices, glide, gate, scale",
@@ -745,7 +745,7 @@ pub fn src_sub(i: usize) -> Sub {
         | p::AMP_HOLD
         | p::AMP_SYNC
         | p::VEL_AMP => Sub::Amp,
-        p::B_ON | p::C_ON => Sub::Gen,
+        p::A_ON | p::B_ON | p::C_ON => Sub::Gen,
         i if gen_of(i).is_some() || x_of(i).is_some() => Sub::Gen,
         _ => Sub::Play,
     }
@@ -760,7 +760,7 @@ pub fn src_rollable(i: usize) -> bool {
     use cp_source::{g, gen_of, is_user, p};
     is_user(i)
         && !gen_of(i).is_some_and(|(_, gi)| gi == g::MODE)
-        && !matches!(i, p::B_ON | p::C_ON | p::TRIGGER | p::ANTI_ALIAS)
+        && !matches!(i, p::A_ON | p::B_ON | p::C_ON | p::TRIGGER | p::ANTI_ALIAS)
 }
 
 /// La loi d'un reglage de CP Source.

@@ -550,9 +550,15 @@ impl App {
     /// CP Source : chaque reglage va de 0 a 1 (le brut est le normalise).
     /// `outs` : ses sorties seules (`cp_source::OUTPUTS`, a chaque image),
     /// sinon tout le reste (au battement) ; une premiere lecture prend tout.
+    /// Ses reglages a elle seulement (`source_knows`).
     pub(crate) fn fxc_read_source(&self, t: Tk, fx: usize, prev: Option<&Js>, outs: bool) -> Js {
         let r = self.r;
-        let np = r.xc_param_count(t, fx);
+        let last = cp_source::N_PARAMS - 1;
+        let own = match crate::fxc_source::source_knows(&r, t, fx, last) {
+            true => cp_source::N_PARAMS,
+            false => cp_source::modu::END,
+        };
+        let np = r.xc_param_count(t, fx).min(own);
         let mut j = prev.cloned().unwrap_or_default();
         let all = j.raw.len() != np;
         if all {

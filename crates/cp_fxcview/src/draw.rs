@@ -1031,8 +1031,32 @@ impl View {
                 enabled,
                 bipolar,
                 dim,
+                face,
                 ..
             } => {
+                if *face != crate::osc::Face::Dial {
+                    let take = *enabled && self.linkable(&it.ctl);
+                    let carry = match self.carry {
+                        Some((slot, ..)) if take => Some(slot),
+                        _ if self.map && take => Some(self.sel_slot),
+                        _ => None,
+                    };
+                    let k = crate::osc::FaceLook {
+                        face: *face,
+                        v: *v,
+                        rings,
+                        live: *live,
+                        label,
+                        value,
+                        hl: *hl,
+                        bipolar: *bipolar,
+                        gesture: self.gesture_on(&it.ctl),
+                        hov,
+                        carry: carry.map(|n| crate::build::src_color_tk(tk, n)),
+                    };
+                    crate::osc::draw_face(cv, text, tk, r, &k);
+                    return;
+                }
                 // Le bouton de la maquette : une piste de 3 px (2,5 en
                 // petit), un corps #4a4a4a, une aiguille claire ; dessous, son
                 // nom (sa valeur au survol et au geste). Le petit bouton sans
@@ -1167,6 +1191,8 @@ impl View {
                     let ty = r.y + tk.s(2.0) + ks + tk.s(10.0);
                     let (t, col) = if live_txt && !value.is_empty() {
                         (value, c.value)
+                    } else if *dim {
+                        (label, c.faint)
                     } else if *enabled {
                         (label, c.label)
                     } else {
@@ -1271,10 +1297,13 @@ impl View {
                 }
             }
             Look::Pad(pl) => self.draw_pad(cv, tk, r, pl),
-            Look::Dot { color, hollow } => {
+            Look::Dot { color, hollow } | Look::DotGrip { color, hollow, .. } => {
                 // Une pastille pleine (la maquette) ; survolee, elle luit (on
-                // la tire sur un bouton).
-                let rr = r.w.min(r.h) / 2.0;
+                // la tire sur un bouton). `DotGrip` : sa prise la deborde.
+                let rr = match &it.look {
+                    Look::DotGrip { d, .. } => *d / 2.0,
+                    _ => r.w.min(r.h) / 2.0,
+                };
                 if hov {
                     cv.fill_circle(r.cx(), r.cy(), rr * 2.1, color.fade(0.3));
                 }
@@ -1297,6 +1326,7 @@ impl View {
                 phase,
                 sel,
                 hl,
+                idle,
             } => self.draw_tile(
                 cv,
                 text,
@@ -1314,6 +1344,7 @@ impl View {
                     phase: *phase,
                     sel: *sel,
                     hl: *hl,
+                    idle: *idle,
                 },
             ),
             Look::Steps {
@@ -1467,6 +1498,7 @@ impl View {
             Look::Elbow { arrow } => crate::modpop::draw_elbow(cv, tk, r, *arrow),
             Look::ModRange(rl) => crate::modpop::draw_range(cv, tk, r, rl),
             Look::Roll(l) => crate::rollui::draw(cv, text, icons, tk, r, l, hov),
+            Look::Osc(l) => crate::osc::draw(cv, text, tk, r, l, hov),
             Look::DropChip { label, color } => {
                 let hot = self
                     .carry
@@ -1655,7 +1687,11 @@ impl View {
         } else {
             (c.bar, c.seam)
         };
-        rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
+        // Une place vide : le contour seul, sans fond tant qu'on ne la vise
+        // pas.
+        if !a.idle || a.hl || hov {
+            rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
+        }
         rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, line);
         let (px, py) = (tk.s(5.0), tk.s(3.0));
         let head = tk.s(14.0);
@@ -2076,6 +2112,9 @@ fn draw_display(cv: &mut Canvas<'_>, tk: &Tokens, r: R, d: &Disp) {
         poly(cv, &d.line, w, c.accent);
     }
     if !d.small {
+        for ln in &d.fades {
+            poly(cv, ln, tk.stroke(1.5), c.value);
+        }
         let mw = tk.stroke(2.0);
         for (x, y0, y1) in &d.marks {
             let x = px(*x);
@@ -2101,6 +2140,7 @@ pub(crate) struct TileArt<'a> {
     pub phase: Option<(f32, f32)>,
     pub sel: bool,
     pub hl: bool,
+    pub idle: bool,
 }
 
 /// Le glyphe du mode d'une forme (la maquette) : une boucle, un cercle aux

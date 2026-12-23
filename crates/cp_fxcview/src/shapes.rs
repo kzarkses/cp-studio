@@ -249,7 +249,7 @@ pub(crate) fn shape_editor(
     let rx = mod_head(
         b,
         R::new(r.x, y, r.w, bh),
-        col,
+        slot,
         title,
         on,
         true,
