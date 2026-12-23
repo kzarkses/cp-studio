@@ -282,14 +282,6 @@ impl Reaper {
         Some(if !copy && to > from { to - 1 } else { to })
     }
 
-    pub fn fx_set_enabled(&self, guid: &str, fx: usize, on: bool) {
-        type En = unsafe extern "C" fn(P, i32, bool);
-        if let (Some(tr), Some(f)) = (self.fb_track(guid), self.fb::<En>(c"TrackFX_SetEnabled")) {
-            // SAFETY: piste vivante.
-            unsafe { f(tr, fx as i32, on) };
-        }
-    }
-
     pub fn fx_remove(&self, guid: &str, fx: usize) -> bool {
         type Del = unsafe extern "C" fn(P, i32) -> bool;
         match (self.fb_track(guid), self.fb::<Del>(c"TrackFX_Delete")) {

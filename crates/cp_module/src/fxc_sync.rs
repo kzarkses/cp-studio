@@ -1457,7 +1457,13 @@ impl App {
             .into_iter()
             .filter(|(g, _, s)| *g != guid && *s != guid)
             .collect();
-        if !r.xc_fx_delete(t, fx) || r.xc_fx_count(t) != n - 1 {
+        // Un instrument qui sonne s'eteint d'abord ; les autres JSFX du
+        // systeme n'ont pas de son.
+        let gone = match fx_kind(&r.xc_fx_name(t, fx)) {
+            FxKind::Source | FxKind::SoundGen => crate::fxc_soft::delete(&r, t, fx),
+            _ => r.xc_fx_delete(t, fx),
+        };
+        if !gone || r.xc_fx_count(t) != n - 1 {
             return Err("REAPER did not remove it".into());
         }
         self.fxc_repair_links(t, &snap);

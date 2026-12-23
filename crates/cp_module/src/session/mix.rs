@@ -67,7 +67,7 @@ impl App {
                 } else {
                     "CP Session: enable FX"
                 },
-                || r.xc_fx_set_enabled(t, k, !on),
+                || crate::fxc_soft::switch(&r, t, &[(k, !on)]),
             );
             self.ses_strips(true);
         }
@@ -77,7 +77,9 @@ impl App {
     pub(super) fn ses_fx_remove(&mut self, col: usize, fx: usize) {
         let r = self.r;
         if let (Some(t), Some(k)) = (self.ses_tk(col), self.ses_real_fx(col, fx)) {
-            r.xc_undo("CP Session: remove FX", || r.xc_fx_delete(t, k));
+            r.xc_undo("CP Session: remove FX", || {
+                crate::fxc_soft::delete(&r, t, k)
+            });
             self.ses_strips(true);
         }
     }
