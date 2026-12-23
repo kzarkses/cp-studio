@@ -554,6 +554,7 @@ impl View {
     /// droit sur un bouton l'ouvre. `None` : pas pour ROLL.
     pub(crate) fn roll_down(&mut self, c: &Ctl, x: f32, y: f32, b: Button) -> Option<Option<Act>> {
         let on_menu = matches!(c, Ctl::RollMenu(_))
+            || matches!(c, Ctl::JsSet(SRC, i, _) if cp_source::fm_of(*i).is_some())
             || (matches!(c, Ctl::RollCard(true)) && self.roll.menu.is_some());
         if self.roll.menu.is_some() && !on_menu {
             // Un appui hors du menu le ferme, et s'arrete la.
@@ -1873,10 +1874,20 @@ fn knob_menu(b: &mut B, v: &View, d: &Data, m: &KnobMenu, w: f32, h: f32) {
     let in_scope = d.roll.scope_on(area, sub);
     let pad = tk.s(4.0);
     let rh = tk.s(26.0);
-    let mw = tk.s(224.0);
+    // La FM d'une couche : d'ou elle vient, comment elle agit.
+    let fm = match m.ctl {
+        Ctl::Js(SRC, i) => cp_source::x_of(i)
+            .filter(|(_, k)| *k == cp_source::x::FM)
+            .map(|(l, _)| l)
+            .zip(d.source)
+            .filter(|(l, j)| j.has(cp_source::fm_type(*l))),
+        _ => None,
+    };
+    let mw = tk.s(if fm.is_some() { 264.0 } else { 224.0 });
     let sep = tk.s(7.0);
     let edit_h = if m.range_open { tk.s(39.0) } else { 0.0 };
-    let mh = 2.0 * pad + rh + tk.s(3.0) + 4.0 * rh + edit_h + sep + 3.0 * rh + sep + rh;
+    let fm_h = if fm.is_some() { 2.0 * rh + sep } else { 0.0 };
+    let mh = 2.0 * pad + rh + tk.s(3.0) + fm_h + 4.0 * rh + edit_h + sep + 3.0 * rh + sep + rh;
     // Dessous le bouton, sinon dessus ; toujours dans la fenetre.
     let x = m.at.x.clamp(tk.s(4.0), (w - mw - tk.s(4.0)).max(tk.s(4.0)));
     let mut y = m.at.bottom() + tk.s(4.0);
@@ -1936,6 +1947,10 @@ fn knob_menu(b: &mut B, v: &View, d: &Data, m: &KnobMenu, w: f32, h: f32) {
     y += rh;
     b.push(R::new(ix, y, iw, 1.0), Ctl::None, Look::Sep, "");
     y += tk.s(3.0);
+    if let Some((l, j)) = fm {
+        fm_rows(b, j, l, R::new(ix, y, iw, rh));
+        y += fm_h;
+    }
     let rowr = |y: f32| R::new(ix, y, iw, rh);
     let menu_row = |b: &mut B, y: f32, id: u8, l: RLook, tip: &str| {
         roll_item(b, rowr(y), Ctl::RollMenu(id), l, tip);
@@ -2142,6 +2157,82 @@ fn knob_menu(b: &mut B, v: &View, d: &Data, m: &KnobMenu, w: f32, h: f32) {
             enabled: true,
         },
         "Its default value",
+    );
+}
+
+/// Les deux rangees de la FM d'une couche, en tete de son menu : sa source
+/// et sa sorte. Un clic s'entend tout de suite, le menu reste ouvert.
+fn fm_rows(b: &mut B, j: &Js, l: usize, r: R) {
+    use cp_source::{FmFrom, FmType, fm_from, fm_type};
+    let tk = b.tk;
+    let me = ["A", "B", "C"][l.min(2)];
+    let from = [
+        format!("Oscillator A{}", if l == 0 { ", itself" } else { "" }),
+        format!("Oscillator B{}", if l == 1 { ", itself" } else { "" }),
+        format!("Oscillator C{}", if l == 2 { ", itself" } else { "" }),
+        "White noise".to_string(),
+    ];
+    let from: Vec<&str> = from.iter().map(|s| s.as_str()).collect();
+    let bend = "\nIts pitch stays put";
+    let how = [
+        format!("Moves the phase of {me}, as a DX7 does{bend}"),
+        format!("Moves the frequency of {me}, through zero{bend}"),
+        format!(
+            "Moves the frequency of {me} in octaves, as a modular does\nIts pitch rises with the amount"
+        ),
+        format!("{me} times its source"),
+        format!("The source opens and closes {me}"),
+    ];
+    let how: Vec<&str> = how.iter().map(|s| s.as_str()).collect();
+    let cur_from = FmFrom::ALL
+        .iter()
+        .position(|f| *f == FmFrom::of(j.n(fm_from(l))))
+        .unwrap_or(0);
+    let cur_type = FmType::ALL
+        .iter()
+        .position(|t| *t == FmType::of(j.n(fm_type(l))))
+        .unwrap_or(0);
+    let lw = tk.s(38.0);
+    let rows: [(&str, usize, &[&str], usize, &[&str]); 2] = [
+        (
+            "From",
+            fm_from(l),
+            &cp_source::FM_FROM_NAMES,
+            cur_from,
+            &from,
+        ),
+        (
+            "Type",
+            fm_type(l),
+            &cp_source::FM_TYPE_NAMES,
+            cur_type,
+            &how,
+        ),
+    ];
+    let mut y = r.y;
+    for (name, i, names, cur, tips) in rows {
+        let x = r.x + tk.s(8.0);
+        b.text(R::new(x, y, lw, r.h), name, F::Label, tk.c.dim, Align::Left);
+        let parts: Vec<(Option<Icon>, &str)> = names.iter().map(|n| (None, *n)).collect();
+        b.seg_ic(
+            R::new(
+                x + lw,
+                y + tk.s(2.0),
+                r.w - lw - tk.s(12.0),
+                r.h - tk.s(4.0),
+            ),
+            &parts,
+            cur,
+            |k| Ctl::JsSet(SRC, i, k as i32),
+            tips,
+        );
+        y += r.h;
+    }
+    b.push(
+        R::new(r.x + tk.s(4.0), y + tk.s(3.0), r.w - tk.s(8.0), 1.0),
+        Ctl::None,
+        Look::Sep,
+        "",
     );
 }
 

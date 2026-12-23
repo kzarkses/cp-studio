@@ -185,7 +185,7 @@ fn what_is_heard_and_what_has_no_effect() {
         moved: &still,
     };
     // B est eteint mais module A : il compte, pas son niveau.
-    assert!(!lv.on(1) && lv.feeds(1) && lv.heard(1));
+    assert!(!lv.on(1) && lv.feeds(1) == [0] && lv.heard(1));
     assert!(lv.acts(layer_param(1, g::POSITION)));
     assert!(!lv.acts(layer_param(1, g::LEVEL)));
     assert!(!lv.acts(layer_x(1, x::PAN)));
@@ -211,6 +211,126 @@ fn what_is_heard_and_what_has_no_effect() {
         moved: &still,
     };
     assert!(!lv.heard(1) && !lv.acts(layer_param(1, g::POSITION)));
+}
+
+fn case(i: usize, k: usize) -> f64 {
+    cp_source::enum_value(i, k).unwrap()
+}
+
+/// La FM va ou l'on veut : qui s'entend suit la source et la sorte.
+#[test]
+fn fm_goes_where_its_source_says() {
+    use cp_source::{fm_from, fm_type};
+    let still = |_: usize| false;
+    let mut j = js();
+    j.norm[layer_x(0, x::FM)] = 0.5;
+    let feeds = |j: &Js| {
+        let lv = Live { j, moved: &still };
+        [0, 1, 2].map(|l| (lv.heard(l), lv.feeds(l)))
+    };
+    // Au premier jour : A par B.
+    assert_eq!(
+        feeds(&j),
+        [(true, vec![]), (true, vec![0]), (false, vec![])]
+    );
+    // A par C : B se tait. C par A : personne ne tourne en rond.
+    j.norm[fm_from(0)] = case(fm_from(0), 2);
+    j.norm[fm_from(2)] = case(fm_from(2), 0);
+    j.norm[layer_x(2, x::FM)] = 0.5;
+    assert_eq!(
+        feeds(&j),
+        [(true, vec![2]), (false, vec![]), (true, vec![0])]
+    );
+    // Par le bruit : A seul.
+    j.norm[fm_from(0)] = case(fm_from(0), 3);
+    assert_eq!(
+        feeds(&j),
+        [(true, vec![]), (false, vec![]), (false, vec![])]
+    );
+    // Des grains : l'anneau et l'amplitude, pas la phase.
+    j.norm[fm_from(0)] = case(fm_from(0), 1);
+    j.norm[layer_param(0, g::MODE)] = mode_v(Mode::Granular);
+    let acts = |j: &Js| Live { j, moved: &still }.acts(layer_x(0, x::FM));
+    assert!(!acts(&j) && !feeds(&j)[1].0);
+    j.norm[fm_type(0)] = case(fm_type(0), 3);
+    assert!(acts(&j) && feeds(&j)[1].0);
+    // Un plugin d'avant : A par B, en phase.
+    j.norm.truncate(p::FM_FROM);
+    j.raw.truncate(p::FM_FROM);
+    j.norm[layer_param(0, g::MODE)] = mode_v(Mode::Osc);
+    assert_eq!(feeds(&j)[1], (true, vec![0]));
+}
+
+/// Le clic droit sur FM : d'ou, et comment ; un clic regle, le menu reste.
+#[test]
+fn the_fm_knob_menu_sets_its_source_and_its_type() {
+    use cp_source::{fm_from, fm_type};
+    let w = world();
+    let mut j = rich();
+    j.norm[fm_type(0)] = case(fm_type(0), 3);
+    j.norm[fm_from(0)] = case(fm_from(0), 2);
+    let waves = wave();
+    let mut bench = Bench::new(960, 760);
+    let mut v = source_view(true);
+    let pl = plan(&w.t, &chain(), &Ctx::default());
+    macro_rules! shot {
+        ($n:expr) => {
+            bench.shot(
+                &mut v,
+                &Data {
+                    source: Some(&j),
+                    source_waves: [&waves, &waves, &waves],
+                    ..data(&w, &pl)
+                },
+                $n,
+            )
+        };
+    }
+    shot!("fm_knobs");
+    let knob = |l: usize| Ctl::Js(SRC, layer_x(l, x::FM));
+    let label = |v: &View, l: usize| {
+        v.items()
+            .iter()
+            .find_map(|i| match &i.look {
+                Look::Knob { label, .. } if i.ctl == knob(l) => Some(label.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(label(&v, 0), "RM C");
+    assert_eq!(label(&v, 1), "FM C");
+    assert_eq!(label(&v, 2), "FM self");
+    let r = rect(&v, &knob(0));
+    v.event(&down(r.cx(), r.cy(), Button::Right, none()));
+    v.event(&up(r.cx(), r.cy(), Button::Right, none()));
+    shot!("fm_menu");
+    // Chaque case repond, et le menu reste ouvert.
+    for (i, n) in [(fm_from(0), 4), (fm_type(0), 5)] {
+        for k in 0..n {
+            let c = Ctl::JsSet(SRC, i, k);
+            let r = rect(&v, &c);
+            assert_eq!(v.event(&down(r.cx(), r.cy(), Button::Left, none())), None);
+            assert_eq!(
+                v.event(&up(r.cx(), r.cy(), Button::Left, none())),
+                Some(Act::Click(c, none()))
+            );
+            assert!(v.roll_menu_key().is_some());
+        }
+    }
+    // Un autre bouton de la Source n'a pas ces rangees.
+    v.event(&down(3.0, 3.0, Button::Left, none()));
+    v.event(&up(3.0, 3.0, Button::Left, none()));
+    shot!("fm_none");
+    let n = rect(&v, &Ctl::Js(SRC, layer_x(0, x::NOISE)));
+    v.event(&down(n.cx(), n.cy(), Button::Right, none()));
+    v.event(&up(n.cx(), n.cy(), Button::Right, none()));
+    shot!("fm_none");
+    assert!(v.roll_menu_key().is_some());
+    assert!(
+        !v.items()
+            .iter()
+            .any(|i| matches!(i.ctl, Ctl::JsSet(SRC, q, _) if cp_source::fm_of(q).is_some()))
+    );
 }
 
 /// A s'eteint comme les autres ; un plugin d'avant « A On » (il s'arrete a la

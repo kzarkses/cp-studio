@@ -18,8 +18,8 @@ use cp_gfx::path::Path;
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color};
 use cp_source::{
-    LAYERS, Mode, fine_ct, g, gen_of, layer_on, layer_param, layer_x, p, pitch_st, unison_of, x,
-    x_of,
+    FmFrom, FmType, LAYERS, Mode, fine_ct, fm_from, fm_type, g, gen_of, layer_on, layer_param,
+    layer_x, p, pitch_st, unison_of, x, x_of,
 };
 use cp_ui::Tokens;
 use cp_ui::paint::{Corners, rline, rline_c, rrect, rrect_c};
@@ -61,6 +61,54 @@ pub(crate) fn notch(c: &Ctl) -> Option<(f64, f64)> {
 // ---------------------------------------------------------------------------
 // Ce qui s'entend
 
+/// D'ou vient la FM d'une couche. Un plugin d'avant n'a pas ce reglage : A
+/// par B, B par C, C par elle-meme.
+pub(crate) fn fm_src(j: &Js, l: usize) -> FmFrom {
+    if j.has(fm_from(l)) {
+        FmFrom::of(j.n(fm_from(l)))
+    } else {
+        FmFrom::Layer((l + 1).min(LAYERS - 1))
+    }
+}
+
+/// Comment elle agit (un plugin d'avant : la phase).
+pub(crate) fn fm_kind(j: &Js, l: usize) -> FmType {
+    if j.has(fm_type(l)) {
+        FmType::of(j.n(fm_type(l)))
+    } else {
+        FmType::Phase
+    }
+}
+
+/// Le nom du bouton de FM : « FM B », « RM C », « AM self », « FM noise ».
+fn fm_name(j: &Js, l: usize) -> String {
+    let from = match fm_src(j, l) {
+        FmFrom::Noise => "noise",
+        s if s.own(l) => "self",
+        FmFrom::Layer(k) => NAMES[k.min(LAYERS - 1)],
+    };
+    format!("{} {from}", fm_kind(j, l).short())
+}
+
+/// Ce qu'il fait, en clair (son infobulle).
+fn fm_tip(j: &Js, l: usize) -> String {
+    let to = NAMES[l];
+    let from = match fm_src(j, l) {
+        FmFrom::Noise => "Noise".to_string(),
+        s if s.own(l) => to.to_string(),
+        FmFrom::Layer(k) => NAMES[k.min(LAYERS - 1)].to_string(),
+    };
+    let to = if from == to { "itself" } else { to };
+    let how = match fm_kind(j, l) {
+        FmType::Phase => "phase",
+        FmType::Linear => "frequency, linear",
+        FmType::Expo => "frequency, octaves",
+        FmType::Ring => "ring",
+        FmType::Am => "level",
+    };
+    format!("{from} modulates {to}: {how}\nRight-click: from what, and how")
+}
+
 /// La Source telle qu'elle joue : ses reglages, et ceux qu'un lien bouge
 /// (leur base ne dit pas tout).
 pub(crate) struct Live<'a> {
@@ -79,17 +127,38 @@ impl Live<'_> {
         // Un plugin d'avant « A On » n'a pas ce reglage : A y joue toujours.
         !self.j.has(layer_on(l)) || self.j.n(layer_on(l)) >= 0.5
     }
-    /// La couche sert-elle de FM a celle d'avant (A par B, B par C) ?
-    pub fn feeds(&self, l: usize) -> bool {
-        l > 0
-            && l < LAYERS
-            && self.mode(l - 1) != Mode::Granular
-            && self.some(layer_x(l - 1, x::FM), 0.005)
-            && self.heard(l - 1)
+    /// La couche dont `l` prend sa FM, quand elle s'entend (des grains n'ont
+    /// ni phase ni vitesse a bouger : l'anneau et l'amplitude seulement).
+    fn fed_by(&self, l: usize) -> Option<usize> {
+        let deaf = self.mode(l) == Mode::Granular && fm_kind(self.j, l).bends();
+        match fm_src(self.j, l) {
+            FmFrom::Layer(k) if k != l && !deaf && self.some(layer_x(l, x::FM), 0.005) => Some(k),
+            _ => None,
+        }
+    }
+    /// Les couches qui s'entendent : allumees, ou lues par la FM d'une qui
+    /// s'entend, de proche en proche.
+    fn all_heard(&self) -> [bool; LAYERS] {
+        let mut h = std::array::from_fn(|l| self.on(l));
+        for _ in 1..LAYERS {
+            for l in 0..LAYERS {
+                if let Some(k) = self.fed_by(l).filter(|_| h[l]) {
+                    h[k] = true;
+                }
+            }
+        }
+        h
+    }
+    /// Les couches (qui s'entendent) que celle-ci module.
+    pub fn feeds(&self, l: usize) -> Vec<usize> {
+        let h = self.all_heard();
+        (0..LAYERS)
+            .filter(|&k| h[k] && self.fed_by(k) == Some(l))
+            .collect()
     }
     /// S'entend-elle, elle ou ce qu'elle module ?
     pub fn heard(&self, l: usize) -> bool {
-        self.on(l) || self.feeds(l)
+        l < LAYERS && self.all_heard()[l]
     }
     /// Pourquoi ce reglage n'a pas d'effet dans son mode (rien : il en a).
     fn idle(&self, i: usize) -> Option<&'static str> {
@@ -121,7 +190,8 @@ impl Live<'_> {
             (_, Some(x::COLOR)) => {
                 (!self.some(layer_x(l, x::NOISE), 0.01)).then_some("No effect without noise")
             }
-            (_, Some(x::FM)) => (m == Mode::Granular).then_some("Grains take no FM"),
+            (_, Some(x::FM)) => (m == Mode::Granular && fm_kind(self.j, l).bends())
+                .then_some("Grains take Ring and AM only\nRight-click: from what, and how"),
             // Le niveau et le panoramique viennent apres la prise de la FM.
             (Some(g::LEVEL), _) | (_, Some(x::PAN)) => {
                 (!self.on(l)).then_some("No effect: only its FM is heard")
@@ -266,7 +336,7 @@ fn one(b: &mut B, d: &Data, lv: &Live, l: usize, r: R, pl: &Plan) {
     let xk = |k: usize| layer_x(l, k);
     let mode = lv.mode(l);
     let (on, feeds) = (lv.on(l), lv.feeds(l));
-    let lit = on || feeds;
+    let lit = on || !feeds.is_empty();
     // Toute la carte : la ou un son depose va a cette couche.
     b.push(
         r,
@@ -284,9 +354,9 @@ fn one(b: &mut B, d: &Data, lv: &Live, l: usize, r: R, pl: &Plan) {
         R::new(hx, hy, bh, bh),
         Ctl::SourceLayerSwitch(l as u8),
         Look::Osc(OLook::Power { on }),
-        match (on, feeds) {
+        match (on, !feeds.is_empty()) {
             (true, _) => "Switch this oscillator off",
-            (_, true) => "Switch this oscillator on (off, it still modulates its neighbour)",
+            (_, true) => "Switch this oscillator on (off, it still modulates)",
             _ => "Switch this oscillator on",
         },
     );
@@ -299,10 +369,10 @@ fn one(b: &mut B, d: &Data, lv: &Live, l: usize, r: R, pl: &Plan) {
         if lit { tk.c.bright } else { tk.c.faint },
         Align::Left,
     );
-    if feeds {
-        let to = NAMES[l - 1];
+    if let Some(&first) = feeds.first() {
+        let to: String = feeds.iter().map(|&k| NAMES[k]).collect();
         let t = if cards && !tiny {
-            format!("FM → {to}")
+            format!("{} → {to}", fm_kind(j, first).short())
         } else {
             format!("→{to}")
         };
@@ -541,12 +611,11 @@ fn one(b: &mut B, d: &Data, lv: &Live, l: usize, r: R, pl: &Plan) {
     let at = rows[2];
     small(b, at, 0.0, u, dy, K(xk(x::NOISE), "Noise", false), "");
     small(b, at, 1.0, u, dy, K(xk(x::COLOR), "Color", true), "");
-    let (fm, tip) = [
-        ("FM B", "B modulates A"),
-        ("FM C", "C modulates B"),
-        ("FM self", "C modulates itself"),
-    ][l];
-    small(b, at, 2.0, u, dy, K(xk(x::FM), fm, false), tip);
+    let cell = R::new((at.0 + 2.0 * u).round(), at.1 + dy, u, s(58.0));
+    dial(b, lv, cell, K(xk(x::FM), "", false), 32.0, &fm_tip(j, l));
+    if let Some(Look::Knob { label, .. }) = b.items.last_mut().map(|i| &mut i.look) {
+        *label = fm_name(j, l);
+    }
     let at = rows[3];
     let dy = s(6.0);
     let w = if tiny { 1.5 * u } else { u };
