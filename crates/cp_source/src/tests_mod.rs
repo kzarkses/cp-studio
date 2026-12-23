@@ -191,10 +191,16 @@ fn the_default_amp_sounds_like_v03() {
             if n > 0 {
                 let (la, _) = render(&mut a, n, 256);
                 let lb = render03(&mut b, n, 256);
-                // Une frappe mono coupe la note d'avant : sa traine s'eteint
-                // dans les memes 5 ms, mais sans angle (la v0.3 : en ligne
-                // droite). Elle ne se compare pas.
-                let cut = if name == "mono" { n.min(240) } else { 0 };
+                // Ce qui glisse ou s'eteint apres une frappe a ete adouci
+                // depuis la v0.3 et ne se compare pas : la velocite d'une
+                // touche refrappee (a 11000 ; en mono, chaque frappe) passe
+                // par trois poles au lieu de deux, la traine d'une frappe mono
+                // s'eteint sans angle. La suite, si.
+                let cut = if at == 11000 || name == "mono" {
+                    n.min(1500)
+                } else {
+                    0
+                };
                 worst = worst.max(max_diff(&la[cut..], &lb[cut..]));
                 top = top.max(peak(&lb));
             }

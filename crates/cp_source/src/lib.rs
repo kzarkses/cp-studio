@@ -41,7 +41,8 @@
 //! Le calcul : tout ce qui coute (puissances, tangentes, racines) se fait au
 //! rythme de controle, tous les 32 echantillons ; dans le tick, les valeurs
 //! glissent en ligne droite. Rien ne claque : un vol de voix, une frappe
-//! mono, un CC 120, un changement de mode ou de filtre passent par un fondu.
+//! mono, un CC 120, un changement de mode ou de filtre, un tirage passent par
+//! un fondu. Un banc joue chaque geste et le mesure (`tests_clicks`).
 //!
 //! # L'ampli est une forme (21 decembre)
 //!

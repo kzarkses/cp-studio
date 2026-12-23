@@ -1122,6 +1122,74 @@ mod tests {
         assert_eq!(rms(&l), 0.0);
     }
 
+    /// Le plus grand angle (difference seconde) d'un son.
+    fn bend(x: &[f32]) -> f64 {
+        x.windows(3)
+            .map(|w| (w[2] as f64 - 2.0 * w[1] as f64 + w[0] as f64).abs())
+            .fold(0.0, f64::max)
+    }
+
+    /// Un etat relu pendant qu'un bourdon sonne (un autre mode, un autre
+    /// filtre, un autre son, d'autres boutons), puis l'ancien rendu : l'un se
+    /// fond dans l'autre, sans saut ni angle. (Tous les autres gestes :
+    /// `cp_source::tests_clicks`.)
+    #[test]
+    fn a_state_loaded_under_a_drone_fades_in() {
+        let b = Bench::<Source>::new(48000.0, 256).unwrap();
+        let first = [
+            param(p::TRIGGER, 0.75),
+            param(p::DRONE_PITCH, enum_value(p::DRONE_PITCH, 0).unwrap()),
+            param(p::DRONE_NOTE, 45.0 / 127.0),
+            param(p::PHASE, enum_value(p::PHASE, 1).unwrap()),
+        ];
+        b.flush(&first);
+        let one = String::from_utf8(b.save().unwrap()).unwrap();
+        let wav = wav_file("etat.wav");
+        let set = |t: &str, name: &str, v: &str| -> String {
+            t.lines()
+                .map(|l| match l.split_once('=') {
+                    Some((k, _)) if k == name => format!("{name}={v}\n"),
+                    _ => format!("{l}\n"),
+                })
+                .collect()
+        };
+        let mut two = one.clone();
+        for (i, v) in [
+            (p::MODE, enum_value(p::MODE, 2).unwrap()),
+            (p::LOOP, 1.0),
+            (p::FILTER_TYPE, enum_value(p::FILTER_TYPE, 1).unwrap()),
+            (p::CUTOFF, 0.6),
+            (p::LEVEL, 0.7),
+            (layer_x(0, x::PAN), 0.3),
+            (layer_x(0, x::XFADE), 0.2),
+        ] {
+            let name = PARAM_LIST[i].name;
+            assert!(two.contains(&format!("\n{name}=")), "{name}");
+            two = set(&two, name, &v.to_string());
+        }
+        two.push_str(&format!("path={}\n", wav.display()));
+        let run = |blocks: usize| -> Vec<f32> {
+            (0..blocks).flat_map(|_| b.process(256, &[]).0).collect()
+        };
+        run(100);
+        let x = run(40);
+        assert!(rms(&x) > 0.01, "le bourdon sonne");
+        let mut refs = vec![bend(&x)];
+        let mut passes = Vec::new();
+        for state in [&two, &one] {
+            assert!(b.load(state.as_bytes()));
+            // (Le raccord d'un bloc a l'autre compte : tout d'un trait.)
+            let x = run(120);
+            passes.push(bend(&x[..256 * 40]));
+            assert!(rms(&x[256 * 80..]) > 0.01, "le bourdon sonne encore");
+            refs.push(bend(&x[256 * 80..]));
+        }
+        let still = refs.iter().copied().fold(0.0, f64::max);
+        for t in passes {
+            assert!(t < 1.5 * still + 1e-3, "angle {t:.5}, au repos {refs:.5?}");
+        }
+    }
+
     #[test]
     fn a_state_with_the_same_sound_does_not_read_it_again() {
         let wav = wav_file("same.wav");
