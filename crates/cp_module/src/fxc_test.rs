@@ -289,6 +289,14 @@ impl App {
                 .as_ref()
                 .map(|w| cp_sys::ui::client_rect(w.hwnd));
             let (w, h) = rc.map_or((0, 0), |r| (r.right - r.left, r.bottom - r.top));
+            // Une image sur trois mesure la disposition seule (les dessins
+            // qui changent s'y refont : une seconde fois, ils sont en cache).
+            if k % 3 == 2 {
+                let t2 = std::time::Instant::now();
+                self.fxc_layout(w as f32, h as f32);
+                cols[2].push(ms(t2));
+                continue;
+            }
             let t3 = std::time::Instant::now();
             self.fxc_render(false);
             cols[3].push(ms(t3));
@@ -324,9 +332,6 @@ impl App {
                     )
                 }
             };
-            let t2 = std::time::Instant::now();
-            self.fxc_layout(w as f32, h as f32);
-            cols[2].push(ms(t2));
         }
         let c = cols.map(|mut c| {
             c.sort_by(f64::total_cmp);
@@ -1932,6 +1937,29 @@ impl App {
                 Point::new(1.0, y, Seg::Curve(0.0)),
             ]
         };
+        // Ce que l'etat du JSFX garde (ses donnees @serialize) : ses points,
+        // la hauteur du premier ; sa cle, sa region.
+        let sguid = self.fxc.chain.fx[fx].guid.clone();
+        let held = |r: &cp_sys::reaper::Reaper| {
+            let y = r
+                .xc_chunk(t)
+                .and_then(|c| cp_fxc::chain::js_ser(&cp_fxc::chain::chain_lines(&c), &sguid))
+                .map(|b| {
+                    let v: Vec<f32> = b
+                        .chunks_exact(4)
+                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                        .collect();
+                    let at = 1 + (n - 1) * (4 + 64 * 4);
+                    let g = |i: usize| v.get(at + i).copied().unwrap_or(-1.0);
+                    format!("box{}n{}y{:.2}", g(0), g(1), g(5))
+                });
+            format!(
+                "{}k{}r{}",
+                y.unwrap_or("-".into()),
+                r.xc_get_raw(t, fx, cp_shape::jsfx::KEY).0,
+                r.xc_get_raw(t, fx, cp_shape::jsfx::REGION).0
+            )
+        };
         match step {
             0 => {
                 self.fxc.view.sel_slot = code;
@@ -1951,16 +1979,21 @@ impl App {
                 });
                 r.xc_set_raw(t, fx, shapes::p(n, Field::On), 1.0);
                 r.xc_undo_end("CPC test: flat shape");
-                format!("slive a sel={}", self.sel_shape().is_some() as u8)
+                format!(
+                    "slive a sel={} held={}",
+                    self.sel_shape().is_some() as u8,
+                    held(&r)
+                )
             }
             1 => {
                 let before = out(&r);
+                let had = held(&r);
                 self.fxc.probe = None;
                 let mut s = self.sel_shape().map(|x| x.3).unwrap_or_default();
                 s.set_points(&flat(0.9));
                 self.shape_draw(code, &s, false);
                 let (live, boxed) = self.fxc.probe.as_ref().map_or((0, 0), |p| p.ways());
-                format!("slive b before={before:.3} live={live} boxed={boxed}")
+                format!("slive b before={before:.3} live={live} boxed={boxed} had={had}")
             }
             2 => {
                 let played = out(&r);
@@ -1968,14 +2001,15 @@ impl App {
                 s.set_points(&flat(0.9));
                 self.shape_draw(code, &s, true);
                 let label = r.xc_undo_label().replace(' ', "_");
-                format!("slive c played={played:.3} label={label}")
+                format!("slive c played={played:.3} label={label} held={}", held(&r))
             }
             3 => {
+                let had = held(&r);
                 r.main_on_command(40029);
                 let after = r.xc_undo_label().replace(' ', "_");
-                format!("slive u after={after}")
+                format!("slive u after={after} had={had} held={}", held(&r))
             }
-            _ => format!("slive d undone={:.3}", out(&r)),
+            _ => format!("slive d undone={:.3} held={}", out(&r), held(&r)),
         }
     }
 
