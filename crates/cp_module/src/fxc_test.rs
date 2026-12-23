@@ -1085,9 +1085,9 @@ impl App {
             .xc_fx_add(t, REVERB, None)
             .and_then(|h| r.xc_fx_guid(t, h))
             .unwrap_or_default();
+        self.fxc_scan_chain();
         self.fxc_sync_tick(false);
-        // (la chaine a pu se ranger)
-        let rv = self.fxc.chain.index_of(&guid);
+        let rv = r.xc_fx_index(t, &guid);
         let (mut still, mut swing) = (-1.0, (1.0f64, 0.0f64));
         if let Some(h) = rv {
             let k = pkey(&guid, MIX);
@@ -1095,7 +1095,8 @@ impl App {
             (ps.base, ps.range) = (0.4, 0.0);
             let _ = ps.add_source(302);
             self.fxc_apply();
-            let h = self.fxc.chain.index_of(&guid).unwrap_or(h);
+            // (la chaine a pu se ranger)
+            let h = r.xc_fx_index(t, &guid).unwrap_or(h);
             let at = || r.xc_get(t, h, MIX);
             selftest_wait(|| at() != 0.25 && (at() - 0.4).abs() < 2e-3);
             still = at();
