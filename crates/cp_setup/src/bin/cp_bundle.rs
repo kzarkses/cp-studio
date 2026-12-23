@@ -1,5 +1,6 @@
 //! CONSTRUIRE LE PAQUET : `cp_bundle <reglages de REAPER> <REAPER> <programmes
 //! compiles> <sortie>`. Lance par `cargo xtask bundle`, qui compile d'abord.
+//! Une sortie « - » : dire ce qui voyagerait, sans rien ecrire.
 //!
 //! Tout est lu sur ce PC au moment de le faire : rien de personnel n'est dans
 //! le depot. Le paquet, lui, porte la licence de REAPER et des reglages : il
@@ -15,6 +16,7 @@ use std::time::Instant;
 use cp_setup::fix::{self, Paths, Swap};
 use cp_setup::gather::{source, walk};
 use cp_setup::pack::{self, Pack, Root, Source};
+use cp_setup::used;
 
 /// Les bibliotheques de Microsoft dont des extensions ont besoin : absentes
 /// d'un Windows neuf, prises ici.
@@ -76,7 +78,87 @@ fn run() -> Result<(), String> {
         "reaper.exe",
         &program.join("reaper.exe"),
     )?;
+    // Ce que REAPER pose lui-meme chez l'utilisateur est a REAPER.
+    let mut stock = seen.clone();
+    stock.extend(
+        seen.iter()
+            .filter_map(|p| p.strip_prefix(r"installdata\"))
+            .map(String::from),
+    );
     walk(app, &mut seen, &mut files).map_err(bad)?;
+
+    // Ce qui sert, et rien d'autre.
+    let read = |f: &Source| std::fs::read(&f.from).ok();
+    let registry = app.join("ReaPack").join("registry.db");
+    let packs: used::Registry =
+        cp_sys::setup::sql(&registry, "SELECT entry, path FROM files", false)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|r| Some((r.first()?.clone(), r.get(1)?.clone())))
+            .collect();
+    println!("{} fichiers connus de ReaPack", packs.len());
+    let left = used::select(&mut files, &stock, &packs, &read);
+    println!("restent ici, faute de servir ({} scripts) :", left.scripts);
+    for (d, b, n) in left.dirs.iter().filter(|d| d.1 > 2_000_000) {
+        println!("  {:6.1} Mo {n:5}  {d}", *b as f64 / 1e6);
+    }
+    let mut kinds: std::collections::BTreeMap<String, (u64, usize)> = Default::default();
+    for f in &files {
+        let d: Vec<&str> = f.path.split('\\').collect();
+        let k = d[..(d.len() - 1).min(2)].join("\\");
+        let e = kinds.entry(k).or_default();
+        e.0 += f.len;
+        e.1 += 1;
+    }
+    let mut kinds: Vec<_> = kinds.into_iter().collect();
+    kinds.sort_by_key(|k| std::cmp::Reverse(k.1.0));
+    println!("voyagent :");
+    for (d, (b, n)) in kinds.iter().filter(|k| k.1.0 > 700_000) {
+        println!("  {:6.1} Mo {n:5}  {d}", *b as f64 / 1e6);
+    }
+    let there: HashSet<String> = files.iter().map(|f| f.path.to_lowercase()).collect();
+    for f in files.iter_mut() {
+        let b = match f.path.to_lowercase().as_str() {
+            // La liste d'actions sans les scripts restes ici.
+            "reaper-kb.ini" => {
+                let b = std::fs::read(&f.from).map_err(bad)?;
+                let (kb, n) = used::keys_without(&String::from_utf8_lossy(&b), |p| {
+                    left.paths.contains(&format!(r"scripts\{p}"))
+                });
+                println!("{n} scripts retires de la liste d'actions");
+                kb.into_bytes()
+            }
+            // Le registre de ReaPack ne dit que ce qui est la.
+            r"reapack\registry.db" => {
+                let copy =
+                    std::env::temp_dir().join(format!("cp_registry_{}.db", std::process::id()));
+                std::fs::copy(&f.from, &copy).map_err(bad)?;
+                let mut q = String::from("BEGIN;");
+                for (_, p) in packs
+                    .iter()
+                    .filter(|(_, p)| !there.contains(&p.replace('/', "\\").to_lowercase()))
+                {
+                    q.push_str(&format!(
+                        "DELETE FROM files WHERE path='{}';",
+                        p.replace('\'', "''")
+                    ));
+                }
+                q.push_str(
+                    "DELETE FROM entries WHERE id NOT IN (SELECT entry FROM files);COMMIT;VACUUM;",
+                );
+                let ok = cp_sys::setup::sql(&copy, &q, true).is_some();
+                let b = std::fs::read(&copy);
+                let _ = std::fs::remove_file(&copy);
+                if !ok {
+                    return Err("le registre de ReaPack ne se modifie pas".into());
+                }
+                b.map_err(bad)?
+            }
+            _ => continue,
+        };
+        f.len = b.len() as u64;
+        f.bytes = Some(b);
+    }
     for n in RUNTIME {
         let sys = std::env::var_os("SystemRoot").unwrap_or_default();
         add(
@@ -127,13 +209,17 @@ fn run() -> Result<(), String> {
         .iter_mut()
         .filter(|f| f.root == Root::App && f.path.to_lowercase().ends_with(".ini"))
     {
-        let b = std::fs::read(&f.from).map_err(|e| format!("{} : {e}", f.path))?;
+        let edited = f.bytes.is_some();
+        let b = match f.bytes.take() {
+            Some(b) => b,
+            None => std::fs::read(&f.from).map_err(|e| format!("{} : {e}", f.path))?,
+        };
         let (b, gone) = fix::secrets(&b);
         for (k, v) in &gone {
             println!("reste ici : {k} ({})", f.path);
             needles.extend(fix::needles(v));
         }
-        if !gone.is_empty() {
+        if edited || !gone.is_empty() {
             f.len = b.len() as u64;
             f.bytes = Some(b);
         }
@@ -202,11 +288,16 @@ fn run() -> Result<(), String> {
         t0.elapsed().as_secs_f32()
     );
 
+    if out.as_os_str() == "-" {
+        return Ok(());
+    }
+
     // Le paquet, sous un nom de travail ; relu en entier avant de prendre sa
     // place.
     let exe =
         std::fs::read(built.join("cp_setup.exe")).map_err(|e| format!("cp_setup.exe : {e}"))?;
-    let part = out.with_extension("part");
+    // Pas dans le dossier d'arrivee : un Drive enverrait chaque morceau.
+    let part = std::env::temp_dir().join(format!("cp_setup_{}.part", std::process::id()));
     let n = files.len();
     let index = pack::write(&part, &exe, files, from, threads).map_err(bad)?;
     println!("compresse en {:.0} s", t0.elapsed().as_secs_f32());
@@ -231,7 +322,11 @@ fn run() -> Result<(), String> {
         let _ = std::fs::remove_file(&part);
         return Err(wrong.join("\n"));
     }
-    std::fs::rename(&part, out).map_err(|e| format!("{} : {e}", out.display()))?;
+    if std::fs::rename(&part, out).is_err() {
+        // Un autre disque.
+        std::fs::copy(&part, out).map_err(|e| format!("{} : {e}", out.display()))?;
+        let _ = std::fs::remove_file(&part);
+    }
     println!(
         "{} : {:.0} Mo, relu et verifie ({:.0} s)",
         out.display(),

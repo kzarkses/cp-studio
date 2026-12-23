@@ -6,6 +6,7 @@
 //! - [`fix`] : ce qui change d'un PC a l'autre dans des reglages : les chemins,
 //!   la carte son ; et ce qui ne voyage jamais, les mots de passe.
 //! - [`gather`] : ce qui entre dans le paquet.
+//! - [`used`] : ce qui sert vraiment, et ses dependances.
 //! - [`install`] : poser le paquet.
 //!
 //! REAPER y est PORTABLE (reaper.ini a cote de reaper.exe) : un dossier a lui,
@@ -17,6 +18,7 @@ pub mod fix;
 pub mod gather;
 pub mod install;
 pub mod pack;
+pub mod used;
 
 /// L'empreinte d'un contenu (FNV-1a, 64 bits).
 pub fn hash(b: &[u8]) -> u64 {

@@ -3,7 +3,7 @@
 //! les dossiers connus, un raccourci, une police pour l'utilisateur, et deux
 //! questions au registre. Rien ici ne demande de droits d'administrateur.
 
-use std::ffi::c_void;
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
@@ -566,6 +566,75 @@ pub fn fonts_changed() {
             &mut out,
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// SQLite (celui de Windows) : le registre de ReaPack
+// ---------------------------------------------------------------------------
+
+type OnRow =
+    unsafe extern "C" fn(*mut c_void, i32, *const *const c_char, *const *const c_char) -> i32;
+
+#[link(name = "winsqlite3", kind = "raw-dylib")]
+unsafe extern "C" {
+    fn sqlite3_open_v2(file: *const c_char, out: *mut Raw, flags: i32, vfs: *const c_char) -> i32;
+    fn sqlite3_exec(
+        db: Raw,
+        sql: *const c_char,
+        row: Option<OnRow>,
+        user: *mut c_void,
+        err: *mut *mut c_char,
+    ) -> i32;
+    fn sqlite3_close(db: Raw) -> i32;
+}
+
+unsafe extern "C" fn push_row(
+    user: *mut c_void,
+    n: i32,
+    values: *const *const c_char,
+    _names: *const *const c_char,
+) -> i32 {
+    // SAFETY: `user` est le vecteur de [`sql`], vivant pendant l'appel ;
+    // SQLite donne `n` chaines terminees par zero (ou nulles).
+    unsafe {
+        let rows = &mut *(user as *mut Vec<Vec<String>>);
+        rows.push(
+            (0..n as usize)
+                .map(|i| match *values.add(i) {
+                    p if p.is_null() => String::new(),
+                    p => CStr::from_ptr(p).to_string_lossy().into_owned(),
+                })
+                .collect(),
+        );
+    }
+    0
+}
+
+/// Joue `script` sur la base `db` (qui doit exister) et rend les lignes lues.
+/// `write` faux : la base ne change pas.
+pub fn sql(db: &Path, script: &str, write: bool) -> Option<Vec<Vec<String>>> {
+    const READONLY: i32 = 1;
+    const READWRITE: i32 = 2;
+    let file = CString::new(db.to_str()?).ok()?;
+    let script = CString::new(script).ok()?;
+    let mut h = null_mut();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    // SAFETY: chaines terminees par zero ; `rows` survit a l'appel ; la base
+    // se ferme meme si elle ne s'est pas ouverte (regle de SQLite).
+    let ok = unsafe {
+        let flags = if write { READWRITE } else { READONLY };
+        let ok = sqlite3_open_v2(file.as_ptr(), &mut h, flags, std::ptr::null()) == 0
+            && sqlite3_exec(
+                h,
+                script.as_ptr(),
+                Some(push_row),
+                &mut rows as *mut Vec<Vec<String>> as *mut c_void,
+                null_mut(),
+            ) == 0;
+        sqlite3_close(h);
+        ok
+    };
+    ok.then_some(rows)
 }
 
 #[cfg(test)]
