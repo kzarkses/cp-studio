@@ -127,7 +127,7 @@ impl Mode {
 pub const LAYERS: usize = 3;
 
 /// Les reglages du plugin, tous de 0 a 1 (leur sens : [`PARAMS`]).
-pub const N_PARAMS: usize = 162;
+pub const N_PARAMS: usize = 168;
 /// Ceux du son d'avant la modulation interne : les rangs 0 a 127.
 const N_SOUND: usize = 128;
 
@@ -156,6 +156,15 @@ pub const PARAMS: [(&str, f64); N_PARAMS] = {
         i += 1;
     }
     out[p::A_ON] = ("A On", 1.0);
+    // La FM de chaque couche : d'ou elle vient, comment elle agit. Les
+    // defauts sont la chaine d'avant (A par B, B par C, C par elle-meme, en
+    // phase) : un etat plus ancien, sans ces lignes, sonne pareil.
+    out[p::FM_FROM] = ("A FM From", 1.5 / 4.0);
+    out[p::FM_FROM + 1] = ("B FM From", 2.5 / 4.0);
+    out[p::FM_FROM + 2] = ("C FM From", 2.5 / 4.0);
+    out[p::FM_TYPE] = ("A FM Type", 0.5 / 5.0);
+    out[p::FM_TYPE + 1] = ("B FM Type", 0.5 / 5.0);
+    out[p::FM_TYPE + 2] = ("C FM Type", 0.5 / 5.0);
     out
 };
 
@@ -412,6 +421,11 @@ pub mod p {
     /// en dernier, allume par defaut. Un interrupteur : ni ROLL ni une
     /// source ne le mene.
     pub const A_ON: usize = 161;
+    /// D'ou vient la FM des couches A, B, C (162, 163, 164) :
+    /// [`super::FmFrom`]. Une couche qui se choisit se module elle-meme.
+    pub const FM_FROM: usize = 162;
+    /// Comment elle agit (165, 166, 167) : [`super::FmType`].
+    pub const FM_TYPE: usize = 165;
 }
 
 /// Les reglages d'une couche (son generateur), par leur place dans son bloc.
@@ -449,8 +463,8 @@ pub mod x {
     pub const NOISE: usize = 4;
     /// La couleur du bruit : 0 sombre, 0,5 blanc, 1 clair.
     pub const COLOR: usize = 5;
-    /// A : modulee en phase par B ; B : par C ; C : par elle-meme. Index
-    /// `v^2 * 1.5` tours (C : `v^2 * 0.3`).
+    /// Combien la source de FM de la couche ([`super::fm_from`]) agit sur
+    /// elle, a la maniere de [`super::fm_type`] ([`super::fm_turns`]).
     pub const FM: usize = 6;
     /// Caler cette couche sur Scale / Scale Root.
     pub const SNAP: usize = 7;
@@ -513,6 +527,87 @@ pub fn x_of(i: usize) -> Option<(usize, usize)> {
     (r < LAYERS * x::COUNT).then_some((r / x::COUNT, r % x::COUNT))
 }
 
+/// D'ou vient la FM d'une couche : la couche `l` (elle-meme comprise), ou un
+/// bruit blanc.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FmFrom {
+    Layer(usize),
+    Noise,
+}
+
+impl FmFrom {
+    pub const ALL: [FmFrom; 4] = [
+        FmFrom::Layer(0),
+        FmFrom::Layer(1),
+        FmFrom::Layer(2),
+        FmFrom::Noise,
+    ];
+    pub fn of(v: f64) -> FmFrom {
+        FmFrom::ALL[bin(v, 4)]
+    }
+    /// La couche `l` se module-t-elle elle-meme ?
+    pub fn own(self, l: usize) -> bool {
+        self == FmFrom::Layer(l)
+    }
+}
+
+/// Comment la FM d'une couche agit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FmType {
+    /// La phase (la FM d'un DX7, celle d'avant) : la hauteur ne bouge pas.
+    Phase,
+    /// La frequence, en lineaire, a travers zero.
+    Linear,
+    /// La frequence, en octaves (une FM de modulaire).
+    Expo,
+    /// L'anneau : le son multiplie par la source, en fondu.
+    Ring,
+    /// L'amplitude : le son garde sa hauteur, la source l'ouvre et le ferme.
+    Am,
+}
+
+impl FmType {
+    pub const ALL: [FmType; 5] = [
+        FmType::Phase,
+        FmType::Linear,
+        FmType::Expo,
+        FmType::Ring,
+        FmType::Am,
+    ];
+    pub fn of(v: f64) -> FmType {
+        FmType::ALL[bin(v, 5)]
+    }
+    /// Le prefixe court du bouton (« FM B », « RM C », « AM A »).
+    pub fn short(self) -> &'static str {
+        match self {
+            FmType::Phase | FmType::Linear | FmType::Expo => "FM",
+            FmType::Ring => "RM",
+            FmType::Am => "AM",
+        }
+    }
+    /// Agit-elle sur la hauteur ou la phase (sinon sur l'amplitude) ?
+    pub fn bends(self) -> bool {
+        matches!(self, FmType::Phase | FmType::Linear | FmType::Expo)
+    }
+}
+
+/// Le reglage « FM From » de la couche.
+pub const fn fm_from(layer: usize) -> usize {
+    p::FM_FROM + layer
+}
+
+/// Le reglage « FM Type » de la couche.
+pub const fn fm_type(layer: usize) -> usize {
+    p::FM_TYPE + layer
+}
+
+/// La couche d'un reglage de FM ([`fm_from`] ou [`fm_type`]).
+pub fn fm_of(i: usize) -> Option<usize> {
+    (p::FM_FROM..p::FM_TYPE + LAYERS)
+        .contains(&i)
+        .then(|| (i - p::FM_FROM) % LAYERS)
+}
+
 /// Les reglages de l'enveloppe d'ampli, dans l'ordre du panneau d'enveloppe
 /// de la WorkStation : DLY, A, H, D, S, R, SYNC.
 pub const AMP_ENV: [usize; 7] = [
@@ -568,6 +663,9 @@ pub const AMP_SYNC_NAMES: [&str; 8] = [
     "Free", "1/32", "1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars",
 ];
 pub const FILTER_TYPE_NAMES: [&str; 6] = ["LP", "LP24", "BP", "HP", "Notch", "Off"];
+/// Les cases de [`FmFrom`] et de [`FmType`].
+pub const FM_FROM_NAMES: [&str; 4] = ["A", "B", "C", "Noise"];
+pub const FM_TYPE_NAMES: [&str; 5] = ["Phase", "Linear", "Expo", "Ring", "AM"];
 const ON_OFF: [&str; 2] = ["Off", "On"];
 
 /// Le nom des cases d'un reglage a liste (`None` : pas une liste ; un
@@ -575,6 +673,13 @@ const ON_OFF: [&str; 2] = ["Off", "On"];
 pub fn enum_names(i: usize) -> Option<&'static [&'static str]> {
     if gen_of(i).is_some_and(|(_, gi)| gi == g::MODE) {
         return Some(&MODE_NAMES);
+    }
+    if fm_of(i).is_some() {
+        return Some(if i < p::FM_TYPE {
+            &FM_FROM_NAMES
+        } else {
+            &FM_TYPE_NAMES
+        });
     }
     Some(match i {
         p::TRIGGER => &TRIGGER_NAMES,
@@ -686,11 +791,11 @@ pub fn is_user(i: usize) -> bool {
 }
 
 /// Un reglage qu'un lien de modulation (REAPER) peut mener : tout
-/// [`is_saved`], sauf l'allumage de A. Une modulation de PITCH se pose sur
+/// [`is_saved`], sauf l'allumage de A et les listes de la FM. Une modulation de PITCH se pose sur
 /// [`link_target`]. Ceux que la modulation interne sait mener a
 /// l'echantillon : [`modu::is_dst`].
 pub fn is_modulable(i: usize) -> bool {
-    is_saved(i) && i != p::A_ON
+    is_saved(i) && i != p::A_ON && fm_of(i).is_none()
 }
 
 /// Ou atterrit une modulation posee sur ce reglage : PITCH (demi-tons
@@ -837,7 +942,7 @@ pub fn param_text(i: usize, v: f64) -> String {
             _ => format!("{:.0} %", v * 100.0),
         };
     }
-    if let Some((l, k)) = x_of(i) {
+    if let Some((_, k)) = x_of(i) {
         return match k {
             x::FINE => format!("{:+.0} ct", fine_ct(v)),
             x::PITCH_MOD => format!("{:+.2} st", pitch_mod_st(v)),
@@ -849,7 +954,6 @@ pub fn param_text(i: usize, v: f64) -> String {
                     b => format!("R{b}"),
                 }
             }
-            x::FM => format!("{:.2} t", fm_turns(l, v)),
             x::SNAP | x::FOLLOW | x::REVERSE => on_off(v),
             x::BASE => note_name(note_of(v)),
             x::XFADE => format!("{:.0} ms", xfade_ms(v)),

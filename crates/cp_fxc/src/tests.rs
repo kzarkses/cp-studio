@@ -1063,7 +1063,7 @@ fn cp_source_stays_a_destination_and_adoptable() {
     }
     // Ni la modulation interne, ni l'allumage de A, ni les reglages que
     // REAPER ajoute apres eux (Bypass, Wet, Delta).
-    for i in (128..=165).chain(cp_source::mailbox::PARAMS) {
+    for i in (128..=171).chain(cp_source::mailbox::PARAMS) {
         assert!(!source_modulable(i), "{i}");
     }
     assert!(source_modulable(cp_source::p::B_ON));

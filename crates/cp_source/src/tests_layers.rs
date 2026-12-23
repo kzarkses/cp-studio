@@ -83,7 +83,7 @@ fn note(f: impl FnOnce(&mut Vals), block: usize) -> Vec<f32> {
 
 #[test]
 fn each_layer_has_its_switch_and_the_new_one_sits_at_the_end() {
-    assert_eq!(p::A_ON, N_PARAMS - 1);
+    assert_eq!(p::A_ON, modu::END);
     for (l, n) in ["A On", "B On", "C On"].iter().enumerate() {
         let i = layer_on(l);
         assert_eq!(PARAMS[i].0, *n);

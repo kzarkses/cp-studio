@@ -1397,7 +1397,7 @@ mod tests {
         std::fs::write(modu::path(n), am_table(20.0).to_text()).unwrap();
         let b = Bench::<Source>::new(48000.0, 512).unwrap();
         b.flush(&[param(p::SUSTAIN, 1.0)]);
-        assert_eq!(b.params().len(), 162);
+        assert_eq!(b.params().len(), 168);
         // Les rangs que REAPER tient (automations, liens) : ils ne bougent
         // pas, un reglage neuf se pose a la fin.
         for (i, n) in [
@@ -1407,6 +1407,8 @@ mod tests {
             (129, "Depth 1"),
             (160, "Depth 32"),
             (161, "A On"),
+            (162, "A FM From"),
+            (167, "C FM Type"),
         ] {
             assert_eq!(b.params()[i].name, n);
         }
