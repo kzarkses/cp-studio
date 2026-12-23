@@ -342,6 +342,19 @@ impl App {
             self.fxc_apply();
         }
         self.fxc_save_now();
+        // Un reglage dont le lien vient de partir vaut sa base : la lecture
+        // d'avant tenait encore ce que sa source lui faisait jouer.
+        self.fxc_refresh_js(FxKind::Seq);
+        self.fxc_read_shapes(true);
+        self.mods_refresh_rows();
+        if let (Some(t), Some(b)) = (self.roll_t(), self.fxc.chain.find(FxKind::Bridge)) {
+            for (n, m) in self.fxc.macros.iter_mut().enumerate() {
+                *m = self
+                    .r
+                    .xc_get_raw(t, b, cp_fxc::slots::bridge::MACRO_IN + n)
+                    .0;
+            }
+        }
     }
 
     /// L'instantane d'apres : relu, un effet range ce qu'on lui ecrit a ses
@@ -379,6 +392,22 @@ impl App {
             self.fxc_roll_pad(want[&pad[0]], want[&pad[1]]);
         }
         self.fxc_refresh_js(FxKind::Seq);
+        // Un reglage de forme encore mene : sa base aussi.
+        let led: Vec<(String, f64)> = d
+            .world
+            .knobs
+            .iter()
+            .filter(|c| c.area == Area::Shp)
+            .filter_map(rollear::base_of)
+            .filter(|(k, v)| {
+                let p = self.fxc.t.params.get(*k).filter(|p| p.sel);
+                p.is_some_and(|p| (p.base - v).abs() > 1e-9)
+            })
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        for (k, v) in led {
+            self.fxc_set_base(&k, v);
+        }
         let shapes: Vec<(usize, cp_shape::Shape)> = d
             .world
             .shapes
@@ -683,12 +712,20 @@ impl App {
 
     /// Les formes de la piste, en lignes (celles d'un instantane).
     fn fxc_roll_shape_lines(&self) -> BTreeMap<i32, String> {
+        let g = self.fxc_guids().shapes;
         self.fxc
             .mods_rows
             .iter()
             .filter(|m| !m.global())
-            .filter_map(|m| Some((m.slot?, cp_fxc::mods::shape_line(m.shape.as_ref()?))))
-            .filter(|(code, _)| shapes::slot(*code).is_some())
+            .filter_map(|m| {
+                let (code, sh) = (m.slot?, m.shape.as_ref()?);
+                let n = shapes::slot(code)?;
+                let line = match &g {
+                    Some(g) => rollear::shape_at_base(&self.fxc.t, g, n, sh),
+                    None => sh.clone(),
+                };
+                Some((code, cp_fxc::mods::shape_line(&line)))
+            })
             .collect()
     }
 

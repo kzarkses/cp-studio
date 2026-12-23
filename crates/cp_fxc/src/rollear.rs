@@ -89,7 +89,7 @@ impl Job<'_> {
         };
         let world = after(self.w, &plan);
         let mut t = self.t.clone();
-        let own: BTreeMap<&str, f64> = world.knobs.iter().filter_map(drives).collect();
+        let own: BTreeMap<&str, f64> = world.knobs.iter().filter_map(base_of).collect();
         // La base d'un parametre deja mene suit son bouton (l'ecriture la
         // posera pareil).
         for (k, ps) in t.params.iter_mut().filter(|(_, ps)| ps.sel) {
@@ -139,6 +139,44 @@ pub fn drives(c: &Cand) -> Option<(&str, f64)> {
         key::Key::Src(i) | key::Key::Seq(i) if i == own => Some((mk, c.v)),
         _ => None,
     }
+}
+
+/// Le parametre qu'un lien sur ce bouton mene, et la base que sa valeur lui
+/// donne : [`drives`], ou un reglage de forme (son bouton est
+/// logarithmique, son curseur lineaire).
+pub fn base_of(c: &Cand) -> Option<(&str, f64)> {
+    if !matches!(key::parse(&c.key), Some(key::Key::Shape(..))) {
+        return drives(c);
+    }
+    let mk = c.mkey.as_deref()?;
+    let p = split_pkey(mk)?.1;
+    let f = shapes::field_of(p)?.1;
+    Some((mk, shapes::norm(p, shapes::from_knob(f, c.v))))
+}
+
+/// La forme du slot `n` telle qu'elle est REGLEE : un reglage mene (l'effet
+/// Shapes `fx`) lit sa source, il reprend sa base.
+pub fn shape_at_base(t: &Track, fx: &str, n: usize, s: &Shape) -> Shape {
+    use crate::rollall::ShapeK;
+    use cp_shape::jsfx::Field;
+    let speed = match s.mode.loops() {
+        true => Field::Rate,
+        false => Field::Time,
+    };
+    let mut out = s.clone();
+    for (f, k) in [
+        (speed, ShapeK::Speed),
+        (Field::Amount, ShapeK::Amount),
+        (Field::Smooth, ShapeK::Smooth),
+        (Field::Random, ShapeK::Random),
+    ] {
+        let p = shapes::p(n, f);
+        let led = t.params.get(&crate::model::pkey(fx, p)).filter(|x| x.sel);
+        if let Some(ps) = led.filter(|_| k != ShapeK::Speed || s.sync.is_none()) {
+            rollall::shape_apply(&mut out, k, shapes::knob(f, shapes::raw(p, ps.base)));
+        }
+    }
+    out
 }
 
 /// Le monde apres ce plan.

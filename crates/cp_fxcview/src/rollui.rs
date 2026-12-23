@@ -324,8 +324,12 @@ pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
         let Some(n) = cp_fxc::slots::shapes::slot(slot) else {
             continue;
         };
-        w.knobs.extend(rollall::shape_cands(n, sh));
-        w.shapes.push((n, sh.clone()));
+        let sh = match i.guids.shapes.as_deref() {
+            Some(g) => cp_fxc::rollear::shape_at_base(i.t, g, n, sh),
+            None => sh.clone(),
+        };
+        w.knobs.extend(rollall::shape_cands(n, &sh));
+        w.shapes.push((n, sh));
     }
     for m in i.mods {
         match (m.slot, m.shape.as_ref()) {

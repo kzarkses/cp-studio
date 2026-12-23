@@ -434,6 +434,43 @@ fn the_scene_plays_the_links_of_the_roll() {
     assert!(player.scene(&w, &t, &[], true).seq.is_some());
 }
 
+/// Un reglage de forme mene : sa forme se lit a sa base, et un tirage donne
+/// a cette base la valeur tiree.
+#[test]
+fn a_led_shape_knob_rolls_its_base() {
+    use crate::slots::shapes;
+    use cp_shape::jsfx::Field;
+    let mut sh = cp_shape::Preset::Sine.shape();
+    sh.amount = 0.9;
+    let pi = shapes::p(1, Field::Amount);
+    let mk = crate::model::pkey("{L}", pi);
+    let mut t = Track::default();
+    t.params.insert(
+        mk.clone(),
+        PState {
+            sel: true,
+            base: shapes::norm(pi, 0.4),
+            srcs: vec![crate::model::Src::new(shapes::code(2), 0.3)],
+            ..PState::default()
+        },
+    );
+    let at = shape_at_base(&t, "{L}", 1, &sh);
+    assert!((at.amount - 0.4).abs() < 1e-6, "{}", at.amount);
+    assert_eq!(shape_at_base(&Track::default(), "{L}", 1, &sh), sh);
+    let mut w = World::default();
+    for mut c in rollall::shape_cands(1, &at) {
+        if c.key == key::shape(1, rollall::ShapeK::Amount) {
+            c.mkey = Some(mk.clone());
+        }
+        w.knobs.push(c);
+    }
+    w.shapes.push((1, at));
+    let d = one(&w, &t, &everything(), &mut Rng::new(6));
+    let drawn = d.world.shapes[0].1.amount;
+    assert!((drawn - 0.4).abs() > 1e-3, "tire");
+    assert!((d.t.params[&mk].base - shapes::norm(pi, drawn)).abs() < 1e-9);
+}
+
 /// L'histoire et le depart : il reste le meme de tirage en tirage, l'histoire
 /// le garde ; un geste, une annulation, un clic le changent.
 #[test]
