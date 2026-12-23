@@ -1342,8 +1342,9 @@ impl App {
             }
         }
         if let Some(fx) = c.find(FxKind::Bridge) {
-            for p in (bridge::MACRO_IN..bridge::MACRO_IN + 8).chain([bridge::X_POS, bridge::Y_POS])
-            {
+            // Pas la place du pad : la phase de la capture lui a laisse une
+            // enveloppe, que REAPER rejoue a chaque bloc.
+            for p in bridge::MACRO_IN..bridge::MACRO_IN + 8 {
                 s.push_str(&format!("bridge {p} {:.6}\n", r.xc_get_raw(t, fx, p).0));
             }
         }

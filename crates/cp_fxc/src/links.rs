@@ -994,6 +994,19 @@ pub fn depth_reach(
     (lo, hi, at)
 }
 
+/// LA BASE D'UN LIEN, EXACTE. REAPER la garde entiere mais ne la DIT qu'a
+/// quatre decimales (`0.000034765` se lit `0`, mesure du 2026-12-23) : sur la
+/// vitesse d'une forme (1 kHz de course) c'est un cran de 0,1 Hz, un LFO lent
+/// tombait a 0,01 Hz quand son lien partait. `known` : ce que nous savons
+/// avoir ecrit ; le premier que la lecture confirme, sinon la lecture (un
+/// autre l'a changee).
+pub fn exact_base(read: f64, known: impl IntoIterator<Item = f64>) -> f64 {
+    let mut known = known.into_iter();
+    known
+        .find(|k| (k - read).abs() <= 0.000_051)
+        .unwrap_or(read)
+}
+
 /// Le genre d'un lien existant : a nous (on peut le relacher) ou a
 /// l'utilisateur (jamais touche). `src_kind` est le genre de l'effet
 /// source ; `msg2` le second octet d'un lien MIDI.

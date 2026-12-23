@@ -1922,3 +1922,18 @@ fn each_roll_axis_has_its_dial() {
     AxisOp::All.apply(&mut s);
     assert_eq!(s.armed_count(), 8);
 }
+
+/// REAPER dit une base a quatre decimales : la notre, si elle s'y arrondit.
+#[test]
+fn a_base_read_back_keeps_its_decimals() {
+    use crate::links::exact_base;
+    use crate::slots::shapes;
+    let p = shapes::p(1, cp_shape::jsfx::Field::Rate);
+    let slow = shapes::norm(p, 0.045);
+    assert_eq!(exact_base(0.0, [slow]), slow);
+    assert!((shapes::raw(p, exact_base(0.0, [slow])) - 0.045).abs() < 1e-9);
+    assert_eq!(exact_base(0.1235, [0.7, 0.123456789]), 0.123456789);
+    // Changee ailleurs : la lecture a raison.
+    assert_eq!(exact_base(0.77, [0.5, 0.123]), 0.77);
+    assert_eq!(exact_base(0.77, []), 0.77);
+}

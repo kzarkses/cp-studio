@@ -432,6 +432,7 @@ impl App {
                     &format!("param.{p}.mod.baseline"),
                     &format!("{v:.9}"),
                 );
+                self.fxc.seen_base.insert(key.to_string(), v);
             } else {
                 self.r.xc_set(t, fx, p, v);
             }

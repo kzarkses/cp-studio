@@ -1481,6 +1481,20 @@ impl App {
     // L'adoption
     // -----------------------------------------------------------------------
 
+    /// La base que porte un lien ([`cp_fxc::links::exact_base`]).
+    pub(crate) fn fxc_base(&self, t: Tk, fx: usize, p: usize) -> Option<f64> {
+        let read = parse(self.r.xc_cfg(t, fx, &format!("param.{p}.mod.baseline")))?;
+        let f = self.fxc.chain.fx.get(fx).filter(|_| self.fxc.tk == Some(t));
+        let k = f.map(|f| pkey(&f.guid, p));
+        let k = k.as_ref();
+        let model = k.and_then(|k| self.fxc.t.params.get(k)).map(|x| x.base);
+        let seen = k.and_then(|k| self.fxc.seen_base.get(k)).copied();
+        Some(cp_fxc::links::exact_base(
+            read,
+            model.into_iter().chain(seen),
+        ))
+    }
+
     /// Lit un lien.
     pub(crate) fn fxc_cur(&self, t: Tk, fx: usize, p: usize) -> Cur {
         let r = self.r;
@@ -1500,7 +1514,7 @@ impl App {
             msg2: parse(r.xc_cfg(t, fx, &k("plink.midi_msg2"))).unwrap_or(-1.0) as i32,
             offset: parse(r.xc_cfg(t, fx, &k("plink.offset"))).unwrap_or(0.0),
             scale: parse(r.xc_cfg(t, fx, &k("plink.scale"))).unwrap_or(1.0),
-            baseline: parse(r.xc_cfg(t, fx, &k("mod.baseline"))).unwrap_or(0.0),
+            baseline: self.fxc_base(t, fx, p).unwrap_or(0.0),
             mod_active: r.xc_cfg(t, fx, &k("mod.active")).as_deref() == Some("1"),
         }
     }
@@ -1666,7 +1680,7 @@ impl App {
     pub(crate) fn fxc_release(&self, t: Tk, fx: usize, p: usize, reset: bool) {
         let r = self.r;
         let k = |s: &str| format!("param.{p}.{s}");
-        let base = parse(r.xc_cfg(t, fx, &k("mod.baseline")));
+        let base = self.fxc_base(t, fx, p);
         r.xc_set_cfg(t, fx, &k("plink.active"), "0");
         r.xc_set_cfg(t, fx, &k("plink.effect"), "-1");
         let lfo = r.xc_cfg(t, fx, &k("lfo.active")).as_deref() == Some("1");
@@ -1763,6 +1777,12 @@ impl App {
         }
         // La base telle que le lien la porte maintenant (ecrite ou vue).
         if let Some(k) = base_key {
+            // Changee de moins que REAPER n'en dit : ecrite quand meme.
+            let near = self.fxc.seen_base.get(k);
+            if same && near.is_some_and(|s| (s - l.baseline).abs() > 1e-9) {
+                let v = format!("{:.9}", l.baseline);
+                r.xc_set_cfg(t, l.fx, &format!("param.{}.mod.baseline", l.param), &v);
+            }
             self.fxc.seen_base.insert(k.clone(), l.baseline);
         }
     }

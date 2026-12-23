@@ -279,10 +279,7 @@ impl App {
             .r
             .xc_cfg(t, fx, &format!("param.{p}.mod.active"))
             .is_some_and(|s| s.trim() == "1");
-        modded
-            .then(|| self.r.xc_cfg(t, fx, &format!("param.{p}.mod.baseline")))
-            .flatten()
-            .and_then(|s| s.trim().parse::<f64>().ok())
+        modded.then(|| self.fxc_base(t, fx, p)).flatten()
     }
 
     /// Un reglage d'un slot que des liens menent : sa base (le lien la
@@ -406,11 +403,11 @@ impl App {
                             &format!("{nb:.9}"),
                         );
                         // Le modele de la piste montree suit son lien.
-                        if let Some(ps) = guid
-                            .as_ref()
-                            .and_then(|g| self.fxc.t.params.get_mut(&pkey(g, p)))
-                        {
-                            ps.base = nb;
+                        if let Some(k) = guid.as_ref().map(|g| pkey(g, p)) {
+                            if let Some(ps) = self.fxc.t.params.get_mut(&k) {
+                                ps.base = nb;
+                            }
+                            self.fxc.seen_base.insert(k, nb);
                         }
                     }
                 }
