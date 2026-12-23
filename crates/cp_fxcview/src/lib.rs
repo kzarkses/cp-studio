@@ -676,8 +676,8 @@ pub enum Ctl {
     /// Un global du projet sans copie sur cette piste : un clic l'y pose.
     ModTile(u32),
     /// Le « + » d'une categorie (`cp_fxc::mods::Cat::index`) : une forme
-    /// (« Shape n », un sinus en boucle), une source de note (un menu s'il en
-    /// manque plusieurs), une forme globale.
+    /// (« Shape n », un sinus en boucle), une forme globale ; une source de
+    /// note (la palette de PATCH : un menu s'il en manque plusieurs).
     ModAdd(u8),
     /// Le globe de l'editeur : rendre globale la boucle choisie, ou la rendre
     /// a cette piste.

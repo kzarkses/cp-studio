@@ -3424,7 +3424,9 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let grid = |n: usize| (th0 + tg) * n.div_ceil(cols) as f32 - tg;
     // LES CATEGORIES, dans l'ordre de la maquette (SHAPES, SEQUENCER, NOTES,
     // GLOBAL). Une categorie ou l'on cree montre toujours sa tete et son
-    // « + » ; SEQUENCER n'a ni « + » ni tete sans sequenceur.
+    // « + » ; NOTES, toujours ses quatre sources (rien a creer, rien a
+    // compter : leur effet se pose quand on en tire une sur un bouton) ;
+    // SEQUENCER n'a ni « + » ni tete sans sequenceur.
     let hh = tk.s(14.0);
     let mut first = true;
     for cat in Cat::ALL {
@@ -3453,6 +3455,19 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 color: 0,
             }));
         }
+        if cat == Cat::Note {
+            for s in 231..=234 {
+                if !tiles.iter().any(|t| t.slot == Some(s)) {
+                    tiles.push(TileOf {
+                        slot: Some(s),
+                        id: 0,
+                        name: mods::default_name(s),
+                        color: 0,
+                    });
+                }
+            }
+            tiles.sort_by_key(|t| t.slot);
+        }
         let shapes_here = d
             .mods
             .iter()
@@ -3461,15 +3476,10 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         let add = match cat {
             Cat::Shape => (shapes_here < cp_fxc::slots::shapes::SLOTS)
                 .then_some("A new shape: a loop, an envelope or steps"),
-            Cat::Note => {
-                let has = |s: i32| tiles.iter().any(|t| t.slot == Some(s));
-                (231..=234)
-                    .any(|s| !has(s))
-                    .then_some("A source taken from the notes")
-            }
             Cat::Global => Some("A new global shape: every track sees it"),
-            Cat::Seq => None,
+            Cat::Seq | Cat::Note => None,
         };
+        let count = if cat == Cat::Note { 0 } else { tiles.len() };
         if cat == Cat::Seq && tiles.is_empty() {
             continue;
         }
@@ -3477,7 +3487,7 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             y += tk.sp.x6;
         }
         first = false;
-        cat_head(b, R::new(ix, y, iw, hh), cat, tiles.len(), add);
+        cat_head(b, R::new(ix, y, iw, hh), cat, count, add);
         y += hh;
         if tiles.is_empty() {
             continue;
@@ -3489,11 +3499,15 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         y += grid(tiles.len());
     }
     // L'editeur sous les tuiles (la maquette) : un trait, 6 px, l'editeur ;
-    // seulement pour un modulateur qui existe et qui est choisi.
+    // seulement pour un modulateur qui existe et qui est choisi (les sources
+    // de note sont toujours la).
     let sel = v.sel_slot;
-    let row = d.mods.iter().find(|m| m.slot == Some(sel));
-    let seq = matches!(band_of(sel), Some(Band::Seq(_))) && d.seq.is_some();
-    if row.is_none() && !seq {
+    let there = match band_of(sel) {
+        Some(Band::Seq(_)) => d.seq.is_some(),
+        Some(Band::Note(_)) => true,
+        _ => d.mods.iter().any(|m| m.slot == Some(sel)),
+    };
+    if !there {
         return y - r.y;
     }
     b.panel(R::new(r.x, y + tk.sp.x6, r.w, 1.0), Shade::Rule);

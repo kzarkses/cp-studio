@@ -1148,14 +1148,16 @@ fn the_modulators_sit_in_their_categories() {
     b.shot(&mut v, &d, "mods_cats");
     v.layout(&d, &th, 1500.0, 820.0);
     assert_eq!(cat_heads(&v), ["SHAPES", "SEQUENCER", "NOTES", "GLOBAL"]);
-    // Un « + » par categorie ou l'on cree ; aucun pour SEQUENCER.
+    // Un « + » par categorie ou l'on cree ; aucun pour SEQUENCER, ni pour
+    // NOTES (ses quatre sources sont toujours la, une fois chacune).
     let adds: Vec<Ctl> = v
         .items()
         .iter()
         .filter(|i| matches!(i.ctl, Ctl::ModAdd(_)))
         .map(|i| i.ctl.clone())
         .collect();
-    assert_eq!(adds, vec![Ctl::ModAdd(0), Ctl::ModAdd(2), Ctl::ModAdd(3)]);
+    assert_eq!(adds, vec![Ctl::ModAdd(0), Ctl::ModAdd(3)]);
+    assert_eq!(tiles_of(&v, cp_fxc::mods::Cat::Note), [231, 232, 233, 234]);
     let r = rect(&v, &Ctl::ModAdd(0));
     assert!(r.w <= 18.5 && r.h <= 16.5, "{r:?}");
     v.event(&down(r.cx(), r.cy(), Button::Left, none()));
@@ -1227,6 +1229,86 @@ fn the_modulators_sit_in_their_categories() {
     b.shot(&mut v, &d2, "mods_full");
 }
 
+/// Les tuiles d'une categorie (leurs sources), dans l'ordre de l'ecran ;
+/// chacune a sa pastille.
+fn tiles_of(v: &View, cat: cp_fxc::mods::Cat) -> Vec<i32> {
+    let of = |s: &i32| cp_fxc::mods::Cat::of(*s) == Some(cat);
+    let pick = |f: &dyn Fn(&Ctl) -> Option<i32>| -> Vec<i32> {
+        v.items()
+            .iter()
+            .filter_map(|i| f(&i.ctl))
+            .filter(of)
+            .collect()
+    };
+    let tiles = pick(&|c| match c {
+        Ctl::Tile(s) => Some(*s),
+        _ => None,
+    });
+    let dots = pick(&|c| match c {
+        Ctl::TileDot(s) => Some(*s),
+        _ => None,
+    });
+    assert_eq!(tiles, dots);
+    tiles
+}
+
+#[test]
+fn the_note_sources_are_always_there() {
+    // Une piste neuve : ni leur effet, ni une ligne dans ses modulateurs.
+    let mut w = world();
+    w.mods.clear();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = Data {
+        seq: None,
+        ..data(&w, &p)
+    };
+    assert!(d.guids.notes.is_none());
+    let th = his_theme();
+    let mut v = fx_view();
+    v.show_panel("mods");
+    v.layout(&d, &th, 1500.0, 820.0);
+    let names: Vec<String> = v
+        .items()
+        .iter()
+        .filter_map(|i| match (&i.ctl, &i.look) {
+            (
+                Ctl::Tile(231..=234),
+                Look::Tile {
+                    title, on: true, ..
+                },
+            ) => Some(title.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["NOTE", "VEL", "RAND", "OCT"]);
+    // Un clic la choisit, son editeur s'ouvre ; la pastille tiree sur un
+    // bouton la lie, comme celle d'une source posee.
+    let r = rect(&v, &Ctl::Tile(232));
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    assert!(matches!(
+        v.event(&up(r.cx(), r.cy(), Button::Left, none())),
+        Some(Act::Click(Ctl::Tile(232), _))
+    ));
+    v.sel_slot = 232;
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert!(v.items().iter().any(|i| i.ctl == Ctl::SlotOn));
+    assert!(readable(&v).iter().any(|s| s == "Drag the dot onto a knob"));
+    let dot = rect(&v, &Ctl::TileDot(233));
+    let k = Ctl::Knob(pkey("{A}", 1));
+    let kr = rect(&v, &k);
+    v.event(&down(dot.cx(), dot.cy(), Button::Left, none()));
+    v.event(&mv(kr.cx(), kr.cy(), none()));
+    assert_eq!(
+        v.event(&up(kr.cx(), kr.cy(), Button::Left, none())),
+        Some(Act::Drop(233, k))
+    );
+    // Rien de neuf ailleurs : PATCH ne montre le noeud NOTES, et ROLL ne tire
+    // une source de note, que si la piste s'en sert.
+    let g = crate::patch::graph(&d, &v, &cp_ui::Tokens::of(&th));
+    assert!(g.node("notes").is_none());
+    assert!(crate::rollui::world_of(&d).sources.is_empty());
+}
+
 #[test]
 fn a_fresh_track_has_a_blank_workstation() {
     let mut w = world();
@@ -1243,12 +1325,15 @@ fn a_fresh_track_has_a_blank_workstation() {
     v.show_panel("mods");
     b.shot(&mut v, &d, "mods_fresh");
     v.layout(&d, &th, 1500.0, 820.0);
-    // Aucune tuile, aucun editeur (rien n'est choisi par defaut).
+    // Aucun editeur (rien n'est choisi par defaut) ; les seules tuiles sont
+    // celles qui sont toujours la.
     assert_eq!(v.sel_slot, 0);
-    assert!(!v.items().iter().any(|i| matches!(
-        i.ctl,
-        Ctl::Tile(_) | Ctl::TileDot(_) | Ctl::ModTile(_) | Ctl::SlotOn | Ctl::ModGlobal
-    )));
+    assert!(
+        !v.items()
+            .iter()
+            .any(|i| matches!(i.ctl, Ctl::ModTile(_) | Ctl::SlotOn | Ctl::ModGlobal))
+    );
+    assert_eq!(tiles_of(&v, cp_fxc::mods::Cat::Note), [231, 232, 233, 234]);
     // Les tetes ou l'on cree, sans compte ; pas de SEQUENCER sans
     // sequenceur.
     assert_eq!(cat_heads(&v), ["SHAPES", "NOTES", "GLOBAL"]);
