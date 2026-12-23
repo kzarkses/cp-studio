@@ -215,6 +215,12 @@ pub enum Look {
         color: Color,
         hollow: bool,
     },
+    /// Une pastille qu'on tire, de `d` px au milieu d'une prise plus large.
+    DotGrip {
+        color: Color,
+        hollow: bool,
+        d: f32,
+    },
     /// Le glyphe du mode d'une forme (vrai : une boucle ; faux : une
     /// enveloppe).
     ModeGlyph {
@@ -602,6 +608,25 @@ impl B<'_> {
     pub fn s(&self, v: f32) -> f32 {
         self.th.s(v)
     }
+    /// Une pastille de `d` px centree en `at`, qu'on tire sur un bouton : sa
+    /// prise fait `side` px de cote.
+    pub fn grip(
+        &mut self,
+        at: (f32, f32),
+        d: f32,
+        side: f32,
+        ctl: Ctl,
+        color: Color,
+        hollow: bool,
+    ) {
+        self.push(
+            R::new(at.0 - side / 2.0, at.1 - side / 2.0, side, side),
+            ctl,
+            Look::DotGrip { color, hollow, d },
+            "Drag onto a knob to modulate it",
+        );
+    }
+
     pub fn push(&mut self, r: R, ctl: Ctl, look: Look, tip: &str) {
         // Pose sur des pixels entiers (la disposition est fractionnaire) :
         // le fond et le bord d'un element tombent sur les memes pixels, un
@@ -2531,10 +2556,7 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R, k: u8) {
     let standby = d.plan.standby.contains(&p.key);
     // La teinte : suivie (le fond d'une case posee), ou menee par la source
     // survolee (sa couleur).
-    let hover_slot = match &v.hover {
-        Ctl::Tile(s) | Ctl::TileDot(s) => Some(*s),
-        _ => v.carry.map(|c| c.0),
-    };
+    let hover_slot = v.hover.source().or(v.carry.map(|c| c.0));
     let driven_by_hover = hover_slot.is_some_and(|s| ps.sel && ps.srcs.iter().any(|x| x.slot == s));
     if driven_by_hover {
         b.push(
@@ -2823,10 +2845,7 @@ fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
                     *live = live.map(k);
                 }
             }
-            let hover = match &v.hover {
-                Ctl::Tile(s) | Ctl::TileDot(s) => Some(*s),
-                _ => v.carry.map(|c| c.0),
-            };
+            let hover = v.hover.source().or(v.carry.map(|c| c.0));
             *hl = hover
                 .filter(|s| ps.srcs.iter().any(|x| x.slot == *s))
                 .map(|s| src_color(th, s));
@@ -3244,13 +3263,14 @@ pub(crate) const NOT_GLOBAL_NOTES: &str = "It follows this track's notes: it sta
 
 /// La tete d'un editeur de modulateur (la maquette) : le point de sa
 /// couleur, son nom, le globe, l'interrupteur (22 x 20, 6 px entre eux).
+/// Le point se tire sur un bouton, comme celui de la tuile de `slot`.
 /// `reserve` : la place a laisser a gauche du globe (la puce AMP d'ENV 1).
 /// Rend le bord gauche de cette place.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mod_head(
     b: &mut B,
     r: R,
-    col: Color,
+    slot: i32,
     title: &str,
     on: bool,
     power: bool,
@@ -3263,14 +3283,13 @@ pub(crate) fn mod_head(
     let pw = tk.h.md;
     let g = tk.sp.x6;
     let ds = tk.s(7.0);
-    b.push(
-        R::new(r.x, r.y + (bh - ds) / 2.0, ds, ds),
-        Ctl::None,
-        Look::Dot {
-            color: col,
-            hollow: !on,
-        },
-        "",
+    b.grip(
+        (r.x + ds / 2.0, r.y + bh / 2.0),
+        ds,
+        tk.s(20.0),
+        Ctl::HeadDot(slot),
+        src_color(b.th, slot),
+        !on,
     );
     let px = r.right() - pw;
     b.button_ex(
@@ -3437,7 +3456,7 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 },
                 phase: crate::shapes::head(d, slot),
                 sel: v.sel_slot == slot && !t.idle,
-                hl: v.hover == Ctl::Tile(slot) || v.hover == Ctl::TileDot(slot),
+                hl: v.hover.source() == Some(slot),
                 idle: t.idle,
             },
             if t.idle {
@@ -3446,19 +3465,13 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 "Click: edit · drag the dot onto a knob · right-click: more"
             },
         );
-        b.push(
-            R::new(
-                x + tk.s(5.0),
-                yy + tk.s(3.0) + (tk.s(14.0) - ds) / 2.0,
-                ds,
-                ds,
-            ),
+        b.grip(
+            (x + tk.s(5.0) + ds / 2.0, yy + tk.s(10.0)),
+            ds,
+            tk.s(16.0),
             Ctl::TileDot(slot),
-            Look::Dot {
-                color: col,
-                hollow: !on,
-            },
-            "Drag onto a knob to modulate it",
+            col,
+            !on,
         );
     };
     let grid = |n: usize| (th0 + tg) * n.div_ceil(cols) as f32 - tg;
@@ -3602,7 +3615,7 @@ fn src_editor(b: &mut B, d: &Data, slot: i32, title: &str, r: R) -> f32 {
     mod_head(
         b,
         R::new(r.x, r.y, r.w, tk.h.sm),
-        col,
+        slot,
         title,
         !mods::muted(d.t, slot),
         live,

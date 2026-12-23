@@ -1248,10 +1248,13 @@ impl View {
                 }
             }
             Look::Pad(pl) => self.draw_pad(cv, tk, r, pl),
-            Look::Dot { color, hollow } => {
+            Look::Dot { color, hollow } | Look::DotGrip { color, hollow, .. } => {
                 // Une pastille pleine (la maquette) ; survolee, elle luit (on
-                // la tire sur un bouton).
-                let rr = r.w.min(r.h) / 2.0;
+                // la tire sur un bouton). `DotGrip` : sa prise la deborde.
+                let rr = match &it.look {
+                    Look::DotGrip { d, .. } => *d / 2.0,
+                    _ => r.w.min(r.h) / 2.0,
+                };
                 if hov {
                     cv.fill_circle(r.cx(), r.cy(), rr * 2.1, color.fade(0.3));
                 }

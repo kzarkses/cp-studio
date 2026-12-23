@@ -136,6 +136,9 @@ pub struct Geo {
 pub struct Big {
     /// La forme ouverte (sa source 301..316) ; 0 : ferme.
     pub slot: i32,
+    /// La forme dont on tire le point hors de lui (0 : aucune) : il s'est
+    /// efface, il revient si la pastille ne se pose nulle part.
+    pub(crate) away: i32,
     pub tool: Tool,
     /// GRID X (rang de [`GRIDS`]).
     pub grid: u8,
@@ -171,6 +174,7 @@ impl Default for Big {
     fn default() -> Big {
         Big {
             slot: 0,
+            away: 0,
             tool: Tool::Point,
             grid: GRID_DEFAULT,
             snap: 0,
@@ -1087,15 +1091,22 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
     let cy = hr.y + (hr.h - 1.0) / 2.0;
     let mut x = hr.x + tk.s(12.0);
     let ds = tk.s(8.0);
-    b.push(
-        R::new(x, cy - ds / 2.0, ds, ds),
-        Ctl::None,
-        Look::Dot {
-            color: col,
-            hollow: !on,
-        },
-        "",
-    );
+    // Le point d'une forme se tire sur un bouton (`big_away`) ; l'ampli n'est
+    // pas une source.
+    if amp {
+        b.push(
+            R::new(x, cy - ds / 2.0, ds, ds),
+            Ctl::None,
+            Look::Dot {
+                color: col,
+                hollow: !on,
+            },
+            "",
+        );
+    } else {
+        let at = (x + ds / 2.0, cy);
+        b.grip(at, ds, tk.s(24.0), Ctl::HeadDot(slot), col, !on);
+    }
     x += ds + gap;
     let tw = (tk.text_w(F::Title, name) + 2.0).ceil();
     let close_x = hr.right() - tk.s(8.0) - tk.s(24.0);
@@ -1474,6 +1485,27 @@ impl View {
         self.big = keep;
         self.hover = Ctl::None;
         self.mark_full();
+    }
+
+    /// Le point de sa tete se tire : il s'efface (les boutons sont dessous).
+    pub(crate) fn big_away(&mut self) {
+        let slot = self.big.slot;
+        if slot != 0 {
+            // Ses elements s'en vont tout de suite : la souris voit deja les
+            // boutons, sans attendre l'image suivante.
+            if let Some(i) = self.big_veil_index() {
+                self.items.truncate(i);
+            }
+            self.close_big();
+            self.big.away = slot;
+        }
+    }
+
+    /// Le geste s'arrete sans rien poser : il revient, s'il s'etait efface.
+    pub(crate) fn big_back(&mut self) {
+        if self.big.away != 0 {
+            self.open_big(self.big.away);
+        }
     }
 
     /// Ce que la carte cache de la WorkStation (son dedans, sans les coins

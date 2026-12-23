@@ -1232,7 +1232,7 @@ impl App {
                     Ctl::ShapeArea => self.fxc.view.big_pointer(),
                     Ctl::AmpWell => self.fxc.view.amp_pointer(),
                     Ctl::Seam(_) => cp_ui::Pointer::ResizeWE,
-                    Ctl::TileDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_) => {
+                    Ctl::TileDot(_) | Ctl::HeadDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_) => {
                         cp_ui::Pointer::HandScroll
                     }
                     _ => return None,

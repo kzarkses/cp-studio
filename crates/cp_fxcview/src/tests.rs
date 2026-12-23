@@ -338,7 +338,11 @@ fn every_control_is_where_it_is_drawn() {
         if got != it.ctl
             && !matches!(
                 got,
-                Ctl::MacroDot(_) | Ctl::TileDot(_) | Ctl::AxisDot(_) | Ctl::DockHandle
+                Ctl::MacroDot(_)
+                    | Ctl::TileDot(_)
+                    | Ctl::HeadDot(_)
+                    | Ctl::AxisDot(_)
+                    | Ctl::DockHandle
             )
             && !matches!(it.ctl, Ctl::FxHead(_) | Ctl::Pool(_))
         {
@@ -1371,6 +1375,82 @@ fn four_shapes_are_always_there() {
         v.items().iter().filter(|i| i.ctl == Ctl::Tile(301)).count(),
         1
     );
+}
+
+/// Le point de la tete d'un editeur se tire comme celui d'une tuile : d'une
+/// prise plus large que lui, sans que le clic ferme l'editeur.
+#[test]
+fn the_dot_of_an_editor_drags_like_a_tile() {
+    let th = his_theme();
+    let mut b = Bench::new(1500, 820);
+    b.th = th.clone();
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let mut v = fx_view();
+    v.show_panel("mods");
+    let k = Ctl::Knob(pkey("{A}", 1));
+    // Une forme, une source de note, une voie du sequenceur.
+    for s in [302, 232, 221] {
+        v.sel_slot = s;
+        v.layout(&d, &th, 1500.0, 820.0);
+        let (head, tile) = (rect(&v, &Ctl::HeadDot(s)), rect(&v, &Ctl::TileDot(s)));
+        for r in [head, tile] {
+            assert!(r.w >= 16.0 && r.h >= 16.0, "{s} : {r:?}");
+        }
+        // Toute la prise repond (pas seulement le point).
+        for (x, y) in [
+            (head.x + 1.0, head.y + 1.0),
+            (head.right() - 1.0, head.bottom() - 1.0),
+        ] {
+            assert_eq!(v.hit(x, y), Ctl::HeadDot(s));
+        }
+        let i = v.items().iter().find(|i| i.ctl == Ctl::HeadDot(s)).unwrap();
+        assert!(!i.tip.is_empty() && i.tip.len() < 40);
+        // Un clic sans bouger ne change rien (l'editeur reste).
+        v.event(&down(head.cx(), head.cy(), Button::Left, none()));
+        assert_eq!(
+            v.event(&up(head.cx(), head.cy(), Button::Left, none())),
+            None
+        );
+        assert_eq!(v.sel_slot, s);
+        // Le clic droit : le menu de sa tuile.
+        for r in [head, tile] {
+            assert_eq!(
+                v.event(&down(r.cx(), r.cy(), Button::Right, none())),
+                Some(Act::Menu(Ctl::Tile(s), r.cx(), r.cy()))
+            );
+            v.event(&up(r.cx(), r.cy(), Button::Right, none()));
+        }
+        // Tire sur un bouton : le meme lacher que depuis la tuile.
+        let kr = rect(&v, &k);
+        for r in [head, tile] {
+            v.event(&down(r.x + 2.0, r.y + 2.0, Button::Left, none()));
+            v.event(&mv(kr.cx(), kr.cy(), none()));
+            assert!(v.carrying());
+            assert_eq!(
+                v.event(&up(kr.cx(), kr.cy(), Button::Left, none())),
+                Some(Act::Drop(s, k.clone()))
+            );
+        }
+    }
+    // Survole, il allume les boutons que sa source mene (comme la tuile).
+    v.sel_slot = 302;
+    v.layout(&d, &th, 1500.0, 820.0);
+    let head = rect(&v, &Ctl::HeadDot(302));
+    v.event(&mv(head.cx(), head.cy(), none()));
+    assert_eq!(v.hover, Ctl::HeadDot(302));
+    b.shot(&mut v, &d, "mods_head_dot");
+    // Le double-clic : le grand editeur, au relachement (un second appui
+    // peut encore tirer).
+    for c in [Ctl::HeadDot(302), Ctl::TileDot(302)] {
+        v.layout(&d, &th, 1500.0, 820.0);
+        let r = rect(&v, &c);
+        let a = double_click(&mut v, r.cx(), r.cy(), none());
+        assert_eq!((a[2].clone(), a[3].clone()), (None, Some(Act::Changed)));
+        assert_eq!(v.big.slot, 302);
+        v.close_big();
+    }
 }
 
 #[test]

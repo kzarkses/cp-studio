@@ -545,6 +545,25 @@ impl View {
         }
     }
 
+    /// La pastille portee se pose sur `c`. Prise dans le grand editeur et
+    /// posee a cote de tout : il revient.
+    pub(crate) fn drop_carried(&mut self, slot: i32, c: Ctl) -> Option<Act> {
+        self.carry = None;
+        self.tray = None;
+        self.mark();
+        let c = self.drop_ctl(c);
+        let takes = c.as_ref().is_some_and(|c| match c {
+            Ctl::Knob(_) | Ctl::Src(_) | Ctl::Sel(_) | Ctl::Pill(_) | Ctl::DmodDrop(..) => true,
+            c => self.linkable(c) && !crate::self_source(c, slot, self.sel_slot),
+        });
+        if takes {
+            self.big.away = 0;
+        } else {
+            self.big_back();
+        }
+        c.map(|c| Act::Drop(slot, c))
+    }
+
     /// Ce que dit la pastille portee : la modulation dont elle module le
     /// montant (« Shape 1 amount »), le bouton qu'elle module (« + Cutoff »).
     fn hint_of(&self, d: &Data) -> String {
