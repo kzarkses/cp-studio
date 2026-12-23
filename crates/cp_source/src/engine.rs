@@ -21,6 +21,11 @@
 //!   et l'une passe a l'autre en [`XFADE_S`]. Ce qui change encore pendant le
 //!   fondu attend sa fin ; tout ce qui change d'un coup se fond d'un coup.
 //! - Chaque reglage continu passe par trois poles de 2 ms.
+//! - Une note lachee avec un relacher de quelques ms : le depart de la chute
+//!   s'arrondit ([`REL_ROUND_S`]) ; un temps de l'ampli qu'on tourne sous une
+//!   note la rejoint sans angle (`Amp::reshape`).
+//! - Un sample refrappe : l'ancienne lecture s'eteint en 5 ms sous la neuve,
+//!   qui entre au temps de l'attaque ([`LayerState::cut`]).
 //!
 //! LE BOURDON (Trigger = Drone). Fixed : la voix 0 tient Drone Note, toujours,
 //! sans note jouee ; CC 120 et 123 ne l'arretent pas. Keys : les notes jouees
@@ -70,7 +75,15 @@ const XFADE_S: f64 = 0.012;
 const CLICK_S: f64 = 0.005;
 const FADE_IN_S: f64 = 0.001;
 const END_FADE_S: f64 = 0.002;
-const RESTART_S: f64 = 0.002;
+const RESTART_S: f64 = 0.005;
+/// La lecture neuve d'une note refrappee entre au temps de l'attaque, dans
+/// ces bornes : une attaque franche le reste, une attaque douce ne claque pas.
+const REENTER_S: [f64; 2] = [0.001, 0.005];
+/// Un relacher plus court que `REL_SHORT_S[1]` arrondit son depart, tout
+/// entier (4 ms) sous `REL_SHORT_S[0]` : une chute de 1 ms coupe une note en
+/// un claquement. Au-dessus, la loi de la v0.3 au bit pres.
+const REL_ROUND_S: f64 = 0.004;
+const REL_SHORT_S: [f64; 2] = [0.005, 0.02];
 /// Le temps qu'un accord neuf a pour se poser au bourdon Keys : les notes
 /// d'un accord joue a la main arrivent a quelques dizaines de ms l'une de
 /// l'autre ; une note de l'accord d'avant rejouee dans ce delai continue
@@ -161,6 +174,15 @@ struct Grain {
     gr: f32,
 }
 
+/// Une lecture coupee qui s'eteint : sa place, le gain qu'elle avait, ce qui
+/// lui reste (de 1 a 0).
+#[derive(Clone, Copy, Debug, Default)]
+struct Cut {
+    pos: f64,
+    gain: f64,
+    left: f64,
+}
+
 /// Ce qu'une couche garde dans une voix.
 #[derive(Clone, Copy, Debug)]
 struct LayerState {
@@ -172,13 +194,14 @@ struct LayerState {
     /// Le niveau de la table d'ondes (sombre, clair, part du clair).
     wl: (usize, usize, f64),
     // Le sample : la lecture, son pas (trames par echantillon, signe), le
-    // fondu d'entree, l'ancienne lecture d'une note refrappee.
+    // fondu d'entree (sa longueur : 0, celle d'une note neuve), les lectures
+    // coupees d'une note refrappee.
     pos: f64,
     rate: f64,
     drate: f64,
     age: f64,
-    opos: f64,
-    og: f64,
+    enter: f64,
+    cuts: [Cut; 2],
     /// Le gain de fin de plage, qui ne bouge pas plus vite que 2 ms d'un
     /// bout a l'autre : une plage qui raccourcit sous la lecture s'eteint
     /// en fondu au lieu de couper.
@@ -215,8 +238,8 @@ impl Default for LayerState {
             rate: 0.0,
             drate: 0.0,
             age: 0.0,
-            opos: 0.0,
-            og: 0.0,
+            enter: 0.0,
+            cuts: [Cut::default(); 2],
             eg: 1.0,
             done: false,
             sl: (0, 0.0),
@@ -238,9 +261,46 @@ impl LayerState {
     fn read_from(&mut self, pos: f64) {
         self.pos = pos;
         self.age = 0.0;
-        self.og = 0.0;
         self.eg = 1.0;
         self.done = false;
+    }
+
+    /// Le gain de la lecture : son fondu d'entree (celui d'une note neuve en
+    /// ligne droite, l'ampli l'arrondit), sa fin.
+    #[inline]
+    fn read_gain(&self, fade_in: f64) -> f64 {
+        let mut g = ease(self.eg);
+        if self.enter > 0.0 {
+            if self.age < self.enter {
+                g *= ease(self.age / self.enter);
+            }
+        } else if self.age < fade_in {
+            g *= self.age / fade_in;
+        }
+        g
+    }
+
+    /// La note refrappee : la lecture d'avant s'eteint d'ou elle est (du gain
+    /// qu'elle a : elle entrait ou finissait peut-etre), a la place de la
+    /// plus faible des deux coupees ; la neuve part de `pos` et entre en
+    /// `enter` echantillons.
+    fn cut(&mut self, pos: f64, enter: f64, fade_in: f64) {
+        let gain = if self.done {
+            0.0
+        } else {
+            self.read_gain(fade_in)
+        };
+        if gain > 0.0 {
+            let weight = |c: &Cut| c.gain * c.left;
+            let k = usize::from(weight(&self.cuts[1]) < weight(&self.cuts[0]));
+            self.cuts[k] = Cut {
+                pos: self.pos,
+                gain,
+                left: 1.0,
+            };
+        }
+        self.read_from(pos);
+        self.enter = enter;
     }
 }
 
@@ -427,6 +487,10 @@ struct AmpC {
     shape: Shape,
     dec: f64,
     rel: f64,
+    /// L'attaque, en secondes, et l'arrondi du depart du relacher, en
+    /// echantillons.
+    atk: f64,
+    round: f64,
 }
 
 /// Ce qui depend du taux des generateurs (x1, ou x2 surechantillonne).
@@ -774,6 +838,8 @@ impl Engine {
                 }),
                 dec: 0.0,
                 rel: 0.0,
+                atk: 0.001,
+                round: 0.0,
             },
             env_key: None,
             mrt: ModRt::new(sr),
@@ -1314,7 +1380,7 @@ impl Engine {
         let v = &mut self.voices[i];
         if v.active {
             v.held = false;
-            v.amp.release(&self.ampc.shape);
+            v.amp.release(&self.ampc.shape, self.ampc.round);
             self.mrt.voice_release(&mut v.vm);
         }
     }
@@ -1410,6 +1476,8 @@ impl Engine {
         self.restructure();
         self.clock += 1;
         let geo: [(f64, f64); LAYERS] = std::array::from_fn(|l| self.read_start(l));
+        let rc = self.rc[oversampling(self.cur.aa) - 1];
+        let enter = self.ampc.atk.clamp(REENTER_S[0], REENTER_S[1]) * rc.sr;
         let v = &mut self.voices[i];
         v.age = self.clock;
         v.vel = vel;
@@ -1418,14 +1486,7 @@ impl Engine {
         self.mrt.voice_restrike(&mut v.vm);
         v.click = 0.0;
         for (l, ls) in v.lay.iter_mut().enumerate() {
-            if !ls.done && ls.age > 0.0 {
-                ls.opos = ls.pos;
-                ls.og = 1.0;
-            }
-            ls.pos = geo[l].0;
-            ls.age = 0.0;
-            ls.eg = 1.0;
-            ls.done = false;
+            ls.cut(geo[l].0, enter, rc.fade_in);
         }
     }
 
@@ -1894,12 +1955,14 @@ impl Engine {
                 }
                 if fresh[l] {
                     ls.read_from(geo[l].0);
+                    ls.cuts = [Cut::default(); 2];
                     for gr in ls.grains.iter_mut() {
                         gr.on = false;
                     }
                     ls.next_grain = 0.0;
                 } else if os != 1.0 {
                     ls.age *= os;
+                    ls.enter *= os;
                     ls.next_grain *= os;
                     for gr in ls.grains.iter_mut() {
                         gr.step /= os as f32;
@@ -1991,10 +2054,13 @@ impl Engine {
         // rattrapait un point tire en un claquement).
         self.ampc.dec = (1.0 - (-4.0 / (d * sr)).exp()).min(1.0 - (-1.0 / (AMP_FIX_S * sr)).exp());
         self.ampc.rel = 1.0 - (-4.0 / (rl * sr)).exp();
+        self.ampc.atk = a;
+        let [lo, hi] = REL_SHORT_S;
+        self.ampc.round = REL_ROUND_S * sr * ((hi - rl) / (hi - lo)).clamp(0.0, 1.0);
         if shape != self.ampc.shape {
             let old = std::mem::replace(&mut self.ampc.shape, shape);
             for v in self.voices.iter_mut().filter(|v| v.active) {
-                v.amp.reshape(&old, &self.ampc.shape);
+                v.amp.reshape(&old, &self.ampc.shape, AMP_FIX_S * self.sr);
             }
         }
     }
@@ -2199,7 +2265,8 @@ impl Engine {
             let clock = self.mod_clock();
             let sm = &self.sm;
             let base = |i: usize| norm_of(sm, i);
-            self.mrt.tick(n, clock, kk, &base);
+            let heard = self.voices.iter().any(|v| v.active);
+            self.mrt.tick(n, clock, kk, heard, &base);
         }
         if !self.voices.iter().any(|v| v.active) {
             // Rien ne sonne : la sortie est deja nulle, et le prochain tick
@@ -2729,7 +2796,7 @@ fn render_voice(
         acc[1][s] += b * amp;
     }
     if done {
-        v.amp.release(&ampc.shape);
+        v.amp.release(&ampc.shape, ampc.round);
     }
     if !alive {
         v.active = false;
@@ -3204,8 +3271,8 @@ fn smp_adv(lc: &LayCtl, p: f64, r: f64) -> f64 {
 }
 
 /// Une couche en SAMPLE (le Sound Gen, `smp_osc`) : la lecture, son fondu
-/// d'entree (1 ms), sa fin sans boucle (2 ms), l'ancienne lecture d'une note
-/// refrappee qui s'eteint en 2 ms.
+/// d'entree (1 ms), sa fin sans boucle (2 ms), les lectures coupees d'une
+/// note refrappee ([`LayerState::cut`]).
 #[inline]
 fn sample_layer(
     ls: &mut LayerState,
@@ -3245,9 +3312,8 @@ fn sample_layer(
             } else {
                 l
             };
-            let mut g = ls.eg;
-            if ls.age < rc.fade_in {
-                g *= ls.age / rc.fade_in;
+            let g = ls.read_gain(rc.fade_in);
+            if ls.age < rc.fade_in.max(ls.enter) {
                 ls.age += 1.0;
             }
             l *= g;
@@ -3255,18 +3321,21 @@ fn sample_layer(
             ls.pos = smp_adv(lc, p, rate);
         }
     }
-    if ls.og > 0.0 {
-        let o = ls.opos;
-        let ol = smp_at(sm, lc, ls.sl, 0, o, 0.0);
-        let or = if sm.channels > 1 {
-            smp_at(sm, lc, ls.sl, 1, o, 0.0)
+    for k in 0..ls.cuts.len() {
+        let c = ls.cuts[k];
+        if c.left <= 0.0 {
+            continue;
+        }
+        let g = c.gain * ease(c.left);
+        let ol = smp_at(sm, lc, ls.sl, 0, c.pos, pmf);
+        l += ol * g;
+        r += g * if sm.channels > 1 {
+            smp_at(sm, lc, ls.sl, 1, c.pos, pmf)
         } else {
             ol
         };
-        l += ol * ls.og;
-        r += or * ls.og;
-        ls.opos = smp_adv(lc, o, rate);
-        ls.og = (ls.og - rc.restart_step).max(0.0);
+        ls.cuts[k].pos = smp_adv(lc, c.pos, rate);
+        ls.cuts[k].left = c.left - rc.restart_step;
     }
     (l, r)
 }

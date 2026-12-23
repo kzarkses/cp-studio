@@ -367,12 +367,15 @@ impl Decimator {
 }
 
 // ---------------------------------------------------------------------------
-// Le lissage des reglages (le Sound Gen, `ZTAU`) : deux poles en cascade,
-// critiques (ni depassement, ni angle), 1,5 ms chacun. Une valeur qui ne
-// bouge pas est RECOPIEE, pas filtree.
+// Le lissage des reglages : trois poles en cascade, critiques (ni
+// depassement, ni angle), 2 ms chacun. Une valeur qui ne bouge pas est
+// RECOPIEE, pas filtree. (La v0.3 en avait deux de 1,5 ms : la valeur partait
+// en angle, et un grand saut d'index de FM, de saturation ou de balance y
+// claquait. Le troisieme pole arrondit le depart ; l'angle, d'un tick au
+// suivant, est dix fois plus petit, le geste arrive 3 ms plus tard.)
 
 pub(crate) const TICK: usize = 32;
-const ZTAU: f64 = 0.0015;
+const ZTAU: f64 = 0.002;
 
 /// Le coefficient d'un pole pour 1..=32 echantillons (index = longueur).
 pub(crate) fn smooth_k(sr: f64) -> [f64; TICK + 1] {
@@ -383,6 +386,7 @@ pub(crate) fn smooth_k(sr: f64) -> [f64; TICK + 1] {
 pub(crate) struct Smooth {
     pub target: f64,
     z1: f64,
+    z2: f64,
     /// La valeur lissee (fin du dernier tick).
     pub z: f64,
     pub moving: bool,
@@ -393,6 +397,7 @@ impl Smooth {
         Smooth {
             target: v,
             z1: v,
+            z2: v,
             z: v,
             moving: false,
         }
@@ -417,10 +422,13 @@ impl Smooth {
             return;
         }
         self.z1 += (self.target - self.z1) * k;
-        self.z += (self.z1 - self.z) * k;
+        self.z2 += (self.z1 - self.z2) * k;
+        self.z += (self.z2 - self.z) * k;
         let eps = 1e-9 * (1.0 + self.target.abs());
-        if (self.z - self.target).abs() < eps && (self.z1 - self.target).abs() < eps {
+        let at = |z: f64| (z - self.target).abs() < eps;
+        if at(self.z) && at(self.z2) && at(self.z1) {
             self.z1 = self.target;
+            self.z2 = self.target;
             self.z = self.target;
             self.moving = false;
         }
@@ -583,7 +591,7 @@ mod tests {
             prev = s.z;
         }
         assert!(!s.moving && s.z == 1.0);
-        // Deux poles : le premier tick ne fait qu'un petit pas.
+        // Trois poles : le premier tick ne fait qu'un petit pas.
         assert!(max_step < 0.3, "{max_step}");
         let mut r = Rng::new(7);
         let mean: f64 = (0..10000).map(|_| r.bi()).sum::<f64>() / 10000.0;

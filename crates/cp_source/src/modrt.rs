@@ -60,6 +60,9 @@ pub(crate) const AMP_FIX_S: f64 = 0.005;
 /// Au-dela de ce nombre de segments par seconde, une forme se calcule a
 /// l'echantillon quelle que soit sa destination.
 pub(crate) const FAST_SEGS: f64 = 64.0;
+/// Un ecart de position plus grand qu'une avance normale : le transport a
+/// saute (une demi-milliseconde a 120 BPM).
+const JUMP_BEATS: f64 = 1e-3;
 /// Une voix s'eteint sous ce niveau (-100 dB, comme la v0.3).
 pub(crate) const ENV_END: f64 = 1e-5;
 /// Pas de route : rien.
@@ -129,9 +132,12 @@ impl Default for VoiceMod {
 /// un point de l'ampli dessine tire), l'ecart entre le niveau entendu et la
 /// nouvelle forme retombe au pole de la chute. C'est exactement la loi de la
 /// v0.3 pour un Sustain qu'on tourne (pendant la chute comme au palier : la
-/// voix le rejoint a la vitesse de la chute), et une glissade douce pour un
-/// temps qui change ; jamais plus vite qu'en [`AMP_FIX_S`] (le pole que
-/// l'engin passe a [`Amp::render`]).
+/// voix le rejoint a la vitesse de la chute) ; jamais plus vite qu'en
+/// [`AMP_FIX_S`] (le pole que l'engin passe a [`Amp::render`]).
+///
+/// LE RACCORD : la ou la forme part en angle (un relacher de quelques ms, un
+/// temps qui change et fait courir la section vingt fois plus vite), le niveau
+/// entendu passe de celui qu'il tenait a la forme en fondu, sans angle.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Amp {
     pub core: Core,
@@ -143,6 +149,14 @@ pub(crate) struct Amp {
     pub rel: bool,
     /// Le niveau au relacher.
     pub rel_l: f64,
+    /// Le niveau d'une forme finie qui le tient encore, la note lachee : il
+    /// tombe au temps du relacher (NaN : pas encore finie).
+    end: f64,
+    /// Le raccord : le niveau d'ou il part, les echantillons qui restent, sa
+    /// longueur.
+    jl: f64,
+    jt: f64,
+    jn: f64,
 }
 
 impl Default for Amp {
@@ -153,6 +167,10 @@ impl Default for Amp {
             fix: 0.0,
             rel: true,
             rel_l: 0.0,
+            end: f64::NAN,
+            jl: 0.0,
+            jt: 0.0,
+            jn: 1.0,
         }
     }
 }
@@ -165,18 +183,30 @@ impl Amp {
         self.core.strike_at(sh, Some(0.0), None);
         self.env = 0.0;
         self.fix = 0.0;
+        self.jt = 0.0;
         self.rel = false;
+    }
+
+    /// Le niveau rejoint la forme depuis celui d'ici, en `n` echantillons.
+    fn join(&mut self, n: f64) {
+        if n >= 1.0 {
+            self.jl = self.env;
+            self.jt = n;
+            self.jn = n;
+        }
     }
 
     /// Une refrappe, depuis le niveau entendu.
     pub fn restrike(&mut self, sh: &Shape) {
         self.core.strike_at(sh, Some(self.env), None);
         self.fix = 0.0;
+        self.jt = 0.0;
         self.rel = false;
     }
 
-    /// Le relacher, depuis le niveau entendu.
-    pub fn release(&mut self, sh: &Shape) {
+    /// Le relacher, depuis le niveau entendu ; `round` : l'arrondi de son
+    /// depart, en echantillons (0 : aucun).
+    pub fn release(&mut self, sh: &Shape, round: f64) {
         if self.rel {
             return;
         }
@@ -184,6 +214,9 @@ impl Amp {
         self.rel_l = self.env;
         self.core.release_at(sh, self.env);
         self.fix = 0.0;
+        self.end = f64::NAN;
+        self.jt = 0.0;
+        self.join(round);
     }
 
     /// La forme de l'ampli a change : la voix garde sa place (la meme part
@@ -191,8 +224,9 @@ impl Amp {
     /// forme (un temps tourne : le reste de la note suit) ; l'ecart qui reste
     /// retombe au pole de la chute (pas le raccord des formes : la loi de la
     /// v0.3). Une forme finie qui tient sa fin sous la note aussi : sa fin
-    /// redessinee ne saute pas.
-    pub fn reshape(&mut self, old: &Shape, new: &Shape) {
+    /// redessinee ne saute pas. Un temps qui change pendant que la forme court
+    /// la rejoint en `join` echantillons.
+    pub fn reshape(&mut self, old: &Shape, new: &Shape, join: f64) {
         let st = self.core.state();
         if matches!(st, State::Run | State::Release) {
             let x = amp::remap(old, new, self.core.position());
@@ -203,6 +237,16 @@ impl Amp {
         self.core.finish(new);
         if !(self.rel && st == State::End) {
             self.fix = self.env - self.core.output();
+        }
+        let timed = old.ms != new.ms
+            || old.len() != new.len()
+            || old
+                .points()
+                .iter()
+                .zip(new.points())
+                .any(|(a, b)| a.x != b.x);
+        if timed && matches!(st, State::Run | State::Release) {
+            self.join(join);
         }
     }
 
@@ -217,13 +261,16 @@ impl Amp {
     #[inline]
     pub fn render(&mut self, sh: &Shape, dec: f64, rel: f64, out: &mut [f64]) -> bool {
         let ended = self.rel && self.core.state() == State::End;
+        if ended && self.end.is_nan() {
+            self.end = self.core.output();
+        }
         self.core.render(sh, out);
         if ended {
             // Une forme finie qui tient un niveau, la note lachee : elle
             // s'eteint au temps du relacher.
             for o in out.iter_mut() {
-                self.env -= self.env * rel;
-                *o = self.env;
+                self.end -= self.end * rel;
+                *o = self.end;
             }
         } else if self.fix != 0.0 {
             for o in out.iter_mut() {
@@ -232,6 +279,13 @@ impl Amp {
             }
             if self.fix.abs() < 1e-12 {
                 self.fix = 0.0;
+            }
+        }
+        if self.jt > 0.0 {
+            for o in out.iter_mut() {
+                self.jt = (self.jt - 1.0).max(0.0);
+                let t = self.jt / self.jn;
+                *o += (self.jl - *o) * t * t * (3.0 - 2.0 * t);
             }
         }
         if let Some(&last) = out.last() {
@@ -316,6 +370,13 @@ pub(crate) struct ModRt {
     /// Le rang des notes depuis le Play (le hasard des formes par voix).
     pub rank: f64,
     was_playing: bool,
+    /// Le temps attendu au prochain tick, si le transport ne saute pas ; et
+    /// s'il vient de sauter (le depart, l'arret, un deplacement, une boucle).
+    next_beat: f64,
+    jumped: bool,
+    /// Une forme qu'aucune autre n'egale (sa phase est hors de tout) : les
+    /// coeurs se raccordent depuis elle quand le transport saute.
+    other: Box<Shape>,
     pub clock: Clock,
     sr: f64,
 }
@@ -368,6 +429,13 @@ impl ModRt {
             gfresh: [true; SLOTS],
             rank: 0.0,
             was_playing: false,
+            next_beat: 0.0,
+            jumped: false,
+            other: {
+                let mut sh = Box::<Shape>::default();
+                sh.phase = -1.0;
+                sh
+            },
             clock: Clock::stopped(sr, 120.0),
             sr,
         }
@@ -596,11 +664,28 @@ impl ModRt {
 
     /// LE DEBUT D'UN TICK de `n` echantillons : le transport, les fondus,
     /// les profondeurs, les formes globales. `base(i)` : la valeur lissee
-    /// (normalisee) du reglage `i` a la fin du tick.
-    pub fn tick(&mut self, n: usize, clock: Clock, kk: f64, base: &dyn Fn(usize) -> f64) {
+    /// (normalisee) du reglage `i` a la fin du tick ; `heard` : quelque chose
+    /// sonne.
+    pub fn tick(
+        &mut self,
+        n: usize,
+        clock: Clock,
+        kk: f64,
+        heard: bool,
+        base: &dyn Fn(usize) -> f64,
+    ) {
         if clock.playing && !self.was_playing {
             self.rank = 0.0;
         }
+        // LE TRANSPORT SAUTE : une boucle calee est ailleurs d'un echantillon
+        // au suivant, une boucle libre repart. Sous un son, elle s'y raccorde
+        // (`cp_shape::GLIDE_S`) ; dans le silence, rien a raccorder : la
+        // premiere note la trouve a sa place.
+        let beats = clock.tempo / (60.0 * clock.srate) * n as f64;
+        self.jumped = heard
+            && (clock.playing != self.was_playing
+                || (clock.playing && (clock.beat - self.next_beat).abs() > JUMP_BEATS));
+        self.next_beat = clock.beat + beats;
         self.was_playing = clock.playing;
         self.clock = clock;
         let step = n as f64 / (FADE_S * self.sr);
@@ -629,6 +714,9 @@ impl ModRt {
                 continue;
             };
             let core = &mut self.gcore[s];
+            if self.jumped {
+                core.reshape_from(&self.other, sh);
+            }
             core.begin(sh, &clock);
             if self.gfresh[s] {
                 core.finish(sh);
@@ -761,6 +849,9 @@ impl ModRt {
                 continue;
             };
             let c = &mut vm.cores[s];
+            if self.jumped {
+                c.reshape_from(&self.other, sh);
+            }
             c.begin(sh, &self.clock);
             let b = &mut buf[s];
             if self.fast[s] {
