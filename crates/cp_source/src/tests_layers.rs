@@ -1,5 +1,6 @@
-//! LES COUCHES (23 decembre) : chacune s'allume et s'eteint, A comme les
-//! autres, sans claquement ; eteinte, elle ne coute que si une autre la lit
+//! LES COUCHES (23 decembre) : chacune nait en sinus, s'allume et
+//! s'eteint, A comme les autres, sans claquement ; eteinte, elle ne coute
+//! que si une autre la lit
 //! par sa FM ; un son d'avant l'allumage de A reste le meme.
 
 use crate::v03::{self, Engine03};
@@ -95,6 +96,47 @@ fn each_layer_has_its_switch_and_the_new_one_sits_at_the_end() {
     assert_eq!(on, [true, false, false]);
     // L'allumage de A ne se module pas.
     assert!(!is_modulable(p::A_ON));
+}
+
+/// CHAQUE COUCHE NAIT EN SINUS : aux defauts du plugin, une seule raie, que
+/// ce soit A (le plugin neuf), B ou C seule, ou les trois ensemble.
+#[test]
+fn a_fresh_layer_is_a_sine() {
+    for l in 0..LAYERS {
+        assert_eq!(PARAMS[layer_param(l, g::MODE)].1, 0.0);
+        assert_eq!(PARAMS[layer_param(l, g::SHAPE)].1, 0.0);
+    }
+    // La part de l'energie hors de la raie de la note (la, 220 Hz), au
+    // palier.
+    let beside = |on: [bool; LAYERS], shape: Option<f64>, block: usize| {
+        let mut vals = defaults();
+        for l in 0..LAYERS {
+            vals[layer_on(l)] = f64::from(u8::from(on[l]));
+            if let Some(s) = shape {
+                vals[layer_param(l, g::SHAPE)] = s;
+            }
+        }
+        let mut e = Engine::new(SR);
+        e.init_params(&vals);
+        e.note_on(57, 1.0);
+        let out = render(&mut e, 96000, block);
+        let s = spectrum(&out[96000 - 16384..]);
+        let k = (220.0 / SR * 16384.0).round() as usize;
+        // (Large de 32 cases : les lobes de la fenetre de Hann.)
+        let line: f64 = s[k - 32..=k + 32].iter().sum();
+        let all: f64 = s.iter().sum();
+        assert!(all > 1.0);
+        (all - line) / all
+    };
+    let (yes, no) = (true, false);
+    for block in BLOCKS {
+        for on in [[yes, no, no], [no, yes, no], [no, no, yes], [yes, yes, yes]] {
+            let b = beside(on, None, block);
+            assert!(b < 1e-9, "{on:?}, bloc {block} : {b:e}");
+        }
+        // Le defaut d'avant avait des harmoniques.
+        assert!(beside([yes, no, no], Some(0.5), block) > 0.1);
+    }
 }
 
 /// Un son d'avant l'allumage de A (il n'en dit rien : A allumee) reste celui

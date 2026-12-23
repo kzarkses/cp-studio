@@ -159,9 +159,11 @@ pub const PARAMS: [(&str, f64); N_PARAMS] = {
     out
 };
 
+// (Shape a 0 : chaque couche nait en SINUS. Il naissait a 0,5 avant le 23
+// decembre 2026 ; un etat ecrit tout ce qu'il garde, il porte donc le sien.)
 const SOUND: [(&str, f64); N_SOUND] = [
     ("Mode", 0.0),
-    ("Shape", 0.5),
+    ("Shape", 0.0),
     ("Detune", 0.2),
     ("Voices", 0.0),
     ("Pitch", 0.5),
@@ -186,7 +188,7 @@ const SOUND: [(&str, f64); N_SOUND] = [
     ("A Level", 1.0),
     ("B On", 0.0),
     ("B Mode", 0.0),
-    ("B Shape", 0.5),
+    ("B Shape", 0.0),
     ("B Detune", 0.2),
     ("B Voices", 0.0),
     ("B Pitch", 0.5),
@@ -202,7 +204,7 @@ const SOUND: [(&str, f64); N_SOUND] = [
     ("Sample B", 0.0),
     ("C On", 0.0),
     ("C Mode", 0.0),
-    ("C Shape", 0.5),
+    ("C Shape", 0.0),
     ("C Detune", 0.2),
     ("C Voices", 0.0),
     ("C Pitch", 0.5),

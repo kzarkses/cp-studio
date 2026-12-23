@@ -1000,22 +1000,32 @@ mod tests {
         assert!(!c.load(b"CPSRC9\nShape=0.1\n"));
     }
 
-    /// UN ETAT D'AVANT « A On » n'en dit rien : A est allumee, meme sur une
-    /// instance ou elle etait eteinte, et le son est au bit pres celui de ses
-    /// reglages.
+    /// UN PROJET D'AVANT NE CHANGE PAS DE SON : chaque format ecrivait tous
+    /// les reglages d'alors, la forme comprise (0,5 au lieu de la sinus), et
+    /// rien de « A On » : A y est allumee, meme sur une instance ou elle
+    /// etait eteinte. Le son est au bit pres celui de ces reglages.
     #[test]
-    fn a_state_from_before_the_a_switch_plays_layer_a() {
+    fn an_older_state_keeps_its_sound() {
         let set = [
+            (p::SHAPE, 0.5),
+            (layer_param(1, g::SHAPE), 0.5),
+            (layer_param(2, g::SHAPE), 0.5),
             (p::B_ON, 1.0),
             (layer_param(1, g::PITCH), 0.65),
             (layer_x(0, x::FM), 0.4),
             (p::CUTOFF, 0.6),
         ];
-        for format in ["CPSRC2", "CPSRC3", "CPSRC4"] {
-            // Chaque reglage enregistre s'y trouve, comme le plugin
-            // d'alors l'ecrivait.
+        // Le format, et combien de reglages le plugin d'alors avait : une
+        // couche, trois couches, la v0.3, la modulation interne.
+        for (format, n) in [
+            ("CPSRC1", 22),
+            ("CPSRC2", 56),
+            ("CPSRC3", 128),
+            ("CPSRC4", 161),
+        ] {
+            let set: Vec<(usize, f64)> = set.into_iter().filter(|x| x.0 < n).collect();
             let mut s = format!("{format}\n");
-            for i in (0..p::A_ON).filter(|&i| saved(i)) {
+            for i in (0..n).filter(|&i| saved(i)) {
                 let v = set.iter().find(|x| x.0 == i).map_or(PARAMS[i].1, |x| x.1);
                 s.push_str(&format!("{}={v}\n", PARAMS[i].0));
             }
@@ -1032,6 +1042,7 @@ mod tests {
                 old.flush(&[param(p::A_ON, 0.0), param(p::DRIVE, 0.9)]);
                 assert!(old.load(s.as_bytes()));
                 assert_eq!(old.value(p::A_ON as u32), Some(1.0));
+                assert_eq!(old.value(p::SHAPE as u32), Some(0.5));
                 let new = Bench::<Source>::new(48000.0, 512).unwrap();
                 let evs: Vec<BenchEvent> = set.iter().map(|&(i, v)| param(i, v)).collect();
                 new.flush(&evs);
@@ -1042,6 +1053,20 @@ mod tests {
                 assert!(rms(&a) > 0.01);
                 assert_eq!(a, b, "{format}, bloc {block}");
             }
+        }
+    }
+
+    /// Le plugin neuf : la couche A allumee, B et C pretes et eteintes, les
+    /// trois en sinus.
+    #[test]
+    fn a_fresh_instance_is_one_sine_layer() {
+        let b = Bench::<Source>::new(48000.0, 512).unwrap();
+        for l in 0..LAYERS {
+            let at = |i: usize| b.value(i as u32);
+            assert_eq!(at(layer_param(l, g::SHAPE)), Some(0.0));
+            assert_eq!(at(layer_param(l, g::MODE)), Some(0.0));
+            let on = if l == 0 { 1.0 } else { 0.0 };
+            assert_eq!(at(cp_source::layer_on(l)), Some(on));
         }
     }
 

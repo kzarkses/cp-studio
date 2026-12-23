@@ -52,9 +52,20 @@ fn render02(e: &mut Engine02, n: usize) -> Vec<f32> {
     l
 }
 
-/// Un moteur aux reglages par defaut, retouches.
+/// Les reglages de depart de ces mesures : les defauts, et la forme de la
+/// v0.3 (0,5) sur chaque couche. Un repliement, un clic, une bande laterale
+/// se jugent sur un son riche, pas sur la sinus d'une couche neuve.
+pub(crate) fn rich() -> [f64; N_PARAMS] {
+    let mut v = defaults();
+    for l in 0..LAYERS {
+        v[layer_param(l, g::SHAPE)] = 0.5;
+    }
+    v
+}
+
+/// Un moteur a ces reglages, retouches.
 fn engine(f: impl FnOnce(&mut [f64; N_PARAMS])) -> Engine {
-    let mut vals = defaults();
+    let mut vals = rich();
     f(&mut vals);
     let mut e = Engine::new(SR);
     e.init_params(&vals);
@@ -239,8 +250,8 @@ fn sixteen_voices_then_a_steal() {
 // ---------------------------------------------------------------------------
 // La v0.2 comme oracle.
 
-/// Une phrase de notes separees, aux reglages par defaut (les defauts de la
-/// v0.3 sont ceux de la v0.2) : memes hauteurs, meme niveau a 0,1 dB pres,
+/// Une phrase de notes separees, aux reglages par defaut de la v0.2 (ceux de
+/// la v0.3) : memes hauteurs, meme niveau a 0,1 dB pres,
 /// fenetre par fenetre, et le meme son echantillon par echantillon. Seule
 /// correction voulue qui s'entende ici : la saturation neutre a zero. Les
 /// phases partent de zero des deux cotes (le hasard des phases change le
@@ -617,7 +628,7 @@ fn the_keys_drone_is_silent_until_a_note_is_played() {
     chord(&mut e, &[60, 64]);
     let _ = render(&mut e, 4800);
     assert_eq!(e.active_voices(), 2);
-    let mut vals = defaults();
+    let mut vals = rich();
     keys(&mut vals);
     e.init_params(&vals);
     assert!(e.latched().is_empty());
