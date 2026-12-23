@@ -301,6 +301,14 @@ fn judge(c: &Case) -> Row {
     let mut refs = join(m.top(LEAD, t0), m.top(end + SETTLE, end + SETTLE + REF));
     let tr = m.top(t0, end);
     let mut s = score(tr, refs);
+    if s.0.max(s.1) > LIMIT {
+        // Avant d'accuser : le son d'apres, ecoute deux secondes. (Un accord
+        // FM bat : son air varie de 15 dB d'un dixieme de seconde a l'autre.)
+        t.run(&mut e, 96000, c.block);
+        let m = Meter::new(&t.l, &t.r);
+        refs = join(refs, m.top(end + SETTLE, t.l.len()));
+        s = score(tr, refs);
+    }
     if s.0.max(s.1) > LIMIT && !c.mids.is_empty() {
         for (v, t) in &c.mids {
             refs = join(refs, steady(c, v, t));
