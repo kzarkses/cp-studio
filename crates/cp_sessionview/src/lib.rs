@@ -1089,7 +1089,7 @@ impl View {
                 }
             }
             Hit::Scene(s) => format!(
-                "Launch {} (Ctrl: keep the other columns) · right-click: name, color, insert, duplicate, delete",
+                "Launch {} (Ctrl: keep the other columns) · Alt+click: delete · right-click: name, color, insert, duplicate",
                 ses.scene_name(s)
                     .map_or_else(|| format!("scene {}", s + 1), |n| format!("« {n} »"))
             ),
@@ -1538,6 +1538,7 @@ impl View {
                 col,
                 add: !(mods.ctrl && mods.alt),
             }),
+            Hit::Scene(scene) if mods.alt => Some(Act::DeleteScene(scene)),
             Hit::Scene(scene) => Some(Act::Scene {
                 scene,
                 keep: mods.ctrl,

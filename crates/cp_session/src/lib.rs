@@ -18,7 +18,7 @@ pub mod time;
 pub use clip::{Audio, COLORS, Clip, Kind, Note, TempoMode, TempoWhy};
 pub use session::{
     AudioSrc, AudioView, CellState, ColRun, Column, Engine, Hush, Input, LaneClip, Motion, Play,
-    Played, RecLive, RecPoll, SceneMeta, Session, Take, TrackInfo, unfold,
+    Played, RecLive, RecPoll, SceneMeta, Session, Take, TrackInfo, Undone, unfold,
 };
 pub use time::{ClockMode, Quant, Timeline};
 
@@ -113,8 +113,7 @@ impl Session {
                 }
             }
         }
-        self.erased = None;
-        self.erased_group.clear();
+        self.back.clear();
         self.selection.clear();
         if let Some(cfg) = get("cfg") {
             for kv in cfg.split('|') {

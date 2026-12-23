@@ -595,13 +595,13 @@ fn une_scene_a_un_nom_et_une_couleur() {
     // Une couleur hors des huit : rien.
     assert!(!s.scene_meta.contains_key(&4));
     // Une scene inseree au-dessus : le nom descend avec la sienne.
-    assert!(s.insert_scene(0));
+    s.insert_scene(0);
     assert_eq!(s.scene_name(3), Some("Refrain 1"));
     assert_eq!(s.scene_name(2), None);
     // Dupliquee : la copie garde le nom ; supprimee : il part avec elle.
-    assert!(s.duplicate_scene(3));
+    s.duplicate_scene(3);
     assert_eq!(s.scene_name(4), Some("Refrain 1"));
-    assert!(s.delete_scene(&mut e, 3));
+    s.delete_scene(&mut e, 3);
     assert_eq!(s.scene_name(3), Some("Refrain 1"));
     assert_eq!(s.scene_color(3), Some(3));
     // Enregistree et relue.
@@ -977,8 +977,15 @@ fn deplacer_echanger_copier_effacer_et_rendre() {
     assert_eq!(c.notes().len(), 1);
     s.erase(&mut e, 1, 4);
     assert!(s.clip(1, 4).is_none());
-    assert!(s.undo_erase());
+    assert_eq!(s.undo_erase(), Undone::Cells);
     assert!(s.clip(1, 4).is_some());
+    // Une copie posee sur un clip : il revient aussi.
+    let old = s.clip(0, 0).unwrap().id;
+    s.move_cell(&mut e, (0, 1), (0, 0), true);
+    assert_ne!(s.clip(0, 0).unwrap().id, old);
+    assert_eq!(s.undo_erase(), Undone::Cells);
+    assert_eq!(s.clip(0, 0).unwrap().id, old);
+    assert_eq!(s.undo_erase(), Undone::Nothing);
 }
 
 #[test]
@@ -1651,7 +1658,7 @@ fn la_selection_le_presse_papiers_et_dupliquer() {
     // Suppr puis Ctrl+Z : ensemble.
     assert_eq!(s.erase_sel(&mut e), 2);
     assert!(s.clip(0, 2).is_none() && s.clip(0, 3).is_none());
-    assert!(s.undo_erase());
+    assert_eq!(s.undo_erase(), Undone::Cells);
     assert_eq!(s.clip(0, 3).unwrap().name, "01");
 }
 
@@ -1664,20 +1671,182 @@ fn inserer_dupliquer_supprimer_une_scene_meme_en_jouant() {
     assert_eq!(s.cols[1].run.play.as_ref().unwrap().scene, 1);
     let n = s.scenes;
     // Une scene inseree au-dessus : ce qui joue descend avec sa case.
-    assert!(s.insert_scene(0));
+    s.insert_scene(0);
     assert_eq!(s.scenes, n + 1);
     assert_eq!(s.clip(1, 2).unwrap().name, "11");
     assert!(s.clip(1, 1).is_none());
     assert_eq!(s.cols[1].run.play.as_ref().unwrap().scene, 2);
     // Dupliquer la scene 2 : une copie en 3.
-    assert!(s.duplicate_scene(2));
+    s.duplicate_scene(2);
     assert_eq!(s.clip(1, 3).unwrap().name, "11");
     assert_eq!(s.clip(0, 3).unwrap().name, "01");
     // Supprimer la scene 2 : ce qui y jouait se tait, la copie remonte.
-    assert!(s.delete_scene(&mut e, 2));
+    s.delete_scene(&mut e, 2);
     assert!(s.cols[1].run.play.is_none());
     assert_eq!(s.clip(1, 2).unwrap().name, "11");
     assert_eq!(s.clip(0, 1).unwrap().name, "00");
+}
+
+/// Les cases d'une session, pour comparer un avant et un apres.
+fn cases(s: &Session) -> Vec<(String, usize, u64)> {
+    let mut v: Vec<_> = s
+        .cells
+        .iter()
+        .map(|((g, k), c)| (g.clone(), *k, c.id))
+        .collect();
+    v.sort();
+    v
+}
+
+/// SUPPRIMER UNE SCENE (Alt + clic, son menu) : seul ce qui y joue se tait,
+/// Ctrl+Z la rend entiere, et les scenes supprimees avant elle.
+#[test]
+fn supprimer_une_scene_et_la_rendre() {
+    let (mut s, mut e) = grille();
+    s.set_scene_name(1, "Refrain");
+    s.set_scene_color(1, Some(3));
+    let id = s.fresh_id();
+    s.put(1, 3, Clip::midi(id, 1.0, notes(&[(0.0, 1.0, 60)])));
+    // La colonne 0 joue la scene 0, la colonne 1 la scene 3.
+    s.click(&mut e, 0, 0);
+    s.click(&mut e, 1, 3);
+    e.now = lat() + 10;
+    s.tick(&mut e);
+    e.take();
+    let (avant, n) = (cases(&s), s.scenes);
+    s.delete_scene(&mut e, 1);
+    assert!(e.take().is_empty(), "rien de ce qui joue ailleurs ne bouge");
+    assert_eq!(s.state(0, 0), CellState::Playing);
+    assert_eq!(s.state(1, 2), CellState::Playing);
+    assert_eq!(s.clip(1, 2).unwrap().id, id);
+    assert!(s.clip(0, 1).is_none() && s.scene_name(1).is_none());
+    // La scene 0 : ce qui y joue se tait tout de suite, l'autre continue.
+    s.delete_scene(&mut e, 0);
+    let p0 = s.cols[0].port;
+    let c = e.take();
+    assert!(c.contains(&Call::LaneStop {
+        port: p0,
+        at: e.now
+    }));
+    let p1 = s.cols[1].port;
+    assert!(
+        !c.iter()
+            .any(|c| matches!(c, Call::LaneStop { port, .. } if *port == p1))
+    );
+    assert!(s.cols[0].run.play.is_none());
+    assert_eq!(s.state(1, 1), CellState::Playing);
+    // Ctrl+Z, deux fois : tout est la, a sa place, sans rien relancer.
+    assert_eq!(s.undo_erase(), Undone::Scene);
+    assert_eq!(s.clip(0, 0).unwrap().name, "00");
+    assert_eq!(s.undo_erase(), Undone::Scene);
+    assert_eq!((cases(&s), s.scenes), (avant, n));
+    assert_eq!(s.scene_name(1), Some("Refrain"));
+    assert_eq!((s.scene_color(1), s.sel.1), (Some(3), 1));
+    assert_eq!(s.state(1, 3), CellState::Playing);
+    assert!(e.take().is_empty());
+    assert_eq!(s.undo_erase(), Undone::Nothing);
+    // Une rangee vide sous tout le reste : rien a rendre.
+    s.delete_scene(&mut e, 6);
+    assert_eq!(s.undo_erase(), Undone::Nothing);
+}
+
+/// Ce qui attend dans la scene supprimee s'annule, sans arreter ce qui joue ;
+/// ce qui attend ailleurs part quand meme a sa frontiere.
+#[test]
+fn supprimer_une_scene_ne_touche_que_ses_attentes() {
+    let (mut s, mut e) = grille();
+    s.click(&mut e, 0, 0);
+    e.now = lat() + BAR / 2;
+    s.tick(&mut e);
+    s.click(&mut e, 0, 1);
+    assert_eq!(s.state(0, 1), CellState::Queued);
+    let at = s.cols[0].run.next.as_ref().unwrap().start_f;
+    // La scene qui attend part : l'autre joue toujours.
+    s.delete_scene(&mut e, 1);
+    assert!(s.cols[0].run.next.is_none());
+    assert_eq!(s.state(0, 0), CellState::Playing);
+    assert_eq!(s.undo_erase(), Undone::Scene);
+    // La scene qui joue part : celle qui attend partira, a la meme mesure.
+    s.click(&mut e, 0, 1);
+    e.take();
+    s.delete_scene(&mut e, 0);
+    assert_eq!(s.state(0, 0), CellState::Queued);
+    assert_eq!(s.clip(0, 0).unwrap().name, "01");
+    assert!(
+        e.take()
+            .iter()
+            .any(|c| matches!(c, Call::LanePlay { at: a, .. } if *a == at))
+    );
+    e.now = at + BAR / 2;
+    s.tick(&mut e);
+    assert_eq!(s.state(0, 0), CellState::Playing);
+    // Effacer une case qui attend n'arrete pas non plus ce qui joue.
+    let id = s.fresh_id();
+    s.put(0, 4, Clip::midi(id, 1.0, notes(&[(0.0, 1.0, 60)])));
+    s.click(&mut e, 0, 4);
+    s.erase(&mut e, 0, 4);
+    assert_eq!(s.state(0, 0), CellState::Playing);
+    assert!(s.cols[0].run.next.is_none());
+}
+
+/// Une prise ailleurs continue et se pose dans SA scene, renumerotee ; une
+/// prise dans la scene supprimee s'arrete et n'est pas gardee.
+#[test]
+fn supprimer_une_scene_pendant_une_prise() {
+    let (mut s, mut e) = grille();
+    s.rec_bars = 1;
+    s.cols[1].track.input = Input::Midi(-1);
+    assert!(s.record(&mut e, 0, 4));
+    assert!(s.record(&mut e, 1, 2));
+    let (r0, r1) = (
+        s.cols[0].run.rec.clone().unwrap(),
+        s.cols[1].run.rec.clone().unwrap(),
+    );
+    e.now = r0.start_f + BAR / 2;
+    s.tick(&mut e);
+    e.take();
+    s.delete_scene(&mut e, 2);
+    assert_eq!(
+        e.take(),
+        vec![Call::MidiRecStop {
+            id: r1.id,
+            at: e.now
+        }]
+    );
+    assert!(s.cols[1].run.rec.is_none());
+    assert_eq!(s.state(0, 3), CellState::Recording);
+    // La prise de la scene 4 se pose en 3.
+    e.takes
+        .insert(r0.id, vec![(0, [0x90, 62, 100]), (1000, [0x80, 62, 0])]);
+    e.now = r0.end_f + 10;
+    s.tick(&mut e);
+    assert_eq!(s.clip(0, 3).unwrap().notes()[0].pitch, 62);
+    assert_eq!(s.clip(1, 2), None);
+    // Inserer pendant une prise : elle descend avec sa scene.
+    assert!(s.record(&mut e, 1, 5));
+    s.insert_scene(0);
+    assert_eq!(s.cols[1].run.rec.as_ref().unwrap().scene, 6);
+    // Une prise pas encore partie s'annule.
+    let start = s.cols[1].run.rec.as_ref().unwrap().start_f;
+    assert!(e.now < start);
+    s.delete_scene(&mut e, 6);
+    assert!(s.cols[1].run.rec.is_none());
+}
+
+/// Une scene inseree entre deux Ctrl+Z : chaque clip revient dans la sienne.
+#[test]
+fn ctrl_z_suit_une_scene_inseree() {
+    let (mut s, mut e) = grille();
+    s.erase(&mut e, 1, 1);
+    s.delete_scene(&mut e, 0);
+    // La scene 1 est en 0 ; une vide au-dessus : elle repasse en 1.
+    s.insert_scene(0);
+    assert_eq!(s.clip(0, 1).unwrap().name, "01");
+    assert_eq!(s.undo_erase(), Undone::Scene);
+    assert_eq!(s.clip(0, 1).unwrap().name, "00");
+    assert_eq!(s.clip(0, 2).unwrap().name, "01");
+    assert_eq!(s.undo_erase(), Undone::Cells);
+    assert_eq!(s.clip(1, 2).unwrap().name, "11", "a cote de 01");
 }
 
 #[test]
@@ -1701,7 +1870,7 @@ fn une_prise_par_dessus_remplace_et_ctrl_z_rend_l_ancien() {
     assert_eq!(n.len(), 1);
     assert_eq!(n[0].pitch, 62);
     // L'ancien clip revient.
-    assert!(s.undo_erase());
+    assert_eq!(s.undo_erase(), Undone::Cells);
     assert_eq!(s.clip(0, 0).unwrap().id, old);
 }
 

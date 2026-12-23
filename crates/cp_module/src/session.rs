@@ -23,7 +23,7 @@ use cp_gfx::IRect;
 use cp_session::clip::{LENGTHS, length_label};
 use cp_session::{
     AudioSrc, COLORS, CellState, Clip, ClockMode, Engine, Hush, Input, Kind, LaneClip, Motion,
-    Quant, RecPoll, Session, TempoMode, TrackInfo,
+    Quant, RecPoll, Session, TempoMode, TrackInfo, Undone,
 };
 use cp_sessionview::{Act, Hit, SendRow, Strip, View};
 use cp_sys::module::{AudioLoad, HostRef, key_event};
@@ -1125,11 +1125,11 @@ impl App {
             Act::Erase { col, scene } => {
                 self.ses_with(|s, e| s.erase(e, col, scene));
             }
-            Act::UndoErase => {
-                if !self.ses.ses.undo_erase() {
-                    self.ses_say("Nothing to restore");
-                }
-            }
+            Act::UndoErase => match self.ses.ses.undo_erase() {
+                Undone::Nothing => self.ses_say("Nothing to restore"),
+                Undone::Cells => {}
+                Undone::Scene => self.ses_scenes_moved(),
+            },
             Act::Move { from, to, copy } => self.ses_with(|s, e| s.move_cell(e, from, to, copy)),
             Act::DropOut { col, scene, copy } => self.ses_to_arrange(col, scene, copy),
             Act::DropGhost { col, scene } => {
@@ -1244,19 +1244,16 @@ impl App {
                 self.ses_with(|s, e| s.erase_sel(e));
             }
             Act::InsertScene(at) => {
-                if self.ses.ses.insert_scene(at) {
-                    self.ses_scenes_moved();
-                }
+                self.ses.ses.insert_scene(at);
+                self.ses_scenes_moved();
             }
             Act::DuplicateScene(s) => {
-                if self.ses.ses.duplicate_scene(s) {
-                    self.ses_scenes_moved();
-                }
+                self.ses.ses.duplicate_scene(s);
+                self.ses_scenes_moved();
             }
             Act::DeleteScene(s) => {
-                if self.ses_with(|ses, e| ses.delete_scene(e, s)) {
-                    self.ses_scenes_moved();
-                }
+                self.ses_with(|ses, e| ses.delete_scene(e, s));
+                self.ses_scenes_moved();
             }
             Act::PanMenu { col, x, y } => {
                 let items = [
@@ -2756,7 +2753,8 @@ impl App {
             "Cell, left strip: launch / stop / record (armed track)",
             "Cell: click to edit, drag to move (Ctrl: copy), Alt+click: erase",
             "Drag a cell out of the window: into the arrangement",
-            "Scene triangle: launch the row (Ctrl: keep the others)",
+            "Scene, click: launch the row (Ctrl: keep the others)",
+            "Scene, Alt+click: delete it (Ctrl+Z: bring it back)",
             "Effect, click: open its window",
             "Effect, Ctrl+click: bypass; Alt+click: remove",
             "Effect, drag: move it (Ctrl: copy)",

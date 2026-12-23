@@ -400,6 +400,32 @@ pub enum CellState {
     Overdub,
 }
 
+/// CE QUE CTRL+Z REND, le dernier d'abord.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Back {
+    /// Des cases effacees ensemble (piste, scene, clip) : elles reviennent
+    /// ensemble, dans les places libres.
+    Cells(Vec<(String, usize, Clip)>),
+    /// Un clip remplace (piste, scene, le clip) par une prise ou une copie
+    /// (son numero) : il revient tant qu'elle est la.
+    Under(String, usize, Clip, u64),
+    /// Une scene supprimee : sa place, ses clips, son nom et sa couleur, et
+    /// combien de scenes il y avait.
+    Scene(usize, Vec<(String, Clip)>, Option<SceneMeta>, usize),
+}
+
+/// Combien de gestes Ctrl+Z remonte.
+const BACKS: usize = 32;
+
+/// Ce que [`Session::undo_erase`] a rendu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undone {
+    Nothing,
+    Cells,
+    /// Une scene : les suivantes sont redescendues.
+    Scene,
+}
+
 /// Un message bref pour la barre d'etat.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Flash(pub String);
@@ -436,15 +462,8 @@ pub struct Session {
     /// La case choisie (clavier).
     pub sel: (usize, usize),
     pub next_id: u64,
-    /// La derniere case effacee (Ctrl+Z).
-    pub erased: Option<(String, usize, Clip)>,
-    /// Les dernieres cases effacees ensemble (une selection) : Ctrl+Z les
-    /// rend toutes.
-    pub erased_group: Vec<(String, usize, Clip)>,
-    /// Une prise posee par-dessus un clip : (piste, scene, le clip d'avant,
-    /// le numero de la prise). Ctrl+Z rend le clip d'avant tant que la
-    /// prise est la.
-    pub replaced: Option<(String, usize, Clip, u64)>,
+    /// Ce que Ctrl+Z rend, le dernier a la fin.
+    pub(crate) back: Vec<Back>,
     /// La selection multiple (Ctrl+clic, Shift+clic) ; vide : la case
     /// choisie seule (`sel`, qui reste l'ancre).
     pub selection: Vec<(usize, usize)>,
@@ -499,9 +518,7 @@ impl Session {
             tl: Timeline::default(),
             sel: (0, 0),
             next_id: 1_000_001,
-            erased: None,
-            erased_group: Vec::new(),
-            replaced: None,
+            back: Vec::new(),
             selection: Vec::new(),
             clipboard: Vec::new(),
             slots: Vec::new(),
@@ -1706,7 +1723,7 @@ impl Session {
         match old {
             Some(o) => {
                 let id = self.clip_at(&guid, scene).map_or(0, |c| c.id);
-                self.replaced = Some((guid, scene, o, id));
+                self.remember(Back::Under(guid, scene, o, id));
                 self.say(format!("Replaced by {name} (Ctrl+Z: the old clip)"));
             }
             None => self.say(format!("Captured into {name}")),
@@ -2250,53 +2267,64 @@ impl Session {
     pub fn erase(&mut self, e: &mut dyn Engine, col: usize, scene: usize) {
         let Some(c) = self.cols.get(col) else { return };
         let g = c.track.guid.clone();
-        let playing = c.run.play.as_ref().is_some_and(|p| p.scene == scene)
-            || c.run.next.as_ref().is_some_and(|p| p.scene == scene);
-        if playing {
-            self.cut_col(e, col);
-        }
+        self.unplay(e, col, scene);
         if let Some(clip) = self.cells.remove(&(g.clone(), scene)) {
-            self.erased = Some((g, scene, clip));
-            self.replaced = None;
+            self.remember(Back::Cells(vec![(g, scene, clip)]));
             self.touch();
         }
     }
 
-    /// Rend la derniere case effacee (si sa place est libre) ; un groupe
-    /// efface ensemble revient ensemble.
-    pub fn undo_erase(&mut self) -> bool {
-        // Une prise par-dessus : le clip d'avant revient (si la prise est
-        // encore la).
-        if let Some((g, s, old, id)) = self.replaced.take() {
-            if self.clip_at(&g, s).is_some_and(|c| c.id == id) {
-                self.cells.insert((g, s), old);
-                self.touch();
-                return true;
+    /// Ctrl+Z : rend ce que le dernier geste a enleve (des cases, un clip
+    /// remplace, une scene) ; encore, le geste d'avant. Ce qui n'a plus sa
+    /// place attend.
+    pub fn undo_erase(&mut self) -> Undone {
+        for k in (0..self.back.len()).rev() {
+            let ok = match &self.back[k] {
+                Back::Cells(v) => v
+                    .iter()
+                    .any(|(g, s, _)| !self.cells.contains_key(&(g.clone(), *s))),
+                Back::Under(g, s, _, id) => self.clip_at(g, *s).is_some_and(|c| c.id == *id),
+                Back::Scene(..) => true,
+            };
+            if !ok {
+                continue;
             }
-        }
-        if !self.erased_group.is_empty() {
-            let mut any = false;
-            for (g, s, c) in std::mem::take(&mut self.erased_group) {
-                if let std::collections::hash_map::Entry::Vacant(v) = self.cells.entry((g, s)) {
-                    v.insert(c);
-                    any = true;
+            let done = match self.back.remove(k) {
+                Back::Cells(v) => {
+                    for (g, s, c) in v {
+                        self.cells.entry((g, s)).or_insert(c);
+                    }
+                    Undone::Cells
                 }
-            }
-            if any {
-                self.touch();
-            }
-            return any;
+                Back::Under(g, s, c, _) => {
+                    self.cells.insert((g, s), c);
+                    Undone::Cells
+                }
+                Back::Scene(at, row, meta, n) => {
+                    self.renumber(|s| Some(if s >= at { s + 1 } else { s }));
+                    self.scenes = self.scenes.max(n);
+                    for (g, c) in row {
+                        self.cells.insert((g, at), c);
+                    }
+                    if let Some(m) = meta {
+                        self.scene_meta.insert(at, m);
+                    }
+                    self.sel.1 = at;
+                    self.selection.clear();
+                    Undone::Scene
+                }
+            };
+            self.touch();
+            return done;
         }
-        let Some((g, s, c)) = self.erased.take() else {
-            return false;
-        };
-        if self.cells.contains_key(&(g.clone(), s)) {
-            self.erased = Some((g, s, c));
-            return false;
+        Undone::Nothing
+    }
+
+    fn remember(&mut self, b: Back) {
+        if self.back.len() >= BACKS {
+            self.back.remove(0);
         }
-        self.cells.insert((g, s), c);
-        self.touch();
-        true
+        self.back.push(b);
     }
 
     // -----------------------------------------------------------------------
@@ -2411,9 +2439,7 @@ impl Session {
             if self.cols.get(c).is_none() {
                 continue;
             }
-            if self.playing_at(c, s) {
-                self.cut_col(e, c);
-            }
+            self.unplay(e, c, s);
             let g = self.cols[c].track.guid.clone();
             if let Some(clip) = self.cells.remove(&(g.clone(), s)) {
                 group.push((g, s, clip));
@@ -2421,9 +2447,7 @@ impl Session {
         }
         let n = group.len();
         if n > 0 {
-            self.erased = None;
-            self.erased_group = group;
-            self.replaced = None;
+            self.remember(Back::Cells(group));
             self.touch();
         }
         n
@@ -2437,19 +2461,76 @@ impl Session {
         })
     }
 
-    /// Une prise, un overdub ou une case qui attend tiennent un numero de
-    /// scene : on ne renumerote pas les scenes sous eux.
-    fn rows_busy(&self) -> bool {
-        self.cols.iter().any(|c| {
-            c.run.rec.is_some()
-                || c.run.rec_wait.is_some()
-                || c.run.dub.is_some()
-                || c.run.wait.is_some()
-        })
+    /// Cette case ne joue plus et n'attend plus, tout de suite (le chemin de
+    /// toujours : la voix fond, la lane rend ses notes). Le reste de la
+    /// colonne continue : ce qui joue pendant qu'elle attendait, ou ce qui
+    /// attendait pendant qu'elle jouait.
+    fn unplay(&mut self, e: &mut dyn Engine, col: usize, scene: usize) {
+        let now = e.now();
+        self.promote(e, col, now);
+        let Some(c) = self.cols.get(col) else { return };
+        let queued = c.run.next.as_ref().map(|n| (n.scene, n.start_b, n.start_f));
+        if c.run.wait == Some(scene) || queued.is_some_and(|q| q.0 == scene) {
+            self.cancel_next(e, col);
+        }
+        if !self.playing_at(col, scene) {
+            return;
+        }
+        self.cut_col(e, col);
+        // Une autre case attendait sa frontiere : elle l'attend encore.
+        if let Some((s, tb, tf)) = queued.filter(|q| q.0 != scene) {
+            if let Some(clip) = self.clip(col, s).cloned() {
+                self.launch_at(e, col, s, clip, tb, tf);
+            }
+        }
     }
 
-    /// Renumerote les scenes (cases, ce qui joue, la selection) :
-    /// `f(scene)` rend la nouvelle place, `None` : la scene disparait.
+    /// Plus rien ne s'enregistre dans cette case : une prise qui attend
+    /// s'annule, une prise ou un overdub en cours s'arrete et n'est pas
+    /// garde.
+    fn untake(&mut self, e: &mut dyn Engine, col: usize, scene: usize) {
+        let now = e.now();
+        let Some(c) = self.cols.get_mut(col) else {
+            return;
+        };
+        let run = &mut c.run;
+        for w in [&mut run.rec_wait, &mut run.dub_wait] {
+            if *w == Some(scene) {
+                *w = None;
+            }
+        }
+        if run.dub.as_ref().is_some_and(|d| d.clip.scene == scene) {
+            for (id, _, end) in run.dub.take().map_or(Vec::new(), |d| d.takes) {
+                if end > now {
+                    e.midi_rec_stop(id, now);
+                }
+                self.orphan(id, true);
+            }
+        }
+        let rec = self.cols[col].run.rec.as_ref();
+        let Some((start, id, midi)) = rec
+            .filter(|t| t.scene == scene)
+            .map(|t| (t.start_f, t.id, t.midi))
+        else {
+            return;
+        };
+        if now < start {
+            // Pas encore partie : annulee, ce qui jouait continue.
+            self.stop_rec(e, col);
+            return;
+        }
+        if midi {
+            e.midi_rec_stop(id, now);
+        } else {
+            e.audio_rec_stop(id, now);
+        }
+        self.orphan(id, midi);
+        self.cols[col].run.rec = None;
+    }
+
+    /// Renumerote les scenes (cases, ce qui joue, s'enregistre ou attend, la
+    /// selection) : `f(scene)` rend la nouvelle place, `None` : la scene
+    /// disparait.
     fn renumber(&mut self, f: impl Fn(usize) -> Option<usize>) {
         let cells = std::mem::take(&mut self.cells);
         self.cells = cells
@@ -2472,6 +2553,20 @@ impl Session {
                     p.scene = t;
                 }
             }
+            if let Some(d) = c.run.dub.as_mut() {
+                if let Some(t) = f(d.clip.scene) {
+                    d.clip.scene = t;
+                }
+            }
+            if let Some(r) = c.run.rec.as_mut() {
+                if let Some(t) = f(r.scene) {
+                    r.scene = t;
+                }
+            }
+            let run = &mut c.run;
+            for w in [&mut run.wait, &mut run.rec_wait, &mut run.dub_wait] {
+                *w = w.and_then(&f);
+            }
         }
         if let Some(t) = f(self.sel.1) {
             self.sel.1 = t;
@@ -2481,9 +2576,25 @@ impl Session {
             .iter()
             .filter_map(|&(c, s)| f(s).map(|t| (c, t)))
             .collect();
-        self.erased = None;
-        self.erased_group.clear();
         self.touch();
+    }
+
+    /// Une scene s'ouvre en `at` hors de Ctrl+Z : ce qu'il rendra descend
+    /// avec les siennes. Avant une scene supprimee, les places se comptaient
+    /// avec elle.
+    fn shift_back(&mut self, mut at: usize) {
+        let down = |s: &mut usize, at: usize| *s += (*s >= at) as usize;
+        for b in self.back.iter_mut().rev() {
+            match b {
+                Back::Cells(v) => v.iter_mut().for_each(|c| down(&mut c.1, at)),
+                Back::Under(_, s, ..) => down(s, at),
+                Back::Scene(s, ..) => {
+                    let below = at > *s;
+                    down(s, at);
+                    at += below as usize;
+                }
+            }
+        }
     }
 
     /// Le nom d'une scene (rien : son numero).
@@ -2525,22 +2636,17 @@ impl Session {
         self.touch();
     }
 
-    /// Une scene vide inseree a la place `at` (les suivantes descendent).
-    pub fn insert_scene(&mut self, at: usize) -> bool {
-        if self.rows_busy() {
-            self.say("Stop the recording first");
-            return false;
-        }
+    /// Une scene vide inseree a la place `at` (les suivantes descendent,
+    /// ce qui y joue ou s'y enregistre avec elles).
+    pub fn insert_scene(&mut self, at: usize) {
         self.renumber(|s| Some(if s >= at { s + 1 } else { s }));
+        self.shift_back(at);
         self.scenes += 1;
-        true
     }
 
     /// La scene `s` recopiee juste sous elle.
-    pub fn duplicate_scene(&mut self, s: usize) -> bool {
-        if !self.insert_scene(s + 1) {
-            return false;
-        }
+    pub fn duplicate_scene(&mut self, s: usize) {
+        self.insert_scene(s + 1);
         let row: Vec<(String, Clip)> = self
             .cells
             .iter()
@@ -2557,20 +2663,38 @@ impl Session {
         self.sel.1 = s + 1;
         self.selection.clear();
         self.touch();
-        true
     }
 
-    /// Supprime la scene `s` (ses clips ; ce qui y joue se tait) ; les
-    /// suivantes remontent.
-    pub fn delete_scene(&mut self, e: &mut dyn Engine, s: usize) -> bool {
-        if self.rows_busy() {
-            self.say("Stop the recording first");
-            return false;
+    /// Supprime la scene `s` : ses clips partent, ce qui y joue ou s'y
+    /// enregistre s'arrete, les suivantes remontent (ce qui y joue continue).
+    /// Ctrl+Z la rend entiere, a sa place.
+    pub fn delete_scene(&mut self, e: &mut dyn Engine, s: usize) {
+        if s >= self.scenes {
+            return;
         }
         for c in 0..self.cols.len() {
-            if self.playing_at(c, s) {
-                self.cut_col(e, c);
-            }
+            self.untake(e, c, s);
+            self.unplay(e, c, s);
+        }
+        let guids: Vec<String> = self
+            .cells
+            .keys()
+            .filter(|k| k.1 == s)
+            .map(|k| k.0.clone())
+            .collect();
+        let row: Vec<(String, Clip)> = guids
+            .into_iter()
+            .filter_map(|g| self.cells.remove(&(g.clone(), s)).map(|c| (g, c)))
+            .collect();
+        let meta = self.scene_meta.remove(&s);
+        // Une rangee vide sous tout le reste : rien ne bouge, rien a rendre.
+        let below = self
+            .cells
+            .keys()
+            .map(|k| k.1)
+            .chain(self.scene_meta.keys().copied());
+        if !row.is_empty() || meta.is_some() || below.max().is_some_and(|m| m > s) {
+            self.remember(Back::Scene(s, row, meta, self.scenes));
         }
         self.renumber(|k| match k.cmp(&s) {
             std::cmp::Ordering::Less => Some(k),
@@ -2579,11 +2703,11 @@ impl Session {
         });
         self.scenes = self.scenes.saturating_sub(1);
         self.fit_scenes();
-        true
+        self.sel.1 = self.sel.1.min(self.scenes - 1);
     }
 
     /// Deplace (ou copie) une case. Une case pleine a l'arrivee : les deux
-    /// s'echangent (une copie la remplace, Ctrl+Z ne la rend pas). Un clip
+    /// s'echangent (une copie la remplace, Ctrl+Z la rend). Un clip
     /// deplace dans sa colonne continue de jouer ; dans une autre, il
     /// arrive arrete.
     pub fn move_cell(
@@ -2605,9 +2729,10 @@ impl Session {
         };
         if copy {
             let mut c = src;
-            c.id = self.fresh_id();
-            if let Some(old) = self.cells.insert((gb, to.1), c) {
-                self.erased = Some((self.cols[to.0].track.guid.clone(), to.1, old));
+            let id = self.fresh_id();
+            c.id = id;
+            if let Some(old) = self.cells.insert((gb.clone(), to.1), c) {
+                self.remember(Back::Under(gb, to.1, old, id));
             }
             // Une case remplacee pendant qu'elle joue ou attend : sa colonne
             // se tait (ce qui sonnait n'est plus dans la grille).

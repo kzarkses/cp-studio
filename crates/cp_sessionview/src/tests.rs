@@ -655,7 +655,26 @@ fn une_scene_nommee_elargit_la_gouttiere() {
             keep: false
         })
     );
-    assert!(v.label(&ses, Hit::Scene(1)).unwrap().contains("Couplet"));
+    let tip = v.label(&ses, Hit::Scene(1)).unwrap();
+    assert!(tip.contains("Couplet") && tip.contains("Alt+click: delete"));
+    // Alt + clic l'enleve, meme deux fois de suite (Windows dit alors
+    // double clic) ; AltGr compte pour Alt.
+    for (dbl, ctrl) in [(false, false), (true, false), (false, true)] {
+        let mut d = down(
+            x,
+            y,
+            Button::Left,
+            Mods {
+                alt: true,
+                ctrl,
+                ..Mods::default()
+            },
+        );
+        if let Ev::Down { dbl: b, .. } = &mut d {
+            *b = dbl;
+        }
+        assert_eq!(v.event(&ses, &strips, &th, &d), Some(Act::DeleteScene(1)));
+    }
     // Plus de nom : la gouttiere revient.
     ses.set_scene_name(1, "");
     b.draw(&mut v, &ses, &strips, 0);
