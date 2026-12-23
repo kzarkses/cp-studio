@@ -1,7 +1,6 @@
-//! LES COUCHES (23 decembre) : chacune nait en sinus, s'allume et
-//! s'eteint, A comme les autres, sans claquement ; eteinte, elle ne coute
-//! que si une autre la lit
-//! par sa FM ; un son d'avant l'allumage de A reste le meme.
+//! LES COUCHES (23 decembre) : chacune nait en sinus, s'allume et s'eteint,
+//! A comme les autres, sans claquement ; eteinte, elle ne coute que si une
+//! autre la lit par sa FM ; un son d'avant l'allumage de A reste le meme.
 
 use crate::v03::{self, Engine03};
 use crate::wavetable::fft;
