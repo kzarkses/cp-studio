@@ -152,11 +152,17 @@ impl App {
         let s = self.fxc.roll.clone();
         let around = only.is_none() && rollear::around(s.mode);
         let loose = self.fxc_roll_loose();
-        let home = self.fxc.hist.entry(guid.clone()).or_default().begin(
-            before.clone(),
-            around,
-            &|a, b| rollear::same(a, b, &|k| loose.contains(k)),
-        );
+        let h = self.fxc.hist.entry(guid.clone()).or_default();
+        let hands = h.current().and_then(|e| {
+            let d = rollear::differs(&before, &e.snap, &|k| loose.contains(k))?;
+            Some(format!("ROLL : depuis #{}, {d}", e.n))
+        });
+        let home = h.begin(before.clone(), around, &|a, b| {
+            rollear::same(a, b, &|k| loose.contains(k))
+        });
+        if let Some(d) = hands {
+            self.host.info(&format!("FX Constellation : {d}"));
+        }
         self.fxc.roll_watch = None;
         let after = rollall::one_step(self, rollall::UNDO_ROLL, |app| {
             app.fxc_roll_body(t, only, home.as_ref(), known.as_ref())
@@ -263,7 +269,8 @@ impl App {
             .map(|p| {
                 let start = p.scene(&w, &model, &[], false);
                 let (band, lost) = rollear::judge(&start);
-                (p, start, band, lost)
+                let h = self.fxc.hist.entry(self.fxc.guid.clone()).or_default();
+                (p, start, h.band(band), lost)
             });
         if values && ear.as_ref().is_some_and(|e| e.3) {
             w = rollear::rescue(&w, &model, &s);
@@ -430,7 +437,7 @@ impl App {
 
     /// Ce qui bouge sans qu'on y touche : les pas d'une voie qui mute, le
     /// pad qui marche, un parametre d'un effet d'un autre que rien ne suit.
-    fn fxc_roll_loose(&self) -> BTreeSet<String> {
+    pub(crate) fn fxc_roll_loose(&self) -> BTreeSet<String> {
         let p = &self.fxc;
         let mut out = BTreeSet::new();
         for r in p.rows.iter().filter(|r| !r.house) {

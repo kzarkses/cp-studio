@@ -34,6 +34,7 @@ use cp_shape::{Div, Shape};
 
 use crate::model::{Pad, Track};
 use crate::roll::{Axis, Rng, Settings};
+use crate::rollear::Band;
 use crate::rollsafe::{self, Safe};
 use crate::slots::shapes::{Field, from_knob, knob};
 
@@ -1683,6 +1684,9 @@ pub struct Snap {
 pub struct Entry {
     pub n: u32,
     pub snap: Snap,
+    /// Les niveaux qu'un tirage parti d'ici peut avoir : ceux du dernier son
+    /// fait a la main ([`History::band`]).
+    pub band: Option<Band>,
 }
 
 /// Les derniers tirages d'une piste. Revenir a l'un d'eux reecrit son
@@ -1698,6 +1702,8 @@ pub struct History {
     next: u32,
     /// Le depart de Variation et de Musical ([`Home`]).
     pub home: Option<Home>,
+    /// Le tirage en cours part de celui-ci (son numero).
+    from: u32,
 }
 
 /// LE DEPART : le tirage (ou le son fait a la main) autour duquel Variation
@@ -1720,6 +1726,7 @@ impl History {
                 self.entries.push(Entry {
                     n: self.next,
                     snap: b,
+                    band: None,
                 });
                 self.next += 1;
             }
@@ -1727,9 +1734,12 @@ impl History {
             self.entries.truncate(self.cur + 1);
         }
         self.next = self.next.max(1);
+        let from = self.entries.iter().find(|e| e.n == self.from);
+        let band = from.and_then(|e| e.band);
         self.entries.push(Entry {
             n: self.next,
             snap: after,
+            band,
         });
         self.next += 1;
         self.cur = self.entries.len() - 1;
@@ -1777,6 +1787,7 @@ impl History {
                     self.entries.push(Entry {
                         n: self.next,
                         snap: now.clone(),
+                        band: None,
                     });
                     self.next += 1;
                     self.cur = self.entries.len() - 1;
@@ -1788,11 +1799,26 @@ impl History {
             });
             self.trim();
         }
+        self.from = match &self.home {
+            Some(h) => h.n,
+            None => self.entries[self.cur].n,
+        };
         let n = self.home.as_ref()?.n;
         self.entries
             .iter()
             .find(|e| e.n == n)
             .map(|e| e.snap.clone())
+    }
+
+    /// Les niveaux permis au tirage qui commence. `judged` : ceux que donne
+    /// l'etat d'ou il part. Un etat fait a la main les fixe, un tirage garde
+    /// ceux de son depart : sinon chaque tirage doux ouvrirait la porte a un
+    /// plus doux.
+    pub fn band(&mut self, judged: Band) -> Band {
+        match self.entries.iter_mut().find(|e| e.n == self.from) {
+            Some(e) => *e.band.get_or_insert(judged),
+            None => judged,
+        }
     }
 
     /// Le tirage commence par [`History::begin`] est fait : ce qu'il laisse.

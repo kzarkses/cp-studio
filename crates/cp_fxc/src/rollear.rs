@@ -248,36 +248,52 @@ const SAME_FX: f64 = 0.012;
 /// seul ne compte pas : le pad en marche, les pas d'une voie qui mute, un
 /// parametre d'un autre effet que rien ne suit (`loose`).
 pub fn same(now: &Snap, left: &Snap, loose: &dyn Fn(&str) -> bool) -> bool {
-    let vals = |a: &Snap, b: &Snap| {
-        a.vals.iter().all(|(k, v)| {
-            loose(k)
-                || b.vals.get(k).is_none_or(|x| {
-                    let far = match key::parse(k) {
-                        Some(key::Key::Step(..)) => 0.02,
-                        Some(key::Key::Fx(..)) => SAME_FX,
-                        _ => SAME,
-                    };
-                    (x - v).abs() <= far
-                })
-        })
+    differs(now, left, loose).is_none()
+}
+
+/// Ce qui a bouge en premier, nomme ; rien : la piste est comme `left`.
+pub fn differs(now: &Snap, left: &Snap, loose: &dyn Fn(&str) -> bool) -> Option<String> {
+    let moved = now.vals.iter().find_map(|(k, v)| {
+        let x = left.vals.get(k).filter(|_| !loose(k))?;
+        let far = match key::parse(k) {
+            Some(key::Key::Step(..)) => 0.02,
+            Some(key::Key::Fx(..)) => SAME_FX,
+            _ => SAME,
+        };
+        ((x - v).abs() > far).then(|| format!("{k} {x:.4}>{v:.4}"))
+    });
+    if moved.is_some() {
+        return moved;
+    }
+    if now.order != left.order {
+        return Some("order".into());
+    }
+    if now.bypassed != left.bypassed {
+        return Some("bypass".into());
+    }
+    if now.shapes != left.shapes {
+        let at = |s: &Snap, c: &i32| s.shapes.get(c).cloned().unwrap_or_default();
+        let mut all = now.shapes.keys().chain(left.shapes.keys());
+        let c = all.find(|c| at(now, c) != at(left, c))?;
+        return Some(format!("shape {c} {}>{}", at(left, c), at(now, c)));
+    }
+    let model = |s: &Snap| -> BTreeMap<String, String> {
+        let t = crate::store::decode(&s.model).unwrap_or_default();
+        t.params
+            .into_iter()
+            .filter(|(_, p)| p.sel || !p.srcs.is_empty())
+            .map(|(k, mut p)| {
+                p.base = 0.0;
+                let line = crate::store::encode_param(&k, &p);
+                (k, line)
+            })
+            .collect()
     };
-    let model = |s: &Snap| {
-        crate::store::decode(&s.model).map(|t| {
-            t.params
-                .into_iter()
-                .filter(|(_, p)| p.sel || !p.srcs.is_empty())
-                .map(|(k, mut p)| {
-                    p.base = 0.0;
-                    crate::store::encode_param(&k, &p)
-                })
-                .collect::<Vec<_>>()
-        })
-    };
-    vals(now, left)
-        && now.order == left.order
-        && now.bypassed == left.bypassed
-        && now.shapes == left.shapes
-        && model(now) == model(left)
+    let (a, b) = (model(left), model(now));
+    let mut all = a.keys().chain(b.keys());
+    let k = all.find(|k| a.get(*k) != b.get(*k))?;
+    let say = |m: &BTreeMap<String, String>| m.get(k).cloned().unwrap_or("-".into());
+    Some(format!("link {}>{}", say(&a), say(&b)))
 }
 
 /// Le monde et le modele du depart : ce que ROLL peut prendre y revient (le

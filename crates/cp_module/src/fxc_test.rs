@@ -1937,10 +1937,11 @@ impl App {
             return "rsee ear=0".into();
         };
         let sc = player.scene(&w, &self.fxc.t, &[], false);
-        let (band, lost) = rollear::judge(&rollear::fresh_scene(&sc));
+        let (fresh, lost) = rollear::judge(&rollear::fresh_scene(&sc));
         let db = rollear::listen(&sc);
         let level = self.r.xc_get(t, sfx, cp_source::p::LEVEL);
         let h = self.fxc.hist.get(&self.fxc.guid);
+        let band = h.and_then(|h| h.current()?.band).unwrap_or(fresh);
         let left = h.and_then(|h| h.current()).map(|e| e.snap.clone());
         let left = left.unwrap_or_default();
         let (mut far, mut worst) = (0.0f64, String::from("-"));
@@ -1953,10 +1954,13 @@ impl App {
                 (far, worst) = ((v - c.v).abs(), c.key.clone());
             }
         }
+        let loose = self.fxc_roll_loose();
+        let moved = rollear::differs(&self.fxc_roll_snap(None), &left, &|k| loose.contains(k))
+            .map_or("-".into(), |d| d.replace(' ', "_"));
         let first = h.and_then(|h| h.entries.first()).map(|e| &e.snap.vals);
         let was = first.and_then(|v| v.get(&key::src(cp_source::p::LEVEL)).copied());
         format!(
-            "rsee ear=1 ok={} db={db:.0} lo={:.0} hi={:.0} lost={} far={far:.4} worst={worst} level={} home={} n={} seq={} links={}",
+            "rsee ear=1 ok={} db={db:.0} lo={:.0} hi={:.0} lost={} far={far:.4} worst={worst} level={} home={} n={} seq={} links={} moved={moved}",
             (band.miss(db) <= 1.0) as u8,
             band.lo,
             band.hi,

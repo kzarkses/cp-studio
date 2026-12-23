@@ -124,6 +124,45 @@ fn thirty_rolls_of_everything_are_all_heard() {
     assert!(tries < 4 * n, "{tries} essais pour {n} tirages");
 }
 
+/// Un tirage doux n'ouvre pas la porte a un plus doux : la fourchette reste
+/// celle du dernier son fait a la main, qu'on tire neuf ou autour du depart.
+#[test]
+fn a_quiet_roll_does_not_lower_the_next_one() {
+    let eq = |a: &Snap, b: &Snap| same(a, b, &|_| false);
+    let snap = |v: f64| Snap {
+        vals: BTreeMap::from([(key::src(p::CUTOFF), v)]),
+        ..Snap::default()
+    };
+    let mut h = rollall::History::default();
+    let hand = Band {
+        lo: -26.0,
+        hi: -7.0,
+    };
+    for around in [false, true] {
+        h.begin(snap(0.5), around, &eq);
+        assert_eq!(h.band(hand), hand);
+        h.done(snap(0.6));
+        for k in 0..12 {
+            let v = 0.6 + 0.01 * k as f64;
+            h.begin(snap(v), around, &eq);
+            let low = Band {
+                lo: -30.0 - k as f64,
+                hi: -7.0,
+            };
+            assert_eq!(h.band(low), hand, "tirage {k}");
+            h.done(snap(v + 0.01));
+        }
+        // Un geste a la main : son niveau compte.
+        let soft = Band {
+            lo: -34.0,
+            hi: -7.0,
+        };
+        h.begin(snap(0.1), around, &eq);
+        assert_eq!(h.band(soft), soft);
+        h = rollall::History::default();
+    }
+}
+
 /// Sans l'oreille, les portees sures suffisent deja a la plupart des
 /// tirages : elle n'a qu'un ou deux essais a faire.
 #[test]
