@@ -150,16 +150,18 @@ def main():
     # 3. A l'envers.
     ch, _ = kit.run(load({0: pa}) + [f"set {pad_slider(0, 14)} 1", f"note {T} 36 127", "run 9000"])
     L = ch[0]
-    check(all(abs(L[T + k] - ramp[na - 1 - k]) < 1e-12 for k in range(na - rel)),
-          "Reverse : la matiere de la fin au debut")
+    # Un depart au milieu du son se raccorde en 3 ms, puis c'est la matiere.
+    join = int(0.003 * SR) + 1
+    check(L[T] == 0 and all(abs(L[T + k] - ramp[na - 1 - k]) < 1e-12 for k in range(join, na - rel)),
+          "Reverse : la matiere de la fin au debut, sans marche au depart")
 
     # 4. La plage (Start 0,25, End 0,75).
     ch, _ = kit.run(load({0: pa}) + [f"set {pad_slider(0, 6)} 0.25", f"set {pad_slider(0, 7)} 0.75",
                                     f"note {T} 36 127", "run 9000"])
     L = ch[0]
     a0, b0 = na // 4, 3 * na // 4
-    check(all(abs(L[T + k] - ramp[a0 + k]) < 1e-12 for k in range((b0 - a0) - rel)),
-          "la plage : de Start a End")
+    check(L[T] == 0 and all(abs(L[T + k] - ramp[a0 + k]) < 1e-12 for k in range(join, (b0 - a0) - rel)),
+          "la plage : de Start a End, sans marche au depart")
     check(all(L[T + (b0 - a0) + k] == 0 for k in range(50)), "et rien au-dela de End")
 
     # 5. Jeu tenu (Gate) : le relacher eteint en Release (10 ms).
