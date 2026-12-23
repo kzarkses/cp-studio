@@ -223,7 +223,10 @@ fn start(c: &Case, vals: &Vals, table: &Option<Modu>) -> Engine {
     if matches!(c.held, Held::Fixed | Held::Keys) {
         vals[p::TRIGGER] = 0.75;
         vals[p::DRONE_PITCH] = if c.held == Held::Fixed { 0.25 } else { 0.75 };
-        vals[p::DRONE_NOTE] = 45.0 / 127.0;
+        // (Le geste qui tourne Drone Note garde la sienne.)
+        if vals[p::DRONE_NOTE] == PARAMS[p::DRONE_NOTE].1 {
+            vals[p::DRONE_NOTE] = 45.0 / 127.0;
+        }
     }
     let mut e = Engine::new(SR);
     e.init_params(&vals);
@@ -339,15 +342,30 @@ fn bench(cases: Vec<Case>) -> Vec<Row> {
             });
         }
     });
-    let mut rows = rows.into_inner().unwrap();
+    worst_first(rows.into_inner().unwrap())
+}
+
+/// Le pire d'abord, une ligne par geste.
+fn worst_first(mut rows: Vec<Row>) -> Vec<Row> {
     rows.sort_by(|a: &Row, b| b.worst().total_cmp(&a.worst()));
-    let mut best: Vec<Row> = Vec::new();
-    for r in rows {
-        if !best.iter().any(|b| b.name == r.name) {
-            best.push(r);
-        }
+    let mut seen = std::collections::HashSet::new();
+    rows.retain(|r| seen.insert(r.name.clone()));
+    rows
+}
+
+/// Tous les gestes qui portent `only` ; un reglage a la fois (le tour entier
+/// ne tiendrait pas dans la memoire).
+fn play_all(full: bool, only: &str) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let keep = |mut c: Vec<Case>| {
+        c.retain(|c| c.name.contains(only));
+        c
+    };
+    for i in (0..N_PARAMS).filter(|&i| is_saved(i)) {
+        rows.extend(bench(keep(param_bench(i, full))));
     }
-    best
+    rows.extend(bench(keep(event_bench(full))));
+    worst_first(rows)
 }
 
 fn table_text(rows: &[Row], n: usize) -> String {
@@ -506,64 +524,60 @@ fn param_cases(
         .collect()
 }
 
-/// Tous les reglages, sur les sons ou ils s'entendent.
-fn param_bench(full: bool) -> Vec<Case> {
+/// Un reglage, sur les sons ou il s'entend.
+fn param_bench(i: usize, full: bool) -> Vec<Case> {
     let mut out = Vec::new();
     let ctx: Vec<(Held, usize, usize)> = if full {
         let mut c = Vec::new();
         for h in [Held::One, Held::Chord, Held::Fixed, Held::Keys] {
-            for b in [64, 128, 512] {
-                for off in [0, 109, 271] {
-                    c.push((h, b, off));
-                }
+            for (b, off) in [(64, 0), (64, 109), (128, 271), (512, 55)] {
+                c.push((h, b, off));
             }
         }
         c
     } else {
         vec![(Held::One, 128, 0), (Held::One, 64, 109)]
     };
-    for i in (0..N_PARAMS).filter(|&i| is_saved(i)) {
-        let layer = gen_of(i)
-            .or_else(|| x_of(i))
-            .map(|(l, _)| l)
-            .or_else(|| fm_of(i));
-        let mut bases: Vec<(String, Vals)> = vec![("riche".into(), rich())];
-        match layer {
-            Some(l) => {
-                // Les trois couches passent par le meme code : A suffit au
-                // test court.
-                if l > 0 && !full {
-                    continue;
-                }
-                for m in Mode::ALL {
-                    bases.push((format!("{} seul", m.short()), solo(l, m)));
-                }
+    let layer = gen_of(i)
+        .or_else(|| x_of(i))
+        .map(|(l, _)| l)
+        .or_else(|| fm_of(i));
+    let mut bases: Vec<(String, Vals)> = vec![("riche".into(), rich())];
+    match layer {
+        Some(l) => {
+            // Les trois couches passent par le meme code : A suffit au
+            // test court.
+            if l > 0 && !full {
+                return out;
             }
-            None => {
-                bases.push(("sinus".into(), pure()));
-                bases.push(("sample".into(), solo(0, Mode::Sample)));
-                // Les temps de l'ampli : une note encore dans sa chute.
-                if AMP_ENV.contains(&i) {
-                    let mut v = pure();
-                    v[p::SUSTAIN] = 0.3;
-                    v[p::DECAY] = 0.6;
-                    v[p::ATTACK] = 0.1;
-                    bases.push(("chute".into(), v));
-                }
-                // La gamme : une couche calee, desaccordee.
-                if matches!(i, p::SCALE | p::SCALE_ROOT) {
-                    let mut v = pure();
-                    v[layer_x(0, x::SNAP)] = 1.0;
-                    v[p::SCALE] = ev(p::SCALE, 2);
-                    v[p::PITCH] = 0.5 + 1.0 / 48.0;
-                    bases.push(("calee".into(), v));
-                }
+            for m in Mode::ALL {
+                bases.push((format!("{} seul", m.short()), solo(l, m)));
             }
         }
-        for (tag, base) in &bases {
-            for &(h, b, off) in &ctx {
-                out.extend(param_cases(i, tag, base, h, b, off));
+        None => {
+            bases.push(("sinus".into(), pure()));
+            bases.push(("sample".into(), solo(0, Mode::Sample)));
+            // Les temps de l'ampli : une note encore dans sa chute.
+            if AMP_ENV.contains(&i) {
+                let mut v = pure();
+                v[p::SUSTAIN] = 0.3;
+                v[p::DECAY] = 0.6;
+                v[p::ATTACK] = 0.1;
+                bases.push(("chute".into(), v));
             }
+            // La gamme : une couche calee, desaccordee.
+            if matches!(i, p::SCALE | p::SCALE_ROOT) {
+                let mut v = pure();
+                v[layer_x(0, x::SNAP)] = 1.0;
+                v[p::SCALE] = ev(p::SCALE, 2);
+                v[p::PITCH] = 0.5 + 1.0 / 48.0;
+                bases.push(("calee".into(), v));
+            }
+        }
+    }
+    for (tag, base) in &bases {
+        for &(h, b, off) in &ctx {
+            out.extend(param_cases(i, tag, base, h, b, off));
         }
     }
     out
@@ -869,6 +883,80 @@ fn event_bench(full: bool) -> Vec<Case> {
             None,
             &|| vec![(0, set(p::POLY, 0.0)), (2400, set(p::POLY, 1.0))],
         );
+        // --- Les fondus qui se croisent : un vol, une frappe, un relacher
+        // pendant qu'un mode change ; un mode pendant un autre.
+        add(
+            &format!("un vol dans un fondu [{tag}]"),
+            poly4,
+            Held::Chord,
+            None,
+            &|| {
+                vec![
+                    (0, set(p::FILTER_TYPE, ev(p::FILTER_TYPE, 1))),
+                    (150, Box::new(|e: &mut Engine| e.note_on(69, 1.0)) as Act),
+                    (300, set(p::MODE, ev(p::MODE, 1))),
+                    (420, Box::new(|e: &mut Engine| e.note_on(52, 0.9))),
+                    (700, Box::new(|e: &mut Engine| e.note_off(57))),
+                    (760, set(p::ANTI_ALIAS, ev(p::ANTI_ALIAS, 2))),
+                    (1000, Box::new(|e: &mut Engine| e.kill())),
+                ]
+            },
+        );
+        let slide = with(
+            base,
+            &[(p::POLY, 0.0), (p::GLIDE, 0.4), (p::GLIDE_MODE, 0.75)],
+        );
+        add(
+            &format!("mono, en glissant [{tag}]"),
+            slide,
+            Held::One,
+            None,
+            &|| {
+                vec![
+                    (0, Box::new(|e: &mut Engine| e.note_on(52, 0.8)) as Act),
+                    (900, set(p::GLIDE, 0.1)),
+                    (2400, Box::new(|e: &mut Engine| e.note_off(52))),
+                ]
+            },
+        );
+        add(
+            &format!("la pedale [{tag}]"),
+            base,
+            Held::Chord,
+            None,
+            &|| {
+                vec![
+                    (0, Box::new(|e: &mut Engine| e.set_pedal(true)) as Act),
+                    (100, Box::new(|e: &mut Engine| e.note_off(45))),
+                    (1500, Box::new(|e: &mut Engine| e.set_pedal(false))),
+                ]
+            },
+        );
+        let gated = with(base, &[(p::GATE, 1.0), (p::GATE_SYNC, 0.45)]);
+        add(
+            &format!("porte calee, le transport part [{tag}]"),
+            gated,
+            Held::Fixed,
+            None,
+            &|| {
+                let tr = |beats: f64, playing: bool| -> Act {
+                    Box::new(move |e| {
+                        e.set_transport(Transport {
+                            tempo: 120.0,
+                            playing,
+                            beats: Some(beats),
+                            bar_start: Some(0.0),
+                            tsig: (4, 4),
+                        })
+                    })
+                };
+                vec![
+                    (0, tr(0.03, true)),
+                    (5000, tr(2.4, true)),
+                    (9000, tr(2.4, false)),
+                ]
+            },
+        );
         // --- L'etat relu, et ROLL : tout d'un coup.
         for seed in 0..if full { 24 } else { 6 } {
             let to = rolled(seed);
@@ -1092,6 +1180,31 @@ fn event_bench(full: bool) -> Vec<Case> {
             },
         );
     }
+    // Un tirage, un autre mode sous une modulation qui court.
+    for (name, i) in [
+        ("Cutoff", p::CUTOFF),
+        ("Pitch", layer_x(0, x::PITCH_MOD)),
+        ("A Level", p::A_LEVEL),
+        ("Drive", p::DRIVE),
+    ] {
+        let tri = lfo(Preset::Triangle, 3.0);
+        let on = Some((mods(&[(0, tri)], &[(0, 0, i, 0.5)]), vec![(0, 0.6)]));
+        let to = rolled(7);
+        add(
+            &format!("un tirage module : {name}"),
+            pure(),
+            Held::One,
+            on.clone(),
+            &|| one(move |e| e.sync(&to)),
+        );
+        add(
+            &format!("un autre mode, module : {name}"),
+            rich(),
+            Held::One,
+            on,
+            &|| vec![(0, set(p::MODE, ev(p::MODE, 2)))],
+        );
+    }
     // --- L'ampli dessine, edite pendant qu'une note tient.
     let env = |y: f64| {
         let mut s = Preset::Adsr.shape();
@@ -1155,9 +1268,7 @@ fn event_bench(full: bool) -> Vec<Case> {
 /// lequel, ou, et de combien ; `click_report` donne tout le reste.
 #[test]
 fn nothing_clicks() {
-    let mut cases = param_bench(false);
-    cases.extend(event_bench(false));
-    let rows = bench(cases);
+    let rows = play_all(false, "");
     assert!(
         rows.len() > 1000,
         "le banc a perdu des gestes : {}",
@@ -1203,21 +1314,48 @@ fn ease_(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Des grains lus au bout du son : leur fenetre ne se ferme pas avant lui,
+/// ils s'y eteignent en douceur (coupes net, chacun claquait, au repos).
+#[test]
+fn grains_at_the_end_of_a_sound_do_not_pop() {
+    let at = |pos: f64| {
+        let mut v = solo(0, Mode::Granular);
+        v[layer_x(0, x::FM)] = 0.0;
+        v[p::SPRAY] = 0.0;
+        v[p::SIZE] = 0.6;
+        v[p::POSITION] = pos;
+        let c = Case {
+            name: String::new(),
+            vals: v,
+            held: Held::One,
+            block: 128,
+            off: 0,
+            table: None,
+            acts: Vec::new(),
+            mids: Vec::new(),
+        };
+        steady(&c, &v, &None)
+    };
+    let mid = at(0.5);
+    for pos in [0.96, 0.98, 0.99] {
+        let (air, bend) = score(at(pos), mid);
+        assert!(
+            air < LIMIT && bend < LIMIT,
+            "a {pos} : air {air:.1}, coude {bend:.1}"
+        );
+    }
+}
+
 /// Le tableau entier. `CLICKS_FULL=1` : les trois couches, toutes les facons
-/// de tenir, tous les blocs et toutes les phases (un quart d'heure) ;
+/// de tenir, d'autres blocs et d'autres phases (quelques minutes) ;
 /// `CLICKS_ONLY=mot` : les gestes qui le portent ; `CLICKS_TOP=n` lignes.
 #[test]
 #[ignore]
 fn click_report() {
     let t = std::time::Instant::now();
     let full = std::env::var("CLICKS_FULL").is_ok();
-    let mut cases = param_bench(full);
-    cases.extend(event_bench(full));
-    if let Ok(f) = std::env::var("CLICKS_ONLY") {
-        cases.retain(|c| c.name.contains(&f));
-    }
-    let n = cases.len();
-    let rows = bench(cases);
+    let only = std::env::var("CLICKS_ONLY").unwrap_or_default();
+    let rows = play_all(full, &only);
     let bad = rows.iter().filter(|r| r.worst() > LIMIT).count();
     let top = std::env::var("CLICKS_TOP")
         .ok()
@@ -1225,8 +1363,103 @@ fn click_report() {
         .unwrap_or(120);
     eprintln!("{}", table_text(&rows, top));
     eprintln!(
-        "{n} cas, {} gestes, {bad} au-dessus de {LIMIT} dB, {:.1} s",
+        "{} gestes, {bad} au-dessus de {LIMIT} dB, {:.1} s",
         rows.len(),
         t.elapsed().as_secs_f64()
     );
+}
+
+// ---------------------------------------------------------------------------
+// Au repos : des claquements qui se repetent dans un son tenu (un grain coupe,
+// la couture d'une boucle).
+
+/// La tranche la plus claire d'un son tenu contre la mediane, en dB : un son
+/// regulier a le meme air partout. (Par tranches de 21 ms, plus d'une
+/// periode : une dent de scie n'est pas un claquement.)
+fn rest(v: &Vals, secs: f64) -> f64 {
+    let c = Case {
+        name: String::new(),
+        vals: *v,
+        held: Held::One,
+        block: 128,
+        off: 0,
+        table: None,
+        acts: Vec::new(),
+        mids: Vec::new(),
+    };
+    let mut e = start(&c, v, &None);
+    let mut t = Tape {
+        l: Vec::new(),
+        r: Vec::new(),
+    };
+    t.run(&mut e, LEAD + (secs * SR) as usize, c.block);
+    let m = Meter::new(&t.l, &t.r);
+    let (a, b) = (LEAD / WIN, m.air.len());
+    let mut w: Vec<f64> = m.air[a..b]
+        .chunks_exact(16)
+        .map(|x| x.iter().copied().fold(0.0, f64::max))
+        .collect();
+    w.sort_by(f64::total_cmp);
+    let crest = m.peak[a..b].iter().copied().fold(0.02, f64::max);
+    let r = w[w.len() - 1] / (w[w.len() / 2] + AIR_FLOOR * crest);
+    20.0 * r.max(1e-9).log10()
+}
+
+/// Chaque mode, chaque reglage de la couche A et du son en `n + 1` valeurs :
+/// (dB, reglage), le pire d'abord.
+fn rest_table(n: usize, secs: f64) -> Vec<(f64, String)> {
+    let mut cases: Vec<(String, Vals)> = Vec::new();
+    for m in Mode::ALL {
+        for i in (0..N_PARAMS).filter(|&i| is_saved(i)) {
+            let layer = gen_of(i)
+                .or_else(|| x_of(i))
+                .map(|(l, _)| l)
+                .or_else(|| fm_of(i));
+            if layer.is_some_and(|l| l > 0) {
+                continue;
+            }
+            for k in 0..=n {
+                let mut v = solo(0, m);
+                v[i] = k as f64 / n as f64;
+                cases.push((format!("{} {} {:.2}", m.short(), PARAMS[i].0, v[i]), v));
+            }
+        }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let out = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while let Some((name, v)) =
+                    cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let db = rest(v, secs);
+                    out.lock().unwrap().push((db, name.clone()));
+                }
+            });
+        }
+    });
+    let mut out = out.into_inner().unwrap();
+    out.sort_by(|a: &(f64, String), b| b.0.total_cmp(&a.0));
+    out
+}
+
+/// Un son tenu ne claque pas, quel que soit le reglage pousse a bout. (X-Fade
+/// a zero est la couture qu'on a demandee : son claquement est dans le son.)
+#[test]
+fn nothing_pops_in_a_held_sound() {
+    let rows = rest_table(2, 0.8);
+    let bad: Vec<_> = rows
+        .iter()
+        .filter(|(db, n)| *db > 20.0 && !n.contains("X-Fade 0.00"))
+        .collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+#[ignore]
+fn rest_report() {
+    for (db, n) in rest_table(6, 1.5).iter().take(60) {
+        eprintln!("{db:7.1}  {n}");
+    }
 }

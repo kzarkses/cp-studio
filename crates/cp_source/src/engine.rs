@@ -16,11 +16,13 @@
 //! - CE QUI EST POSE ([`Structure`] : le mode d'une couche, son unisson, la
 //!   source et la sorte de sa FM, la plage et la boucle de son sample, le
 //!   sample lui-meme, le type de filtre, l'anti-repliement) ne glisse pas :
-//!   il se FOND. Chaque voix se dedouble ; l'ombre continue avec ce qui etait
-//!   pose (ses phases, ses lectures, son filtre), la voix prend ce qui l'est,
-//!   et l'une passe a l'autre en [`XFADE_S`]. Ce qui change encore pendant le
-//!   fondu attend sa fin ; tout ce qui change d'un coup se fond d'un coup.
-//! - Chaque reglage continu passe par trois poles de 2 ms.
+//!   il se FOND. Chaque voix se dedouble ; l'ombre continue avec ce qui
+//!   valait (ses phases, ses lectures, son filtre, ses reglages), la voix
+//!   prend ce qui vaut, et l'une passe a l'autre en [`XFADE_S`]. Ce qui est
+//!   pose pendant le fondu attend sa fin.
+//! - TOUT D'UN COUP (un tirage, un etat relu : [`LEAP`]) : le meme fondu,
+//!   meme si rien de pose n'a change.
+//! - Un reglage continu qui bouge seul passe par trois poles de 2,2 ms.
 //! - Une note lachee avec un relacher de quelques ms : le depart de la chute
 //!   s'arrondit ([`REL_ROUND_S`]) ; un temps de l'ampli qu'on tourne sous une
 //!   note la rejoint sans angle (`Amp::reshape`).
@@ -67,7 +69,9 @@ const STACK: usize = 16;
 const BEND: usize = N_PARAMS;
 /// Le lisseur du gain automatique.
 const AGAIN: usize = N_PARAMS + 1;
-const N_SM: usize = N_PARAMS + 2;
+/// L'ouverture de la saturation ([`dsp::drive_open`]).
+const OPEN: usize = N_PARAMS + 2;
+const N_SM: usize = N_PARAMS + 3;
 const TAIL_S: f64 = 0.005;
 /// Le fondu de ce qui est pose : plus court que l'ecart entre deux ecritures
 /// d'un bouton qu'on tourne (16 ms), chacune a donc le sien.
@@ -178,6 +182,9 @@ struct Grain {
     step: f32,
     age: f32,
     len: f32,
+    /// L'age ou le son finit sous le grain (l'infini : il y tient) : le
+    /// grain s'y eteint en douceur au lieu d'etre coupe.
+    cut: f32,
     gl: f32,
     gr: f32,
 }
@@ -563,9 +570,10 @@ mod r {
     pub const DRIVE: usize = ENV + 2;
     pub const CLICK: usize = ENV + 3;
     pub const MASTER: usize = ENV + 4;
+    pub const OPEN: usize = ENV + 5;
     /// L'interrupteur, le niveau et la balance (0..1) de chaque couche, pour
     /// une voix qui les module (ils ne servent pas sans modulation).
-    const LAY: usize = ENV + 5;
+    const LAY: usize = ENV + 6;
     pub const fn on(l: usize) -> usize {
         LAY + 3 * l
     }
@@ -913,6 +921,7 @@ impl Engine {
         }
         self.sm[BEND].snap(self.bend * bend_range_st(self.params[p::BEND_RANGE]));
         self.sm[AGAIN].snap(self.auto_gain_target());
+        self.sm[OPEN].snap(dsp::drive_open(self.params[p::DRIVE]));
         self.end_cross();
         self.want = structure(&self.params);
         self.cur = self.want;
@@ -1010,6 +1019,7 @@ impl Engine {
                     }
                 }
             }
+            p::DRIVE => self.sm[OPEN].set(dsp::drive_open(v)),
             p::BEND_RANGE => {
                 let t = self.bend * bend_range_st(v);
                 self.sm[BEND].set(t);
@@ -2013,6 +2023,7 @@ impl Engine {
                         gr.step /= os as f32;
                         gr.age *= os as f32;
                         gr.len *= os as f32;
+                        gr.cut *= os as f32;
                     }
                 }
             }
@@ -2033,6 +2044,10 @@ impl Engine {
                 && let Some(z) = domain(i, self.params[i])
             {
                 self.sm[i].snap(z);
+            }
+            if i == p::DRIVE {
+                self.old_sm[OPEN].set(dsp::drive_open(self.last[i]));
+                self.sm[OPEN].snap(dsp::drive_open(self.params[i]));
             }
         }
         self.xf = 0.0;
@@ -2560,6 +2575,7 @@ impl Engine {
         rn[r::ENV] = sm(p::ENV) * 0.5 * CUT_OCT;
         rn[r::K] = 2.0 - 1.98 * sm(p::RESO).clamp(0.0, 1.0);
         rn[r::DRIVE] = sm(p::DRIVE);
+        rn[r::OPEN] = sm(OPEN);
         rn[r::CLICK] = sm(p::CLICK);
         // Le niveau mene par la modulation interne passe dans chaque voix.
         let level = if self.mrt.level_pv { 1.0 } else { sm(p::LEVEL) };
@@ -2833,15 +2849,15 @@ fn render_voice(
         let (a, b) = if c.os == 2 {
             let (a0, b0) = gen_step(v, c, sh, s);
             let (a1, b1) = gen_step(v, c, sh, s);
-            let d = c.v(r::DRIVE, s);
+            let (d, o) = (c.v(r::DRIVE, s), c.v(r::OPEN, s));
             v.dec.push(
-                [dsp::drive(a0, d), dsp::drive(a1, d)],
-                [dsp::drive(b0, d), dsp::drive(b1, d)],
+                [dsp::drive_by(a0, d, o), dsp::drive_by(a1, d, o)],
+                [dsp::drive_by(b0, d, o), dsp::drive_by(b1, d, o)],
             )
         } else {
             let (a, b) = gen_step(v, c, sh, s);
-            let d = c.v(r::DRIVE, s);
-            (dsp::drive(a, d), dsp::drive(b, d))
+            let (d, o) = (c.v(r::DRIVE, s), c.v(r::OPEN, s));
+            (dsp::drive_by(a, d, o), dsp::drive_by(b, d, o))
         };
         // Tout ce qui jouait une fois a fini : la voix se relache (au bout
         // du tick : elle ne sonne deja plus).
@@ -2931,7 +2947,7 @@ fn dst_ramps(d: Dst) -> impl Iterator<Item = usize> {
         Dst::Color(l) => (r::at(l, r::COLOR), None),
         Dst::Env => (r::ENV, None),
         Dst::Reso => (r::K, None),
-        Dst::Drive => (r::DRIVE, None),
+        Dst::Drive => (r::DRIVE, Some(r::OPEN)),
         Dst::Click => (r::CLICK, None),
         Dst::Level | Dst::Pitch(_) | Dst::Fine(_) | Dst::Cutoff => (usize::MAX, None),
     };
@@ -2980,7 +2996,10 @@ fn voice_mods(
             Dst::Color(l) => o.r0[r::at(l, r::COLOR)] = u,
             Dst::Env => o.r0[r::ENV] = u * 0.5 * CUT_OCT,
             Dst::Reso => o.r0[r::K] = 2.0 - 1.98 * u,
-            Dst::Drive => o.r0[r::DRIVE] = u,
+            Dst::Drive => {
+                o.r0[r::DRIVE] = u;
+                o.r0[r::OPEN] = dsp::drive_open(u);
+            }
             Dst::Click => o.r0[r::CLICK] = u,
         }
     }
@@ -3393,15 +3412,40 @@ fn sample_layer(
             } else {
                 l
             };
-            let g = ls.read_gain(rc.fade_in);
-            if ls.age < rc.fade_in.max(ls.enter) {
-                ls.age += 1.0;
+            // (Le plus souvent, la lecture est entree et ne finit pas.)
+            let entering = ls.age < rc.fade_in || ls.age < ls.enter;
+            if entering || ls.eg < 1.0 {
+                let g = ls.read_gain(rc.fade_in);
+                if entering {
+                    ls.age += 1.0;
+                }
+                l *= g;
+                r *= g;
             }
-            l *= g;
-            r *= g;
             ls.pos = smp_adv(lc, p, rate);
         }
     }
+    if ls.cuts[0].left > 0.0 || ls.cuts[1].left > 0.0 {
+        let (a, b) = cut_reads(ls, lc, rc, sm, pmf, rate);
+        l += a;
+        r += b;
+    }
+    (l, r)
+}
+
+/// Les lectures coupees d'une note refrappee, qui s'eteignent. (A part : elles
+/// durent 5 ms, le chemin d'un sample tenu n'a pas a les porter.)
+#[cold]
+#[inline(never)]
+fn cut_reads(
+    ls: &mut LayerState,
+    lc: &LayCtl,
+    rc: &RateC,
+    sm: &Sample,
+    pmf: f64,
+    rate: f64,
+) -> (f64, f64) {
+    let (mut l, mut r) = (0.0, 0.0);
     for k in 0..ls.cuts.len() {
         let c = ls.cuts[k];
         if c.left <= 0.0 {
@@ -3445,20 +3489,31 @@ fn grain_layer(
             let pos = c.v(r::at(l, r::POS), s);
             let spray = (r1 - 0.5) * lc.spray * 0.5 * frames;
             let pan = 0.5 + (r2 - 0.5) * lc.spray;
+            let pos = (pos * frames + spray).clamp(0.0, frames - 2.0);
+            let left = (frames - 2.0 - pos) / rate.max(1e-9);
             *gr = Grain {
                 on: true,
-                pos: (pos * frames + spray).clamp(0.0, frames - 2.0),
+                pos,
                 step: rate as f32,
                 age: 0.0,
                 len: lc.glen.max(1.0) as f32,
+                cut: if left < lc.glen {
+                    left as f32
+                } else {
+                    f32::INFINITY
+                },
                 gl: (1.0 - pan).max(0.0).sqrt() as f32,
                 gr: pan.max(0.0).sqrt() as f32,
             };
         }
     }
+    let fade = 1.0 / c.rc.restart_step as f32;
     let (mut a, mut b) = (0.0, 0.0);
     for gr in ls.grains.iter_mut().filter(|g| g.on) {
-        let w = c.tabs.hann(gr.age as f64 / gr.len as f64);
+        let mut w = c.tabs.hann(gr.age as f64 / gr.len as f64);
+        if gr.age > gr.cut - fade {
+            w *= ease(((gr.cut - gr.age) / fade).max(0.0) as f64);
+        }
         let x = sm.val(0, gr.pos, ls.sl.0, ls.sl.1);
         let y = if sm.channels > 1 {
             sm.val(1, gr.pos, ls.sl.0, ls.sl.1)

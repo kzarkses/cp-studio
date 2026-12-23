@@ -200,15 +200,26 @@ pub(crate) fn tanh(x: f64) -> f64 {
 /// La saturation : `tanh(x g) / g`, g = 1 + 6 d. A d = 0 elle est NEUTRE (la
 /// v0.2 y laissait un tanh), et elle s'ouvre en fondu sur d de 0 a 0,05 : le
 /// premier cran du bouton ne saute pas.
-#[inline]
+#[cfg(test)]
 pub(crate) fn drive(x: f64, d: f64) -> f64 {
+    drive_by(x, d, drive_open(d))
+}
+
+/// Son ouverture. Le moteur la LISSE a part : prise de la valeur lissee, un
+/// grand saut du bouton la traverserait vingt fois trop vite.
+#[inline]
+pub(crate) fn drive_open(d: f64) -> f64 {
+    (d * 20.0).clamp(0.0, 1.0)
+}
+
+#[inline]
+pub(crate) fn drive_by(x: f64, d: f64, open: f64) -> f64 {
     if d <= 0.0 {
         return x;
     }
     let g = 1.0 + 6.0 * d;
     let t = tanh(x * g) / g;
-    let m = (d * 20.0).min(1.0);
-    x + (t - x) * m
+    x + (t - x) * open
 }
 
 /// `2^x` sans appel de bibliotheque : `x = i + f`, `i` l'entier d'en

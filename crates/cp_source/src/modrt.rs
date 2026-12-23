@@ -38,12 +38,16 @@
 //! - Une route qui change (une autre forme, une autre cible) s'eteint en
 //!   [`FADE_S`], change, puis se rallume en [`FADE_S`] ; les autres routes
 //!   continuent.
-//! - Les profondeurs sont des reglages lisses comme les autres (deux poles de
-//!   1,5 ms).
+//! - Les profondeurs sont des reglages lisses comme les autres (trois poles de
+//!   2,2 ms).
 //! - L'ampli : un temps qui change garde la voix a la meme part de la meme
 //!   section (`cp_shape::amp::remap`), l'ecart qui reste retombe au pole de
 //!   la chute : un Sustain qu'on tourne est rejoint a la vitesse de la chute,
-//!   pendant la chute comme au palier (exactement la loi de la v0.3).
+//!   pendant la chute comme au palier (exactement la loi de la v0.3). Une
+//!   section qui change de duree court d'un coup a une autre vitesse : le
+//!   niveau s'y raccorde sans angle.
+//! - Le transport part, s'arrete, saute ou boucle sous un son : une forme
+//!   calee est ailleurs d'un echantillon au suivant, elle s'y raccorde.
 
 use cp_shape::{Clock, Core, Mode, Shape, State, amp};
 
