@@ -14,7 +14,9 @@
 //! - [`Mode::Granular`] : des grains du meme son.
 //!
 //! Chaque couche a sa hauteur (suivre la touche ou non, fin, calage sur une
-//! gamme), son bruit, sa balance, sa FM (A <- B <- C, C sur elle-meme). Puis
+//! gamme), son bruit, sa balance, sa FM (d'une autre couche, d'elle-meme ou d'un
+//! bruit : [`FmFrom`] ; en phase, en frequence, en anneau ou en amplitude :
+//! [`FmType`]). Puis
 //! par voix : un clic d'attaque, une saturation, un filtre (LP, LP24, BP, HP,
 //! Notch), une enveloppe DAHDSR calable au tempo. Le jeu : notes (poly 1 a
 //! 16, mono avec legato, glide, priorite) ou bourdon (Fixed : une note qui
@@ -71,6 +73,8 @@ mod wavetable;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_fm;
 #[cfg(test)]
 mod tests_layers;
 #[cfg(test)]
@@ -464,7 +468,7 @@ pub mod x {
     /// La couleur du bruit : 0 sombre, 0,5 blanc, 1 clair.
     pub const COLOR: usize = 5;
     /// Combien la source de FM de la couche ([`super::fm_from`]) agit sur
-    /// elle, a la maniere de [`super::fm_type`] ([`super::fm_turns`]).
+    /// elle, a la maniere de [`super::fm_type`] ([`super::fm_depth`]).
     pub const FM: usize = 6;
     /// Caler cette couche sur Scale / Scale Root.
     pub const SNAP: usize = 7;
@@ -551,18 +555,29 @@ impl FmFrom {
     }
 }
 
-/// Comment la FM d'une couche agit.
+/// Comment la FM d'une couche agit. La PROFONDEUR de chaque sorte, au bout de
+/// la course du bouton : [`fm_depth`] ; ce qu'elle fait a une source de -1 a
+/// 1 : [`fm_phase`], [`fm_rate`], [`fm_mix`] (le moteur passe par elles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FmType {
     /// La phase (la FM d'un DX7, celle d'avant) : la hauteur ne bouge pas.
+    /// La lecture avance de `profondeur x source` tours (1,5 v^2 ; 0,3 v^2
+    /// pour une couche sur elle-meme).
     Phase,
-    /// La frequence, en lineaire, a travers zero.
+    /// La frequence, en lineaire, a travers zero : la vitesse est `1 +
+    /// profondeur x source` fois celle de la note (8 v^2 ; 1 v^2 sur
+    /// elle-meme). Au-dela de 1 la lecture repart en arriere. La moyenne de
+    /// la source s'enleve : la hauteur reste au centre.
     Linear,
-    /// La frequence, en octaves (une FM de modulaire).
+    /// La frequence, en octaves (une FM de modulaire) : la vitesse est `2 ^
+    /// (profondeur x source)` (3 v^2 octaves ; 1 v^2 sur elle-meme). La
+    /// hauteur monte avec la profondeur, comme sur un modulaire.
     Expo,
-    /// L'anneau : le son multiplie par la source, en fondu.
+    /// L'anneau : le son multiplie par la source, en fondu lineaire (v = 1 :
+    /// le produit seul).
     Ring,
-    /// L'amplitude : le son garde sa hauteur, la source l'ouvre et le ferme.
+    /// L'amplitude : le son garde sa hauteur, la source l'ouvre (1) et le
+    /// ferme (-1) ; v = 1 : jusqu'au silence.
     Am,
 }
 
@@ -868,11 +883,131 @@ pub fn pitch_mod_st(v: f64) -> f64 {
 pub fn xfade_ms(v: f64) -> f64 {
     500.0 * v.clamp(0.0, 1.0).powi(2)
 }
-/// L'index de FM d'une couche, en tours : `v^2 * 1.5` (C, sur elle-meme :
-/// `v^2 * 0.3`).
+/// L'index de FM d'une couche aux reglages par defaut (Phase ; A par B, B par
+/// C, C par elle-meme), en tours : `v^2 * 1.5` (C : `v^2 * 0.3`). Pour les
+/// autres sources et les autres sortes : [`fm_depth`].
 pub fn fm_turns(layer: usize, v: f64) -> f64 {
+    fm_depth(FmType::Phase, layer == 2, v)
+}
+
+/// LA PROFONDEUR DE LA FM a la valeur `v` du bouton, dans l'unite de sa sorte
+/// ([`FmType`]) : des tours (Phase), des fois la frequence de la couche
+/// (Linear), des octaves (Expo), une part de 0 a 1 (Ring, AM). `own` : la
+/// couche se module elle-meme ([`FmFrom::own`]) ; sa boucle s'emballe bien
+/// plus tot, sa course est plus courte.
+pub fn fm_depth(ty: FmType, own: bool, v: f64) -> f64 {
     let v = v.clamp(0.0, 1.0);
-    v * v * if layer == 2 { 0.3 } else { 1.5 }
+    match ty {
+        FmType::Ring | FmType::Am => v,
+        _ => v * v * fm_top(ty, own),
+    }
+}
+
+/// La profondeur au bout de la course.
+pub(crate) fn fm_top(ty: FmType, own: bool) -> f64 {
+    match (ty, own) {
+        (FmType::Phase, false) => 1.5,
+        (FmType::Phase, true) => 0.3,
+        (FmType::Linear, false) => 8.0,
+        (FmType::Expo, false) => 3.0,
+        _ => 1.0,
+    }
+}
+
+/// La profondeur en clair, a cote du bouton : « 0.38 turns », « x2.0 »,
+/// « 0.75 oct », « 50 % ».
+pub fn fm_depth_text(ty: FmType, own: bool, v: f64) -> String {
+    let d = fm_depth(ty, own, v);
+    match ty {
+        FmType::Phase => format!("{d:.2} turns"),
+        FmType::Linear => format!("x{d:.1}"),
+        FmType::Expo => format!("{d:.2} oct"),
+        FmType::Ring | FmType::Am => format!("{:.0} %", d * 100.0),
+    }
+}
+
+/// Le decalage de la lecture, en tours, sous une source `src` (-1 a 1) :
+/// `profondeur x source` en Phase, 0 sinon.
+pub fn fm_phase(ty: FmType, depth: f64, src: f64) -> f64 {
+    if ty == FmType::Phase {
+        depth * src
+    } else {
+        0.0
+    }
+}
+
+/// La vitesse de la lecture sous une source `src` (-1 a 1), en fois celle de
+/// la note : Linear `1 + profondeur x source` (negative : a l'envers ; la
+/// moyenne de la source s'enleve d'abord), Expo `2 ^ (profondeur x source)`,
+/// 1 sinon.
+pub fn fm_rate(ty: FmType, depth: f64, src: f64) -> f64 {
+    match ty {
+        FmType::Linear => 1.0 + depth * src,
+        FmType::Expo => dsp::exp2_fast(depth * src),
+        _ => 1.0,
+    }
+}
+
+/// Le son `x` de la couche sous une source `src` : Ring, le fondu vers
+/// `x * src` ; AM, `x` ouvert entre `1 - profondeur` (source basse, -1) et 1
+/// (source haute) ; `x` sinon. Le moteur ote en plus la composante continue
+/// du produit : deux couches a l'unisson n'y laissent pas de pop.
+pub fn fm_mix(ty: FmType, depth: f64, x: f64, src: f64) -> f64 {
+    let (dry, wet, src) = fm_blend(ty, depth, src);
+    x * dry + x * src * wet
+}
+
+/// Ring et AM sont le meme melange : la part du son seul, celle du produit,
+/// et la source que le produit prend (l'AM la borne a -1..1 : un unisson qui
+/// depasse n'ouvre pas plus que le son lui-meme).
+#[inline]
+pub(crate) fn fm_blend(ty: FmType, depth: f64, src: f64) -> (f64, f64, f64) {
+    match ty {
+        FmType::Ring => (1.0 - depth, depth, src),
+        FmType::Am => (1.0 - 0.5 * depth, 0.5 * depth, src.clamp(-1.0, 1.0)),
+        _ => (1.0, 0.0, src),
+    }
+}
+
+/// L'ONDE SOUS SA FM, pour la dessiner : `out` couvre `cycles` tours de la
+/// couche. `wave(ph)` est sa forme (ph de 0 a 1), `src(t)` sa source a `t`
+/// tours de la couche (`t x rapport` pour une source d'une autre hauteur) ;
+/// aucune (`None`) : elle se module elle-meme (la moyenne de ses deux
+/// dernieres sorties, avant l'anneau et l'AM, comme le moteur).
+pub fn fm_draw(
+    ty: FmType,
+    depth: f64,
+    cycles: f64,
+    wave: &dyn Fn(f64) -> f64,
+    src: Option<&dyn Fn(f64) -> f64>,
+    out: &mut [f64],
+) {
+    // Assez de pas par tour pour que la boucle d'une couche sur elle-meme
+    // (deux echantillons) ressemble a celle du moteur a la note 60.
+    let per = ((184.0 * cycles / out.len().max(1) as f64).ceil() as usize).max(1);
+    let n = (out.len() * per).max(1);
+    let dt = cycles / n as f64;
+    let mean = match src {
+        Some(f) if ty == FmType::Linear => (0..n).map(|i| f(i as f64 * dt)).sum::<f64>() / n as f64,
+        _ => 0.0,
+    };
+    let (mut ph, mut fb, mut dc) = (0.0f64, [0.0f64; 2], 0.0);
+    for i in 0..n {
+        let s = match src {
+            Some(f) => f(i as f64 * dt),
+            None => 0.5 * (fb[0] + fb[1]),
+        };
+        let x = wave((ph + fm_phase(ty, depth, s)).rem_euclid(1.0));
+        let y = fm_mix(ty, depth, x, s);
+        fb = [x, fb[0]];
+        if i % per == 0 {
+            out[i / per] = y;
+        }
+        // Sur elle-meme : la moyenne se suit en chemin, sur un tour.
+        dc += (s - dc) * (dt * 2.0).min(1.0);
+        let m = if src.is_some() { mean } else { dc };
+        ph = (ph + dt * fm_rate(ty, depth, s - m)).rem_euclid(1.0);
+    }
 }
 /// Le suivi de velocite de la coupure, en octaves a velocite nulle :
 /// `(2 v - 1) (vel - 1) 4`.

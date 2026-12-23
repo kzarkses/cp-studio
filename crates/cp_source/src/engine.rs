@@ -43,9 +43,10 @@ use crate::modu::{self, Dst, ROUTES, Table};
 use crate::sample::Sample;
 use crate::wavetable::{self, WtMips};
 use crate::{
-    LAYERS, MAX_GRAINS, MAX_UNISON, MAX_VOICES, Mode, N_PARAMS, bend_range_st, bin, dh_s, fm_turns,
-    g, gate_duty, gate_hz, gate_sync_beats, grain_ms, layer_on, layer_param, layer_x, note_of, p,
-    pitch_mod_st, pitch_st, poly_of, time_s, unison_of, x, xfade_ms,
+    FmFrom, FmType, LAYERS, MAX_GRAINS, MAX_UNISON, MAX_VOICES, Mode, N_PARAMS, bend_range_st, bin,
+    dh_s, fm_blend, fm_depth, fm_from, fm_of, fm_phase, fm_rate, fm_top, fm_type, g, gate_duty,
+    gate_hz, gate_sync_beats, grain_ms, layer_on, layer_param, layer_x, note_of, p, pitch_mod_st,
+    pitch_st, poly_of, time_s, unison_of, x, xfade_ms,
 };
 
 const TAILS: usize = 16;
@@ -67,6 +68,13 @@ const RESTART_S: f64 = 0.002;
 /// l'autre ; une note de l'accord d'avant rejouee dans ce delai continue
 /// sans refrappe. Passe ce delai, l'accord d'avant se relache.
 const CHORD_S: f64 = 0.04;
+/// La FM lineaire : la moyenne de la source se suit sous cette frequence et
+/// s'enleve (la hauteur reste au centre).
+const FM_DC_HZ: f64 = 3.0;
+/// L'anneau et l'AM : la composante continue de leur produit (deux couches a
+/// l'unisson) s'enleve sous cette frequence ; coupee avec la voix ou la
+/// couche, elle ferait un pop.
+const RING_DC_HZ: f64 = 8.0;
 /// Le budget d'harmoniques de la table d'ondes, par cycle par echantillon :
 /// a l'anti-repliement simple, ce qui se replie retombe au-dessus de 0,45 sr
 /// (21,6 kHz a 48 kHz) ; surechantillonne, au-dela de ce que le demi-bande
@@ -174,8 +182,16 @@ struct LayerState {
     /// Le bruit : un passe-bas sombre et un clair, par canal.
     nlo: [f64; 2],
     nhi: [f64; 2],
-    /// Les deux dernieres sorties (la FM de C sur elle-meme).
+    /// Ses deux dernieres sorties avant son anneau ou son AM : ce qu'elle
+    /// lit quand elle se module elle-meme (son anneau sur lui-meme
+    /// s'eteindrait, produit apres produit).
     fb: [f64; 2],
+    /// Sa derniere sortie : ce que lit une couche qui se calcule avant elle.
+    last: f64,
+    /// La moyenne lente de la source d'une FM lineaire.
+    fdc: f64,
+    /// La composante continue du produit (anneau, AM), par canal.
+    rdc: [f64; 2],
     fresh: bool,
 }
 
@@ -201,6 +217,9 @@ impl Default for LayerState {
             nlo: [0.0; 2],
             nhi: [0.0; 2],
             fb: [0.0; 2],
+            last: 0.0,
+            fdc: 0.0,
+            rdc: [0.0; 2],
             fresh: true,
         }
     }
@@ -340,6 +359,7 @@ impl Stack {
 struct Structure {
     mode: [Mode; LAYERS],
     uni: [usize; LAYERS],
+    fm: [(FmFrom, FmType); LAYERS],
     ftype: usize,
     aa: usize,
 }
@@ -367,6 +387,8 @@ struct RateC {
     k_hi: f64,
     n_lo: f64,
     n_hi: f64,
+    k_fdc: f64,
+    k_rdc: f64,
 }
 
 impl RateC {
@@ -385,6 +407,8 @@ impl RateC {
             // rend ; le clair (w - lp) aussi.
             n_lo: ((2.0 - k_lo) / k_lo).sqrt(),
             n_hi: 1.0 / (1.0 - 2.0 * k_hi + k_hi / (2.0 - k_hi)).sqrt(),
+            k_fdc: k(FM_DC_HZ),
+            k_rdc: k(RING_DC_HZ),
         }
     }
 }
@@ -441,6 +465,12 @@ struct LayCtl {
     follow: bool,
     base: f64,
     snap: bool,
+    /// La FM : d'ou, comment, et de combien d'octaves elle pousse la lecture
+    /// (le niveau de la table d'ondes ou du sample en tient compte).
+    from: FmFrom,
+    fmt: FmType,
+    own: bool,
+    fm_oct: f64,
     // Le sample : sa geometrie, en trames.
     frames: f64,
     a: f64,
@@ -470,6 +500,10 @@ impl Default for LayCtl {
             follow: true,
             base: 60.0,
             snap: false,
+            from: FmFrom::Noise,
+            fmt: FmType::Phase,
+            own: false,
+            fm_oct: 0.0,
             frames: 0.0,
             a: 0.0,
             b: 0.0,
@@ -1741,6 +1775,10 @@ impl Engine {
                 if reseed[l] {
                     ls.fresh = true;
                 }
+                if old.fm[l] != self.cur.fm[l] {
+                    ls.fdc = 0.0;
+                    ls.rdc = [0.0; 2];
+                }
                 if fresh[l] {
                     ls.pos = geo[l].0;
                     ls.age = 0.0;
@@ -1753,6 +1791,12 @@ impl Engine {
                     ls.next_grain = 0.0;
                 }
             }
+        }
+        // Une autre sorte de FM : sa profondeur change d'unite sans glisser.
+        for l in 0..LAYERS {
+            let (from, ty) = self.cur.fm[l];
+            let z = self.sm[layer_x(l, x::FM)].z;
+            self.rprev[r::at(l, r::FM)] = fm_depth_z(ty, from.own(l), z);
         }
         self.ducking = false;
     }
@@ -2081,9 +2125,7 @@ impl Engine {
         let fm: [bool; LAYERS] =
             std::array::from_fn(|l| live(r::at(l, r::FM)) || modded(Dst::Fm(l)));
         c.audible = audible;
-        c.needed[0] = audible[0];
-        c.needed[1] = audible[1] || (c.needed[0] && fm[0]);
-        c.needed[2] = audible[2] || (c.needed[1] && fm[1]);
+        c.needed = needed(&c.lay, audible, fm);
 
         let mut acc = [[0.0f64; TICK]; 2];
         let sh = Shared {
@@ -2134,7 +2176,20 @@ impl Engine {
                 follow: xq(x::FOLLOW) >= 0.5,
                 base: note_of(xq(x::BASE)) as f64,
                 snap: xq(x::SNAP) >= 0.5,
+                from: self.cur.fm[l].0,
+                fmt: self.cur.fm[l].1,
+                own: self.cur.fm[l].0.own(l),
                 ..LayCtl::default()
+            };
+            // La moitie de l'excursion : au plus vite, ce qui replie est
+            // bref ; au plus lent, le son garde ses aigus.
+            let fm = fm_depth_z(c.fmt, c.own, sm(layer_x(l, x::FM)));
+            c.fm_oct = match c.fmt {
+                // (Rien ne bouge la lecture d'un grain.)
+                _ if mode == Mode::Granular => 0.0,
+                FmType::Linear => (1.0 + 0.5 * fm).log2(),
+                FmType::Expo => 0.5 * fm,
+                _ => 0.0,
             };
             if let Some(s) = self.samples[l].as_ref().filter(|s| s.frames() > 1) {
                 let geo = geometry(pr, l, s);
@@ -2198,7 +2253,7 @@ impl Engine {
             rn[r::at(l, r::WARP)] = sm(layer_param(l, g::WARP));
             rn[r::at(l, r::NOISE)] = sm(layer_x(l, x::NOISE));
             rn[r::at(l, r::COLOR)] = sm(layer_x(l, x::COLOR));
-            rn[r::at(l, r::FM)] = sm(layer_x(l, x::FM));
+            rn[r::at(l, r::FM)] = fm_depth_z(lc.fmt, lc.own, sm(layer_x(l, x::FM)));
             let spread = sm(layer_x(l, x::SPREAD));
             let uni = lc.uni;
             let norm = 1.4 / (uni as f64).sqrt();
@@ -2299,6 +2354,7 @@ fn structure(pr: &[f64; N_PARAMS]) -> Structure {
     Structure {
         mode: std::array::from_fn(|l| Mode::of(pr[layer_param(l, g::MODE)])),
         uni: std::array::from_fn(|l| unison_of(pr[layer_param(l, g::VOICES)])),
+        fm: std::array::from_fn(|l| (FmFrom::of(pr[fm_from(l)]), FmType::of(pr[fm_type(l)]))),
         ftype: bin(pr[p::FILTER_TYPE], 6),
         aa: bin(pr[p::ANTI_ALIAS], 3),
     }
@@ -2308,12 +2364,38 @@ fn is_structural(i: usize) -> bool {
     if let Some((_, gi)) = crate::gen_of(i) {
         return gi == g::MODE || gi == g::VOICES;
     }
-    matches!(i, p::FILTER_TYPE | p::ANTI_ALIAS)
+    matches!(i, p::FILTER_TYPE | p::ANTI_ALIAS) || fm_of(i).is_some()
+}
+
+/// La profondeur de la FM pour la valeur lissee `z` de son bouton (`v^2`, voir
+/// [`domain`]) : la loi de [`fm_depth`], au bit pres.
+fn fm_depth_z(ty: FmType, own: bool, z: f64) -> f64 {
+    match ty {
+        FmType::Ring | FmType::Am => z.max(0.0).sqrt(),
+        _ => z * fm_top(ty, own),
+    }
+}
+
+/// Les couches a calculer : celles qui s'entendent, et tout ce qu'elles lisent
+/// par leur FM, de proche en proche.
+fn needed(lay: &[LayCtl; LAYERS], audible: [bool; LAYERS], fm: [bool; LAYERS]) -> [bool; LAYERS] {
+    let mut out = audible;
+    for _ in 1..LAYERS {
+        for l in 0..LAYERS {
+            if out[l]
+                && fm[l]
+                && let FmFrom::Layer(k) = lay[l].from
+            {
+                out[k] = true;
+            }
+        }
+    }
+    out
 }
 
 /// La valeur que lisse le lisseur d'un reglage (`None` : pas lisse). Pitch
-/// se lisse en demi-tons (ses pas glissent), la FM en tours, l'allumage
-/// d'une couche en 0/1 (elle entre et sort en fondu).
+/// se lisse en demi-tons (ses pas glissent), la FM au carre (la loi de ses
+/// profondeurs), l'allumage d'une couche en 0/1 (elle entre et sort en fondu).
 fn domain(i: usize, v: f64) -> Option<f64> {
     if let Some((_, gi)) = crate::gen_of(i) {
         return match gi {
@@ -2322,11 +2404,11 @@ fn domain(i: usize, v: f64) -> Option<f64> {
             _ => None,
         };
     }
-    if let Some((l, k)) = crate::x_of(i) {
+    if let Some((_, k)) = crate::x_of(i) {
         return match k {
             x::FINE => Some(crate::fine_ct(v)),
             x::PITCH_MOD => Some(pitch_mod_st(v)),
-            x::FM => Some(fm_turns(l, v)),
+            x::FM => Some(v * v),
             x::PAN | x::SPREAD | x::NOISE | x::COLOR => Some(v),
             _ => None,
         };
@@ -2357,7 +2439,7 @@ fn norm_of(sm: &[Smooth; N_SM], i: usize) -> f64 {
     let v = match Dst::of(i) {
         Some(Dst::Pitch(_)) => (z / 48.0 + 1.0) * 0.5,
         Some(Dst::Fine(_)) => (z / 100.0 + 1.0) * 0.5,
-        Some(Dst::Fm(l)) => (z / fm_turns(l, 1.0)).max(0.0).sqrt(),
+        Some(Dst::Fm(_)) => z.max(0.0).sqrt(),
         _ => z,
     };
     v.clamp(0.0, 1.0)
@@ -2571,7 +2653,10 @@ fn voice_mods(
                 }
             }
             Dst::Fine(l) => pd[l] += 2.0 * (u - b),
-            Dst::Fm(l) => o.r0[r::at(l, r::FM)] = fm_turns(l, u),
+            Dst::Fm(l) => {
+                let lc = &o.lay[l];
+                o.r0[r::at(l, r::FM)] = fm_depth(lc.fmt, lc.own, u);
+            }
             Dst::Cutoff => cut = CUT_OCT * (u - b),
             Dst::Shape(l) => o.r0[r::at(l, r::SHAPE)] = u,
             Dst::Position(l) => o.r0[r::at(l, r::POS)] = u,
@@ -2667,7 +2752,7 @@ fn layer_prep(v: &mut Voice, l: usize, c: &Ctx, sh: &Shared, nsub: f64) {
             ls.wl = if c.aa == 0 {
                 (wavetable::WT_LEVELS - 1, wavetable::WT_LEVELS - 1, 0.0)
             } else {
-                wavetable::level_of(c.lam - (note - 69.0) / 12.0)
+                wavetable::level_of(c.lam - (note - 69.0) / 12.0 - lc.fm_oct)
             };
         }
         Mode::Sample | Mode::Granular => {
@@ -2680,7 +2765,7 @@ fn layer_prep(v: &mut Voice, l: usize, c: &Ctx, sh: &Shared, nsub: f64) {
                 ls.sl = if c.aa == 0 {
                     (0, 0.0)
                 } else {
-                    s.level_for(rate)
+                    s.level_for(rate * lc.fm_oct.exp2())
                 };
             }
         }
@@ -2688,8 +2773,11 @@ fn layer_prep(v: &mut Voice, l: usize, c: &Ctx, sh: &Shared, nsub: f64) {
     ls.fresh = false;
 }
 
-/// Un pas des generateurs d'une voix : C, B puis A (la FM descend de l'une a
-/// l'autre), le bruit de chaque couche, le clic ; avant la saturation.
+/// Un pas des generateurs d'une voix : C, B puis A, chacune sous sa FM, le
+/// bruit de chaque couche, le clic ; avant la saturation. Une couche lue par
+/// une autre se prend avant son niveau ; si elle se calcule apres (A pour B),
+/// ou si c'est elle-meme, c'est sa sortie d'avant qui se lit (elle-meme : la
+/// moyenne des deux dernieres, ce qui calme la boucle).
 #[inline]
 fn gen_step(v: &mut Voice, c: &Ctx, sh: &Shared, s: usize) -> (f64, f64) {
     let mut m = [0.0f64; LAYERS];
@@ -2698,23 +2786,44 @@ fn gen_step(v: &mut Voice, c: &Ctx, sh: &Shared, s: usize) -> (f64, f64) {
         if !c.needed[l] {
             continue;
         }
+        let lc = &c.lay[l];
         let fm = c.v(r::at(l, r::FM), s);
-        let pm = if fm <= 0.0 {
-            0.0
-        } else {
-            match l {
-                2 => fm * 0.5 * (v.lay[2].fb[0] + v.lay[2].fb[1]),
-                _ => fm * m[l + 1],
+        let on = fm > 0.0;
+        let mut src = 0.0;
+        // Le decalage de la lecture et sa vitesse (la hauteur modulee
+        // comprise).
+        let (mut pm, mut mul) = (0.0, c.pmul[l]);
+        if on {
+            src = match lc.from {
+                FmFrom::Layer(k) if k == l => 0.5 * (v.lay[l].fb[0] + v.lay[l].fb[1]),
+                FmFrom::Layer(k) if k > l => m[k],
+                FmFrom::Layer(k) => v.lay[k].last,
+                FmFrom::Noise => v.rng.bi(),
+            };
+            match lc.fmt {
+                FmType::Phase => pm = fm_phase(lc.fmt, fm, src),
+                FmType::Linear => {
+                    let ls = &mut v.lay[l];
+                    ls.fdc += (src - ls.fdc) * c.rc.k_fdc;
+                    mul *= fm_rate(lc.fmt, fm, src - ls.fdc);
+                }
+                FmType::Expo => mul *= fm_rate(lc.fmt, fm, src),
+                FmType::Ring | FmType::Am => {}
             }
-        };
-        let (x, y) = layer_step(v, l, c, sh, s, pm);
-        let mono = 0.5 * (x + y);
-        m[l] = mono;
-        if l == 2 {
-            let fb = &mut v.lay[2].fb;
-            fb[1] = fb[0];
-            fb[0] = mono;
         }
+        let (mut x, mut y) = layer_step(v, l, c, sh, s, pm, mul);
+        let ls = &mut v.lay[l];
+        ls.fb = [0.5 * (x + y), ls.fb[0]];
+        if on && !lc.fmt.bends() {
+            let (dry, wet, src) = fm_blend(lc.fmt, fm, src);
+            for (o, dc) in [&mut x, &mut y].into_iter().zip(ls.rdc.iter_mut()) {
+                let pr = *o * src;
+                *dc += (pr - *dc) * c.rc.k_rdc;
+                *o = *o * dry + (pr - *dc) * wet;
+            }
+        }
+        m[l] = 0.5 * (x + y);
+        ls.last = m[l];
         if c.audible[l] {
             a += x * c.v(r::at(l, r::GL), s);
             b += y * c.v(r::at(l, r::GR), s);
@@ -2736,12 +2845,20 @@ fn gen_step(v: &mut Voice, c: &Ctx, sh: &Shared, s: usize) -> (f64, f64) {
 
 /// Un pas d'une couche : le son de son mode, puis son bruit.
 #[inline]
-fn layer_step(v: &mut Voice, l: usize, c: &Ctx, sh: &Shared, s: usize, pm: f64) -> (f64, f64) {
+fn layer_step(
+    v: &mut Voice,
+    l: usize,
+    c: &Ctx,
+    sh: &Shared,
+    s: usize,
+    pm: f64,
+    mul: f64,
+) -> (f64, f64) {
     let lc = &c.lay[l];
     let (mut x, mut y) = match lc.mode {
-        Mode::Osc | Mode::Wavetable => osc_layer(&mut v.lay[l], lc, c, l, s, pm),
+        Mode::Osc | Mode::Wavetable => osc_layer(&mut v.lay[l], lc, c, l, s, (pm, mul)),
         Mode::Sample => match sh.samples[l].as_ref() {
-            Some(sm) if sm.frames() > 1 => sample_layer(&mut v.lay[l], lc, c, sm, pm, c.pmul[l]),
+            Some(sm) if sm.frames() > 1 => sample_layer(&mut v.lay[l], lc, c, sm, pm, mul),
             _ => (0.0, 0.0),
         },
         Mode::Granular => match sh.samples[l].as_ref() {
@@ -2778,25 +2895,36 @@ fn layer_step(v: &mut Voice, l: usize, c: &Ctx, sh: &Shared, s: usize, pm: f64) 
     (x, y)
 }
 
-/// L'oscillateur qui se transforme, ou la table d'ondes, en unisson.
+/// L'oscillateur qui se transforme, ou la table d'ondes, en unisson. `pm` : le
+/// decalage de la lecture (tours) ; `mul` : sa vitesse (negative : a
+/// l'envers).
 #[inline]
-fn osc_layer(ls: &mut LayerState, lc: &LayCtl, c: &Ctx, l: usize, s: usize, pm: f64) -> (f64, f64) {
+fn osc_layer(
+    ls: &mut LayerState,
+    lc: &LayCtl,
+    c: &Ctx,
+    l: usize,
+    s: usize,
+    (pm, mul): (f64, f64),
+) -> (f64, f64) {
     let aa = c.aa > 0;
     let shape = c.v(r::at(l, r::SHAPE), s);
     let (pos, warp) = (c.v(r::at(l, r::POS), s), c.v(r::at(l, r::WARP), s));
     let (mut a, mut b) = (0.0, 0.0);
-    let pmul = c.pmul[l];
+    // Sous une FM en frequence comme en phase, le pas du PolyBLEP est celui
+    // que la lecture vient de faire.
+    let bent = mul != c.pmul[l];
     for u in 0..lc.uni {
         let inc0 = ls.inc[u];
         ls.inc[u] = inc0 + ls.dinc[u];
         // La hauteur modulee a l'echantillon (bornee a la moitie d'un tour).
-        let inc = if pmul == 1.0 {
+        let inc = if mul == 1.0 {
             inc0
         } else {
-            (inc0 * pmul).min(0.5)
+            (inc0 * mul).clamp(-0.5, 0.5)
         };
         let ph = ls.ph[u];
-        let (q, dq) = if pm != 0.0 {
+        let (q, dq) = if pm != 0.0 || bent {
             let q = (ph + pm).rem_euclid(1.0);
             let mut d = q - ls.q[u];
             d -= (d + 0.5).floor();
@@ -2813,7 +2941,7 @@ fn osc_layer(ls: &mut LayerState, lc: &LayCtl, c: &Ctx, l: usize, s: usize, pm: 
         a += val * c.v(r::ug(l, u, 0), s);
         b += val * c.v(r::ug(l, u, 1), s);
         let mut np = ph + inc;
-        if np >= 1.0 {
+        if !(0.0..1.0).contains(&np) {
             np -= np.floor();
         }
         ls.ph[u] = np;
@@ -2918,9 +3046,9 @@ fn sample_layer(
     c: &Ctx,
     sm: &Sample,
     pm: f64,
-    pmul: f64,
+    mul: f64,
 ) -> (f64, f64) {
-    let rate = if pmul == 1.0 { ls.rate } else { ls.rate * pmul };
+    let rate = if mul == 1.0 { ls.rate } else { ls.rate * mul };
     ls.rate += ls.drate;
     let rc = &c.rc;
     let pmf = pm * lc.smp_k;
