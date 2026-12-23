@@ -331,6 +331,32 @@ impl App {
             }
             want(still, "pin_holds");
             self.fxc_scan_chain();
+            // Contourner, rallumer, retirer : le Wet glisse et revient au bit
+            // pres ; Ctrl+Z rend l'effet, son Wet avec.
+            let r = self.r;
+            let wet = |a: &App| -> Option<(usize, usize, f64)> {
+                let i = at(a, c)?;
+                let n = r.xc_param_count(t, i);
+                let p = (0..n).rev().find(|&k| r.xc_param_name(t, i, k) == "Wet")?;
+                Some((i, p, r.xc_get(t, i, p)))
+            };
+            if let Some((i, p, _)) = wet(self) {
+                r.xc_undo("CPC test: Wet", || r.xc_set(t, i, p, 0.8));
+            }
+            let was = wet(self);
+            want(was.is_some_and(|w| (w.2 - 0.8).abs() < 1e-3), "wet");
+            let lit = |a: &App| at(a, c).is_some_and(|i| r.xc_fx_enabled(t, i));
+            self.fxc_fx_verb(c, 1);
+            want(!lit(self) && wet(self) == was, "bypass");
+            self.fxc_fx_verb(c, 1);
+            want(lit(self) && wet(self) == was, "enable");
+            self.fxc_fx_verb(c, 6);
+            want(at(self, c).is_none(), "removed");
+            r.main_on_command(40029);
+            self.fxc_reload_if_changed();
+            self.fxc_sync_tick(false);
+            self.fxc_scan_chain();
+            want(lit(self) && wet(self) == was, "undo_remove");
             self.fxc_fx_verb(c, 6);
             want(at(self, c).is_none(), "copy_gone");
         }
@@ -695,6 +721,7 @@ impl App {
         }
         let before_fx = names(&r);
         let before = values(self);
+        let vol = r.xc_track_value(t, "D_VOL");
         self.fxc_save_preset(PRESET_SRC);
         // Un reglage change avant le rappel : le preset le rend.
         if let Some(s) = self.fxc_source_fx() {
@@ -715,10 +742,11 @@ impl App {
         let same_values = before.len() == after.len() && !before.is_empty() && bad.is_empty();
         self.fxc.view.show_panel("fx");
         format!(
-            "spre chain={} values={} fm={} n={} bad={}",
+            "spre chain={} values={} fm={} vol={} n={} bad={}",
             same_chain as u8,
             same_values as u8,
             fm as u8,
+            (r.xc_track_value(t, "D_VOL") == vol) as u8,
             before.len(),
             if bad.is_empty() {
                 "-".to_string()

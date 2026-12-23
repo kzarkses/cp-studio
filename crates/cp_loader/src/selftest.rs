@@ -2300,8 +2300,9 @@ impl SelfTest {
                 self.say(
                     field(&st, "chain") == "1"
                         && field(&st, "values") == "1"
-                        && field(&st, "fm") == "1",
-                    format!("CP Source : la FM se regle (source, type) ; un preset enregistre puis rappele rend la meme chaine et les memes valeurs ({st})"),
+                        && field(&st, "fm") == "1"
+                        && field(&st, "vol") == "1",
+                    format!("CP Source : la FM se regle (source, type) ; un preset enregistre puis rappele rend la meme chaine, les memes valeurs, le meme volume ({st})"),
                 );
                 self.keys_step = 38;
                 self.ui_at = Some(Instant::now());
@@ -2707,7 +2708,7 @@ impl SelfTest {
                 self.say(
                     field(&st, "carry") == "1",
                     format!(
-                        "WorkStation : ReaEQ lache dans la liste arrive au bout ; son de eteint il garde ses reglages suivis, sa punaise le tient, Ctrl le copie ({})",
+                        "WorkStation : ReaEQ lache dans la liste arrive au bout ; son de eteint il garde ses reglages suivis, sa punaise le tient, Ctrl le copie ; contourne, rallume, retire puis Ctrl+Z, son Wet revient ({})",
                         field(&st, "carry")
                     ),
                 );
