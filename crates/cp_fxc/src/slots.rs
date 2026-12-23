@@ -689,11 +689,14 @@ pub mod keys {
     pub const ROUTES: &str = "FXC_ROUTES";
     /// Le canal rapide de la piste : « ch|GUID ».
     pub const FAST_CH: &str = "FXC_FASTCH";
-    /// Les effets hors de ROLL (GUID separes par des espaces, tries).
+    /// Les effets que ROLL laisse, leur de eteint (GUID separes par des espaces, tries).
     pub const DETACHED: &str = "CP_FXC_detached";
     /// Les effets colles en fin de chaine (GUID separes par des espaces) :
     /// un ajout se pose avant eux, et ils y reviennent si on les pousse.
     pub const LAST: &str = "CP_FXC_last";
+    /// Les effets punaises la ou ils sont (GUID separes par des espaces) :
+    /// ROLL melange la chaine autour d'eux.
+    pub const PIN: &str = "CP_FXC_pin";
     /// L'etat CP Studio de la piste (le nouveau format).
     pub const STATE: &str = "CPS_FXC";
     /// Section de projet (ExtState de projet) de l'ancienne version.

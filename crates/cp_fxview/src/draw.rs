@@ -3,6 +3,7 @@
 use cp_fxlist::{Catalog, Src, Store, split_dev, split_name};
 use cp_gfx::Canvas;
 use cp_gfx::text::{Align, TextCache};
+use cp_ui::paint::rline;
 use cp_ui::{Icon, IconCache, Theme};
 
 use crate::{Chain, GROUPS, Hit, Layout, R, SideEntry, View};
@@ -640,19 +641,29 @@ impl View {
                 Align::Right,
             );
             let mut nx = c.x + pad * 0.5 + iw + (8.0 * s).round();
-            // Hors de ROLL (FX Constellation) : un maillon rompu devant le nom.
+            // Le de eteint (un carre vide, comme dans la WorkStation), la
+            // punaise, devant le nom.
+            let dz = isz.saturating_sub(2).max(8);
+            let gap = (5.0 * s).round();
             if fx.detached {
-                let dz = isz.saturating_sub(2).max(8);
-                icons.draw(
+                let q = (dz as f32 * 0.7).round();
+                let qy = (y + (rh - q) * 0.5).round();
+                rline(
                     cv,
-                    Icon::Unlink,
-                    nx,
-                    y + (rh - dz as f32) * 0.5,
-                    dz,
-                    th.text_dim,
-                    false,
+                    nx + 0.5,
+                    qy + 0.5,
+                    q - 1.0,
+                    q - 1.0,
+                    1.5 * s,
+                    1.0,
+                    th.text_faint,
                 );
-                nx += dz as f32 + (5.0 * s).round();
+                nx += q + gap;
+            }
+            if fx.pinned {
+                let py = y + (rh - dz as f32) * 0.5;
+                icons.draw(cv, Icon::Pin, nx, py, dz, th.accent, false);
+                nx += dz as f32 + gap;
             }
             let del_x = c.right() - (6.0 * s).round() - box_w;
             let pow_x = del_x - (4.0 * s).round() - box_w;

@@ -11,7 +11,7 @@ use cp_fxc::slots::{Band, FxKind, band_of, bank, bridge, keys, sg};
 use cp_fxcview::panels::{
     self, ARP_ORDERS, DIRS, KEYS, LANES, PAT_WHEN, RATES, ROOTS, SCALES, SEQ, SPEEDS,
 };
-use cp_fxcview::{Act, Ctl, PadF, View};
+use cp_fxcview::{Act, Ctl, PadF, Pin, View};
 use cp_sys::fxc::Tk;
 use cp_sys::ui::{self, MenuEntry};
 use cp_ui::pop::{Out, Pop};
@@ -286,10 +286,11 @@ fn parse(s: Option<String>) -> Option<f64> {
 }
 
 /// Les cles de piste qu'un preset emporte (l'etat `CPS_FXC` a part).
-const PRESET_KEYS: [&str; 6] = [
+const PRESET_KEYS: [&str; 7] = [
     keys::ROUTES,
     keys::DETACHED,
     keys::LAST,
+    keys::PIN,
     "CP_FXC_SG_PARK",
     cp_fxc::slots::seq::PARK,
     cp_fxc::slots::notes::PARK,
@@ -597,8 +598,8 @@ impl App {
             }
             Act::Step(c, k, v) => self.fxc_step(c, k, v),
             Act::Note(n, on) => self.fxc_key_gesture(n, on),
-            Act::MoveFx(g, det) => self.fxc_set_detached(&g, det),
             Act::ReorderFx(g, before) => self.fxc_reorder(&g, before.as_deref()),
+            Act::CopyFx(g, before) => self.fxc_copy_fx(&g, before.as_deref()),
             Act::DockGrab | Act::DockSwitch(_) | Act::DockClose(_) | Act::ViewMenu(..) => {}
             Act::Clip(s) => {
                 let h = self.fxc_hwnd();
@@ -841,16 +842,13 @@ impl App {
                     .show_panel(["fx", "source", "seq"][(i as usize).min(2)]);
                 self.fxc.prefs_dirty = true;
             }
-            Ctl::AddFx(det) => {
+            Ctl::AddFx => {
                 if !self.fxc.guid.is_empty() {
                     let g = self.fxc.guid.clone();
                     let d = self.fx_quick_data();
                     let (x, y) = self.fxc.view.mouse;
                     let id = self.fxc_quick(x, y, d);
                     if id != 0 {
-                        if det {
-                            self.fxc.next_detached = Some(self.fxc.chain.fx.len());
-                        }
                         self.fx_quick_pick(id, &g);
                     }
                 }
@@ -2061,11 +2059,12 @@ impl App {
         let det = row.as_ref().is_some_and(|r| r.detached);
         let only = self.fxc.t.fx_tracked_only.get(g).copied().unwrap_or(false);
         let max = self.fxc.t.fx_random_max.get(g).copied().unwrap_or(3);
-        let last = self.fxc_last_of(t).iter().any(|x| x == g);
+        let pin = self.fxc_pin_of(t, g);
         let e = vec![
             MenuEntry::off(row.as_ref().map_or("FX".to_string(), |r| r.name.clone())),
-            MenuEntry::check(1, "Keep out of ROLL (detached)", det),
-            MenuEntry::check(11, "Always last in the chain", last),
+            MenuEntry::check(1, "ROLL changes it", !det),
+            MenuEntry::check(12, "Pin it here", pin == Pin::Here),
+            MenuEntry::check(11, "Pin it last", pin == Pin::Last),
             MenuEntry::check(2, "Show tracked only", only),
             MenuEntry::Sep,
             MenuEntry::item(3, "Track all"),
@@ -2092,8 +2091,9 @@ impl App {
             .unwrap_or_default();
         match id {
             1 => self.fxc_set_detached(g, !det),
-            11 => {
-                self.fxc_set_last(t, g, !last);
+            11 | 12 => {
+                let want = if id == 11 { Pin::Last } else { Pin::Here };
+                self.fxc_set_pin(t, g, if pin == want { Pin::No } else { want });
                 return;
             }
             2 => {
@@ -2186,24 +2186,51 @@ impl App {
             .min()
     }
 
-    /// Colle un effet en fin de chaine (ou le decolle), puis l'y range.
-    fn fxc_set_last(&mut self, t: Tk, g: &str, on: bool) {
-        let r = self.r;
-        // Seulement les effets encore la (un effet efface sort de la liste).
-        let mut v: Vec<String> = self
-            .fxc_last_of(t)
-            .into_iter()
-            .filter(|x| x != g && r.xc_fx_index(t, x).is_some())
-            .collect();
-        if on {
-            v.push(g.to_string());
-        }
-        r.xc_set_track_ext(t, keys::LAST, &v.join(" "));
-        self.fxc_keep_last();
-        self.fxc_say(if on {
-            "Always last in the chain"
+    /// Les effets punaises la ou ils sont.
+    pub(crate) fn fxc_pinned_here(&self, t: Tk) -> Vec<String> {
+        self.r
+            .xc_track_ext(t, keys::PIN)
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// La punaise d'un effet.
+    pub(crate) fn fxc_pin_of(&self, t: Tk, g: &str) -> Pin {
+        if self.fxc_last_of(t).iter().any(|x| x == g) {
+            Pin::Last
+        } else if self.fxc_pinned_here(t).iter().any(|x| x == g) {
+            Pin::Here
         } else {
-            "No longer pinned last"
+            Pin::No
+        }
+    }
+
+    /// Punaise un effet (ou le libere) ; en fin de chaine, l'y range.
+    pub(crate) fn fxc_set_pin(&mut self, t: Tk, g: &str, pin: Pin) {
+        let r = self.r;
+        for (key, list, on) in [
+            (keys::LAST, self.fxc_last_of(t), pin == Pin::Last),
+            (keys::PIN, self.fxc_pinned_here(t), pin == Pin::Here),
+        ] {
+            // Seulement les effets encore la (un effet efface sort de la
+            // liste).
+            let mut v: Vec<String> = list
+                .into_iter()
+                .filter(|x| x != g && r.xc_fx_index(t, x).is_some())
+                .collect();
+            if on {
+                v.push(g.to_string());
+            }
+            r.xc_set_track_ext(t, key, &v.join(" "));
+        }
+        self.fxc_keep_last_on(t);
+        self.fxc_scan_chain();
+        self.fxc_say(match pin {
+            Pin::No => "Released",
+            Pin::Here => "Pinned here",
+            Pin::Last => "Pinned last",
         });
     }
 
@@ -2211,7 +2238,13 @@ impl App {
     /// quelque chose s'est pose apres eux (un ajout de REAPER, un glisser).
     /// Les liens suivent leur effet (par GUID).
     pub(crate) fn fxc_keep_last(&mut self) {
-        let Some(t) = self.fxc_t() else { return };
+        if let Some(t) = self.fxc_t() {
+            self.fxc_keep_last_on(t);
+        }
+    }
+
+    /// [`App::fxc_keep_last`], sur une piste quelconque.
+    fn fxc_keep_last_on(&mut self, t: Tk) {
         let last = self.fxc_last_of(t);
         if last.is_empty() {
             return;
@@ -2240,8 +2273,8 @@ impl App {
         self.fxc_scan_chain();
     }
 
-    /// Un effet sort de ROLL (DETACHED) ou y revient. Le sortir relache ce
-    /// que ROLL y avait pose ; les valeurs restent.
+    /// Le de d'un effet : eteint, ROLL le laisse (ses reglages, son etat, sa
+    /// place). Ses modulations, ses liens et le pad continuent.
     pub(crate) fn fxc_set_detached(&mut self, g: &str, det: bool) {
         let Some(t) = self.fxc_t() else { return };
         let mut d: Vec<String> = self
@@ -2253,19 +2286,6 @@ impl App {
             .collect();
         if det {
             d.push(g.to_string());
-            let keys: Vec<String> = self
-                .fxc
-                .rows
-                .iter()
-                .find(|r| r.guid == g)
-                .map(|r| r.params.iter().map(|p| p.key.clone()).collect())
-                .unwrap_or_default();
-            for k in &keys {
-                if let Some(p) = self.fxc.t.params.get_mut(k) {
-                    p.sel = false;
-                    p.srcs.clear();
-                }
-            }
         } else {
             d.retain(|x| x != g);
         }
@@ -2339,10 +2359,8 @@ impl App {
         self.fxc.view.mark_full();
     }
 
-    /// Les effets laches : a la place montree (avant l'effet vise ; a la fin
-    /// de ROLL, apres son dernier effet ; dans DETACHED, a la fin de la
-    /// chaine). Dans ROLL, la post-insertion du navigateur s'applique ;
-    /// dans DETACHED, ils arrivent detaches.
+    /// Les effets laches : a la place montree (avant l'effet vise, ou a la
+    /// fin). La post-insertion du navigateur s'applique.
     pub(crate) fn fxc_carry_drop(&mut self, p: crate::carry::Payload, x: f32, y: f32) -> bool {
         let crate::carry::Payload::Plugins(plugins) = p else {
             return false;
@@ -2357,38 +2375,21 @@ impl App {
         if first {
             r.xc_undo_begin();
         }
-        let (detached, before) = self.fxc.view.drop_place(x, y);
+        let before = self.fxc.view.drop_place(x, y);
         let guid = self.fxc.guid.clone();
-        let det_list = self.fxc_detached_of(&guid);
+        let last = self.fxc_last_of(t);
         let n = r.xc_fx_count(t);
         let place_of = |g: &str| (0..n).find(|&i| r.xc_fx_guid(t, i).as_deref() == Some(g));
-        let at = match before.as_deref().and_then(place_of) {
-            Some(i) => i,
-            None if detached => n,
-            None => {
-                // (place, detache) des effets de l'utilisateur.
-                let user: Vec<(usize, bool)> = (0..n)
-                    .filter(|&i| fx_kind_at(&r, t, i) == FxKind::User)
-                    .map(|i| {
-                        let d = r.xc_fx_guid(t, i).is_some_and(|g| det_list.contains(&g));
-                        (i, d)
-                    })
-                    .collect();
-                user.iter()
-                    .rev()
-                    .find(|u| !u.1)
-                    .map(|u| u.0 + 1)
-                    .or_else(|| user.iter().find(|u| u.1).map(|u| u.0))
-                    .unwrap_or(n)
-            }
-        };
-        let added = self.fxb_add_to(&plugins, Some(at), Some(guid), false, !detached);
-        if detached {
-            self.fxc_scan_chain();
-            for g in &added {
-                self.fxc_set_detached(g, true);
-            }
-        }
+        // Avant l'effet vise ; sinon apres le dernier effet de l'utilisateur
+        // qui n'est pas punaise en fin de chaine.
+        let at = before.as_deref().and_then(place_of).unwrap_or_else(|| {
+            (0..n)
+                .rev()
+                .filter(|&i| fx_kind_at(&r, t, i) == FxKind::User)
+                .find(|&i| r.xc_fx_guid(t, i).is_some_and(|g| !last.contains(&g)))
+                .map_or(n, |i| i + 1)
+        });
+        self.fxb_add_to(&plugins, Some(at), Some(guid), false, true);
         self.fxc_scan_chain();
         self.fxc_count("carry_drop");
         self.fxc_changed();
@@ -2396,9 +2397,6 @@ impl App {
             self.fxc_save_now();
             r.xc_undo_end("WorkStation: Effects");
         }
-        // Recu, meme si un effet n'a pas pu se charger (le navigateur l'a
-        // dit) : il ne va jamais ailleurs.
-        let _ = added;
         true
     }
 
@@ -2413,10 +2411,8 @@ impl App {
             .collect()
     }
 
-    /// Detache (ou rattache) un effet d'une piste quelconque, comme le fait
-    /// la fenetre : la piste montree passe par `fxc_set_detached` ; une
-    /// autre garde la liste et, au detachement, relache ses parametres dans
-    /// son etat (ses liens partent quand FX Constellation y vient).
+    /// Le de d'un effet d'une piste quelconque : la piste montree passe par
+    /// `fxc_set_detached`, une autre garde la liste.
     pub(crate) fn fxc_set_detached_on(&mut self, track: &str, g: &str, det: bool) {
         let r = self.r;
         let Some(t) = r.xc_track(track) else { return };
@@ -2433,23 +2429,9 @@ impl App {
         d.sort();
         d.dedup();
         r.xc_set_track_ext(t, keys::DETACHED, &d.join(" "));
-        if det {
-            if let Some(mut m) = self
-                .fxc_stored_at(t, track)
-                .and_then(|s| cp_fxc::store::decode(&s))
-            {
-                for (k, p) in m.params.iter_mut() {
-                    if split_pkey(k).is_some_and(|(fg, _)| fg == g) {
-                        p.sel = false;
-                        p.srcs.clear();
-                    }
-                }
-                self.fxc_write_state(t, track, &cp_fxc::store::encode(&m));
-            }
-        }
     }
 
-    fn fxc_fx_verb(&mut self, g: &str, k: u8) {
+    pub(crate) fn fxc_fx_verb(&mut self, g: &str, k: u8) {
         let Some(t) = self.fxc_t() else { return };
         let Some(fx) = self.fxc.chain.index_of(g) else {
             return;
@@ -2489,6 +2471,21 @@ impl App {
                 }
             }
             6 => self.fxc_remove_fx(t, fx),
+            7 => {
+                let det = self.fxc.rows.iter().any(|r| r.guid == g && r.detached);
+                self.fxc_set_detached(g, !det);
+            }
+            8 => {
+                // Le dernier de la chaine se punaise la : ce qu'on ajoute
+                // passe devant lui. Un autre garde sa place.
+                let end = self.fxc.rows.last().is_some_and(|r| r.guid == g);
+                let pin = match self.fxc_pin_of(t, g) {
+                    Pin::No if end => Pin::Last,
+                    Pin::No => Pin::Here,
+                    _ => Pin::No,
+                };
+                self.fxc_set_pin(t, g, pin);
+            }
             _ => {
                 let (x, y) = self.fxc.view.mouse;
                 self.fxc_fx_menu(g, x, y);
@@ -2511,34 +2508,56 @@ impl App {
         self.fxc_changed();
     }
 
-    /// Un device tire par sa poignee : sa nouvelle place, juste avant
-    /// `before` (aucun : apres le dernier effet de sa colonne). Un pas
-    /// d'annulation ; les liens suivent leur effet ; les effets colles en fin
-    /// de chaine y restent.
-    fn fxc_reorder(&mut self, g: &str, before: Option<&str>) {
-        let Some(t) = self.fxc_t() else { return };
+    /// La place ou tombe un effet qu'on tire (comptee avant le geste) :
+    /// juste avant `before` (aucun : apres le dernier).
+    fn fxc_place_for(&self, t: Tk, g: &str, before: Option<&str>) -> Option<usize> {
         let r = self.r;
-        let Some(cur) = r.xc_fx_index(t, g) else {
-            return;
-        };
-        let det = self
-            .fxc
-            .rows
-            .iter()
-            .find(|x| x.guid == g)
-            .is_some_and(|x| x.detached);
-        // La place d'arrivee se compte AVANT le retrait.
-        let dest = match before {
+        match before {
             Some(b) => r.xc_fx_index(t, b),
             None => self
                 .fxc
                 .rows
                 .iter()
-                .filter(|x| x.detached == det && x.guid != g)
+                .filter(|x| x.guid != g)
                 .filter_map(|x| r.xc_fx_index(t, &x.guid))
                 .max()
                 .map(|i| i + 1),
+        }
+    }
+
+    /// Ctrl et tirer : une copie de l'effet, ses reglages compris, a la place
+    /// lachee. Un pas d'annulation ; ses liens restent a l'original.
+    pub(crate) fn fxc_copy_fx(&mut self, g: &str, before: Option<&str>) {
+        let Some(t) = self.fxc_t() else { return };
+        let r = self.r;
+        let Some(cur) = r.xc_fx_index(t, g) else {
+            return;
         };
+        let dest = match before {
+            Some(b) => r.xc_fx_index(t, b),
+            None => self.fxc_place_for(t, "", None),
+        };
+        let Some(dest) = dest else { return };
+        r.xc_undo_begin();
+        let snap = self.fxc_snapshot_for_move(t);
+        r.xc_fx_copy_to(t, cur, t, dest, false);
+        self.fxc_repair_after_move(t, &snap);
+        r.xc_undo_end("Copy FX");
+        self.fxc_count("fx_copy");
+        self.fxc_scan_chain();
+        self.fxc_keep_last();
+        self.fxc_changed();
+    }
+
+    /// Un effet tire : sa nouvelle place. Un pas d'annulation ; les liens
+    /// suivent leur effet ; les effets punaises en fin de chaine y restent.
+    pub(crate) fn fxc_reorder(&mut self, g: &str, before: Option<&str>) {
+        let Some(t) = self.fxc_t() else { return };
+        let r = self.r;
+        let Some(cur) = r.xc_fx_index(t, g) else {
+            return;
+        };
+        let dest = self.fxc_place_for(t, g, before);
         let Some(dest) = dest else { return };
         if dest == cur || dest == cur + 1 {
             return;
@@ -2663,13 +2682,14 @@ impl App {
     }
 
     /// Un nouvel ordre pour les effets du pool (les autres ne bougent pas).
-    fn fxc_shuffle(&mut self, fxs: &[String]) {
+    pub(crate) fn fxc_shuffle(&mut self, fxs: &[String]) {
         let Some(t) = self.fxc_t() else { return };
         let r = self.r;
-        // Seulement les effets encore sur la piste (la liste a pu vieillir).
+        // Seulement les effets encore sur la piste (la liste a pu vieillir),
+        // autour de ceux qui sont punaises.
         let fxs: Vec<String> = fxs
             .iter()
-            .filter(|g| r.xc_fx_index(t, g).is_some())
+            .filter(|g| r.xc_fx_index(t, g).is_some() && self.fxc_pin_of(t, g) == Pin::No)
             .cloned()
             .collect();
         let perm = roll::order(fxs.len(), &mut self.fxc.rng);

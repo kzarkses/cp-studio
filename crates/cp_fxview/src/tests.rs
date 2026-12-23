@@ -166,16 +166,22 @@ fn chain() -> Chain {
                 name: "VST3i: Serum (Xfer Records)".into(),
                 on: true,
                 detached: false,
+                pinned: false,
+                last: false,
             },
             ChainFx {
                 name: "VST3: Pro-Q 3 (FabFilter)".into(),
                 on: true,
                 detached: false,
+                pinned: false,
+                last: false,
             },
             ChainFx {
                 name: "VST3: EchoBoy (Soundtoys)".into(),
                 on: false,
                 detached: true,
+                pinned: true,
+                last: false,
             },
         ],
     }

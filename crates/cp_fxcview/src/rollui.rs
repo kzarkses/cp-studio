@@ -883,6 +883,9 @@ pub enum RLook {
         on: bool,
         lit: bool,
     },
+    /// Le de d'un effet (`Ctl::FxVerb(_, 7)`) : le petit carre de ses
+    /// boutons, pour tout l'effet.
+    FxDice { on: bool },
 }
 
 pub(crate) fn roll_item(b: &mut B, r: R, ctl: Ctl, l: RLook, tip: &str) {
@@ -1297,6 +1300,20 @@ pub(crate) fn draw(
                 }
             }
         }
+        RLook::FxDice { on } => {
+            if hov {
+                rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, c.raised);
+            }
+            let sz = tk.s(11.0);
+            let (x, y) = ((r.cx() - sz / 2.0).round(), (r.cy() - sz / 2.0).round());
+            if *on {
+                let col = if hov { c.accent_hover } else { c.accent };
+                dice(cv, x, y, sz, col, None);
+            } else {
+                let col = if hov { c.text } else { c.tick };
+                rline(cv, x + 0.5, y + 0.5, sz - 1.0, sz - 1.0, 1.5 * s, 1.0, col);
+            }
+        }
         RLook::Axis {
             label,
             value,
@@ -1551,7 +1568,7 @@ pub(crate) fn marks(items: &mut Vec<Item>, v: &View, d: &Data, tk: &Tokens) {
             out.push(it);
             continue;
         };
-        // Un effet hors de ROLL (DETACHED) : rien a montrer.
+        // Un effet que ROLL laisse (son de eteint) : rien a montrer.
         let place = rollall::place(&k).filter(|_| !row_of(d.fx, &k).is_some_and(|r| r.detached));
         let Some((area, sub)) = place else {
             out.push(it);
@@ -2193,18 +2210,18 @@ fn fm_rows(b: &mut B, j: &Js, l: usize, r: R) {
         .position(|t| *t == FmType::of(j.n(fm_type(l))))
         .unwrap_or(0);
     let lw = tk.s(38.0);
-    let rows: [(&str, usize, &[&str], usize, &[&str]); 2] = [
+    let rows = [
         (
             "From",
             fm_from(l),
-            &cp_source::FM_FROM_NAMES,
+            &cp_source::FM_FROM_NAMES[..],
             cur_from,
             &from,
         ),
         (
             "Type",
             fm_type(l),
-            &cp_source::FM_TYPE_NAMES,
+            &cp_source::FM_TYPE_NAMES[..],
             cur_type,
             &how,
         ),

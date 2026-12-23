@@ -1574,6 +1574,11 @@ impl View {
                 None,
                 if hv { c.bright } else { c.dim },
             ),
+            (Tone::Lit, _) => (
+                if hv { c.raised } else { clear },
+                None,
+                if hv { c.accent_hover } else { c.accent },
+            ),
             (Tone::Raised, _) => (
                 if hv { tk.hover(c.raised) } else { c.raised },
                 Some(c.seam),

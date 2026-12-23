@@ -657,8 +657,8 @@ fn source_line(name: &str, p: usize) -> (String, String) {
     (band.to_string(), name.to_string())
 }
 
-/// Un parametre que ROLL tire : suivi, sur un effet de l'utilisateur hors de
-/// DETACHED.
+/// Un parametre que ROLL tire : suivi, sur un effet de l'utilisateur dont le
+/// de est allume.
 pub fn rolled(d: &Data, key: &str, ps: &PState) -> bool {
     ps.sel && split_pkey(key).is_some_and(|(g, _)| d.fx.iter().any(|f| f.guid == g && !f.detached))
 }

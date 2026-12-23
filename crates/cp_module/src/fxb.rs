@@ -20,6 +20,7 @@ use cp_abi::{
     ACTION_ADD_FX_TO, ACTION_FX_BUTTON, ADD_FX_MAX_TRACK, PLACE_ARRANGE, PLACE_HELD, VIEW_DOCK,
     VIEW_FLOAT, VIEW_PLACED, WM_CP_ACCEL, WM_CP_FRAME,
 };
+use cp_fxcview::Pin;
 use cp_fxlist::{Catalog, IniTexts, Kind, PostInsert, PostParams, Rule, Src, Store, Tab, dice};
 use cp_fxview::{Act, Chain, ChainFx, Hit, KeyUse, View};
 use cp_gfx::{IRect, rgb};
@@ -382,10 +383,12 @@ impl App {
                 ch.color = t.color.map(|(r, g, b)| rgb(r, g, b));
                 total = t.fx.len();
                 let (shown, places) = shown_fx(&t.fx);
-                // Hors de ROLL dans FX Constellation (DETACHED) : par GUID.
+                // Le de et la punaise de la WorkStation : par GUID.
                 let g = sel.as_deref().unwrap_or_default();
                 let tk = self.r.xc_track(g);
                 let detached = self.fxc_detached_of(g);
+                let last = tk.map(|t| self.fxc_last_of(t)).unwrap_or_default();
+                let here = tk.map(|t| self.fxc_pinned_here(t)).unwrap_or_default();
                 guids = places
                     .iter()
                     .map(|&k| tk.and_then(|t| self.r.xc_fx_guid(t, k)).unwrap_or_default())
@@ -397,6 +400,8 @@ impl App {
                         name,
                         on,
                         detached: !id.is_empty() && detached.contains(id),
+                        pinned: !id.is_empty() && (last.contains(id) || here.contains(id)),
+                        last: last.contains(id),
                     })
                     .collect();
                 real = places;
@@ -575,8 +580,9 @@ impl App {
                 let fx = r.fx_track(&g).map(|t| t.fx).unwrap_or_default();
                 let detached = self.fxc_detached_of(&g);
                 let tk = r.xc_track(&g);
-                // Un effet colle en fin de chaine reste aussi.
-                let pinned = tk.map(|t| self.fxc_last_of(t)).unwrap_or_default();
+                // Un effet punaise reste aussi.
+                let mut pinned = tk.map(|t| self.fxc_last_of(t)).unwrap_or_default();
+                pinned.extend(tk.map(|t| self.fxc_pinned_here(t)).unwrap_or_default());
                 for (i, (name, _)) in fx.iter().enumerate().rev() {
                     let inst = self
                         .fxb
@@ -1101,10 +1107,12 @@ impl App {
             None,
             Some(item(
                 5,
-                "Detached (ROLL and the dice leave it alone)",
-                f.detached,
+                "ROLL and the dice change it",
+                !f.detached,
                 !id.is_empty(),
             )),
+            Some(item(6, "Pin it here", f.pinned && !f.last, !id.is_empty())),
+            Some(item(7, "Pin it last", f.last, !id.is_empty())),
             None,
             Some(item(4, "Show REAPER's FX chain", false, true)),
         ];
@@ -1116,6 +1124,18 @@ impl App {
             5 => {
                 if let Some(g) = self.fxb.track.clone() {
                     self.fxc_set_detached_on(&g, &id, !f.detached);
+                }
+                self.fxb_sync_chain();
+            }
+            6 | 7 => {
+                let on = if k == 7 { f.last } else { f.pinned && !f.last };
+                let pin = match (on, k) {
+                    (true, _) => Pin::No,
+                    (_, 7) => Pin::Last,
+                    _ => Pin::Here,
+                };
+                if let Some(t) = self.fxb.track.as_deref().and_then(|g| self.r.xc_track(g)) {
+                    self.fxc_set_pin(t, &id, pin);
                 }
                 self.fxb_sync_chain();
             }

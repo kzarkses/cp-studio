@@ -159,8 +159,6 @@ pub(crate) struct CPart {
     pub(crate) names: BTreeMap<(String, usize), Vec<(String, u8)>>,
     pub(crate) kb_note: Option<u8>,
     pub(crate) morph: f64,
-    /// Le prochain effet ajoute va hors de ROLL.
-    pub(crate) next_detached: Option<usize>,
     /// Un refus de restructurer, retenu par piste (pas redemande).
     pub(crate) refused: BTreeMap<String, String>,
     /// Le preset de la piste, lu (ses snapshots).
@@ -348,7 +346,6 @@ impl CPart {
             names: BTreeMap::new(),
             kb_note: None,
             morph: 0.0,
-            next_detached: None,
             refused: BTreeMap::new(),
             preset: None,
             preset_modified: false,

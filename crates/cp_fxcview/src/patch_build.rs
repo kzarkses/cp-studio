@@ -79,7 +79,7 @@ pub(crate) fn palette(d: &Data, g: &Graph, tk: &Tokens) -> Vec<PalFam> {
     let mut fx = vec![item(
         "Add effect",
         Icon::Plus,
-        PalAct::Do(Ctl::AddFx(false)),
+        PalAct::Do(Ctl::AddFx),
         true,
         "The quick add menu: at the end of the chain",
     )];
@@ -265,7 +265,7 @@ pub(crate) fn palette(d: &Data, g: &Graph, tk: &Tokens) -> Vec<PalFam> {
         item(
             "Third-party",
             Icon::Puzzle,
-            PalAct::Do(Ctl::AddFx(false)),
+            PalAct::Do(Ctl::AddFx),
             true,
             "An instrument from the quick add menu",
         ),

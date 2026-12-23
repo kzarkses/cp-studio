@@ -2705,7 +2705,7 @@ impl SelfTest {
                 self.say(
                     field(&st, "carry") == "1",
                     format!(
-                        "FX Constellation : ReaEQ lache dans DETACHED (glisser commun) arrive detache, sans parametre suivi ({})",
+                        "WorkStation : ReaEQ lache dans la liste arrive au bout ; son de eteint il garde ses reglages suivis, sa punaise le tient, Ctrl le copie ({})",
                         field(&st, "carry")
                     ),
                 );

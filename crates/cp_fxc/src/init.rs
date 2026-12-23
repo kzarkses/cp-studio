@@ -185,6 +185,7 @@ mod tests {
             keys::STATE,
             keys::DETACHED,
             keys::LAST,
+            keys::PIN,
             "CP_FXC_SG_PARK",
             srcmod::TRACK_KEY,
         ] {

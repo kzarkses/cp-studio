@@ -37,7 +37,7 @@ use crate::build::{
     B, Chip, F, Look, Shade, Tone, first_window, knob_depth, param_tip, rings_of, src_color,
 };
 use crate::devdisp::{self, In, MAXP};
-use crate::{Ctl, Data, FxRow, ParamRow, R, View};
+use crate::{Ctl, Data, FxRow, ParamRow, Pin, R, View};
 
 /// L'etat des devices dans la vue.
 #[derive(Debug, Default)]
@@ -369,7 +369,7 @@ pub(crate) fn device(
             let cy = r.y + 1.0 + m.py + ch / 2.0;
             let mut x = x0;
             if chain {
-                grip(b, &m, f, R::new(x, cy - m.grip_h / 2.0, m.grip_w, m.grip_h));
+                grip(b, f, R::new(x, cy - m.grip_h / 2.0, m.grip_w, m.grip_h));
                 x += m.grip_w + m.gap;
             }
             head_col(
@@ -470,23 +470,22 @@ pub(crate) fn device(
 }
 
 /// La poignee (six points) : la tirer change la place de l'effet.
-fn grip(b: &mut B, m: &M, f: &FxRow, r: R) {
-    let _ = m;
+pub(crate) fn grip(b: &mut B, f: &FxRow, r: R) {
     b.push(
         r,
         Ctl::FxGrip(f.guid.clone()),
         Look::Grip,
-        "Drag: move it in the chain",
+        "Drag: move it in the chain \u{00b7} Ctrl: a copy",
     );
 }
+
+/// Les gestes d'un en-tete d'effet.
+pub(crate) const HEAD_TIP: &str = "Click: fold \u{00b7} drag: move (Ctrl: copy) \u{00b7} Shift+click: bypass \u{00b7} Alt+click: remove";
 
 /// Le titre d'un device (la tete) : le nom de la bande, son signe, sa
 /// famille.
 fn name_tip(dv: &Dev) -> String {
-    format!(
-        "{}\nClick: fold \u{00b7} drag to the other column: in or out of ROLL \u{00b7} right-click: its menu",
-        dv.kind.spec().title
-    )
+    format!("{}\n{HEAD_TIP}", dv.kind.spec().title)
 }
 
 /// La colonne de tete : le signe et le nom, la famille, contourner et
@@ -540,34 +539,78 @@ fn head_col(b: &mut B, m: &M, dv: &Dev, col: R, cy: f32, hh: f32, sel: bool) {
     verbs(b, dv, col.x, y);
 }
 
-/// Contourner et retirer (22 x 20, 4 entre).
+/// La largeur des quatre verbes d'un device.
+fn verbs_w(b: &B) -> f32 {
+    4.0 * b.s(22.0) + 3.0 * b.tk.sp.x4
+}
+
+/// Le de, la punaise, contourner, retirer (22 x 20, 4 entre).
 fn verbs(b: &mut B, dv: &Dev, x: f32, y: f32) {
     let (w, h) = (b.s(22.0), b.s(20.0));
-    let g = &dv.f.guid;
-    b.button_ex(
-        R::new(x, y, w, h),
-        Ctl::FxVerb(g.clone(), 1),
-        "",
-        Some(Icon::Power),
-        dv.f.enabled,
-        true,
-        Tone::Power,
-        if dv.f.enabled {
-            "Bypass this FX"
+    let step = w + b.tk.sp.x4;
+    for (i, k) in [7u8, 8, 1, 6].into_iter().enumerate() {
+        verb(b, dv.f, R::new(x + step * i as f32, y, w, h), k);
+    }
+}
+
+/// Un verbe d'un effet (`Ctl::FxVerb`), le meme sur un device et sur une
+/// carte : 0 sa fenetre, 1 contourner, 5 tout ce qu'il sait faire, 6
+/// retirer, 7 son de, 8 sa punaise.
+pub(crate) fn verb(b: &mut B, f: &FxRow, r: R, k: u8) {
+    let ctl = Ctl::FxVerb(f.guid.clone(), k);
+    if k == 7 {
+        let on = !f.detached;
+        let look = crate::rollui::RLook::FxDice { on };
+        let tip = if on {
+            "ROLL changes this FX \u{00b7} click: leave it alone"
         } else {
-            "Bypassed \u{00b7} click: switch it back on"
+            "ROLL leaves this FX alone (its modulations still play) \u{00b7} click: roll it"
+        };
+        return crate::rollui::roll_item(b, r, ctl, look, tip);
+    }
+    let (icon, on, tone, tip) = match k {
+        0 => (Icon::Maximize, false, Tone::Quiet, "Open the plugin window"),
+        1 if f.enabled => (Icon::Power, true, Tone::Power, "Bypass this FX"),
+        1 => (
+            Icon::Power,
+            false,
+            Tone::Power,
+            "Bypassed \u{00b7} click: switch it back on",
+        ),
+        5 => (
+            Icon::Ellipsis,
+            false,
+            Tone::Quiet,
+            "Everything this FX can do",
+        ),
+        8 => match f.pin {
+            Pin::No => (
+                Icon::Pin,
+                false,
+                Tone::Quiet,
+                "Pin it: it keeps its place in the chain",
+            ),
+            Pin::Here => (
+                Icon::Pin,
+                true,
+                Tone::Lit,
+                "Pinned: ROLL never moves it \u{00b7} click: release it",
+            ),
+            Pin::Last => (
+                Icon::Pin,
+                true,
+                Tone::Lit,
+                "Pinned last: a new FX goes before it \u{00b7} click: release it",
+            ),
         },
-    );
-    b.button_ex(
-        R::new(x + w + b.tk.sp.x4, y, w, h),
-        Ctl::FxVerb(g.clone(), 6),
-        "",
-        Some(Icon::X),
-        false,
-        true,
-        Tone::Quiet,
-        "Remove it from the chain (Ctrl+Z brings it back)",
-    );
+        _ => (
+            Icon::X,
+            false,
+            Tone::Quiet,
+            "Remove it from the chain (Ctrl+Z brings it back)",
+        ),
+    };
+    b.button_ex(r, ctl, "", Some(icon), on, true, tone, tip);
 }
 
 /// La tete en ligne (empilee, repliee) : poignee, signe, nom, famille ; a
@@ -579,11 +622,10 @@ fn head_line(b: &mut B, m: &M, dv: &Dev, r: R, chain: bool, sel: bool) -> f32 {
     let mut x = r.x;
     if chain {
         let gh = r.h.min(m.grip_h);
-        grip(b, m, dv.f, R::new(x, r.cy() - gh / 2.0, m.grip_w, gh));
+        grip(b, dv.f, R::new(x, r.cy() - gh / 2.0, m.grip_w, gh));
         x += m.grip_w + tk.sp.x4;
     }
-    let vw = 2.0 * b.s(22.0) + tk.sp.x4;
-    let vx = r.right() - vw;
+    let vx = r.right() - verbs_w(b);
     b.push(
         R::new(x, r.y, (vx - tk.sp.x6 - x).max(0.0), r.h),
         Ctl::FxHead(dv.f.guid.clone()),
@@ -654,7 +696,7 @@ fn folded(
     );
     let free = head_line(b, m, dv, inner, chain, lit);
     // Le petit affichage, avant les verbes (s'il reste la place).
-    let vx = inner.right() - 2.0 * b.s(22.0) - tk.sp.x4 - tk.sp.x8;
+    let vx = inner.right() - verbs_w(b) - tk.sp.x8;
     let w = (vx - free).min(b.s(160.0));
     if any && w >= b.s(48.0) {
         let h = b.s(18.0);
@@ -1112,20 +1154,16 @@ fn place_line(b: &mut B, m: &M, cells: &[Vec<Cell>], x: f32, y: f32) {
     place_cells(b, m, cells.iter().flatten(), x, y);
 }
 
-/// La rangee « + Effect » au bas d'une colonne : le menu rapide d'ajout.
-pub(crate) fn add_row(b: &mut B, x: f32, y: f32, w: f32, detached: bool) -> f32 {
+/// La rangee « + Effect » au bas de la liste : le menu rapide d'ajout.
+pub(crate) fn add_row(b: &mut B, x: f32, y: f32, w: f32) -> f32 {
     let tk = b.tk;
     let h = b.s(30.0);
     let r = R::new(x, y, w, h);
     b.push(
         r,
-        Ctl::AddFx(detached),
+        Ctl::AddFx,
         Look::Panel(Shade::Drop),
-        if detached {
-            "Add an FX out of ROLL: the quick menu, with everything in it"
-        } else {
-            "Add an FX: the quick menu, with everything in it"
-        },
+        "Add an FX: the quick menu, with everything in it",
     );
     let label = "Effect";
     let iw = tk.icon.md as f32;
@@ -1143,15 +1181,16 @@ pub(crate) fn add_row(b: &mut B, x: f32, y: f32, w: f32, detached: bool) -> f32 
     y + h
 }
 
-/// Ou tomberait l'effet que sa poignee tire, dans la colonne `pool` (x0,
-/// x1) : avant quel effet (aucun : au bout de la colonne) et le y du trait
-/// (a l'ecran). Les en-tetes (`Ctl::FxHead`) disent les cartes ; la rangee
+/// Ou tomberait l'effet qu'on tire, dans la liste `pool` (x0, x1) : avant
+/// quel effet (aucun : au bout) et le y du trait (a l'ecran) ; `copy` : il
+/// reste la, sa copie peut se poser contre lui. Les en-tetes (`Ctl::FxHead`) disent les cartes ; la rangee
 /// « + Effect » dit le bout.
 pub(crate) fn grip_target(
     items: &[crate::build::Item],
     guid: &str,
     pool: (f32, f32),
     y: f32,
+    copy: bool,
 ) -> (Option<String>, Option<f32>) {
     let inside = |r: &R| r.x >= pool.0 - 0.5 && r.x < pool.1;
     let mut heads: Vec<(R, &str)> = items
@@ -1167,14 +1206,14 @@ pub(crate) fn grip_target(
     heads.dedup_by(|a, b| a.1 == b.1);
     let before = heads
         .iter()
-        .find(|(r, g)| *g != guid && r.cy() > y)
+        .find(|(r, g)| (copy || *g != guid) && r.cy() > y)
         .map(|(r, g)| (g.to_string(), r.y));
     match before {
         Some((g, top)) => (Some(g), Some(top - 1.0)),
         None => {
             let end = items
                 .iter()
-                .filter(|i| matches!(i.ctl, Ctl::AddFx(_)) && inside(&i.r) && i.r.h > 24.0)
+                .filter(|i| i.ctl == Ctl::AddFx && inside(&i.r) && i.r.h > 24.0)
                 .map(|i| i.r.y)
                 .fold(f32::MAX, f32::min);
             (None, (end < f32::MAX).then_some(end))
@@ -1182,15 +1221,10 @@ pub(crate) fn grip_target(
     }
 }
 
-/// La place de depart d'un effet tire : sa colonne (l'en-tete de sa carte
-/// dit ou elle est).
-pub(crate) fn pool_of(items: &[crate::build::Item], guid: &str) -> Option<(f32, f32)> {
-    let head = items
-        .iter()
-        .find(|i| matches!(&i.ctl, Ctl::FxGrip(g) if g == guid))?;
+/// Les bords (x) de la liste des effets.
+pub(crate) fn list_span(items: &[crate::build::Item]) -> Option<(f32, f32)> {
     items
         .iter()
-        .filter(|i| matches!(i.ctl, Ctl::Pool(_)))
-        .find(|i| head.r.cx() >= i.r.x && head.r.cx() < i.r.right())
+        .find(|i| i.ctl == Ctl::FxList)
         .map(|i| (i.r.x, i.r.right()))
 }

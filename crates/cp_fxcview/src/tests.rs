@@ -14,6 +14,7 @@ use cp_ui::{Button, Ev, IconCache, Mods, Theme};
 
 use super::*;
 use crate::panels::SRC;
+use cp_ui::Icon;
 
 mod amp;
 mod axis;
@@ -103,6 +104,7 @@ fn world() -> World {
             name: name.into(),
             enabled: g != "{B}",
             detached: g == "{C}",
+            pin: crate::Pin::No,
             params,
             hidden: if g == "{A}" { 2080 } else { 0 },
             house: false,
@@ -347,7 +349,7 @@ fn every_control_is_where_it_is_drawn() {
                     | Ctl::AxisDot(_)
                     | Ctl::DockHandle
             )
-            && !matches!(it.ctl, Ctl::FxHead(_) | Ctl::Pool(_))
+            && !matches!(it.ctl, Ctl::FxHead(_) | Ctl::FxList)
         {
             panic!("{:?} at ({x}, {y}) gives {got:?}", it.ctl);
         }
@@ -757,7 +759,7 @@ fn a_blank_track_says_so_and_offers_two_starts() {
     let mut v = fx_view();
     v.ext_drop = Some((700.0, 400.0));
     b.shot(&mut v, &blank, "blank_drop");
-    assert_eq!(v.drop_place(700.0, 400.0), (false, None));
+    assert_eq!(v.drop_place(700.0, 400.0), None);
     // Etroite et basse (ancree) : tout tient dans la fenetre.
     for (vw, vh) in [(1500.0, 130.0), (420.0, 700.0), (420.0, 110.0)] {
         let mut v = View::new();
@@ -1016,7 +1018,7 @@ fn a_drop_from_another_view_finds_its_place() {
     v.layouts[2] = v.layout.clone();
     v.show_panel("fx");
     v.layout(&d, &th, 1500.0, 1200.0);
-    // Juste au-dessus de l'en-tete de « Valhalla Delay » (ROLL) : avant lui.
+    // Juste au-dessus de l'en-tete de « Valhalla Delay » : avant lui.
     let hb = v
         .items()
         .iter()
@@ -1024,15 +1026,14 @@ fn a_drop_from_another_view_finds_its_place() {
         .map(|i| i.r)
         .min_by(|a, b| a.y.total_cmp(&b.y))
         .unwrap();
-    let (det, before) = v.drop_place(hb.cx(), hb.y - 2.0);
-    assert!(!det);
+    let before = v.drop_place(hb.cx(), hb.y - 2.0);
     assert_eq!(before.as_deref(), Some("{B}"));
-    // Sous le dernier effet de DETACHED : a la fin, detache.
-    let pool = rect(&v, &Ctl::Pool(true));
-    assert_eq!(v.drop_place(pool.cx(), pool.bottom() - 2.0), (true, None));
-    // Hors des colonnes (le pad) : ROLL, a la fin.
+    // Sous le dernier effet : a la fin.
+    let list = rect(&v, &Ctl::FxList);
+    assert_eq!(v.drop_place(list.cx(), list.bottom() - 2.0), None);
+    // Hors de la liste (le pad) : a la fin.
     let pad = rect(&v, &Ctl::Pad);
-    assert_eq!(v.drop_place(pad.cx(), pad.cy()), (false, None));
+    assert_eq!(v.drop_place(pad.cx(), pad.cy()), None);
     // Survolee : un trait marque la place.
     let n = v.items().len();
     v.ext_drop = Some((hb.cx(), hb.y - 2.0));
@@ -2103,6 +2104,7 @@ fn a_hidden_source_still_names_its_links() {
         name: "Source".into(),
         enabled: true,
         detached: false,
+        pin: crate::Pin::No,
         params: vec![ParamRow {
             key: pkey("{SRC}", 5),
             index: 5,
@@ -2441,7 +2443,6 @@ fn calibrate_text_estimate() {
         "X 0.70",
         "Y 0.35",
         "2 / 12",
-        "DETACHED",
         "ROLL",
         "Pro-Q 3",
         "Valhalla Delay",

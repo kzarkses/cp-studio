@@ -120,6 +120,9 @@ pub enum Tone {
     /// Une icone discrete sans fond (retirer, eteindre) : le texte estompe,
     /// une case posee au survol.
     Quiet,
+    /// [`Tone::Quiet`] allumee : l'icone d'accent, toujours sans fond (la
+    /// punaise d'un effet).
+    Lit,
     /// Une icone sur une case posee et bordee (retourner, effacer une
     /// forme) : celle d'un bouton nomme.
     Raised,
@@ -2233,125 +2236,48 @@ fn params_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     b.push(clip, Ctl::None, Look::Clip(0), "");
     b.clip = Some(0);
     b.dy = v.scroll[0];
-    // La maquette : 8 px entre les colonnes, 4 px entre l'en-tete et les
-    // cartes et entre deux cartes.
-    let gap = tk.sp.x8;
+    // Une seule liste, dans l'ordre de la chaine ; 4 px entre deux cartes.
     let cg = tk.sp.x4;
     let list = R::new(r.x, r.y, r.w, (r.h - tk.inset.panel).max(0.0));
-    // DETACHED vide : une colonne etroite ; sinon un tiers.
-    let any_detached = d.fx.iter().any(|f| f.detached);
-    let dw = if any_detached {
-        ((list.w - gap) * 0.34)
-            .max(b.s(230.0))
-            .min((list.w - gap) * 0.45)
-            .floor()
-    } else {
-        b.s(170.0).min(list.w * 0.3).floor()
-    };
-    let lw = list.w - gap - dw;
-    let pools = [
-        (false, R::new(list.x, list.y, lw, list.h)),
-        (true, R::new(list.x + lw + gap, list.y, dw, list.h)),
-    ];
-    let mut tallest = 0.0f32;
-    let bh = tk.h.sm;
-    for (detached, pr) in pools {
-        // La colonne entiere recoit un en-tete tire (les effets, poses
-        // ensuite, l'emportent pour la souris). Elle a le fond du panneau ;
-        // tiree dessus, elle s'allume.
-        let moving = v
-            .moving_fx()
-            .is_some_and(|g| d.fx.iter().any(|f| f.guid == g && f.detached != detached));
-        // Des effets tires d'une autre vue (le navigateur) au-dessus de la
-        // colonne : elle s'allume.
-        let col = R::new(pr.x, pr.y, pr.w, pr.h.max(b.s(40.0)));
-        let ext_here = v.ext_drop.is_some_and(|(x, y)| col.has(x, y));
-        b.push(
-            R::new(pr.x, pr.y + b.dy, pr.w, pr.h.max(b.s(40.0))),
-            Ctl::Pool(detached),
-            Look::Panel(if moving || ext_here {
-                Shade::Tint(c.accent.fade(0.12))
-            } else {
-                Shade::Nothing
-            }),
-            "",
-        );
-        let mut y = pr.y;
-        let n = d.fx.iter().filter(|f| f.detached == detached).count();
-        let (label, tip) = if detached {
-            (
-                "DETACHED",
-                "FX that ROLL leaves alone: nothing is re-rolled and they keep their place in the chain",
-            )
+    let field = R::new(list.x, list.y, list.w, list.h.max(b.s(40.0)));
+    // Des effets tires d'une autre vue au-dessus d'elle : elle s'allume.
+    let lit = v.ext_drop.is_some_and(|(x, y)| field.has(x, y));
+    b.push(
+        R::new(field.x, field.y + b.dy, field.w, field.h),
+        Ctl::FxList,
+        Look::Panel(if lit {
+            Shade::Tint(c.accent.fade(0.12))
         } else {
-            (
-                "ROLL",
-                "FX that ROLL re-rolls: tracked params, bases, ranges, X/Y, invert, sources, bypass and chain order",
-            )
-        };
-        // L'en-tete de la maquette : 20 px, 10 / 600 espace, le compte, et
-        // l'ajout a droite.
+            Shade::Nothing
+        }),
+        "",
+    );
+    let mut y = list.y;
+    if d.fx.is_empty() {
+        let dh = (list.h - tk.sp.x4).max(b.s(80.0)).min(b.s(240.0));
+        // La zone vide est un bouton : un clic ouvre le menu d'ajout (elle
+        // recoit aussi un depot).
         b.push(
-            R::new(pr.x, y, (pr.w - bh - tk.sp.x4).max(0.0), bh),
-            Ctl::None,
-            Look::Text {
-                s: format!("{label} {n}"),
-                font: F::CapsSm,
-                color: c.dim,
-                align: Align::Left,
-            },
-            tip,
+            R::new(list.x, y, list.w, dh),
+            Ctl::AddFx,
+            Look::Panel(Shade::Drop),
+            "Add an FX (or drop one here)",
         );
-        b.icon_btn(
-            R::new(pr.right() - bh, y, bh, bh),
-            Ctl::AddFx(detached),
-            Icon::Plus,
-            false,
-            if detached {
-                "Add an FX out of ROLL"
-            } else {
-                "Add an FX to ROLL"
-            },
-        );
-        y += bh + cg;
-        if n == 0 {
-            let dh = (pr.h - (y - pr.y) - tk.sp.x4)
-                .max(b.s(80.0))
-                .min(b.s(240.0));
-            // La zone vide est un bouton : un clic ouvre le menu d'ajout,
-            // comme le petit + de la colonne (elle recoit aussi un depot).
-            b.push(
-                R::new(pr.x, y, pr.w, dh),
-                Ctl::AddFx(detached),
-                Look::Panel(Shade::Drop),
-                if detached {
-                    "Add an FX out of ROLL (or drop one here)"
-                } else {
-                    "Add an FX to ROLL (or drop one here)"
-                },
-            );
-            b.glyph(
-                R::new(pr.x, y, pr.w, dh),
-                if detached { Icon::Download } else { Icon::Plus },
-                c.disabled,
-            );
-            y += dh;
+        b.glyph(R::new(list.x, y, list.w, dh), Icon::Plus, c.disabled);
+        y += dh;
+    } else {
+        // Nos effets en devices, les autres en cartes ; au bout, « + Effect »
+        // (le menu rapide).
+        for f in d.fx {
+            y = crate::device::card(b, v, d, f, R::new(list.x, y, list.w, 0.0), clip, true) + cg;
         }
-        // Dans l'ordre de la chaine : nos effets en devices, les autres en
-        // cartes ; au bout, « + Effect » (le menu rapide).
-        for f in d.fx.iter().filter(|f| f.detached == detached) {
-            y = crate::device::card(b, v, d, f, R::new(pr.x, y, pr.w, 0.0), clip, true);
-            y += cg;
-        }
-        if n > 0 {
-            y = crate::device::add_row(b, pr.x, y, pr.w, detached) + cg;
-        }
-        tallest = tallest.max(y - pr.y);
+        y = crate::device::add_row(b, list.x, y, list.w) + cg;
     }
+    let tallest = y - list.y;
     // La place du lacher d'un depot venu d'ailleurs : un trait avant l'effet
-    // vise (a la fin de la colonne, la colonne allumee suffit).
+    // vise (a la fin, la liste allumee suffit).
     if let Some((x, y)) = v.ext_drop {
-        if let (_, Some(g)) = crate::drop_place(&b.items, x, y) {
+        if let Some(g) = crate::drop_place(&b.items, x, y) {
             let head = b
                 .items
                 .iter()
@@ -2370,10 +2296,10 @@ fn params_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             }
         }
     }
-    // La place ou tomberait un device tire par sa poignee : un trait.
+    // La place ou tomberait un effet qu'on tire : un trait.
     if let Some((g, gy)) = &v.dev.grip {
-        if let Some(pool) = crate::device::pool_of(&b.items, g) {
-            if let (_, Some(ly)) = crate::device::grip_target(&b.items, g, pool, *gy) {
+        if let Some(pool) = crate::device::list_span(&b.items) {
+            if let (_, Some(ly)) = crate::device::grip_target(&b.items, g, pool, *gy, false) {
                 let lh = b.s(2.0).max(2.0);
                 b.push(
                     R::new(pool.0, ly - cg * 0.5 - lh * 0.5 + b.dy, pool.1 - pool.0, lh),
@@ -2410,7 +2336,7 @@ pub(crate) fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, li
     let head_h = hh + 2.0;
     let folded = v.folded.contains(&f.guid);
     let rows = shown_rows(v, d, f);
-    let cols = if r.w >= b.s(2.0 * 250.0) { 2 } else { 1 };
+    let cols = ((r.w / b.s(250.0)).floor() as usize).clamp(1, 4);
     let cell_h = tk.h.xl + 1.0;
     let n_rows = rows.len().div_ceil(cols);
     let body_h = if folded {
@@ -2435,10 +2361,7 @@ pub(crate) fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, li
         } else {
             Shade::Head { fx: true }
         }),
-        &format!(
-            "{}\nClick: fold · drag to the other column: in or out of ROLL",
-            f.name
-        ),
+        &format!("{}\n{}", f.name, crate::device::HEAD_TIP),
     );
     let tracked = f
         .params
@@ -2449,7 +2372,10 @@ pub(crate) fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, li
     // verbes a droite (20 px, 4 px a droite).
     let hy = y + 1.0;
     let g5 = tk.sp.x5;
-    let mut x = r.x + 1.0 + tk.s(6.0);
+    let gw = tk.s(14.0);
+    let gh = tk.s(18.0);
+    crate::device::grip(b, f, R::new(r.x + tk.s(3.0), hy + (hh - gh) / 2.0, gw, gh));
+    let mut x = r.x + tk.s(3.0) + gw + tk.sp.x4;
     let isz = tk.icon.sm as f32;
     b.glyph(
         R::new(x, hy, isz, hh),
@@ -2466,11 +2392,11 @@ pub(crate) fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, li
     let name_min = b.s(90.0);
     let fits = |n: f32| r.w - (x - r.x) - n * (ic + vg) - b.s(12.0) >= name_min + b.s(60.0);
     let verbs: &[u8] = if fits(6.0) {
-        &[0, 1, 2, 3, 4, 5]
-    } else if fits(3.0) {
-        &[0, 1, 5]
+        &[0, 7, 8, 1, 5, 6]
+    } else if fits(4.0) {
+        &[7, 8, 1, 5]
     } else {
-        &[5]
+        &[1, 5]
     };
     let verbs_w = verbs.len() as f32 * (ic + vg);
     let avail = (r.w - (x - r.x) - verbs_w - b.s(8.0)).max(b.s(40.0));
@@ -2493,10 +2419,7 @@ pub(crate) fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, li
             color: if f.enabled { c.bright } else { c.disabled },
             align: Align::Left,
         },
-        &format!(
-            "{}\nClick: fold · drag to the other column: in or out of ROLL",
-            f.name
-        ),
+        &format!("{}\n{}", f.name, crate::device::HEAD_TIP),
     );
     x += name_w + g5;
     let ph = tk.s(14.0);
@@ -2526,33 +2449,10 @@ pub(crate) fn fx_group(b: &mut B, v: &View, d: &Data, f: &crate::FxRow, r: R, li
             Align::Left,
         );
     }
-    let tips = [
-        "Open the plugin window",
-        "Bypass this FX",
-        "Roll X / Y on the tracked params",
-        "Roll ranges on the tracked params",
-        "Roll bases on the tracked params",
-        "Everything this FX can do",
-    ];
     let nv = verbs.len();
     for (j, &k) in verbs.iter().enumerate() {
         let ix = r.right() - 1.0 - tk.sp.x4 - ic - (ic + vg) * (nv - 1 - j) as f32;
-        b.push(
-            R::new(ix, hy + (hh - ic) / 2.0, ic, ic),
-            Ctl::FxVerb(f.guid.clone(), k),
-            Look::Button {
-                label: String::new(),
-                icon: Some(crate::verb_icon(k)),
-                on: k == 1 && f.enabled,
-                enabled: true,
-                tone: if k == 1 && !f.enabled {
-                    Tone::Amber
-                } else {
-                    Tone::Normal
-                },
-            },
-            tips[k as usize],
-        );
+        crate::device::verb(b, f, R::new(ix, hy + (hh - ic) / 2.0, ic, ic), k);
     }
     if folded {
         return y + card_h;

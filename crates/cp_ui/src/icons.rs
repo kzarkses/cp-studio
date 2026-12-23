@@ -100,6 +100,8 @@ pub enum Icon {
     Tag,
     /// Le navigateur d'effets : une piece de puzzle.
     Puzzle,
+    /// Un effet garde sa place dans la chaine : une punaise.
+    Pin,
     /// Tenir une piste (FX Constellation).
     Lock,
     LockOpen,
@@ -333,6 +335,9 @@ impl Icon {
             }
             Icon::Tag => {
                 r#"<path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z" /><circle cx="7.5" cy="7.5" r="1.2" />"#
+            }
+            Icon::Pin => {
+                r#"<path d="M12 17v5" /><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />"#
             }
             Icon::Lock => {
                 r#"<rect width="18" height="11" x="3" y="11" rx="2" ry="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" />"#
@@ -655,6 +660,7 @@ mod tests {
             Icon::Link,
             Icon::Tag,
             Icon::Puzzle,
+            Icon::Pin,
             Icon::Lock,
             Icon::LockOpen,
             Icon::Save,

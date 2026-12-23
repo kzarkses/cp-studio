@@ -235,14 +235,18 @@ impl App {
         self.fxc_init_seq(t);
         self.fxc_init_keys(t);
         self.fxc_init_bridge(t);
-        let last = self.fxc_last_of(t);
-        let alive: Vec<String> = last
-            .iter()
-            .filter(|g| r.xc_fx_index(t, g).is_some())
-            .cloned()
-            .collect();
-        if alive.len() != last.len() {
-            r.xc_set_track_ext(t, keys::LAST, &alive.join(" "));
+        for (key, list) in [
+            (keys::LAST, self.fxc_last_of(t)),
+            (keys::PIN, self.fxc_pinned_here(t)),
+        ] {
+            let alive: Vec<String> = list
+                .iter()
+                .filter(|g| r.xc_fx_index(t, g).is_some())
+                .cloned()
+                .collect();
+            if alive.len() != list.len() {
+                r.xc_set_track_ext(t, key, &alive.join(" "));
+            }
         }
         // 7. La table de CP Source (vide), le moteur du pad, l'etat.
         self.fxc.srcmod_dirty = true;

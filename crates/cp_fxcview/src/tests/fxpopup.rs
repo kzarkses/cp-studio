@@ -182,7 +182,7 @@ fn the_quick_add_popup_as_on_the_mockup() {
     v.layout = v.layouts[1].clone();
     v.show_panel("fx");
     b.shot(&mut v, &d, "fxpopup_under");
-    let plus = rect(&v, &Ctl::AddFx(false));
+    let plus = rect(&v, &Ctl::AddFx);
     v.open_pop(Pop::quick(0, mock(), plus.x + plus.w * 0.5, plus.bottom()));
     b.shot(&mut v, &d, "fxpopup");
     // La recherche : la meme rangee dans chaque section, surlignee.

@@ -244,11 +244,13 @@ impl App {
         (moving, clock, worst)
     }
 
-    /// Le glisser commun : ReaEQ lache dans la colonne DETACHED de la vraie
-    /// fenetre arrive sur la piste, detache, sans parametre suivi. Rend
-    /// « 1 » si tout y est, sinon ce qui manque.
+    /// Le glisser commun : ReaEQ lache au bas de la liste de la vraie fenetre
+    /// arrive au bout de la chaine ; son de eteint, ROLL le laisse et ses
+    /// parametres suivis restent ; sa punaise le tient quand la chaine se
+    /// melange ; Ctrl en fait une copie. Rend « 1 » si tout y est, sinon ce
+    /// qui manque.
     fn fxc_selftest_carry(&mut self) -> String {
-        let r = self.r;
+        use cp_fxcview::Pin;
         let Some(t) = self.fxc.tk else {
             return "no_track".into();
         };
@@ -264,37 +266,87 @@ impl App {
         };
         self.fxc.view.mark_full();
         self.fxc_render(true);
-        let Some(pool) = self
+        let Some(list) = self
             .fxc
             .view
             .items()
             .iter()
-            .find(|i| i.ctl == Ctl::Pool(true))
+            .find(|i| i.ctl == Ctl::FxList)
             .map(|i| i.r)
         else {
-            return "no_pool".into();
+            return "no_list".into();
         };
-        let before = r.xc_fx_count(t);
+        let guids = |a: &App| -> Vec<String> {
+            (0..a.r.xc_fx_count(t))
+                .filter_map(|i| a.r.xc_fx_guid(t, i))
+                .collect()
+        };
+        let before = guids(self);
         let p = crate::carry::Payload::Plugins(vec![eq]);
-        let took = self.fxc_takes(&p) && self.fxc_carry_drop(p, pool.cx(), pool.bottom() - 2.0);
-        let after = r.xc_fx_count(t);
-        let g = after
-            .checked_sub(1)
-            .and_then(|i| r.xc_fx_guid(t, i))
-            .unwrap_or_default();
-        let guid = self.fxc.guid.clone();
-        let det = self.fxc_detached_of(&guid).contains(&g);
-        let free = !self.fxc.t.tracked().any(|(k, _)| k.starts_with(&g));
-        if took && after == before + 1 && det && free {
+        let took = self.fxc_takes(&p) && self.fxc_carry_drop(p, list.cx(), list.bottom() - 2.0);
+        let Some(g) = guids(self).into_iter().find(|g| !before.contains(g)) else {
+            return format!("took{}_none", took as u8);
+        };
+        let mut miss: Vec<&str> = Vec::new();
+        let mut want = |ok: bool, what: &'static str| {
+            if !ok {
+                miss.push(what);
+            }
+        };
+        let row = |a: &App| a.fxc.rows.iter().find(|x| x.guid == g).cloned();
+        want(took && guids(self).len() == before.len() + 1, "one");
+        want(self.fxc.rows.last().is_some_and(|x| x.guid == g), "end");
+        want(row(self).is_some_and(|x| !x.detached), "dice_on");
+        // Le de eteint : ROLL le laisse, ce qui est suivi le reste.
+        let key = cp_fxc::model::pkey(&g, 1);
+        self.fxc.t.param_mut(&key).sel = true;
+        self.fxc_fx_verb(&g, 7);
+        want(row(self).is_some_and(|x| x.detached), "dice_off");
+        want(!self.fxc_pool().1.contains(&g), "left");
+        want(self.fxc.t.params.get(&key).is_some_and(|p| p.sel), "kept");
+        self.fxc_fx_verb(&g, 7);
+        want(self.fxc_pool().1.contains(&g), "rolled");
+        // La punaise du dernier : en fin de chaine. Ailleurs : sur place.
+        self.fxc_fx_verb(&g, 8);
+        want(self.fxc_pin_of(t, &g) == Pin::Last, "pin_last");
+        self.fxc_fx_verb(&g, 8);
+        want(self.fxc_pin_of(t, &g) == Pin::No, "pin_off");
+        // Une copie juste avant lui, meme effet, un autre GUID.
+        self.fxc_copy_fx(&g, Some(&g));
+        let copy = guids(self)
+            .into_iter()
+            .find(|x| *x != g && !before.contains(x));
+        want(copy.is_some(), "copy");
+        if let Some(c) = &copy {
+            let at = |a: &App, g: &str| a.r.xc_fx_index(t, g);
+            want(at(self, c) < at(self, &g), "copy_place");
+            self.fxc_fx_verb(c, 8);
+            want(self.fxc_pin_of(t, c) == Pin::Here, "pin_here");
+            let here = at(self, c);
+            let fxs = self.fxc_pool().1;
+            let mut still = true;
+            for _ in 0..6 {
+                self.fxc_shuffle(&fxs);
+                still &= at(self, c) == here;
+            }
+            want(still, "pin_holds");
+            self.fxc_scan_chain();
+            self.fxc_fx_verb(c, 6);
+            want(at(self, c).is_none(), "copy_gone");
+        }
+        // Comme les phases suivantes l'attendent : au bout, sans parametre
+        // suivi, laisse par ROLL.
+        self.fxc_reorder(&g, None);
+        for (k, p) in self.fxc.t.params.iter_mut() {
+            if k.starts_with(&g) {
+                p.sel = false;
+            }
+        }
+        self.fxc_set_detached(&g, true);
+        if miss.is_empty() {
             "1".into()
         } else {
-            format!(
-                "took{}_added{}_det{}_free{}",
-                took as u8,
-                after - before,
-                det as u8,
-                free as u8
-            )
+            miss.join("_")
         }
     }
 
@@ -727,7 +779,7 @@ impl App {
             a.fxc.view.mark_full();
             a.fxc_render(true);
             let has = |c: Ctl| a.fxc.view.items().iter().any(|i| i.ctl == c);
-            has(Ctl::StartFx) && has(Ctl::StartSynth) && !has(Ctl::Pool(false))
+            has(Ctl::StartFx) && has(Ctl::StartSynth) && !has(Ctl::FxList)
         };
         let undo = |a: &mut App| {
             // 40029 : annuler.
@@ -1213,6 +1265,7 @@ impl App {
             keys::STATE,
             keys::DETACHED,
             keys::LAST,
+            keys::PIN,
             cp_fxc::srcmod::TRACK_KEY,
         ];
         for k in cp_fxc::init::CLEARED_KEYS.iter().chain(kept.iter()) {

@@ -37,6 +37,7 @@ fn house_row(g: &str, kind: Kind, set: &[(usize, f64)]) -> FxRow {
         name: format!("CP - {}", kind.spec().title),
         enabled: true,
         detached: false,
+        pin: crate::Pin::No,
         params,
         hidden: 0,
         house: true,
@@ -51,6 +52,7 @@ fn third_row(g: &str, name: &str, n: usize) -> FxRow {
         name: name.into(),
         enabled: true,
         detached: false,
+        pin: crate::Pin::No,
         params: (0..n)
             .map(|i| ParamRow {
                 key: pkey(g, i),
@@ -330,9 +332,9 @@ fn devices_and_cards_alternate_in_chain_order() {
     );
     // Au bout, « + Effect » : le menu rapide.
     assert!(
-        v.items().iter().any(
-            |i| i.ctl == Ctl::AddFx(false) && matches!(i.look, Look::Panel(build::Shade::Drop))
-        )
+        v.items()
+            .iter()
+            .any(|i| i.ctl == Ctl::AddFx && matches!(i.look, Look::Panel(build::Shade::Drop)))
     );
 }
 
@@ -458,6 +460,72 @@ fn the_grip_moves_a_device_in_the_chain() {
         v.event(&up(g.cx(), g.cy() + 6.0, Button::Left, none())),
         Some(Act::Changed)
     );
+}
+
+/// L'en-tete d'un effet, un device ou une carte : le tirer le deplace, Ctrl
+/// en pose une copie, Alt+clic le retire, Maj+clic le contourne.
+#[test]
+fn an_effect_header_has_the_same_modifiers_everywhere() {
+    let th = Theme::dark(1.0);
+    let w = mock_world();
+    let p = plan(&w.t, &mock_chain(&w), &Ctx::default());
+    let d = data(&w, &p);
+    let mut v = fx_only();
+    let ctrl = Mods {
+        ctrl: true,
+        ..none()
+    };
+    let alt = Mods {
+        alt: true,
+        ..none()
+    };
+    let shift = Mods {
+        shift: true,
+        ..none()
+    };
+    // Un device, une carte (Pro-Q 3).
+    for g in ["{DLY}", "{PQ3}"] {
+        let head = Ctl::FxHead(g.into());
+        for (m, want) in [
+            (none(), head.clone()),
+            (alt, Ctl::FxVerb(g.into(), 6)),
+            (shift, Ctl::FxVerb(g.into(), 1)),
+        ] {
+            v.layout(&d, &th, 1440.0, 760.0);
+            let r = rect(&v, &head);
+            let (x, y) = (r.x + 40.0, r.y + 10.0);
+            assert_eq!(v.hit(x, y), head, "{g}");
+            v.event(&down(x, y, Button::Left, m));
+            assert_eq!(
+                v.event(&up(x, y, Button::Left, m)),
+                Some(Act::Click(want, m))
+            );
+        }
+        for (m, want) in [
+            (none(), Act::ReorderFx(g.into(), Some("{DST}".into()))),
+            (ctrl, Act::CopyFx(g.into(), Some("{DST}".into()))),
+        ] {
+            v.layout(&d, &th, 1440.0, 760.0);
+            let r = rect(&v, &head);
+            let ty = rect(&v, &Ctl::FxHead("{DST}".into())).y + 2.0;
+            v.event(&down(r.x + 40.0, r.y + 10.0, Button::Left, m));
+            v.event(&mv(r.x + 40.0, ty, m));
+            assert_eq!(v.event(&up(r.x + 40.0, ty, Button::Left, m)), Some(want));
+        }
+    }
+    // Le de et la punaise, sur les deux.
+    for g in ["{DLY}", "{PQ3}"] {
+        for k in [7u8, 8] {
+            v.layout(&d, &th, 1440.0, 760.0);
+            let c = Ctl::FxVerb(g.into(), k);
+            let r = rect(&v, &c);
+            v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+            assert_eq!(
+                v.event(&up(r.cx(), r.cy(), Button::Left, none())),
+                Some(Act::Click(c, none()))
+            );
+        }
+    }
 }
 
 #[test]
@@ -592,11 +660,15 @@ fn boards_of_device_states() {
     let mut w = mock_world();
     // La Distortion contournee.
     w.fx[1].enabled = false;
+    w.fx[2].detached = true;
+    w.fx[2].pin = crate::Pin::Here;
+    w.fx.last_mut().unwrap().pin = crate::Pin::Last;
     let p = plan(&w.t, &mock_chain(&w), &Ctx::default());
     let d = data(&w, &p);
     let th = Theme::dark(1.0);
     let mut v = fx_only();
-    // Le Delay replie ; la Reverb tiree au-dessus du Compressor.
+    // Le Delay replie ; la Reverb tiree au-dessus du Compressor ; un de
+    // eteint, deux punaises.
     v.folded.insert("{DLY}".into());
     v.layout(&d, &th, 1440.0, 760.0);
     let cmp = rect(&v, &Ctl::FxGrip("{CMP}".into()));

@@ -12,6 +12,7 @@ fn fxrow(g: &str, name: &str, format: &str, house: bool, names: &[&str]) -> FxRo
         name: name.into(),
         enabled: true,
         detached: false,
+        pin: crate::Pin::No,
         params: names
             .iter()
             .enumerate()
@@ -819,10 +820,7 @@ fn the_palette_uses_the_usual_actions() {
         v.event(&up(r.cx(), r.cy(), Button::Left, none()))
     };
     let (_, r) = find(&v, "Add effect");
-    assert_eq!(
-        click(&mut v, r),
-        Some(Act::Click(Ctl::AddFx(false), none()))
-    );
+    assert_eq!(click(&mut v, r), Some(Act::Click(Ctl::AddFx, none())));
     let (_, r) = find(&v, "Shape");
     assert_eq!(click(&mut v, r), Some(Act::Click(Ctl::ModAdd(0), none())));
     // Pas de sequenceur : son geste de toujours le pose.
@@ -840,7 +838,7 @@ fn the_palette_uses_the_usual_actions() {
     v.event(&mv(f.cx(), f.cy(), none()));
     assert_eq!(
         v.event(&up(f.cx(), f.cy(), Button::Left, none())),
-        Some(Act::Click(Ctl::AddFx(false), none()))
+        Some(Act::Click(Ctl::AddFx, none()))
     );
     // La recherche filtre.
     let s = rect(&v, &Ctl::PalFind);
@@ -1040,7 +1038,7 @@ fn every_patch_control_is_where_it_is_drawn() {
             );
             let under = matches!(
                 it.ctl,
-                Ctl::PatchField | Ctl::PatchNode(_) | Ctl::FxHead(_) | Ctl::Pool(_)
+                Ctl::PatchField | Ctl::PatchNode(_) | Ctl::FxHead(_) | Ctl::FxList
             );
             assert!(
                 got == it.ctl || (over && under),

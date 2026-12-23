@@ -11,7 +11,7 @@
 //! ```text
 //! ┌ barre de commande : preset ‹ › 💾 · snapshot ‹ › + · Lock · Single|Granular · Manual|Walk|Figures ┐
 //! ├ gauche ─────┬ centre : Effects | Source | Sequencer ─────────────┬ droite : sources ─┤
-//! │ pad, pied,  │  pools ROLL / DETACHED, effets, parametres          │ Track|Global|Links│
+//! │ pad, pied,  │  la chaine d'effets, leurs parametres               │ Track|Global|Links│
 //! │ navigation, │                                                     │ tuiles, slot      │
 //! │ ROLL, macros│  clavier                                            │                   │
 //! └ barre d'etat : comptes · Release all links · Stop all engines · PAD ← X Y ─────────────┘
@@ -39,29 +39,23 @@ mod start;
 pub use source::{band, band_layer};
 pub use start::Blank;
 
-/// La colonne et l'effet sous un point (voir [`View::drop_place`]) : la
-/// colonne sous le point, puis le premier en-tete d'effet de cette colonne
-/// plus bas que le point.
-pub(crate) fn drop_place(items: &[Item], x: f32, y: f32) -> (bool, Option<String>) {
-    let Some(pool) = items
+/// L'effet avant lequel tombe un depot (voir [`View::drop_place`]) : le
+/// premier en-tete d'effet plus bas que le point.
+pub(crate) fn drop_place(items: &[Item], x: f32, y: f32) -> Option<String> {
+    let list = items
         .iter()
         .rev()
-        .find(|i| matches!(i.ctl, Ctl::Pool(_)) && i.r.has(x, y))
-    else {
-        return (false, None);
-    };
-    let detached = matches!(pool.ctl, Ctl::Pool(true));
-    let before = items
+        .find(|i| i.ctl == Ctl::FxList && i.r.has(x, y))?;
+    items
         .iter()
         .filter_map(|i| match &i.ctl {
-            Ctl::FxHead(g) if i.r.x >= pool.r.x && i.r.x < pool.r.right() && i.r.cy() > y => {
+            Ctl::FxHead(g) if i.r.x >= list.r.x && i.r.x < list.r.right() && i.r.cy() > y => {
                 Some((i.r.y, g.clone()))
             }
             _ => None,
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, g)| g);
-    (detached, before)
+        .map(|(_, g)| g)
 }
 
 #[cfg(test)]
@@ -80,7 +74,7 @@ use cp_ui::handle::{DockTabs, HANDLE_DRAG_PX, Press};
 /// Ce que la souris allume dans les onglets (`DockTabs::lit`).
 type DockLit = (Option<usize>, bool, Option<usize>);
 use cp_ui::pop::{Out, Pop};
-use cp_ui::{Button, Ev, Icon, Mods, Theme, vk};
+use cp_ui::{Button, Ev, Mods, Theme, vk};
 
 use crate::patch::ZONES;
 
@@ -139,13 +133,28 @@ pub struct ParamRow {
     pub steps: u8,
 }
 
+/// La punaise d'un effet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pin {
+    #[default]
+    No,
+    /// Il garde sa place quand ROLL melange la chaine.
+    Here,
+    /// Toujours en fin de chaine : ce qu'on ajoute se pose avant lui.
+    Last,
+}
+
 /// Un effet montre.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FxRow {
     pub guid: String,
     pub name: String,
     pub enabled: bool,
+    /// Son de eteint : ROLL le laisse (ses reglages, son etat, sa place).
+    /// Ses modulations, ses liens et le pad n'en savent rien.
     pub detached: bool,
+    /// Sa punaise.
+    pub pin: Pin,
     pub params: Vec<ParamRow>,
     /// Les parametres que les mots caches retirent de la liste.
     pub hidden: usize,
@@ -522,17 +531,18 @@ pub enum Ctl {
     MacroDot(u8),
     // Le centre.
     Tab(u8),
-    /// La colonne d'un pool (vrai : DETACHED), la ou un en-tete se pose.
-    Pool(bool),
-    AddFx(bool),
+    /// La liste des effets (un depot s'y pose).
+    FxList,
+    AddFx,
     CollapseAll,
     UntrackAll,
     Values,
     FxHead(String),
     /// Les verbes d'un effet : 0 fenetre, 1 contourner, 2 X/Y, 3 portees,
-    /// 4 bases, 5 menu, 6 retirer de la chaine.
+    /// 4 bases, 5 menu, 6 retirer de la chaine, 7 son de (ROLL le tire ou
+    /// le laisse), 8 sa punaise.
     FxVerb(String, u8),
-    /// La poignee d'un device maison (son GUID) : la tirer change sa place
+    /// La poignee d'un effet (son GUID) : la tirer change sa place
     /// dans la chaine. La vue s'en charge (`Act::ReorderFx`).
     FxGrip(String),
     /// Une case de la queue d'un device : poser ce parametre (sa cle) a
@@ -824,11 +834,11 @@ pub enum Act {
     /// fermer sa vue.
     DockClose(usize),
     ViewMenu(f32, f32),
-    /// Un en-tete d'effet tire dans l'autre colonne : (GUID, hors de ROLL).
-    MoveFx(String, bool),
-    /// Un device tire par sa poignee : sa nouvelle place dans la chaine,
-    /// avant cet effet (aucun : au bout de sa colonne).
+    /// Un effet tire par sa poignee ou son en-tete : sa nouvelle place dans
+    /// la chaine, avant cet effet (aucun : au bout).
     ReorderFx(String, Option<String>),
+    /// Le meme geste avec Ctrl : une copie, a cette place.
+    CopyFx(String, Option<String>),
     /// Rien a faire de plus que redessiner.
     Changed,
     /// Copier ce texte dans le presse-papiers (la recherche).
@@ -960,13 +970,6 @@ enum Drag {
         x0: f32,
         y0: f32,
     },
-    /// Un en-tete d'effet : un clic le replie, un glisser le change de pool.
-    FxHead {
-        guid: String,
-        x0: f32,
-        y0: f32,
-        moved: bool,
-    },
     /// La puce d'un pattern du sequenceur : un clic le joue ; au-dela de
     /// 4 px, on le porte hors de la fenetre (le glisser commun : une case
     /// libre de la Session en fait un clip MIDI).
@@ -1051,9 +1054,12 @@ enum Drag {
     },
     /// La pastille d'un axe de ROLL, tiree : son reglage.
     Axis(axisui::AxisDrag),
-    /// La poignee d'un device : son effet, d'ou, sa colonne.
+    /// Un effet tire dans la chaine par sa poignee ou son en-tete (`head` :
+    /// sans bouger, c'est un clic) : lequel, d'ou, les bords de la liste.
     Grip {
         guid: String,
+        head: bool,
+        x0: f32,
         y0: f32,
         pool: (f32, f32),
         moved: bool,
@@ -1496,22 +1502,10 @@ impl View {
         self.mark();
     }
 
-    /// La place d'un depot venu d'une autre vue, au point (x, y) : la
-    /// colonne (DETACHED ou ROLL) et l'effet avant lequel il va (aucun : a la
-    /// fin de la colonne). Hors des colonnes (un autre onglet, le pad) :
-    /// ROLL, a la fin.
-    pub fn drop_place(&self, x: f32, y: f32) -> (bool, Option<String>) {
+    /// La place d'un depot venu d'une autre vue, au point (x, y) : l'effet
+    /// avant lequel il va (aucun : a la fin).
+    pub fn drop_place(&self, x: f32, y: f32) -> Option<String> {
         drop_place(&self.items, x, y)
-    }
-
-    /// L'en-tete d'effet qu'on tire (son GUID), pour le dessiner.
-    pub fn moving_fx(&self) -> Option<&str> {
-        match &self.drag {
-            Some(Drag::FxHead {
-                guid, moved: true, ..
-            }) => Some(guid),
-            _ => None,
-        }
     }
 
     /// Une pastille de source est tiree (le module garde les images).
@@ -2399,10 +2393,12 @@ impl View {
                 None
             }
             (Ctl::OscArea(l), _) => self.osc_down(*l as usize, x, dbl, mods),
-            (Ctl::FxGrip(g), _) => {
-                let pool = device::pool_of(&self.items, g).unwrap_or((0.0, w));
+            (Ctl::FxGrip(g) | Ctl::FxHead(g), _) => {
+                let pool = device::list_span(&self.items).unwrap_or((0.0, w));
                 self.drag = Some(Drag::Grip {
                     guid: g.clone(),
+                    head: matches!(c, Ctl::FxHead(_)),
+                    x0: x,
                     y0: y,
                     pool,
                     moved: false,
@@ -2516,15 +2512,6 @@ impl View {
             (Ctl::SeqPattern(k), _) => {
                 self.drag = Some(Drag::Pattern {
                     k: *k,
-                    x0: x,
-                    y0: y,
-                    moved: false,
-                });
-                None
-            }
-            (Ctl::FxHead(g), _) => {
-                self.drag = Some(Drag::FxHead {
-                    guid: g.clone(),
                     x0: x,
                     y0: y,
                     moved: false,
@@ -2857,24 +2844,6 @@ impl View {
                 }
                 None
             }
-            Drag::FxHead {
-                guid,
-                x0,
-                y0,
-                moved,
-            } => {
-                if !moved && (x - x0).abs() + (y - y0).abs() < 5.0 * self.scale {
-                    return None;
-                }
-                self.drag = Some(Drag::FxHead {
-                    guid,
-                    x0,
-                    y0,
-                    moved: true,
-                });
-                self.mark();
-                Some(Act::Changed)
-            }
             Drag::Pattern { k, x0, y0, moved } => {
                 if !moved && (x - x0).abs().max((y - y0).abs()) <= 4.0 * self.scale {
                     return None;
@@ -2891,6 +2860,8 @@ impl View {
             Drag::Press { .. } => None,
             Drag::Grip {
                 guid,
+                head,
+                x0,
                 y0,
                 pool,
                 moved,
@@ -2900,6 +2871,8 @@ impl View {
                 }
                 self.drag = Some(Drag::Grip {
                     guid: guid.clone(),
+                    head,
+                    x0,
                     y0,
                     pool,
                     moved: true,
@@ -3021,21 +2994,6 @@ impl View {
                 self.mark();
                 Some(Act::Changed)
             }
-            Some(Drag::FxHead { guid, moved, .. }) => {
-                if !moved {
-                    return Some(Act::Click(Ctl::FxHead(guid), mods));
-                }
-                self.mark();
-                // La colonne sous la souris.
-                self.items
-                    .iter()
-                    .rev()
-                    .find_map(|i| match i.ctl {
-                        Ctl::Pool(d) if i.r.has(x, y) => Some(d),
-                        _ => None,
-                    })
-                    .map(|d| Act::MoveFx(guid, d))
-            }
             Some(Drag::Paint { ctl, .. }) => Some(Act::End(ctl)),
             // Porte, le pattern part avec le glisser commun (le module) ;
             // sinon, un clic : il joue.
@@ -3048,14 +3006,28 @@ impl View {
                 }
             }
             Some(Drag::Grip {
-                guid, pool, moved, ..
+                guid,
+                head,
+                x0,
+                y0,
+                pool,
+                moved,
             }) => {
                 self.dev.grip = None;
                 self.mark();
-                if !moved {
-                    return Some(Act::Changed);
+                if moved {
+                    return self.grip_drop(&guid, pool, y, mods.ctrl);
                 }
-                self.grip_drop(&guid, pool, y)
+                // Un clic sur l'en-tete (la souris n'a pas glisse a cote) :
+                // Alt le retire, Maj le contourne, seul il replie.
+                let still = (x - x0).abs().max((y - y0).abs()) < 4.0 * self.scale;
+                let c = match (head && still, mods) {
+                    (false, _) => return Some(Act::Changed),
+                    (_, Mods { alt: true, .. }) => Ctl::FxVerb(guid, 6),
+                    (_, Mods { shift: true, .. }) => Ctl::FxVerb(guid, 1),
+                    _ => Ctl::FxHead(guid),
+                };
+                Some(Act::Click(c, mods))
             }
             Some(Drag::Shape(_)) => self.big_end(),
             Some(Drag::Amp(g)) => self.amp_end(g),
@@ -3133,9 +3105,12 @@ impl View {
 
     /// Une poignee lachee : la place que montre le trait (rien si l'effet ne
     /// bouge pas).
-    fn grip_drop(&mut self, guid: &str, pool: (f32, f32), y: f32) -> Option<Act> {
-        let (before, _) = device::grip_target(&self.items, guid, pool, y);
-        // L'ordre des cartes de la colonne, par leurs en-tetes.
+    fn grip_drop(&mut self, guid: &str, pool: (f32, f32), y: f32, copy: bool) -> Option<Act> {
+        let (before, _) = device::grip_target(&self.items, guid, pool, y, copy);
+        if copy {
+            return Some(Act::CopyFx(guid.to_string(), before));
+        }
+        // L'ordre des cartes de la liste, par leurs en-tetes.
         let mut heads: Vec<(f32, String)> = self
             .items
             .iter()
@@ -3319,16 +3294,4 @@ fn fader_value(r: R, x: f32) -> f64 {
 /// Une couleur 8 bits en couleur de dessin.
 pub fn col(c: (u8, u8, u8)) -> Color {
     cp_gfx::rgb(c.0, c.1, c.2)
-}
-
-/// L'icone d'un verbe d'effet.
-pub fn verb_icon(k: u8) -> Icon {
-    match k {
-        0 => Icon::Maximize,
-        1 => Icon::Power,
-        2 => Icon::Move,
-        3 => Icon::Ruler,
-        4 => Icon::Gauge,
-        _ => Icon::Ellipsis,
-    }
 }

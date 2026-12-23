@@ -304,28 +304,12 @@ impl App {
                 name,
             });
         }
-        let mut detached: Vec<String> = r
+        let detached: Vec<String> = r
             .xc_track_ext(t, keys::DETACHED)
             .unwrap_or_default()
             .split_whitespace()
             .map(str::to_string)
             .collect();
-        // Le prochain effet ajoute va hors de ROLL (le « + » de DETACHED).
-        if let Some(k) = self.fxc.next_detached {
-            if n > k {
-                let known: Vec<&str> = self.fxc.chain.fx.iter().map(|f| f.guid.as_str()).collect();
-                for f in &fx {
-                    if !known.contains(&f.guid.as_str()) && fx_kind(&f.name) == FxKind::User {
-                        detached.push(f.guid.clone());
-                    }
-                }
-                self.fxc.next_detached = None;
-                let mut d = detached.clone();
-                d.sort();
-                d.dedup();
-                r.xc_set_track_ext(t, keys::DETACHED, &d.join(" "));
-            }
-        }
         let _ = before;
         self.fxc.sig = self.fxc_quick_sig(t);
         self.fxc.chain = Chain { fx };
@@ -393,6 +377,7 @@ impl App {
                 name: short_fx_name(&f.name),
                 enabled: r.xc_fx_enabled(t, i),
                 detached: detached.contains(&f.guid),
+                pin: self.fxc_pin_of(t, &f.guid),
                 params,
                 hidden,
                 // Un effet maison : « CP - Filter (FX Constellation) ».
@@ -428,6 +413,7 @@ impl App {
                 name: name.to_string(),
                 enabled: r.xc_fx_enabled(t, i),
                 detached: false,
+                pin: Default::default(),
                 params,
                 hidden: 0,
                 house: false,
