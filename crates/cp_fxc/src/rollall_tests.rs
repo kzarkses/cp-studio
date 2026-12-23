@@ -579,7 +579,11 @@ fn steps_shapes_and_the_pad_follow_their_laws() {
     // Les points : les deux bouts restent, les autres bougent.
     let mut sh = cp_shape::Preset::Triangle.shape();
     let before = sh.points().to_vec();
-    assert!(roll_points(&mut sh, &s, &mut Rng::new(2)));
+    let around = Settings {
+        mode: Mode::Variation,
+        ..s.clone()
+    };
+    assert!(roll_points(&mut sh, &around, &mut Rng::new(2)));
     let after = sh.points();
     assert_eq!(after.len(), before.len());
     assert_eq!(after[0].y, before[0].y);
@@ -757,4 +761,44 @@ fn a_roll_is_one_undo_step() {
     // Revenir a un tirage : un pas aussi.
     one_step(&mut r, UNDO_BACK, |_| {});
     assert_eq!(r.steps.len(), 2);
+}
+
+/// Un dessin neuf : valide, une boucle qui se referme, et qui bouge.
+#[test]
+fn a_new_shape_is_a_new_drawing() {
+    let mut rng = Rng::new(4);
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut steps, mut curves) = (0, 0);
+    for _ in 0..400 {
+        let mut s = cp_shape::Preset::Sine.shape();
+        new_points(&mut s, &mut rng);
+        let p = s.points();
+        assert!(p.len() >= 4 && p[0].x == 0.0 && p[p.len() - 1].x == 1.0);
+        assert!(p.windows(2).all(|w| w[0].x < w[1].x));
+        assert!(p.iter().all(|q| (0.0..=1.0).contains(&q.y)));
+        let ys = p.iter().map(|q| q.y);
+        let (lo, hi) = (ys.clone().fold(1.0, f64::min), ys.fold(0.0, f64::max));
+        assert!(hi - lo >= 0.12, "{lo} {hi}");
+        if p[0].seg == cp_shape::Seg::Step {
+            steps += 1;
+        } else {
+            curves += 1;
+            assert!((p[0].y - p[p.len() - 1].y).abs() < 1e-9, "la boucle saute");
+        }
+        seen.insert(format!("{p:?}"));
+    }
+    assert!(seen.len() > 390 && steps > 80 && curves > 150);
+    // Le de : une forme verrouillee, ou qui n'est pas une boucle, reste ;
+    // une forme calee reste calee.
+    let mut t = Track::default();
+    t.knob_mut(&key::points(1)).lock = true;
+    t.knob_mut(&key::shape(1, ShapeK::Speed)).lock = true;
+    let list = vec![
+        (1, cp_shape::Preset::Sine.shape()),
+        (2, cp_shape::Preset::Sine.shape()),
+        (3, cp_shape::Preset::Adsr.shape()),
+    ];
+    let out = new_shapes(&list, &t, &mut rng);
+    assert_eq!(out.iter().map(|x| x.0).collect::<Vec<_>>(), [2]);
+    assert_eq!(out[0].1.sync.is_some(), list[1].1.sync.is_some());
 }

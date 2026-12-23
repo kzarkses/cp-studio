@@ -1911,6 +1911,12 @@ impl App {
         }
         let mut s = cp_fxc::roll::Settings::default();
         Preset::Everything.apply(&mut s);
+        // Les modulations aussi, depuis des reglages casses (R a 0-0) tels
+        // qu'un vieux projet les rend : la reparation les remet debout.
+        s.arm(cp_fxc::roll::Axis::Mods, true);
+        s.mod_prob = 0.7;
+        (s.range_min, s.range_max) = (0.0, 0.0);
+        s.repair();
         if k >= 4 {
             s.mode = Mode::Variation;
             s.intensity = 0.3;
@@ -1958,10 +1964,15 @@ impl App {
         let loose = self.fxc_roll_loose();
         let moved = rollear::differs(&self.fxc_roll_snap(None), &left, &|k| loose.contains(k))
             .map_or("-".into(), |d| d.replace(' ', "_"));
+        // Un lien de profondeur nulle est un lien qui ne bouge rien.
+        let dead = (self.fxc.t.params.values())
+            .flat_map(|p| &p.srcs)
+            .filter(|s| s.depth.abs() < 0.01)
+            .count();
         let first = h.and_then(|h| h.entries.first()).map(|e| &e.snap.vals);
         let was = first.and_then(|v| v.get(&key::src(cp_source::p::LEVEL)).copied());
         format!(
-            "rsee ear=1 ok={} db={db:.0} lo={:.0} hi={:.0} lost={} far={far:.4} worst={worst} level={} home={} n={} seq={} links={} moved={moved}",
+            "rsee ear=1 ok={} db={db:.0} lo={:.0} hi={:.0} lost={} far={far:.4} worst={worst} level={} home={} n={} seq={} links={} shapes={} dead={dead} moved={moved}",
             (band.miss(db) <= 1.0) as u8,
             band.lo,
             band.hi,
@@ -1971,6 +1982,7 @@ impl App {
             h.map_or(0, |h| h.entries.len()),
             player.now.seq.is_some() as u8,
             self.fxc.plan.internal.len() + self.fxc.plan.links.len(),
+            w.shapes.len(),
         )
     }
 

@@ -222,7 +222,12 @@ impl App {
         if on(Axis::Mods) && s.mod_prob <= 0.0 {
             self.fxc_say("MO is at 0 %: drag its button");
         } else if on(Axis::Mods) && rollmod::wants_shape(&self.fxc_roll_world(), &s) {
-            self.fxc_roll_new_shape(&s);
+            self.fxc_roll_wake(&s);
+        }
+        // LES QUATRE PLACES DE SHAPES se tirent aussi : celles qui attendent
+        // naissent (la fenetre les montre, ROLL ne peut pas les ignorer).
+        if values && !fx_only && s.scope_on(Area::Shp, Some(Sub::Points)) {
+            self.fxc_roll_wake(&s);
         }
         let fresh = |mut w: World| {
             for c in w.knobs.iter_mut().filter(|c| c.area == Area::Src) {
@@ -866,23 +871,51 @@ impl App {
             .collect()
     }
 
-    /// Une forme pour MO sur une piste qui n'en a pas : une boucle tiree
-    /// (`roll::roll_slot`, les reglages « Modulators ») dans le premier slot
-    /// libre. Rend vrai si elle est posee.
-    fn fxc_roll_new_shape(&mut self, s: &Settings) -> bool {
-        let Some(t) = self.roll_t() else { return false };
-        if self.fxc_ensure_shapes().is_none() {
-            return false;
-        }
+    /// Les places vides de SHAPES (celles que la fenetre montre) recoivent
+    /// chacune une boucle tiree (`roll::roll_slot`, les reglages de MO, puis
+    /// un dessin a elle). Rend combien sont nees.
+    fn fxc_roll_wake(&mut self, s: &Settings) -> usize {
+        let Some(t) = self.roll_t() else { return 0 };
         let map = self.mods_map(t);
         self.own_load();
-        let free = (1..=shapes::SLOTS)
-            .find(|&n| map.id_of(n as u8).is_none() && !self.fxc.own.has(shapes::code(n)));
-        let Some(n) = free else { return false };
-        let rr = roll::roll_slot(s, &mut self.fxc.rng);
-        self.fxc_roll_shape(n as u8, &rr);
-        self.fxc_count("roll_new_shape");
-        true
+        let slots = 1..=shapes::SLOTS;
+        let own: Vec<u8> = slots
+            .clone()
+            .filter(|&n| self.fxc.own.has(shapes::code(n)) && map.id_of(n as u8).is_none())
+            .map(|n| n as u8)
+            .collect();
+        let copies: Vec<u8> = slots
+            .filter(|&n| map.id_of(n as u8).is_some())
+            .map(|n| n as u8)
+            .collect();
+        let idle = cp_fxc::mods::idle_slots(&own, &copies);
+        if idle.is_empty() || self.fxc_ensure_shapes().is_none() {
+            return 0;
+        }
+        for &n in &idle {
+            let rr = roll::roll_slot(s, &mut self.fxc.rng);
+            self.fxc_roll_shape(n, &rr);
+            self.fxc_count("roll_new_shape");
+        }
+        idle.len()
+    }
+
+    /// LE DE DE SHAPES : des formes neuves, sans toucher au son ni aux liens.
+    /// `only` : une seule (le menu de sa tuile), sinon toutes, les places
+    /// vides comprises. Un pas d'annulation.
+    pub(crate) fn fxc_shapes_dice(&mut self, only: Option<usize>) {
+        let s = self.fxc.roll.clone();
+        self.fxc_in_one_step("WorkStation: roll shapes", |app| {
+            if only.is_none() {
+                app.fxc_roll_wake(&s);
+            }
+            let Some(t) = app.roll_t() else { return };
+            let mut list = app.fxc_roll_world().shapes;
+            list.retain(|(n, _)| only.is_none_or(|o| o == *n));
+            let list = rollall::new_shapes(&list, &app.fxc.t, &mut app.fxc.rng);
+            app.fxc_roll_shapes(t, &list);
+        });
+        self.fxc.view.mark();
     }
 
     /// Un geste qui peut changer des liens a la main (« Lock what I

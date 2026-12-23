@@ -1373,6 +1373,15 @@ fn the_modulators_sit_in_their_categories() {
         .collect();
     assert_eq!(adds, vec![Ctl::ModAdd(0), Ctl::ModAdd(3)]);
     assert_eq!(tiles_of(&v, cp_fxc::mods::Cat::Note), [231, 232, 233, 234]);
+    // Le de de SHAPES, contre son « + » : des formes neuves.
+    let die = rect(&v, &Ctl::ShapesRoll);
+    let r = rect(&v, &Ctl::ModAdd(0));
+    assert!((die.right() - r.x).abs() < 0.5 && die.y == r.y);
+    v.event(&down(die.cx(), die.cy(), Button::Left, none()));
+    assert!(matches!(
+        v.event(&up(die.cx(), die.cy(), Button::Left, none())),
+        Some(Act::Click(Ctl::ShapesRoll, _))
+    ));
     let r = rect(&v, &Ctl::ModAdd(0));
     assert!(r.w <= 18.5 && r.h <= 16.5, "{r:?}");
     v.event(&down(r.cx(), r.cy(), Button::Left, none()));

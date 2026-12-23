@@ -711,6 +711,9 @@ pub enum Ctl {
     /// (« Shape n », un sinus en boucle), une forme globale ; une source de
     /// note (la palette de PATCH : un menu s'il en manque plusieurs).
     ModAdd(u8),
+    /// Le de de SHAPES : des formes neuves sur cette piste (leur dessin, leur
+    /// vitesse), les places vides comprises ; les liens restent.
+    ShapesRoll,
     /// Le globe de l'editeur : rendre globale la boucle choisie, ou la rendre
     /// a cette piste.
     ModGlobal,

@@ -2607,6 +2607,13 @@ impl SelfTest {
                         field(&st, "ok") == "1" && field(&st, "level") == "1",
                         format!("ROLL {k} de tout : il s'entend, Level intact ({st})"),
                     );
+                    let n = |f| field(&st, f).parse::<i64>().unwrap_or(-1);
+                    self.say(
+                        n("links") > 0 && n("shapes") == 4 && n("dead") == 0,
+                        format!(
+                            "ROLL {k} : quatre formes, des boutons lies, aucun lien nul ({st})"
+                        ),
+                    );
                     let home = field(&st, "home");
                     self.say(
                         far < 0.005 && if k < 4 { home == "-1" } else { home == "4" },

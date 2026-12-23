@@ -3400,6 +3400,15 @@ fn cat_head(b: &mut B, r: R, cat: Cat, n: usize, add: Option<&str>) {
             false,
             tip,
         );
+        if cat == Cat::Shape {
+            b.icon_btn(
+                R::new(r.right() - 2.0 * bw, r.y + (r.h - bh) / 2.0, bw, bh),
+                Ctl::ShapesRoll,
+                Icon::Dices,
+                false,
+                "New shapes: every loop is redrawn, its links stay",
+            );
+        }
     }
 }
 

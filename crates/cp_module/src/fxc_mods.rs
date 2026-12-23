@@ -651,6 +651,9 @@ impl App {
             .and_then(|m| m.shape.as_ref())
             .is_some_and(|s| s.mode == Mode::Loop);
         let mut e = vec![MenuEntry::off(name.clone()), MenuEntry::item(1, "Rename…")];
+        if loops && gid.is_none() {
+            e.push(MenuEntry::item(4, "Roll"));
+        }
         match (gid, slot.and_then(band_of)) {
             (Some(_), Some(_)) => e.push(MenuEntry::item(2, "Make local")),
             (None, Some(Band::Shape(_))) if loops => e.push(MenuEntry::item(3, "Make global")),
@@ -687,6 +690,7 @@ impl App {
                     self.mods_make_global(n as u8);
                 }
             }
+            4 => self.fxc_shapes_dice(slot.and_then(shapes::slot)),
             9 => self.mods_erase(slot, id),
             i @ 10..=29 => {
                 if let Some(Band::Note(k)) = slot.and_then(band_of) {

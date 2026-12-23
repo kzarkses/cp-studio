@@ -1240,15 +1240,96 @@ pub fn shape_apply(s: &mut Shape, k: ShapeK, v: f64) {
     s.validate();
 }
 
-/// Les points d'une forme tires (la « variation » de leurs hauteurs) : les
-/// deux bouts restent. Rend vrai si un point a bouge.
+/// UN DESSIN NEUF pour une forme qui tourne : des marches (4, 8 ou 16), ou
+/// deux a six points poses sur les seiziemes, leurs courbes tirees ; la fin
+/// rejoint le debut (la boucle ne saute pas, sauf entre deux marches). Son
+/// mode, sa vitesse et ses reglages restent.
+pub fn new_points(s: &mut Shape, rng: &mut Rng) {
+    use cp_shape::{Point, Seg};
+    let mut pts: Vec<Point> = Vec::new();
+    if rng.chance(0.4) {
+        let n = [4, 8, 16][rng.int(0, 2) as usize];
+        // Des hauteurs franches (des huitiemes), jamais deux fois la meme.
+        let mut last = -1;
+        for i in 0..n {
+            let mut v = rng.int(0, 8);
+            if v == last {
+                v = (v + 3) % 9;
+            }
+            last = v;
+            pts.push(Point::step(i as f64 / n as f64, v as f64 / 8.0));
+        }
+        let end = pts[n as usize - 1].y;
+        pts.push(Point::line(1.0, end));
+    } else {
+        let mut at: Vec<i64> = (1..16).collect();
+        rng.shuffle(&mut at);
+        at.truncate(rng.int(2, 6) as usize);
+        at.sort_unstable();
+        let first = rng.f();
+        let mut y = first;
+        let bend = |rng: &mut Rng| match rng.int(0, 3) {
+            0 => Seg::LINE,
+            1 => Seg::Sine(0.0),
+            _ => Seg::Curve((rng.f() * 2.0 - 1.0) * 6.0),
+        };
+        pts.push(Point::new(0.0, first, bend(rng)));
+        for x in at {
+            // Un point s'ecarte vraiment du precedent : la forme bouge.
+            let mut v = rng.f();
+            if (v - y).abs() < 0.25 {
+                v = if y > 0.5 { y - 0.45 } else { y + 0.45 };
+            }
+            y = v;
+            pts.push(Point::new(x as f64 / 16.0, y, bend(rng)));
+        }
+        pts.push(Point::line(1.0, first));
+    }
+    s.set_points(&pts);
+    s.validate();
+}
+
+/// Des formes neuves (le de de SHAPES) : le dessin et la vitesse de chaque
+/// forme qui tourne, sauf ce que son menu verrouille ; calee, elle reste
+/// calee. Rend celles qui ont change.
+pub fn new_shapes(list: &[(usize, Shape)], t: &Track, rng: &mut Rng) -> Vec<(usize, Shape)> {
+    const DIVS: [&str; 6] = ["1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bars"];
+    let mut out = Vec::new();
+    for (n, sh) in list.iter().filter(|(_, s)| s.mode.loops()) {
+        let mut s = sh.clone();
+        if t.knob(&key::points(*n)).rolls(true) {
+            new_points(&mut s, rng);
+        }
+        if t.knob(&key::shape(*n, ShapeK::Speed)).rolls(true) {
+            if s.sync.is_some() {
+                s.sync = cp_shape::Div::from_name(DIVS[rng.int(0, 5) as usize]);
+            } else {
+                s.hz = (rng.f() * (8f64.ln() - 0.1f64.ln()) + 0.1f64.ln()).exp();
+            }
+            s.validate();
+        }
+        if s != *sh {
+            out.push((*n, s));
+        }
+    }
+    out
+}
+
+/// Les points d'une forme tires. Fresh redessine une forme qui tourne
+/// ([`new_points`], avec la chance de l'intensite) ; sinon c'est la
+/// « variation » de leurs hauteurs, les deux bouts restent. Rend vrai si un
+/// point a bouge.
 pub fn roll_points(s: &mut Shape, st: &Settings, rng: &mut Rng) -> bool {
+    let a = st.intensity.clamp(0.0, 1.0);
+    if st.mode == Mode::Fresh && s.mode.loops() && rng.chance(a) {
+        new_points(s, rng);
+        return true;
+    }
     let mut pts = s.points().to_vec();
     let n = pts.len();
     if n < 3 {
         return false;
     }
-    let a = st.intensity.clamp(0.0, 1.0);
     let mut moved = false;
     for p in pts.iter_mut().take(n - 1).skip(1) {
         let y = match st.mode {
