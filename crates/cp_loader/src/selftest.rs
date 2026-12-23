@@ -2449,6 +2449,16 @@ impl SelfTest {
                     );
                 }
                 self.say(true, format!("Init : {st}"));
+                self.keys_step = 60;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // (Apres le Ctrl+Z d'Init : REAPER rend l'etat des effets un
+            // instant plus tard, une forme ecrite avant serait reprise.)
+            60 => {
+                if t < 0.4 {
+                    return false;
+                }
                 act("shape_live_a");
                 let st = out();
                 self.say(
