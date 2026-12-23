@@ -489,6 +489,21 @@ fn parcourir_ecouter_et_choisir_une_section() {
         b.tick(&mut h);
     }
     sc.shot(&mut b, &mut h, "2_section");
+    // La molette avec Alt va dans le temps, avec Maj elle zoome.
+    let wheel = |b: &mut Browser, h: &mut Fake, alt: bool, shift: bool| {
+        let mods = Mods {
+            alt,
+            shift,
+            ..Mods::default()
+        };
+        let (x, dx, dy) = (140.0, 0.0, 1.0);
+        b.event(h, &Ev::Wheel { x, y, dx, dy, mods });
+    };
+    let (s0, z0) = (b.wave.start, b.wave.fpp);
+    wheel(&mut b, &mut h, true, false);
+    assert!(b.wave.fpp == z0 && b.wave.start < s0);
+    wheel(&mut b, &mut h, false, true);
+    assert!(b.wave.fpp < z0);
 
     // Entree : insere le fichier avec sa section (en secondes).
     key(&mut b, &mut h, vk::RETURN);
@@ -496,6 +511,60 @@ fn parcourir_ecouter_et_choisir_une_section() {
     assert!(p.ends_with("Kick 01.wav"), "{p}");
     let (s0, s1) = sec.unwrap();
     assert!((s0 - a as f64 / 48000.0).abs() < 1e-12 && (s1 - z as f64 / 48000.0).abs() < 1e-12);
+
+    // Alt + clic enleve la section, sans changer le zoom.
+    let alt = Mods {
+        alt: true,
+        ..Mods::default()
+    };
+    let z0 = b.wave.fpp;
+    press(&mut b, &mut h, (140.0, y), alt, true);
+    assert!(b.wave.sel.is_none() && b.wave.fpp == z0);
+}
+
+/// Un appui et son lacher, sans bouger.
+fn press(b: &mut Browser, h: &mut Fake, at: (f32, f32), mods: Mods, dbl: bool) {
+    let ((x, y), left) = (at, Button::Left);
+    b.event(
+        h,
+        &Ev::Down {
+            x,
+            y,
+            b: left,
+            dbl,
+            mods,
+        },
+    );
+    b.event(
+        h,
+        &Ev::Up {
+            x,
+            y,
+            b: left,
+            mods,
+        },
+    );
+}
+
+/// Le volume d'ecoute : Maj est fin et ne saute pas, un double-clic lui rend
+/// son defaut.
+#[test]
+fn le_volume_est_fin_avec_maj() {
+    let root = library();
+    let mut h = Fake::new();
+    let mut b = Browser::new(places(&root), Path::new("."), Vec::new());
+    b.layout(460.0, 520.0, 1.0);
+    let (x, y) = (b.lay.vol_x, b.lay.bar_h * 0.5);
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    press(&mut b, &mut h, (x + 2.0, y), shift, false);
+    assert_eq!(b.volume, VOLUME);
+    press(&mut b, &mut h, (x + 2.0, y), Mods::default(), false);
+    assert!(b.volume < 0.1);
+    press(&mut b, &mut h, (x + 2.0, y), Mods::default(), true);
+    assert_eq!(b.volume, VOLUME);
 }
 
 #[test]
