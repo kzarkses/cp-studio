@@ -269,6 +269,7 @@ impl App {
     /// pire de quinze), et ce qu'elle a a montrer.
     fn fxc_selftest_cost(&mut self) -> String {
         let mut cols: [Vec<f64>; 4] = Default::default();
+        let mut painted = String::new();
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
         for k in 0..15 {
             let t0 = std::time::Instant::now();
@@ -288,20 +289,51 @@ impl App {
                 .as_ref()
                 .map(|w| cp_sys::ui::client_rect(w.hwnd));
             let (w, h) = rc.map_or((0, 0), |r| (r.right - r.left, r.bottom - r.top));
-            let t2 = std::time::Instant::now();
-            self.fxc_layout(w as f32, h as f32);
-            cols[2].push(ms(t2));
-            self.fxc.view.mark();
             let t3 = std::time::Instant::now();
             self.fxc_render(false);
             cols[3].push(ms(t3));
+            // Ce qu'elle a repeint : les plus grands rectangles, qui les
+            // tient.
+            let total = (w * h).max(1) as f32;
+            painted = match self.fxc.view.damage() {
+                None => "all".into(),
+                Some(mut rs) => {
+                    rs.sort_by(|a, b| (b.w * b.h).total_cmp(&(a.w * a.h)));
+                    let sum: f32 = rs.iter().map(|r| r.w * r.h).sum();
+                    let who = |r: &cp_fxcview::R| {
+                        let mut on: Vec<_> = (self.fxc.view.items().iter())
+                            .filter(|i| (i.r.x - r.x).abs() < 3.0 && (i.r.y - r.y).abs() < 3.0)
+                            .map(|i| format!("{:?}", i.ctl).replace([' ', ','], "_"))
+                            .collect();
+                        on.dedup();
+                        on.truncate(3);
+                        format!(
+                            "{:.0}x{:.0}@{:.0};{:.0}={}",
+                            r.w,
+                            r.h,
+                            r.x,
+                            r.y,
+                            on.join("+")
+                        )
+                    };
+                    format!(
+                        "{}r;{:.0}%;{}",
+                        rs.len(),
+                        100.0 * sum / total,
+                        rs.iter().take(8).map(who).collect::<Vec<_>>().join("|")
+                    )
+                }
+            };
+            let t2 = std::time::Instant::now();
+            self.fxc_layout(w as f32, h as f32);
+            cols[2].push(ms(t2));
         }
         let c = cols.map(|mut c| {
             c.sort_by(f64::total_cmp);
             format!("{:.2}/{:.2}", c[c.len() / 2], c[c.len() - 1])
         });
         format!(
-            "read:{},relive:{},layout:{},render:{},links:{},fx:{}",
+            "read:{},relive:{},layout:{},render:{},links:{},fx:{},painted:{painted}",
             c[0],
             c[1],
             c[2],
