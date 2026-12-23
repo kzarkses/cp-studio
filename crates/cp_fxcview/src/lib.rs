@@ -426,6 +426,17 @@ pub fn internal_key(c: &Ctl, g: &Guids, sel_slot: i32, first: impl Into<First>) 
     }
 }
 
+impl Ctl {
+    /// Le modulateur que ce controle montre (sa tuile, son point, la tete de
+    /// son editeur) : le survoler allume les boutons qu'il mene.
+    pub(crate) fn source(&self) -> Option<i32> {
+        match self {
+            Ctl::Tile(s) | Ctl::TileDot(s) | Ctl::HeadDot(s) => Some(*s),
+            _ => None,
+        }
+    }
+}
+
 /// Une source peut-elle moduler ce reglage ? (Jamais ses propres reglages :
 /// une forme ne mene pas sa vitesse.)
 pub fn self_source(c: &Ctl, slot: i32, sel_slot: i32) -> bool {
@@ -535,6 +546,9 @@ pub enum Ctl {
     Fold,
     Tile(i32),
     TileDot(i32),
+    /// Le point de la tete d'un editeur de modulateur (le panneau, PATCH, le
+    /// grand editeur) : il se tire sur un bouton comme celui de sa tuile.
+    HeadDot(i32),
     /// L'interrupteur du modulateur choisi (une forme : son curseur « On » ;
     /// une source sans slot : tous ses liens).
     SlotOn,
@@ -675,8 +689,8 @@ pub enum Ctl {
     /// Un global du projet sans copie sur cette piste : un clic l'y pose.
     ModTile(u32),
     /// Le « + » d'une categorie (`cp_fxc::mods::Cat::index`) : une forme
-    /// (« Shape n », un sinus en boucle), une source de note (un menu s'il en
-    /// manque plusieurs), une forme globale.
+    /// (« Shape n », un sinus en boucle), une forme globale ; une source de
+    /// note (la palette de PATCH : un menu s'il en manque plusieurs).
     ModAdd(u8),
     /// Le globe de l'editeur : rendre globale la boucle choisie, ou la rendre
     /// a cette piste.
@@ -829,6 +843,19 @@ pub enum KeyUse {
     NotMine,
 }
 
+/// Ce que fait un point qu'on relache sans l'avoir tire.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Tap {
+    /// Le point d'une tete : sa source est deja choisie (un clic ne ferme pas
+    /// l'editeur qu'on regarde).
+    Nothing,
+    /// La source se choisit, comme par un clic sur sa tuile.
+    Pick,
+    /// Le second clic d'un double : le grand editeur de la forme, comme sur
+    /// sa tuile (au relachement : un second appui peut encore tirer).
+    Expand,
+}
+
 /// Le geste en cours.
 #[derive(Clone, Debug, PartialEq)]
 enum Drag {
@@ -891,6 +918,7 @@ enum Drag {
         x0: f32,
         y0: f32,
         moved: bool,
+        tap: Tap,
     },
     Seam {
         which: u8,
@@ -1326,6 +1354,7 @@ impl View {
         self.amp.hold_v = None;
         self.patch.link = None;
         self.tray = None;
+        self.big_back();
         self.pending.extend(a);
         self.mark();
     }
@@ -1903,6 +1932,8 @@ impl View {
         }
         if self.carry.take().is_some() {
             self.drag = None;
+            self.tray = None;
+            self.big_back();
         } else if self.map {
             self.map = false;
         } else {
@@ -2112,11 +2143,8 @@ impl View {
         // Une pastille qu'on porte (clic, deplacement, clic) se pose ici.
         if let Some((slot, _, _)) = self.carry {
             if b == Button::Left {
-                self.carry = None;
                 self.drag = None;
-                self.tray = None;
-                self.mark();
-                return self.drop_ctl(c).map(|c| Act::Drop(slot, c));
+                return self.drop_carried(slot, c);
             }
         }
         if b == Button::Right && self.patch.on {
@@ -2155,6 +2183,9 @@ impl View {
                 // l'effet ; une case de sa queue, celui de son parametre.
                 Ctl::FxGrip(g) | Ctl::DevBand(g) => Some(Act::Menu(Ctl::FxHead(g), x, y)),
                 Ctl::FxSet(k, _) => Some(Act::Menu(Ctl::Knob(k), x, y)),
+                // Le point d'une source, sur sa tuile ou dans la tete de son
+                // editeur : le menu de sa tuile.
+                Ctl::TileDot(s) | Ctl::HeadDot(s) => Some(Act::Menu(Ctl::Tile(s), x, y)),
                 c => Some(Act::Menu(c, x, y)),
             };
         }
@@ -2259,9 +2290,9 @@ impl View {
                 let (px, py) = pad_point(r, x, y);
                 Some(Act::PadPress(px, py))
             }
-            (c @ (Ctl::TileDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_)), _) => {
+            (c @ (Ctl::TileDot(_) | Ctl::HeadDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_)), _) => {
                 let slot = match c {
-                    Ctl::TileDot(s) => *s,
+                    Ctl::TileDot(s) | Ctl::HeadDot(s) => *s,
                     Ctl::MacroDot(n) => 210 + *n as i32,
                     Ctl::AxisDot(0) => -1,
                     _ => -2,
@@ -2271,6 +2302,15 @@ impl View {
                     x0: x,
                     y0: y,
                     moved: false,
+                    tap: match c {
+                        Ctl::TileDot(s) | Ctl::HeadDot(s)
+                            if dbl && cp_fxc::slots::shapes::slot(*s).is_some() =>
+                        {
+                            Tap::Expand
+                        }
+                        Ctl::HeadDot(_) => Tap::Nothing,
+                        _ => Tap::Pick,
+                    },
                 });
                 None
             }
@@ -2670,15 +2710,20 @@ impl View {
                 x0,
                 y0,
                 moved,
+                tap,
             } => {
                 if !moved && (x - x0).abs() + (y - y0).abs() < 4.0 {
                     return None;
+                }
+                if !moved {
+                    self.big_away();
                 }
                 self.drag = Some(Drag::Source {
                     slot,
                     x0,
                     y0,
                     moved: true,
+                    tap,
                 });
                 self.carry = Some((slot, x, y));
                 self.hover = self.hit(x, y);
@@ -2880,10 +2925,20 @@ impl View {
                 self.mark();
                 Some(Act::Zone([xa, xb, ya, yb]))
             }
-            Some(Drag::Source { slot, moved, .. }) => {
+            Some(Drag::Source {
+                slot, moved, tap, ..
+            }) => {
                 if !moved {
-                    // Un clic sur une pastille : la source se choisit.
                     self.carry = None;
+                    match tap {
+                        Tap::Expand if !self.big_open() => {
+                            self.open_big(slot);
+                            return Some(Act::Changed);
+                        }
+                        Tap::Expand | Tap::Nothing => return None,
+                        Tap::Pick => {}
+                    }
+                    // Un clic sur une pastille : la source se choisit.
                     return Some(Act::Click(
                         match slot {
                             -1 => Ctl::AxisDot(0),
@@ -2894,11 +2949,8 @@ impl View {
                         mods,
                     ));
                 }
-                self.carry = None;
-                self.tray = None;
-                self.mark();
                 let c = self.hit(x, y);
-                self.drop_ctl(c).map(|c| Act::Drop(slot, c))
+                self.drop_carried(slot, c)
             }
             Some(Drag::Seam { .. }) | Some(Drag::LSeam { .. }) => Some(Act::Changed),
             Some(Drag::PanelTab { panel, moved, .. }) => {

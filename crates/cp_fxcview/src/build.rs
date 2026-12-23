@@ -221,6 +221,12 @@ pub enum Look {
         color: Color,
         hollow: bool,
     },
+    /// Une pastille qu'on tire, de `d` px au milieu d'une prise plus large.
+    DotGrip {
+        color: Color,
+        hollow: bool,
+        d: f32,
+    },
     /// Le glyphe du mode d'une forme (vrai : une boucle ; faux : une
     /// enveloppe).
     ModeGlyph {
@@ -229,7 +235,8 @@ pub enum Look {
     },
     /// Une tuile de modulateur : sa petite onde (les vrais points d'une
     /// forme ; vide : le dessin de sa source), le glyphe de son mode (vrai
-    /// une boucle, faux une enveloppe), sa tete de lecture.
+    /// une boucle, faux une enveloppe), sa tete de lecture. `idle` : une
+    /// place vide (rien sur la piste), un contour sans fond.
     Tile {
         title: String,
         color: Color,
@@ -240,6 +247,7 @@ pub enum Look {
         phase: Option<(f32, f32)>,
         sel: bool,
         hl: bool,
+        idle: bool,
     },
     Steps {
         n: u8,
@@ -608,6 +616,25 @@ impl B<'_> {
     pub fn s(&self, v: f32) -> f32 {
         self.th.s(v)
     }
+    /// Une pastille de `d` px centree en `at`, qu'on tire sur un bouton : sa
+    /// prise fait `side` px de cote.
+    pub fn grip(
+        &mut self,
+        at: (f32, f32),
+        d: f32,
+        side: f32,
+        ctl: Ctl,
+        color: Color,
+        hollow: bool,
+    ) {
+        self.push(
+            R::new(at.0 - side / 2.0, at.1 - side / 2.0, side, side),
+            ctl,
+            Look::DotGrip { color, hollow, d },
+            "Drag onto a knob to modulate it",
+        );
+    }
+
     pub fn push(&mut self, r: R, ctl: Ctl, look: Look, tip: &str) {
         // Pose sur des pixels entiers (la disposition est fractionnaire) :
         // le fond et le bord d'un element tombent sur les memes pixels, un
@@ -2539,10 +2566,7 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R, k: u8) {
     let standby = d.plan.standby.contains(&p.key);
     // La teinte : suivie (le fond d'une case posee), ou menee par la source
     // survolee (sa couleur).
-    let hover_slot = match &v.hover {
-        Ctl::Tile(s) | Ctl::TileDot(s) => Some(*s),
-        _ => v.carry.map(|c| c.0),
-    };
+    let hover_slot = v.hover.source().or(v.carry.map(|c| c.0));
     let driven_by_hover = hover_slot.is_some_and(|s| ps.sel && ps.srcs.iter().any(|x| x.slot == s));
     if driven_by_hover {
         b.push(
@@ -2832,10 +2856,7 @@ fn dress_internal(items: &mut [Item], v: &View, d: &Data, th: &Theme) {
                     *live = live.map(k);
                 }
             }
-            let hover = match &v.hover {
-                Ctl::Tile(s) | Ctl::TileDot(s) => Some(*s),
-                _ => v.carry.map(|c| c.0),
-            };
+            let hover = v.hover.source().or(v.carry.map(|c| c.0));
             *hl = hover
                 .filter(|s| ps.srcs.iter().any(|x| x.slot == *s))
                 .map(|s| src_color(th, s));
@@ -3253,13 +3274,14 @@ pub(crate) const NOT_GLOBAL_NOTES: &str = "It follows this track's notes: it sta
 
 /// La tete d'un editeur de modulateur (la maquette) : le point de sa
 /// couleur, son nom, le globe, l'interrupteur (22 x 20, 6 px entre eux).
+/// Le point se tire sur un bouton, comme celui de la tuile de `slot`.
 /// `reserve` : la place a laisser a gauche du globe (la puce AMP d'ENV 1).
 /// Rend le bord gauche de cette place.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mod_head(
     b: &mut B,
     r: R,
-    col: Color,
+    slot: i32,
     title: &str,
     on: bool,
     power: bool,
@@ -3272,14 +3294,13 @@ pub(crate) fn mod_head(
     let pw = tk.h.md;
     let g = tk.sp.x6;
     let ds = tk.s(7.0);
-    b.push(
-        R::new(r.x, r.y + (bh - ds) / 2.0, ds, ds),
-        Ctl::None,
-        Look::Dot {
-            color: col,
-            hollow: !on,
-        },
-        "",
+    b.grip(
+        (r.x + ds / 2.0, r.y + bh / 2.0),
+        ds,
+        tk.s(20.0),
+        Ctl::HeadDot(slot),
+        src_color(b.th, slot),
+        !on,
     );
     let px = r.right() - pw;
     b.button_ex(
@@ -3361,6 +3382,29 @@ struct TileOf {
     name: String,
     /// La couleur d'un global sans copie (son rang).
     color: u8,
+    /// Une place vide de SHAPES (`mods::idle_slots`) : rien sur la piste ;
+    /// un clic, ou sa pastille tiree sur un bouton, y fait naitre un sinus.
+    idle: bool,
+}
+
+/// Les places vides de SHAPES sur la piste montree : (la place 1..16, le nom
+/// qu'aura sa forme). Elles ne sont que montrees : rien d'autre (PATCH, ROLL,
+/// les menus) ne les voit.
+fn idle_shapes(d: &Data) -> Vec<(u8, String)> {
+    let slot = |m: &crate::ModRow| cp_fxc::slots::shapes::slot(m.slot?).map(|n| n as u8);
+    let (mut own, mut copies) = (Vec::new(), Vec::new());
+    for m in d.mods {
+        match slot(m) {
+            Some(n) if m.global() => copies.push(n),
+            Some(n) => own.push((n, m.name.as_str())),
+            None => {}
+        }
+    }
+    let mine: Vec<u8> = own.iter().map(|o| o.0).collect();
+    mods::idle_slots(&mine, &copies)
+        .into_iter()
+        .map(|n| (n, mods::shape_name(&own, n)))
+        .collect()
 }
 
 fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
@@ -3391,6 +3435,7 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                     phase: None,
                     sel: false,
                     hl: v.hover == Ctl::ModTile(t.id),
+                    idle: false,
                 },
                 "Not on this track yet · click: use it here",
             );
@@ -3398,6 +3443,7 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         };
         let col = src_color(b.th, slot);
         let on = match band_of(slot) {
+            _ if t.idle => false,
             Some(Band::Shape(_)) => crate::shapes::row_of(d, slot).is_some_and(|m| m.on),
             _ => !mods::muted(d.t, slot),
         };
@@ -3409,33 +3455,44 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 color: col,
                 on,
                 count: d.t.use_count(slot),
-                pts: crate::shapes::mini(d, Some(slot), 0),
-                glyph: crate::shapes::glyph_of(d, Some(slot), 0),
+                pts: if t.idle {
+                    crate::shapes::wave_pts(&cp_shape::Shape::default(), 48)
+                } else {
+                    crate::shapes::mini(d, Some(slot), 0)
+                },
+                glyph: if t.idle {
+                    Some(true)
+                } else {
+                    crate::shapes::glyph_of(d, Some(slot), 0)
+                },
                 phase: crate::shapes::head(d, slot),
-                sel: v.sel_slot == slot,
-                hl: v.hover == Ctl::Tile(slot) || v.hover == Ctl::TileDot(slot),
+                sel: v.sel_slot == slot && !t.idle,
+                hl: v.hover.source() == Some(slot),
+                idle: t.idle,
             },
-            "Click: edit · drag the dot onto a knob · right-click: more",
+            if t.idle {
+                "Not used yet · click: add this shape · drag its dot onto a knob"
+            } else {
+                "Click: edit · drag the dot onto a knob · right-click: more"
+            },
         );
-        b.push(
-            R::new(
-                x + tk.s(5.0),
-                yy + tk.s(3.0) + (tk.s(14.0) - ds) / 2.0,
-                ds,
-                ds,
-            ),
+        b.grip(
+            (x + tk.s(5.0) + ds / 2.0, yy + tk.s(10.0)),
+            ds,
+            tk.s(16.0),
             Ctl::TileDot(slot),
-            Look::Dot {
-                color: col,
-                hollow: !on,
-            },
-            "Drag onto a knob to modulate it",
+            col,
+            !on,
         );
     };
     let grid = |n: usize| (th0 + tg) * n.div_ceil(cols) as f32 - tg;
     // LES CATEGORIES, dans l'ordre de la maquette (SHAPES, SEQUENCER, NOTES,
     // GLOBAL). Une categorie ou l'on cree montre toujours sa tete et son
-    // « + » ; SEQUENCER n'a ni « + » ni tete sans sequenceur.
+    // « + » ; SHAPES, toujours quatre tuiles (ses places vides attenuees, un
+    // sinus chacune ; le compte ne dit que les formes) ; NOTES, toujours ses
+    // quatre sources (rien a creer, rien a compter : leur effet se pose quand
+    // on en tire une sur un bouton) ; SEQUENCER n'a ni « + » ni tete sans
+    // sequenceur.
     let hh = tk.s(14.0);
     let mut first = true;
     for cat in Cat::ALL {
@@ -3454,16 +3511,40 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 id: m.id,
                 name: m.name.clone(),
                 color: m.color,
+                idle: false,
             })
             .collect();
-        if cat == Cat::Seq && d.seq.is_some() {
-            tiles.extend([221, 222].map(|s| TileOf {
-                slot: Some(s),
-                id: 0,
-                name: mods::default_name(s),
-                color: 0,
-            }));
+        let fixed = |s: i32| TileOf {
+            slot: Some(s),
+            id: 0,
+            name: mods::default_name(s),
+            color: 0,
+            idle: false,
+        };
+        match cat {
+            Cat::Shape => {
+                tiles.extend(idle_shapes(d).into_iter().map(|(n, name)| TileOf {
+                    name,
+                    idle: true,
+                    ..fixed(cp_fxc::slots::shapes::code(n as usize))
+                }));
+                tiles.sort_by_key(|t| t.slot);
+            }
+            Cat::Seq if d.seq.is_some() => tiles.extend([221, 222].map(fixed)),
+            Cat::Note => {
+                for s in 231..=234 {
+                    if !tiles.iter().any(|t| t.slot == Some(s)) {
+                        tiles.push(fixed(s));
+                    }
+                }
+                tiles.sort_by_key(|t| t.slot);
+            }
+            _ => {}
         }
+        let count = match cat {
+            Cat::Note => 0,
+            _ => tiles.iter().filter(|t| !t.idle).count(),
+        };
         let shapes_here = d
             .mods
             .iter()
@@ -3472,14 +3553,8 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         let add = match cat {
             Cat::Shape => (shapes_here < cp_fxc::slots::shapes::SLOTS)
                 .then_some("A new shape: a loop, an envelope or steps"),
-            Cat::Note => {
-                let has = |s: i32| tiles.iter().any(|t| t.slot == Some(s));
-                (231..=234)
-                    .any(|s| !has(s))
-                    .then_some("A source taken from the notes")
-            }
             Cat::Global => Some("A new global shape: every track sees it"),
-            Cat::Seq => None,
+            Cat::Seq | Cat::Note => None,
         };
         if cat == Cat::Seq && tiles.is_empty() {
             continue;
@@ -3488,7 +3563,7 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             y += tk.sp.x6;
         }
         first = false;
-        cat_head(b, R::new(ix, y, iw, hh), cat, tiles.len(), add);
+        cat_head(b, R::new(ix, y, iw, hh), cat, count, add);
         y += hh;
         if tiles.is_empty() {
             continue;
@@ -3500,11 +3575,15 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         y += grid(tiles.len());
     }
     // L'editeur sous les tuiles (la maquette) : un trait, 6 px, l'editeur ;
-    // seulement pour un modulateur qui existe et qui est choisi.
+    // seulement pour un modulateur qui existe et qui est choisi (les sources
+    // de note sont toujours la).
     let sel = v.sel_slot;
-    let row = d.mods.iter().find(|m| m.slot == Some(sel));
-    let seq = matches!(band_of(sel), Some(Band::Seq(_))) && d.seq.is_some();
-    if row.is_none() && !seq {
+    let there = match band_of(sel) {
+        Some(Band::Seq(_)) => d.seq.is_some(),
+        Some(Band::Note(_)) => true,
+        _ => d.mods.iter().any(|m| m.slot == Some(sel)),
+    };
+    if !there {
         return y - r.y;
     }
     b.panel(R::new(r.x, y + tk.sp.x6, r.w, 1.0), Shade::Rule);
@@ -3547,7 +3626,7 @@ fn src_editor(b: &mut B, d: &Data, slot: i32, title: &str, r: R) -> f32 {
     mod_head(
         b,
         R::new(r.x, r.y, r.w, tk.h.sm),
-        col,
+        slot,
         title,
         !mods::muted(d.t, slot),
         live,

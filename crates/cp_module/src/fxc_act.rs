@@ -946,7 +946,7 @@ impl App {
             }
             Ctl::ModTile(id) => {
                 if let Some(s) = self.mods_place(id) {
-                    self.fxc.view.sel_slot = s as i32;
+                    self.fxc.view.sel_slot = cp_fxc::slots::shapes::code(s as usize);
                 }
             }
             Ctl::ModAdd(c) => {
@@ -955,6 +955,10 @@ impl App {
                 }
             }
             Ctl::ModGlobal => self.mods_toggle_global(),
+            // Une place vide de SHAPES : sa forme nait la, son editeur s'ouvre.
+            Ctl::Tile(s) if self.mods_idle(s) => {
+                self.mods_new_shape((s - cp_fxc::slots::shapes::BASE) as u8)
+            }
             Ctl::Tile(s) => {
                 // Un clic choisit la tuile, un second ne choisit plus rien.
                 self.mods_pick(s);
@@ -1385,11 +1389,16 @@ impl App {
     pub(crate) fn fxc_arm(&mut self, slot: i32) {
         match band_of(slot) {
             // Une forme eteinte qu'on relie s'allume (le JSFX pose s'il
-            // manque).
+            // manque) ; une place vide (une tuile inactive de SHAPES) : sa
+            // forme nait, un sinus.
             Some(Band::Shape(n)) => {
                 if let (Some(t), Some(fx)) = (self.fxc_t(), self.fxc_ensure_shapes()) {
                     let p = cp_fxc::slots::shapes::p(n as usize, cp_shape::jsfx::Field::On);
                     if self.r.xc_get_raw(t, fx, p).0 < 0.5 {
+                        if self.mods_idle(slot) {
+                            self.mods_wake(n);
+                            return;
+                        }
                         self.r.xc_set_raw(t, fx, p, 1.0);
                         self.fxc_read_shapes(true);
                         self.mods_refresh_rows();
@@ -1399,7 +1408,9 @@ impl App {
             Some(Band::Macro(_)) | Some(Band::PadX) | Some(Band::PadY) => {
                 self.fxc_ensure_bridge();
             }
-            // Les enveloppes vivent dans le JSFX Notes : le plan le pose.
+            // Une source de note devient a la piste ; le plan pose le JSFX
+            // Notes.
+            Some(Band::Note(_)) => self.mods_own_note(slot),
             Some(Band::Seq(_)) if self.fxc.chain.find(FxKind::Seq).is_none() => {
                 self.fxc_say("no sequencer on this track");
             }
@@ -1437,14 +1448,77 @@ impl App {
         }
     }
 
+    /// Une source lachee sur `c` (ou le mode Map). UN PAS D'ANNULATION : ce
+    /// que la source demande (son effet, sa forme), le lien, la chaine qu'il
+    /// demande et l'etat de la piste. Un refus se dit, et n'en ouvre pas.
     fn fxc_drop(&mut self, slot: i32, c: Ctl) {
+        match self.fxc_drop_refused(slot, &c) {
+            Some("") => {}
+            Some(e) => self.fxc_say(e),
+            None => self.fxc_in_one_step("WorkStation: link", |app| app.fxc_drop_in(slot, c)),
+        }
+    }
+
+    /// Ce qui empeche ce lacher (vide : un lacher sans effet), lu du modele.
+    fn fxc_drop_refused(&self, slot: i32, c: &Ctl) -> Option<&'static str> {
+        let full = |k: &str| -> Option<&'static str> {
+            let ps = self.fxc.t.params.get(k)?;
+            ps.clone().add_source(slot).err()
+        };
+        match c {
+            Ctl::DmodDrop(..) if slot == 0 => Some(""),
+            Ctl::DmodDrop(k, i) => {
+                let mut t = self.fxc.t.clone();
+                cp_fxc::links::add_dmod(&mut t, &self.fxc.plan, k, *i, slot).err()
+            }
+            // Un axe du pad (`slot` < 0) remplace les sources.
+            Ctl::Knob(k) | Ctl::Src(k) | Ctl::Sel(k) if slot > 0 => full(k),
+            Ctl::Knob(_) | Ctl::Src(_) | Ctl::Sel(_) => (slot == 0).then_some(""),
+            Ctl::Pill(_) => (slot <= 0).then_some("a pad axis cannot drive the pad"),
+            Ctl::Macro(_) | Ctl::ShapeKnob(_) | Ctl::Js(..) => {
+                if cp_fxcview::self_source(c, slot, self.fxc.view.sel_slot) {
+                    return Some("a source cannot drive its own settings");
+                }
+                match (self.fxc_ikey(c), c) {
+                    (Some(k), _) => full(&k),
+                    // Le premier geste les pose.
+                    (None, Ctl::Macro(_) | Ctl::Js(panels::SRC, _)) => None,
+                    (None, Ctl::ShapeKnob(0))
+                        if self.sel_shape().is_some_and(|s| s.3.sync.is_some()) =>
+                    {
+                        Some("synced: RATE steps through the divisions (SYNC off to modulate it)")
+                    }
+                    (None, Ctl::ShapeKnob(_)) => Some("no shape chosen here"),
+                    (None, Ctl::Js(SEQ, _)) => Some("this sequencer setting cannot be modulated"),
+                    _ => Some("nothing to modulate here"),
+                }
+            }
+            _ => Some(""),
+        }
+    }
+
+    /// UN GESTE QUI CHANGE LA CHAINE, en UN pas d'annulation : `f`, puis les
+    /// liens, les effets internes qu'ils demandent (un a la fois) et l'etat
+    /// de la piste. Ctrl+Z defait le tout.
+    pub(crate) fn fxc_in_one_step(&mut self, label: &str, f: impl FnOnce(&mut App)) {
+        rollall::one_step(self, label, |app| {
+            f(app);
+            app.fxc_apply();
+            for _ in 0..4 {
+                if !app.fxc_restructure() {
+                    break;
+                }
+                app.fxc_apply();
+            }
+            app.fxc_save_now();
+        });
+    }
+
+    fn fxc_drop_in(&mut self, slot: i32, c: Ctl) {
         match c {
             // Une puce sous un bouton module : la source module le montant
             // de CE lien (une voie de profondeur du Mod Mix).
             Ctl::DmodDrop(k, i) => {
-                if slot == 0 {
-                    return;
-                }
                 match cp_fxc::links::add_dmod(&mut self.fxc.t, &self.fxc.plan, &k, i, slot) {
                     Ok(()) => {
                         self.fxc_arm(slot);
@@ -1493,10 +1567,6 @@ impl App {
                 self.fxc_changed();
             }
             Ctl::Pill(axis) => {
-                if slot <= 0 {
-                    self.fxc_say("a pad axis cannot drive the pad");
-                    return;
-                }
                 if axis == 0 {
                     self.fxc.t.pad.src_x = slot;
                 } else {
@@ -1507,10 +1577,6 @@ impl App {
                 self.fxc_changed();
             }
             c @ (Ctl::Macro(_) | Ctl::ShapeKnob(_) | Ctl::Js(..)) => {
-                if cp_fxcview::self_source(&c, slot, self.fxc.view.sel_slot) {
-                    self.fxc_say("a source cannot drive its own settings");
-                    return;
-                }
                 match c {
                     Ctl::Macro(_) => {
                         self.fxc_ensure_bridge();
@@ -1522,16 +1588,9 @@ impl App {
                     }
                     _ => {}
                 }
+                // (les autres refus : `fxc_drop_refused`)
                 let Some(k) = self.fxc_ikey(&c) else {
-                    let synced = self.sel_shape().is_some_and(|s| s.3.sync.is_some());
-                    self.fxc_say(match c {
-                        Ctl::ShapeKnob(0) if synced => {
-                            "synced: RATE steps through the divisions (SYNC off to modulate it)"
-                        }
-                        Ctl::ShapeKnob(_) => "no shape chosen here",
-                        Ctl::Js(SEQ, _) => "this sequencer setting cannot be modulated",
-                        _ => "nothing to modulate here",
-                    });
+                    self.fxc_say("nothing to modulate here");
                     return;
                 };
                 let read = self.fxc_read_norm(&k);
