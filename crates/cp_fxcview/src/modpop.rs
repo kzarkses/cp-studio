@@ -977,7 +977,7 @@ fn popover(b: &mut B, v: &View, d: &Data, mp: &ModPop, w: f32, h: f32) {
                 color: col,
                 enabled: !s.off,
             },
-            "Amount: click or drag (zero in the middle) · Shift: fine · double-click: zero",
+            "Amount: click or drag (zero in the middle) · Shift: fine · double-click: zero · Alt+click: remove",
         );
         let pl = pol_label(d, s.slot, s.pol);
         tail(
@@ -1051,7 +1051,7 @@ fn popover(b: &mut B, v: &View, d: &Data, mp: &ModPop, w: f32, h: f32) {
                     color: dc,
                     enabled: !dm.off && !s.off,
                 },
-                &format!("How much {dn} moves the amount of {src}: drag · double-click: zero"),
+                &format!("How much {dn} moves the amount of {src}: drag · double-click: zero · Alt+click: remove"),
             );
             let pl = pol_label(d, dm.slot, dm.pol);
             tail(

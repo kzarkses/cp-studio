@@ -2276,6 +2276,15 @@ impl View {
             // Le popover : sa carte et le plateau des puces gardent la
             // souris ; un montant, RANGE.
             (Ctl::ModPopBody | Ctl::ModTray, _) => None,
+            // Alt + clic sur un montant, ou qu'il soit pose : la modulation
+            // part (sa croix, sans la viser).
+            (Ctl::LinkDepth(k, i), _) if mods.alt => {
+                Some(Act::Click(Ctl::LinkRemove(k.clone(), *i), Mods::default()))
+            }
+            (Ctl::DmodDepth(k, i, j), _) if mods.alt => Some(Act::Click(
+                Ctl::DmodRemove(k.clone(), *i, *j),
+                Mods::default(),
+            )),
             (_, Some(Look::Amount { .. } | Look::ModRange(_))) => {
                 let r = hit_r.or_else(|| self.rect_of(&c))?;
                 self.modpop_down(&c, r, x, dbl, mods.shift).flatten()

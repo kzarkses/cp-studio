@@ -824,6 +824,8 @@ fn la_main_tient_la_liste_qu_elle_touche() {
             name: one.clone(),
             on: true,
             detached: false,
+            pinned: false,
+            last: false,
         });
     }
     b.draw(&mut v, &cat, &st, &ch);

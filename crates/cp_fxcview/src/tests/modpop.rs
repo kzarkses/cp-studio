@@ -375,6 +375,22 @@ fn each_control_sends_its_act() {
         Some(Act::Value(Ctl::DmodDepth(..), x)) if x > 0.95
     ));
     v.event(&up(ks.right() - 1.0, ks.cy(), Button::Left, none()));
+    // Alt + clic sur un montant : la modulation part, rien ne se tire.
+    let alt = Mods {
+        alt: true,
+        ..none()
+    };
+    for (at, gone) in [
+        (&s, Ctl::LinkRemove(key.clone(), 0)),
+        (&ks, Ctl::DmodRemove(key.clone(), 0, 0)),
+    ] {
+        assert_eq!(
+            v.event(&down(at.cx(), at.cy(), Button::Left, alt)),
+            Some(Act::Click(gone, none()))
+        );
+        assert_eq!(v.event(&mv(at.x + 2.0, at.cy(), alt)), None);
+        v.event(&up(at.x + 2.0, at.cy(), Button::Left, alt));
+    }
     // UNI / BI, retirer : leurs clics de toujours.
     for c in [
         Ctl::LinkPol(key.clone(), 0),
