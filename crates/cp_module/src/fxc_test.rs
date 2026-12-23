@@ -125,11 +125,14 @@ impl App {
                 let h = self.fxc.win.as_ref().map_or(0, |w| w.hwnd.0);
                 let fulls = self.fxc.stats.get("frame_full").copied().unwrap_or(0) - full0;
                 let pop = self.fxc.view.pop.is_some() as u8;
-                let (moving, clock, src_ms) = self.fxc_selftest_live();
+                let (moving, clock, mut each) = self.fxc_selftest_live();
+                let src_ms = each.iter().copied().fold(0.0, f64::max);
+                let each: Vec<String> = each.drain(..).map(|m| format!("{m:.1}")).collect();
                 let carry = self.fxc_selftest_carry();
                 format!(
-                    "snap hwnd={h} full_ms={full:.2} pad_ms={part:.2} pad_fulls={fulls} pop={pop} carry={carry} moving={moving} clock={clock} src_ms={src_ms:.2} src_at={}",
-                    self.fxc_selftest_cost()
+                    "snap hwnd={h} full_ms={full:.2} pad_ms={part:.2} pad_fulls={fulls} pop={pop} carry={carry} moving={moving} clock={clock} src_ms={src_ms:.2} src_at={},each:{}",
+                    self.fxc_selftest_cost(),
+                    each.join("/")
                 )
             }
             // CP Source (le plugin CLAP) : posee, puis un WAV par la boite aux
@@ -181,7 +184,8 @@ impl App {
             "shape_live_a" => self.fxc_selftest_shape_live(0),
             "shape_live_b" => self.fxc_selftest_shape_live(1),
             "shape_live_c" => self.fxc_selftest_shape_live(2),
-            "shape_live_d" => self.fxc_selftest_shape_live(3),
+            "shape_live_u" => self.fxc_selftest_shape_live(3),
+            "shape_live_d" => self.fxc_selftest_shape_live(4),
             "pad_knob_a" => self.fxc_selftest_pad_knob(0),
             "pad_knob_b" => self.fxc_selftest_pad_knob(1),
             "pad_knob_c" => self.fxc_selftest_pad_knob(2),
@@ -215,7 +219,7 @@ impl App {
     /// sur un parametre, puis un battement. Rend (la fenetre se sait mobile,
     /// l'horloge de l'ecran tourne, le pire cout de 5 images ou seules les
     /// sources sont relues).
-    fn fxc_selftest_live(&mut self) -> (u8, u8, f64) {
+    fn fxc_selftest_live(&mut self) -> (u8, u8, Vec<f64>) {
         // Init a retire les effets de la piste : un ReaEQ pour y lacher la
         // source.
         if self.fxc.rows.is_empty() {
@@ -232,7 +236,7 @@ impl App {
             .and_then(|r| r.params.first())
             .map(|p| p.key.clone())
         else {
-            return (0, 0, 99.0);
+            return (0, 0, vec![99.0]);
         };
         self.fxc_act(Act::Drop(301, Ctl::Knob(k)));
         self.fxc_sync_tick(false);
@@ -244,7 +248,7 @@ impl App {
         // une image entiere d'abord, hors de la mesure.
         self.fxc.view.mark_full();
         self.fxc_render(true);
-        let mut worst = 0.0f64;
+        let mut each = Vec::new();
         for k in 0..5 {
             let t0 = std::time::Instant::now();
             self.fxc_frame_sources();
@@ -255,9 +259,9 @@ impl App {
             self.fxc_relive();
             self.fxc.view.mark();
             self.fxc_render(false);
-            worst = worst.max(t0.elapsed().as_secs_f64() * 1000.0);
+            each.push(t0.elapsed().as_secs_f64() * 1000.0);
         }
-        (moving, clock, worst)
+        (moving, clock, each)
     }
 
     /// Ou passe le temps d'une image de sources, en ms (lire les sources,
@@ -1870,10 +1874,11 @@ impl App {
     /// 1. un geste du grand editeur la met plate a 0,9 : une ecriture, par
     ///    gmem seulement ;
     /// 2. le JSFX joue 0,9 (il a lu gmem) ; le relachement fait UN pas
-    ///    d'annulation, puis Ctrl+Z : le pas d'avant est le depart du geste
+    ///    d'annulation ;
+    /// 3. un instant plus tard, Ctrl+Z : le pas d'avant est le depart du geste
     ///    (la forme mene CP Source : sa table ne laisse aucun pas, ni au
     ///    milieu du geste ni entre les deux) ;
-    /// 3. le JSFX rejoue 0,1 : son etat retenu par le pas tenait les points.
+    /// 4. le JSFX rejoue 0,1 : son etat retenu par le pas tenait les points.
     fn fxc_selftest_shape_live(&mut self, step: u8) -> String {
         use cp_shape::jsfx::Field;
         use cp_shape::{Mode, Point, Seg};
@@ -1931,9 +1936,12 @@ impl App {
                 s.set_points(&flat(0.9));
                 self.shape_draw(code, &s, true);
                 let label = r.xc_undo_label().replace(' ', "_");
+                format!("slive c played={played:.3} label={label}")
+            }
+            3 => {
                 r.main_on_command(40029);
                 let after = r.xc_undo_label().replace(' ', "_");
-                format!("slive c played={played:.3} label={label} after={after}")
+                format!("slive u after={after}")
             }
             _ => format!("slive d undone={:.3}", out(&r)),
         }

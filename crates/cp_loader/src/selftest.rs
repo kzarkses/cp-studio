@@ -2507,6 +2507,18 @@ impl SelfTest {
                     field(&st, "label") == "WorkStation:_edit_shape",
                     format!("Canal vivant : le relachement fait un pas d'annulation ({st})"),
                 );
+                self.keys_step = 61;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // Ctrl+Z, un instant apres le relachement (une main ne va pas plus
+            // vite).
+            61 => {
+                if t < 0.4 {
+                    return false;
+                }
+                act("shape_live_u");
+                let st = out();
                 self.say(
                     field(&st, "after") == "CPC_test:_flat_shape",
                     format!("Canal vivant : aucun pas au milieu du geste ({st})"),
