@@ -107,7 +107,7 @@ pub(crate) fn encode_view(v: &View) -> String {
     let mut ls = v.layouts.clone();
     ls[v.layout_class.min(2)] = v.layout.clone();
     format!(
-        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={} snap={} seqopen={} patch={} ppos={} pexp={} bigtool={} biggrid={} bigsnap={} bigroot={}",
+        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={} snap={} osc={} seqopen={} patch={} ppos={} pexp={} bigtool={} biggrid={} bigsnap={} bigroot={}",
         ls[0].to_text(),
         ls[1].to_text(),
         ls[2].to_text(),
@@ -121,6 +121,7 @@ pub(crate) fn encode_view(v: &View) -> String {
         v.pad_trail as u8,
         v.pad_jumps as u8,
         v.seq_snap as u8,
+        v.osc_cards as u8,
         encode_seq_focus(&v.seq_focus),
         v.patch.on as u8,
         encode_patch_pos(&v.patch.pos),
@@ -261,6 +262,7 @@ pub(crate) fn decode_view(t: &str, v: &mut View) {
             "trail" => v.pad_trail = n > 0.5,
             "jumps" => v.pad_jumps = n > 0.5,
             "snap" => v.seq_snap = n > 0.5,
+            "osc" => v.osc_cards = n > 0.5,
             "seqopen" => v.seq_focus = decode_seq_focus(val),
             "patch" => v.patch.on = n > 0.5,
             "ppos" => v.patch.pos = decode_patch_pos(val),
@@ -547,6 +549,11 @@ impl App {
             Act::Click(c, m) => self.fxc_click(c, m),
             Act::Menu(c, x, y) => self.fxc_menu(c, x, y),
             Act::Value(c, v) => self.fxc_value(c, v),
+            Act::Values(all) => {
+                for (c, v) in all {
+                    self.fxc_value(c, v);
+                }
+            }
             Act::Depth(c, d) => self.fxc_depth(c, d),
             Act::End(c) => {
                 if let Ctl::Knob(k) = &c {
@@ -1103,8 +1110,12 @@ impl App {
             }
             Ctl::SourceOn => self.fxc_source_toggle(),
             Ctl::SourceSample(l) => self.fxc_source_from_browser(l as usize),
-            Ctl::SourceLayerAdd => self.fxc_source_layer(None),
-            Ctl::SourceLayerOff(l) => self.fxc_source_layer(Some(l as usize)),
+            // Une onde : Shape y va droit, comme un bouton tourne.
+            Ctl::OscWave(l, k) => {
+                let i = cp_source::layer_param(l as usize, cp_source::g::SHAPE);
+                self.fxc_act(Act::Value(Ctl::Js(panels::SRC, i), k.min(3) as f64 / 3.0));
+                self.fxc_act(Act::End(Ctl::Js(panels::SRC, i)));
+            }
             Ctl::SourceRemove => self.fxc_source_remove(),
             Ctl::AmpReset => self.amp_reset(),
             Ctl::SeqAdd => self.fxc_seq_add(),

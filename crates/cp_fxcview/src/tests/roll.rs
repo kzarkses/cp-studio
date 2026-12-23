@@ -498,13 +498,13 @@ fn the_menu_and_the_marks_as_on_the_mockup() {
     let mut v = fx_view();
     v.src_open = 0xff;
     v.show_panel("source");
-    v.layout(&d, &th, 1500.0, 820.0);
+    v.layout(&d, &th, 1500.0, 1300.0);
     let r = rect(&v, &Ctl::Js(SRC, sp::CUTOFF));
     right_click(&mut v, r.cx(), r.cy());
-    v.layout(&d, &th, 1500.0, 820.0);
+    v.layout(&d, &th, 1500.0, 1300.0);
     let (x, y, _) = menu_row(&v, row::RANGE);
     click(&mut v, x, y);
-    v.layout(&d, &th, 1500.0, 820.0);
+    v.layout(&d, &th, 1500.0, 1300.0);
     // La rangee « Roll this » : cochee, son de d'accent (dans la portee).
     let rows: Vec<RLook> = v
         .items()
@@ -520,7 +520,7 @@ fn the_menu_and_the_marks_as_on_the_mockup() {
         &rows[0],
         RLook::Row { left: Left::Check(true), right: Right::Dice(c), .. } if *c == tk.c.accent
     ));
-    Bench::new(1500, 820).shot(&mut v, &d, "roll_menu_cutoff");
+    Bench::new(1500, 1300).shot(&mut v, &d, "roll_menu_cutoff");
 }
 
 #[test]

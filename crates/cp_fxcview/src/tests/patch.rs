@@ -228,8 +228,8 @@ fn the_graph_is_the_track() {
     assert_eq!(
         lines,
         [
-            ("GEN B".to_string(), "Start".to_string()),
-            ("GEN A".to_string(), "Fine".to_string())
+            ("OSC B".to_string(), "Start".to_string()),
+            ("OSC A".to_string(), "Fine".to_string())
         ]
     );
     // Les cables : le MIDI jusqu'a la Source, l'audio jusqu'a OUT, chaque

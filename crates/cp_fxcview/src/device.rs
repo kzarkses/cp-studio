@@ -816,6 +816,7 @@ fn knob(b: &mut B, v: &View, d: &Data, m: &M, dv: &Dev, j: usize, r: R, hit: boo
             hl,
             size: m.ks,
             dim: !dv.f.enabled || !hit,
+            face: crate::osc::Face::Dial,
         },
         &param_tip(d, row, &ps, standby),
     );

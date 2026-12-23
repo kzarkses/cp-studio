@@ -163,37 +163,6 @@ impl App {
             .collect()
     }
 
-    /// « + Layer » allume la couche suivante (posant CP Source d'abord s'il
-    /// le faut) ; « x » eteint B ou C.
-    pub(crate) fn fxc_source_layer(&mut self, off: Option<usize>) {
-        if off.is_none() && self.fxc_source_fx().is_none() {
-            self.fxc_source_add();
-        }
-        let (Some(t), Some(fx)) = (self.src_t(), self.fxc_source_fx()) else {
-            return;
-        };
-        match off {
-            Some(l) => {
-                if let Some(i) = layer_on(l) {
-                    self.r.xc_set(t, fx, i, 0.0);
-                }
-            }
-            None => {
-                let have = self.fxc_source_layers(t, fx);
-                match (1..LAYERS).find(|l| !have.contains(l)) {
-                    Some(l) => {
-                        if let Some(i) = layer_on(l) {
-                            self.r.xc_set(t, fx, i, 1.0);
-                        }
-                        self.fxc_count("source_layer");
-                    }
-                    None => self.fxc_say("three layers already"),
-                }
-            }
-        }
-        self.fxc_read_values(true);
-    }
-
     /// Donne un son a CP Source : a la premiere couche en SAMPLE ou GRAIN,
     /// sinon a A (qui passe en SAMPLE).
     pub(crate) fn fxc_source_load(&mut self, path: &str) {

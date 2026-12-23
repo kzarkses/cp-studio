@@ -25,6 +25,7 @@ mod devdisp;
 pub mod device;
 mod draw;
 pub mod modpop;
+mod osc;
 pub mod panels;
 pub mod patch;
 mod patch_build;
@@ -34,11 +35,6 @@ pub mod shapes;
 mod source;
 
 pub use source::{band, band_layer};
-
-/// Les couches presentes de CP Source (A toujours, B et C allumees).
-pub fn source_layers(j: &Js) -> Vec<usize> {
-    source::layers_on(j)
-}
 
 /// La colonne et l'effet sous un point (voir [`View::drop_place`]) : la
 /// colonne sous le point, puis le premier en-tete d'effet de cette colonne
@@ -627,10 +623,13 @@ pub enum Ctl {
     /// Le son d'une couche de CP Source : le fichier choisi dans le
     /// navigateur.
     SourceSample(u8),
-    /// Allumer la couche suivante de CP Source.
-    SourceLayerAdd,
-    /// Eteindre une couche (B ou C).
-    SourceLayerOff(u8),
+    /// L'affichage d'un oscillateur (0 A, 1 B, 2 C) : il se tire.
+    OscArea(u8),
+    /// Une onde a cote de Shape (la couche ; 0 sinus, 1 triangle, 2 scie,
+    /// 3 carre).
+    OscWave(u8, u8),
+    /// Les deux largeurs des oscillateurs (vrai : une carte chacun).
+    OscCards(bool),
     /// La tete d'une bande de la Source ([`band`]) : choisir sa couche. La
     /// vue s'en charge (le module recoit `Act::Changed`).
     SourceBand(u8),
@@ -768,6 +767,8 @@ pub enum Act {
     Menu(Ctl, f32, f32),
     /// Une valeur 0..1 (bouton tourne, curseur).
     Value(Ctl, f64),
+    /// Plusieurs reglages d'un meme geste (le debut d'un son et sa longueur).
+    Values(Vec<(Ctl, f64)>),
     /// Une profondeur signee (Alt + glisser sur un bouton module).
     Depth(Ctl, f64),
     /// La fin d'un geste sur ce controle.
@@ -882,6 +883,8 @@ enum Drag {
         x1: f32,
         y1: f32,
     },
+    /// L'affichage d'un oscillateur.
+    Osc(osc::AreaDrag),
     /// Une pastille de source qu'on tire.
     Source {
         slot: i32,
@@ -1069,9 +1072,9 @@ pub struct View {
     /// Les bandes de la Source ouvertes quand elle se range en accordeon
     /// (un bit par bande, [`band`]).
     pub src_open: u8,
-    /// La couche de la Source choisie (le mode et le son du haut sont les
-    /// siens).
-    pub src_layer: u8,
+    /// Les oscillateurs en cartes (une petite largeur chacun) plutot qu'en
+    /// lignes.
+    pub osc_cards: bool,
     /// La recherche des parametres, et si elle a le clavier.
     pub search: cp_ui::TextField,
     pub search_focus: bool,
@@ -1200,8 +1203,8 @@ impl View {
             drop_preview: None,
             show_values: true,
             kb_open: false,
-            src_open: 1 << band::GEN,
-            src_layer: 0,
+            src_open: 0,
+            osc_cards: false,
             search: cp_ui::TextField::default(),
             search_focus: false,
             show_hidden: false,
@@ -1350,7 +1353,6 @@ impl View {
         self.drop_preview = None;
         self.map = false;
         self.sel_slot = 0;
-        self.src_layer = 0;
         self.dev.sel = None;
         self.dev.grip = None;
         self.patch.sel = None;
@@ -1544,6 +1546,7 @@ impl View {
             Some(Drag::Knob { ctl, .. })
             | Some(Drag::Fader { ctl, .. })
             | Some(Drag::Paint { ctl, .. }) => ctl == c,
+            Some(Drag::Osc(d)) => self.osc_turns(d, c),
             Some(Drag::Pad { .. }) => *c == Ctl::Pad,
             _ => false,
         }
@@ -2306,6 +2309,7 @@ impl View {
                 });
                 None
             }
+            (Ctl::OscArea(l), _) => self.osc_down(*l as usize, x, dbl, mods),
             (Ctl::FxGrip(g), _) => {
                 let pool = device::pool_of(&self.items, g).unwrap_or((0.0, w));
                 self.drag = Some(Drag::Grip {
@@ -2599,6 +2603,7 @@ impl View {
                     Some(Act::Value(ctl, v))
                 }
             }
+            Drag::Osc(dg) => self.osc_move(dg, x, mods),
             Drag::Fader {
                 ctl,
                 r,
@@ -2855,12 +2860,15 @@ impl View {
                     Some(Act::Click(ctl, mods))
                 } else if self.map && self.linkable(&ctl) {
                     Some(Act::MapToggle(ctl))
+                } else if let Some(a) = self.key_back(&ctl) {
+                    Some(a)
                 } else {
                     // Un clic sur un bouton module : sa fenetre.
                     self.modpop_click(&ctl);
                     None
                 }
             }
+            Some(Drag::Osc(dg)) => self.osc_up(&dg),
             Some(Drag::Fader { ctl, .. }) => Some(Act::End(ctl)),
             Some(Drag::Range { .. }) => Some(Act::End(Ctl::GRange)),
             Some(Drag::Pad { .. }) => Some(Act::PadRelease),
@@ -3048,17 +3056,8 @@ impl View {
     /// ouvrir une bande) ; vrai si c'en etait un.
     fn source_click(&mut self, c: &Ctl) -> bool {
         match *c {
-            Ctl::SourceBand(id) => {
-                if let Some(l) = band_layer(id) {
-                    self.src_layer = l as u8;
-                }
-            }
-            Ctl::SourceFold(id) => {
-                if let Some(l) = band_layer(id) {
-                    self.src_layer = l as u8;
-                }
-                self.src_open ^= 1 << id.min(7);
-            }
+            Ctl::OscCards(on) => self.osc_cards = on,
+            Ctl::SourceFold(id) => self.src_open ^= 1 << id.min(7),
             Ctl::SourceOpen(id) => {
                 self.src_open |= 1 << id.min(7);
                 self.show_panel("source");
@@ -3143,7 +3142,19 @@ impl View {
         }) = self.look_of(&c).cloned()
         {
             // Shift : fin, comme partout (Ctrl l'est aussi, l'ancien geste).
-            let k: f64 = if mods.shift || mods.ctrl { 0.005 } else { 0.02 };
+            let fine = mods.shift || mods.ctrl;
+            let k: f64 = if fine { 0.005 } else { 0.02 };
+            let k = match osc::notch(&c) {
+                // Un reglage par pas : un pas par cran.
+                Some((q, f)) if !mods.alt && !self.map => {
+                    if fine {
+                        f
+                    } else {
+                        q
+                    }
+                }
+                _ => k,
+            };
             if mods.alt || self.map {
                 return Some(Act::Depth(c, (depth + dy as f64 * k).clamp(-1.0, 1.0)));
             }

@@ -1674,7 +1674,7 @@ fn insp_head(v: &View, d: &Data, accent: Color) -> (Color, String, String, Strin
             Kind::Source => {
                 let bands: Vec<String> = crate::source::summary(d)
                     .iter()
-                    .filter(|(n, ..)| n.starts_with("GEN"))
+                    .filter(|(n, ..)| n.starts_with("OSC"))
                     .map(|(n, s, _)| format!("{n} {s}"))
                     .collect();
                 (

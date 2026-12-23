@@ -90,7 +90,7 @@ impl Area {
     pub fn tip(self) -> &'static str {
         match self {
             Area::Fx => "The knobs of our effects and the tracked params of other effects",
-            Area::Src => "The Source: its GEN, FILTER, AMP and PLAY bands",
+            Area::Src => "The Source: its OSC, FILTER, AMP and PLAY bands",
             Area::Seq => "The sequencer: its lane knobs, and the steps themselves",
             Area::Shp => "The shapes: their points, their speed, their settings",
             Area::Mac => "The eight macros",
@@ -148,7 +148,7 @@ impl Sub {
 
     pub fn label(self) -> &'static str {
         match self {
-            Sub::Gen => "GEN",
+            Sub::Gen => "OSC",
             Sub::Filter => "FILTER",
             Sub::Amp => "AMP",
             Sub::Play => "PLAY",
@@ -164,7 +164,7 @@ impl Sub {
 
     pub fn tip(self) -> &'static str {
         match self {
-            Sub::Gen => "The GEN layers A-C",
+            Sub::Gen => "The oscillators A, B, C",
             Sub::Filter => "The FILTER band",
             Sub::Amp => "The AMP envelope",
             Sub::Play => "The PLAY band: voices, glide, gate, scale",

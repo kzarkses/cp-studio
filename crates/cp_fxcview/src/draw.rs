@@ -1008,8 +1008,32 @@ impl View {
                 enabled,
                 bipolar,
                 dim,
+                face,
                 ..
             } => {
+                if *face != crate::osc::Face::Dial {
+                    let take = *enabled && self.linkable(&it.ctl);
+                    let carry = match self.carry {
+                        Some((slot, ..)) if take => Some(slot),
+                        _ if self.map && take => Some(self.sel_slot),
+                        _ => None,
+                    };
+                    let k = crate::osc::FaceLook {
+                        face: *face,
+                        v: *v,
+                        rings,
+                        live: *live,
+                        label,
+                        value,
+                        hl: *hl,
+                        bipolar: *bipolar,
+                        gesture: self.gesture_on(&it.ctl),
+                        hov,
+                        carry: carry.map(|n| crate::build::src_color_tk(tk, n)),
+                    };
+                    crate::osc::draw_face(cv, text, tk, r, &k);
+                    return;
+                }
                 // Le bouton de la maquette : une piste de 3 px (2,5 en
                 // petit), un corps #4a4a4a, une aiguille claire ; dessous, son
                 // nom (sa valeur au survol et au geste). Le petit bouton sans
@@ -1144,6 +1168,8 @@ impl View {
                     let ty = r.y + tk.s(2.0) + ks + tk.s(10.0);
                     let (t, col) = if live_txt && !value.is_empty() {
                         (value, c.value)
+                    } else if *dim {
+                        (label, c.faint)
                     } else if *enabled {
                         (label, c.label)
                     } else {
@@ -1444,6 +1470,7 @@ impl View {
             Look::Elbow { arrow } => crate::modpop::draw_elbow(cv, tk, r, *arrow),
             Look::ModRange(rl) => crate::modpop::draw_range(cv, tk, r, rl),
             Look::Roll(l) => crate::rollui::draw(cv, text, icons, tk, r, l, hov),
+            Look::Osc(l) => crate::osc::draw(cv, text, tk, r, l, hov),
             Look::DropChip { label, color } => {
                 let hot = self
                     .carry
@@ -2058,6 +2085,9 @@ fn draw_display(cv: &mut Canvas<'_>, tk: &Tokens, r: R, d: &Disp) {
         poly(cv, &d.line, w, c.accent);
     }
     if !d.small {
+        for ln in &d.fades {
+            poly(cv, ln, tk.stroke(1.5), c.value);
+        }
         let mw = tk.stroke(2.0);
         for (x, y0, y1) in &d.marks {
             let x = px(*x);

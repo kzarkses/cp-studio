@@ -29,6 +29,7 @@ use cp_ui::{Button, Icon, IconCache, Tokens};
 
 use crate::build::{B, Chip, F, Item, Look, Tone};
 use crate::draw::put;
+use crate::osc::Face;
 use crate::panels::{LANES, SEQ, SRC, lane_base};
 use crate::{Act, Ctl, Data, Drag, FxRow, Guids, Js, ModRow, PadF, R, View};
 
@@ -239,8 +240,15 @@ pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
     }
     let fx_end = w.knobs.len();
     if let Some(j) = i.source {
+        // Ce qui s'entend : ni un oscillateur eteint, ni un reglage sans effet
+        // dans son mode (sauf choisi a la main) ; un tirage ne se perd pas.
+        let guid = i.guids.source.as_deref();
         for p in 0..cp_source::N_PARAMS {
-            if rollall::src_rollable(p) && j.has(p) {
+            if rollall::src_rollable(p)
+                && j.has(p)
+                && (crate::osc::rolls(j, i.t, guid, p)
+                    || i.t.knob(&key::src(p)).include == Some(true))
+            {
                 w.knobs
                     .push(Cand::new(key::src(p), j.n(p), rollall::src_law(p)));
             }
@@ -560,6 +568,11 @@ impl View {
                 Some(Some(Act::Changed))
             }
             Ctl::RollHist(i) if b == Button::Left => Some(Some(Act::RollBack(*i as usize))),
+            Ctl::OscArea(l) if b == Button::Right => {
+                let k = self.osc_main(*l as usize)?;
+                self.roll_down(&k, x, y, b)
+                    .or(Some(Some(Act::Menu(k, x, y))))
+            }
             _ if b == Button::Right && !self.patch.on => {
                 // Le bouton de ce controle (une rangee peut le poser avec
                 // d'autres elements du meme controle).
@@ -761,9 +774,11 @@ pub enum SliderKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RLook {
     /// L'arc de la portee d'un bouton (la meme case que lui ; `rings` : les
-    /// anneaux de modulation qu'il contourne).
+    /// anneaux de modulation qu'il contourne) ; `bar` : un nombre, sa portee
+    /// se dessine sur sa course.
     Mark {
         size: f32,
+        bar: bool,
         mini: bool,
         range: (f64, f64),
         edit: bool,
@@ -951,11 +966,22 @@ pub(crate) fn draw(
             }
         }
         RLook::Mark {
+            bar: true,
+            range: (lo, hi),
+            ..
+        } => {
+            let (x0, w) = (r.x + tk.s(6.0), r.w - tk.s(12.0));
+            let y = r.bottom() - 1.5 * s;
+            let at = |v: f64| x0 + w * v.clamp(0.0, 1.0) as f32;
+            cv.fill_rect(at(*lo), y - 0.75 * s, at(*hi) - at(*lo), 1.5 * s, c.warn);
+        }
+        RLook::Mark {
             size,
             mini,
             range: (lo, hi),
             edit,
             rings,
+            ..
         } => {
             // La geometrie du bouton (celle de `draw`).
             let ks = if *mini {
@@ -1461,11 +1487,12 @@ pub(crate) fn marks(items: &mut Vec<Item>, v: &View, d: &Data, tk: &Tokens) {
                 label,
                 rings,
                 enabled: true,
+                face,
                 ..
-            } => Some((*size, label.is_empty(), rings.len())),
+            } => Some((*size, label.is_empty(), rings.len(), *face)),
             _ => None,
         };
-        let (Some(k), Some((size, mini, rings))) = (key, knob) else {
+        let (Some(k), Some((size, mini, rings, face))) = (key, knob) else {
             out.push(it);
             continue;
         };
@@ -1489,6 +1516,7 @@ pub(crate) fn marks(items: &mut Vec<Item>, v: &View, d: &Data, tk: &Tokens) {
                 ctl: Ctl::None,
                 look: Look::Roll(Box::new(RLook::Mark {
                     size,
+                    bar: face != Face::Dial,
                     mini,
                     range: (kn.lo, kn.hi),
                     edit,
@@ -1498,18 +1526,31 @@ pub(crate) fn marks(items: &mut Vec<Item>, v: &View, d: &Data, tk: &Tokens) {
                 clip,
             });
         }
+        // Une note tient tout son creux : son menu suffit.
+        if face == Face::Note {
+            continue;
+        }
+        let num = face == Face::Num;
         let (scope, def) = (d.roll.scope_on(area, sub), default_in(d, &k));
         let on = kn.taken(scope, def);
         let left = matches!(key::parse(&k), Some(key::Key::Mac(_)));
         let pick = Ctl::RollPick(Box::new(ctl.clone()));
         out.push(Item {
-            r: pick_rect(tk, r, mini, left),
+            r: match num {
+                true => R::new(
+                    r.right() - tk.s(13.0),
+                    r.y - tk.s(1.0),
+                    tk.s(14.0),
+                    tk.s(14.0),
+                ),
+                false => pick_rect(tk, r, mini, left),
+            },
             look: Look::Roll(Box::new(RLook::Pick {
                 on,
                 lock: kn.lock,
                 natural: scope && def,
-                mini,
-                quiet: mini && v.hover != ctl,
+                mini: mini || num,
+                quiet: (mini || num) && v.hover != ctl,
             })),
             tip: match (kn.lock, on) {
                 (true, _) => "Locked: ROLL never touches it · click: unlock".into(),

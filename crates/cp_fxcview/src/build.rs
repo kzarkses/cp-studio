@@ -13,6 +13,7 @@ use cp_gfx::text::Align;
 use cp_gfx::{Color, rgb};
 use cp_ui::{Icon, Theme, Tokens};
 
+use crate::osc::Face;
 use crate::patch::ZONES;
 use crate::{Ctl, Data, PadF, R, View, col};
 
@@ -194,9 +195,14 @@ pub enum Look {
         /// de sa case (ceux de [`B::knob`]) s'arrete a 32 px ; une taille
         /// posee plus petite que sa case est tenue (un device : 40).
         size: f32,
-        /// Un parametre que FX Constellation ne suit pas : estompe.
+        /// Un parametre que FX Constellation ne suit pas, un reglage sans
+        /// effet a cet instant : estompe.
         dim: bool,
+        /// Le cadran, ou un nombre (les memes gestes).
+        face: Face,
     },
+    /// Un element des oscillateurs de la Source.
+    Osc(crate::osc::OLook),
     Fader {
         v: f64,
         label: String,
@@ -541,6 +547,8 @@ pub struct Disp {
     pub dim: Vec<Vec<(f32, f32)>>,
     /// Le trait d'accent.
     pub line: Vec<(f32, f32)>,
+    /// Une boucle et son fondu : des traits clairs.
+    pub fades: Vec<[(f32, f32); 2]>,
     /// Les reperes ambre : (x, y0, y1).
     pub marks: Vec<(f32, f32, f32)>,
     /// Les grains : (x, y, rayon en px a 100 %).
@@ -851,6 +859,7 @@ impl B<'_> {
                 hl: None,
                 size: r.w.min(r.h),
                 dim: false,
+                face: Face::Dial,
             },
             tip,
         );
@@ -1976,6 +1985,7 @@ pub(crate) fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
                     hl,
                     size: b.s(32.0),
                     dim: false,
+                    face: Face::Dial,
                 },
                 &format!(
                     "{name}  {:.0} %\nRight-click: its ROLL menu · the dot: drag onto a knob to modulate it, right-click to rename",
@@ -2596,6 +2606,7 @@ fn param_row(b: &mut B, v: &View, d: &Data, p: &crate::ParamRow, r: R, k: u8) {
             hl,
             size: tk.s(20.0),
             dim: !ps.sel && ps.srcs.is_empty(),
+            face: Face::Dial,
         },
         &tip,
     );

@@ -535,6 +535,8 @@ impl View {
             Ctl::None | Ctl::ModTray | Ctl::ModPopBody => None,
             // Une case de la queue d'un device : son parametre.
             Ctl::FxSet(k, _) => Some(Ctl::Knob(k)),
+            // L'affichage d'un oscillateur : son grand reglage.
+            Ctl::OscArea(l) => self.osc_main(l as usize),
             Ctl::PatchHandle(id) => match self.patch.graph.cable(&id).map(|cb| &cb.kind) {
                 Some(crate::patch::CKind::Mod { key, index, .. }) => {
                     Some(Ctl::DmodDrop(key.clone(), *index))

@@ -20,6 +20,7 @@ mod big;
 mod device;
 mod fxpopup;
 mod modpop;
+mod osc;
 mod patch;
 mod roll;
 
@@ -1532,7 +1533,8 @@ fn cp_source_takes_the_source_tab_and_every_knob_can_be_modulated() {
     // Sans le plugin, l'onglet montre CP Source quand meme : ses defauts, ON
     // eteint ; chaque geste rend son controle habituel (le module la pose).
     let d = data(&w, &p_);
-    v.layout(&d, &th, 1500.0, 820.0);
+    let mut b = Bench::new(1500, 1200);
+    v.layout(&d, &th, 1500.0, 1200.0);
     b.shot(&mut v, &d, "source_absent");
     let it = |c: Ctl| v.items().iter().rev().find(|i| i.ctl == c).cloned();
     assert!(matches!(
@@ -1752,16 +1754,17 @@ fn the_source_arranges_itself_by_the_room_it_has() {
         ..data(&w, &p_)
     };
     let mut v = View::new();
-    // Moyenne (1000 x 560) : l'onglet Source au centre ; trop haut pour ses
-    // bandes, il passe en accordeon : GEN ouverte, les autres en une ligne.
-    v.layout(&d, &th, 1000.0, 560.0);
+    // Moyenne (1000 x 1050) : l'onglet Source au centre ; trop haut pour ses
+    // bandes, il passe en accordeon : les oscillateurs entiers, le reste en une
+    // ligne.
+    v.layout(&d, &th, 1000.0, 1050.0);
     v.show_panel("source");
-    let mut b = Bench::new(1000, 560);
+    let mut b = Bench::new(1000, 1050);
     b.shot(&mut v, &d, "ws_source_1000");
     let has = |v: &View, c: Ctl| v.items().iter().any(|i| i.ctl == c);
     assert!(has(&v, Ctl::SourceFold(band::PLAY)));
     assert!(has(&v, Ctl::SourceFold(band::AMP)));
-    assert!(has(&v, Ctl::Js(SRC, p::START)), "GEN ouverte");
+    assert!(has(&v, Ctl::Js(SRC, p::PITCH)), "les oscillateurs");
     assert!(!has(&v, Ctl::Js(SRC, p::ATTACK)), "AMP fermee");
     // Un clic sur la ligne d'AMP l'ouvre (la vue s'en charge).
     let r = rect(&v, &Ctl::SourceFold(band::AMP));
@@ -1771,7 +1774,7 @@ fn the_source_arranges_itself_by_the_room_it_has() {
         Some(Act::Changed)
     );
     assert_ne!(v.src_open & (1 << band::AMP), 0);
-    v.layout(&d, &th, 1000.0, 560.0);
+    v.layout(&d, &th, 1000.0, 1050.0);
     assert!(has(&v, Ctl::Js(SRC, p::ATTACK)), "AMP ouverte");
     b.shot(&mut v, &d, "ws_source_1000_amp");
     // Petite (760 x 300) : l'accordeon aussi.
@@ -1809,47 +1812,24 @@ fn every_layer_has_its_band_its_mode_and_its_sound() {
     let mut b = Bench::new(1000, 560);
     b.shot(&mut v, &d, "ws_source_layers");
     let has = |v: &View, c: Ctl| v.items().iter().any(|i| i.ctl == c);
-    // Chaque couche : sa bande (sa tete la choisit), son niveau ; B et C
-    // s'eteignent.
+    // Chaque oscillateur : sa bande, son mode, son niveau, toujours.
     for l in 0..3u8 {
         let id = band::GEN + l;
-        assert!(
-            has(&v, Ctl::SourceFold(id)) || has(&v, Ctl::SourceBand(id)),
-            "{l}"
-        );
+        assert!(has(&v, Ctl::SourceBand(id)), "{l}");
+        assert!(has(
+            &v,
+            Ctl::JsSet(SRC, layer_param(l as usize, g::MODE), 0)
+        ));
         assert!(
             has(&v, Ctl::Js(SRC, layer_param(l as usize, g::LEVEL))),
             "{l}"
         );
     }
-    assert!(has(&v, Ctl::SourceLayerOff(1)) && has(&v, Ctl::SourceLayerOff(2)));
-    assert!(!has(&v, Ctl::SourceLayerOff(0)));
-    // Le mode du haut est celui de la couche choisie (A, puis C).
-    assert!(has(&v, Ctl::JsSet(SRC, layer_param(0, g::MODE), 0)));
-    assert!(!has(&v, Ctl::SourceSample(2)));
-    // Un clic sur la tete de GEN C la choisit (en accordeon : sa ligne).
-    v.src_open = 1 << band::GEN;
-    v.layout(&d, &th, 1000.0, 560.0);
-    let head = [
-        Ctl::SourceFold(band::GEN + 2),
-        Ctl::SourceBand(band::GEN + 2),
-    ]
-    .into_iter()
-    .find(|c| has(&v, c.clone()))
-    .unwrap();
-    let r = rect(&v, &head);
-    v.event(&down(r.x + 2.0, r.y + 2.0, Button::Left, none()));
-    assert_eq!(
-        v.event(&up(r.x + 2.0, r.y + 2.0, Button::Left, none())),
-        Some(Act::Changed)
-    );
-    assert_eq!(v.src_layer, 2);
-    v.src_open = 0xff;
-    v.layout(&d, &th, 1000.0, 560.0);
-    assert!(has(&v, Ctl::JsSet(SRC, layer_param(2, g::MODE), 0)));
+    // B et C s'allument et s'eteignent.
+    assert!(has(&v, Ctl::JsToggle(SRC, p::B_ON)) && has(&v, Ctl::JsToggle(SRC, p::C_ON)));
+    // Le son d'une couche : la ou elle en joue un.
     assert!(has(&v, Ctl::SourceSample(2)), "le son de C, en granulaire");
-    // Trois couches : plus de « + Layer ».
-    assert!(!has(&v, Ctl::SourceLayerAdd));
+    assert!(!has(&v, Ctl::SourceSample(0)));
     // Les boites aux lettres ne sont pas des boutons a moduler.
     for m in mailbox::PARAMS {
         assert!(!v.linkable(&Ctl::Js(SRC, m)));
@@ -2302,10 +2282,9 @@ fn check_source_layout(v: &View, name: &str) {
         let top = matches!(
             a.ctl,
             Ctl::SourceOn
-                | Ctl::SourceLayerAdd
                 | Ctl::SourceRemove
-                | Ctl::SourceSample(_)
-                | Ctl::JsSet(SRC, 0 | 25 | 41, _)
+                | Ctl::OscCards(_)
+                | Ctl::JsMenu(SRC, cp_source::p::SCALE)
         );
         if !top {
             assert!(
@@ -2339,12 +2318,7 @@ fn check_source_layout(v: &View, name: &str) {
     // qui peut passer a la ligne).
     let top = mine
         .iter()
-        .filter(|i| {
-            matches!(
-                i.ctl,
-                Ctl::SourceOn | Ctl::SourceLayerAdd | Ctl::SourceRemove | Ctl::SourceSample(_)
-            )
-        })
+        .filter(|i| matches!(i.ctl, Ctl::SourceOn | Ctl::OscCards(_) | Ctl::SourceRemove))
         .map(|i| i.r.bottom())
         .fold(zone.y, f32::max);
     for t in mine.iter().filter(|i| matches!(i.look, Look::Text { .. })) {
@@ -2470,7 +2444,7 @@ fn the_source_v03_boards() {
         .r;
     assert!((zone.w - 970.0).abs() < 2.0, "{zone:?}");
     // Etroite (moins de 460 px) : empilee si elle tient, sinon l'accordeon.
-    for (hh, kind) in [(1500, "stack"), (700, "accordion")] {
+    for (hh, kind) in [(2000, "stack"), (900, "accordion")] {
         let mut b = Bench::new(440, hh);
         b.th = his_theme();
         let mut v = View::new();
