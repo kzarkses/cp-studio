@@ -673,7 +673,6 @@ pub enum Ctl {
     SeqRollAll,
     KbFold,
     Key(u8),
-    Seam(u8),
     /// Un global du projet sans copie sur cette piste : un clic l'y pose.
     ModTile(u32),
     /// Le « + » d'une categorie (`cp_fxc::mods::Cat::index`) : une forme
@@ -890,11 +889,6 @@ enum Drag {
         y0: f32,
         moved: bool,
     },
-    Seam {
-        which: u8,
-        x0: f32,
-        w0: f32,
-    },
     /// Des pas peints (voie de sequenceur ou pas d'un slot STEP).
     Paint {
         ctl: Ctl,
@@ -1050,8 +1044,6 @@ pub struct View {
     /// quand la piste change). L'editeur ne montre qu'un modulateur qui
     /// existe et qui est choisi.
     pub sel_slot: i32,
-    pub left_w: f32,
-    pub right_w: f32,
     /// Les defilements : 0 les effets, 1 les modulateurs, 2 la
     /// Constellation, 3 la Source, 4 le sequenceur, 5 les macros ; PATCH :
     /// 7 la palette, 8 l'inspecteur (6, le champ, ne defile pas).
@@ -1192,8 +1184,6 @@ impl View {
             rack_fold: false,
             map: false,
             sel_slot: 0,
-            left_w: 300.0,
-            right_w: 280.0,
             scroll: [0.0; ZONES],
             layout: cp_ui::layout::Layout::workstation_for(1),
             layouts: [0, 1, 2].map(cp_ui::layout::Layout::workstation_for),
@@ -1309,7 +1299,7 @@ impl View {
             Drag::Range { .. } => Some(Act::End(Ctl::GRange)),
             Drag::Pad { .. } => Some(Act::PadRelease),
             Drag::Key(n) => Some(Act::Note(n, false)),
-            Drag::Seam { .. } => Some(Act::Changed),
+            Drag::LSeam { .. } => Some(Act::Changed),
             Drag::PatchDepth {
                 ctl, moved: true, ..
             } => Some(Act::End(ctl)),
@@ -1662,6 +1652,34 @@ impl View {
             return Ctl::DockHandle;
         }
         self.item_at(x, y).map_or(Ctl::None, |i| i.ctl.clone())
+    }
+
+    /// Le curseur d'une couture : celle qu'on tire (la souris a pu la
+    /// quitter, un panneau est a son minimum), sinon celle sous la souris
+    /// (`over` : [`View::hit`]).
+    pub fn seam_pointer(&self, over: &Ctl) -> Option<cp_ui::Pointer> {
+        let row = match &self.drag {
+            Some(Drag::LSeam { seam, .. }) => seam.dir == cp_ui::layout::Dir::Row,
+            Some(_) => return None,
+            None => match self.look_of(over)? {
+                Look::Seam { row, .. } => *row,
+                _ => return None,
+            },
+        };
+        Some(if row {
+            cp_ui::Pointer::ResizeWE
+        } else {
+            cp_ui::Pointer::ResizeNS
+        })
+    }
+
+    /// Cette couture est tiree, ou sous la souris (hors de tout geste).
+    pub(crate) fn seam_lit(&self, i: u8, s: &cp_ui::layout::Seam) -> bool {
+        match &self.drag {
+            Some(Drag::LSeam { seam, .. }) => seam.path == s.path && seam.i == s.i,
+            Some(_) => false,
+            None => self.hover == Ctl::LSeam(i),
+        }
     }
 
     /// Le curseur sur les onglets (la fleche sur une croix).
@@ -2190,6 +2208,11 @@ impl View {
             }
             (Ctl::LSeam(i), _) => {
                 if let Some(seam) = self.solve_now().seams.get(*i as usize).cloned() {
+                    if dbl {
+                        self.layout.even_seam(&seam);
+                        self.mark();
+                        return Some(Act::Changed);
+                    }
                     // La souris tient la couture la ou elle l'a prise.
                     let off = if seam.dir == cp_ui::layout::Dir::Row {
                         x - seam.rect.x
@@ -2197,25 +2220,8 @@ impl View {
                         y - seam.rect.y
                     };
                     self.drag = Some(Drag::LSeam { seam, off });
-                }
-                None
-            }
-            (Ctl::Seam(k), _) => {
-                if dbl {
-                    if *k == 0 {
-                        self.left_w = 300.0;
-                    } else {
-                        self.right_w = 280.0;
-                    }
                     self.mark();
-                    return Some(Act::Changed);
                 }
-                let w0 = if *k == 0 { self.left_w } else { self.right_w };
-                self.drag = Some(Drag::Seam {
-                    which: *k,
-                    x0: x,
-                    w0,
-                });
                 None
             }
             (Ctl::Search, _) => {
@@ -2732,19 +2738,6 @@ impl View {
                 }
                 None
             }
-            Drag::Seam { which, x0, w0 } => {
-                let dx = x - x0;
-                let min = 160.0 * self.scale;
-                let max = (self.size.0 * 0.45).max(min);
-                let s = self.scale.max(0.1);
-                if which == 0 {
-                    self.left_w = (w0 + dx / s).clamp(min / s, max / s);
-                } else {
-                    self.right_w = (w0 - dx / s).clamp(min / s, max / s);
-                }
-                self.mark();
-                Some(Act::Changed)
-            }
             Drag::Paint { .. } => self.paint(x, y, mods.shift),
             Drag::Handle { x0, y0 } => {
                 if (x - x0).abs() + (y - y0).abs() > HANDLE_DRAG_PX * self.scale {
@@ -2893,7 +2886,10 @@ impl View {
                 let c = self.hit(x, y);
                 self.drop_ctl(c).map(|c| Act::Drop(slot, c))
             }
-            Some(Drag::Seam { .. }) | Some(Drag::LSeam { .. }) => Some(Act::Changed),
+            Some(Drag::LSeam { .. }) => {
+                self.mark();
+                Some(Act::Changed)
+            }
             Some(Drag::PanelTab { panel, moved, .. }) => {
                 let name =
                     crate::build::PANELS[(panel as usize).min(crate::build::PANELS.len() - 1)].0;

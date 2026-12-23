@@ -1223,11 +1223,13 @@ impl App {
             msg::ERASEBKGND => Some(1),
             msg::SETCURSOR if (m.lp & 0xFFFF) == 1 => {
                 let (cx, cy) = Self::mouse_over(hwnd)?;
-                let p = match self.fxc.view.hit(cx, cy) {
+                let over = self.fxc.view.hit(cx, cy);
+                let seam = self.fxc.view.seam_pointer(&over);
+                let p = match over {
+                    _ if seam.is_some() => seam?,
                     Ctl::DockHandle => self.fxc.view.tab_pointer(cx, cy),
                     Ctl::ShapeArea => self.fxc.view.big_pointer(),
                     Ctl::AmpWell => self.fxc.view.amp_pointer(),
-                    Ctl::Seam(_) => cp_ui::Pointer::ResizeWE,
                     Ctl::TileDot(_) | Ctl::MacroDot(_) | Ctl::AxisDot(_) => {
                         cp_ui::Pointer::HandScroll
                     }

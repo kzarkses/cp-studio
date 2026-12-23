@@ -107,7 +107,7 @@ pub(crate) fn encode_view(v: &View) -> String {
     let mut ls = v.layouts.clone();
     ls[v.layout_class.min(2)] = v.layout.clone();
     format!(
-        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} lw={} rw={} trail={} jumps={} snap={} seqopen={} patch={} ppos={} pexp={} bigtool={} biggrid={} bigsnap={} bigroot={}",
+        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} trail={} jumps={} snap={} seqopen={} patch={} ppos={} pexp={} bigtool={} biggrid={} bigsnap={} bigroot={}",
         ls[0].to_text(),
         ls[1].to_text(),
         ls[2].to_text(),
@@ -116,8 +116,6 @@ pub(crate) fn encode_view(v: &View) -> String {
         v.rack_fold as u8,
         v.show_values as u8,
         v.kb_open as u8,
-        v.left_w,
-        v.right_w,
         v.pad_trail as u8,
         v.pad_jumps as u8,
         v.seq_snap as u8,
@@ -275,8 +273,6 @@ pub(crate) fn decode_view(t: &str, v: &mut View) {
             "biggrid" => v.big.grid = (n as u8).min(cp_fxcview::big::GRIDS.len() as u8 - 1),
             "bigsnap" => v.big.snap = (n as u8).min(cp_fxcview::big::SNAPS - 1),
             "bigroot" => v.big.root = (n as u8).min(11),
-            "lw" if n > 100.0 => v.left_w = n,
-            "rw" if n > 100.0 => v.right_w = n,
             _ => {}
         }
     }

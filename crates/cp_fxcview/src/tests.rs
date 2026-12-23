@@ -560,6 +560,128 @@ fn the_seam_follows_the_mouse_at_any_scale() {
     );
 }
 
+/// LA POIGNEE D'UNE COUTURE : elle se prend sur 8 px au moins d'un bout a
+/// l'autre, s'eclaire sous la souris et tant qu'on la tire (elle seule se
+/// repeint), dit son curseur dans son sens ; le double-clic egalise.
+#[test]
+fn a_seam_shows_a_handle_and_is_easy_to_grab() {
+    let w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    let d = data(&w, &p);
+    let lit = |v: &View| -> Vec<Ctl> {
+        let on = |i: &&Item| matches!(i.look, Look::Seam { on: true, .. });
+        v.items().iter().filter(on).map(|i| i.ctl.clone()).collect()
+    };
+    for (sc, vw, vh) in [
+        (1.0, 1500.0, 820.0),
+        (1.0, 1000.0, 700.0),
+        (1.5, 2200.0, 1200.0),
+    ] {
+        let th = Theme::dark(sc);
+        let mut v = View::new();
+        v.layout(&d, &th, vw, vh);
+        let seams = v.solve_now().seams;
+        assert!(!seams.is_empty());
+        for (i, s) in seams.iter().enumerate() {
+            let row = s.dir == cp_ui::layout::Dir::Row;
+            let (long, mid) = if row {
+                (s.rect.h, s.rect.x + s.rect.w / 2.0)
+            } else {
+                (s.rect.w, s.rect.y + s.rect.h / 2.0)
+            };
+            // La mise en page ne change pas : la prise deborde, le trait non.
+            assert_eq!(if row { s.rect.w } else { s.rect.h }, (6.0 * sc).round());
+            let mut a = 1.0;
+            while a < long {
+                let wide = (-20..20)
+                    .filter(|k| {
+                        let o = mid + *k as f32 + 0.5;
+                        let (x, y) = if row {
+                            (o, s.rect.y + a)
+                        } else {
+                            (s.rect.x + a, o)
+                        };
+                        // Ou deux se croisent, l'une ou l'autre.
+                        matches!(v.hit(x, y), Ctl::LSeam(_))
+                    })
+                    .count();
+                assert!(wide >= 8, "couture {i} a {a} : {wide} px ({vw}, {sc})");
+                a += 3.0;
+            }
+            let want = if row {
+                cp_ui::Pointer::ResizeWE
+            } else {
+                cp_ui::Pointer::ResizeNS
+            };
+            assert_eq!(v.seam_pointer(&Ctl::LSeam(i as u8)), Some(want));
+        }
+    }
+    let mut b = Bench::new(1500, 820);
+    let th = Theme::dark(1.0);
+    let mut v = View::new();
+    v.layout(&d, &th, 1500.0, 820.0);
+    v.layout(&d, &th, 1500.0, 820.0);
+    let seams = v.solve_now().seams;
+    let i = |dir| seams.iter().position(|s| s.dir == dir).unwrap() as u8;
+    let (we, ns) = (
+        Ctl::LSeam(i(cp_ui::layout::Dir::Row)),
+        Ctl::LSeam(i(cp_ui::layout::Dir::Col)),
+    );
+    // Au repos, aucune ; survolee, elle seule se repeint.
+    assert!(lit(&v).is_empty());
+    let r = rect(&v, &ns);
+    v.event(&mv(r.cx(), r.cy(), none()));
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert_eq!(lit(&v), vec![ns.clone()]);
+    let dmg = v.damage().expect("une partie seulement");
+    assert!(dmg.len() == 1 && dmg[0].h < 40.0, "{dmg:?}");
+    b.shot(&mut v, &d, "seam_hover");
+    // Tiree loin au-dela d'un minimum : la souris l'a quittee, elle reste
+    // claire, son curseur aussi ; aucune autre ne s'allume au passage.
+    let r = rect(&v, &we);
+    v.event(&mv(r.cx(), r.cy(), none()));
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    v.event(&mv(r.cx() - 280.0, r.cy(), none()));
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert_eq!(lit(&v), vec![we.clone()]);
+    let over = v.hit(r.cx() - 280.0, r.cy());
+    assert_ne!(over, we);
+    assert_eq!(v.seam_pointer(&over), Some(cp_ui::Pointer::ResizeWE));
+    // La fenetre perd la souris : la place tiree est gardee.
+    v.cancel();
+    assert_eq!(v.take_pending(), vec![Act::Changed]);
+    assert_eq!(v.seam_pointer(&over), None);
+    // Un autre geste passe dessus : rien ne s'allume.
+    v.layout(&d, &th, 1500.0, 820.0);
+    let tab = v
+        .items()
+        .iter()
+        .find(|i| matches!(i.ctl, Ctl::PanelTab(_)))
+        .map(|i| i.r)
+        .unwrap();
+    let r = rect(&v, &ns);
+    v.event(&down(tab.cx(), tab.cy(), Button::Left, none()));
+    v.event(&mv(r.cx(), r.cy(), none()));
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert!(lit(&v).is_empty());
+    v.cancel();
+    // Le double-clic : les deux voisins a la meme taille.
+    v.layout = cp_ui::layout::Layout::from_text("row(1:tabs(seq),3:tabs(fx))").unwrap();
+    v.layout(&d, &th, 1500.0, 820.0);
+    let r = rect(&v, &Ctl::LSeam(0));
+    let a = v.event(&Ev::Down {
+        x: r.cx(),
+        y: r.cy(),
+        b: Button::Left,
+        mods: none(),
+        dbl: true,
+    });
+    assert_eq!(a, Some(Act::Changed));
+    let s = v.solve_now();
+    let w = |p: &str| s.content_of(p).unwrap().w;
+    assert!((w("seq") - w("fx")).abs() < 1.0, "{}", v.layout.to_text());
+}
+
 #[test]
 fn a_tab_dropped_on_a_side_splits_the_group() {
     let w = world();

@@ -506,6 +506,29 @@ impl View {
             }
             Look::Clip(_) => {}
             Look::Panel(sh) => self.draw_panel(cv, tk, it, *sh),
+            Look::Seam { row, grab, on } => {
+                // Le trait (sans la prise qui deborde), et au milieu une
+                // pastille allongee dans son sens : au tiers de sa largeur au
+                // repos, aux deux tiers et claire sous la souris.
+                let (x, y, w, h) = if *row {
+                    (r.x + grab, r.y, r.w - 2.0 * grab, r.h)
+                } else {
+                    (r.x, r.y + grab, r.w, r.h - 2.0 * grab)
+                };
+                let (thick, long) = if *row { (w, h) } else { (h, w) };
+                if *on {
+                    rrect(cv, x, y, w, h, thick / 2.0, c.select);
+                }
+                let (t, l, col) = if *on {
+                    (thick * 2.0 / 3.0, tk.s(34.0), c.bright)
+                } else {
+                    (thick / 3.0, tk.s(26.0), c.tick)
+                };
+                let (t, l) = (t.round().max(1.0), l.round().min(long * 0.5));
+                let (pw, ph) = if *row { (t, l) } else { (l, t) };
+                let (px, py) = (x + ((w - pw) / 2.0).round(), y + ((h - ph) / 2.0).round());
+                rrect(cv, px, py, pw, ph, t / 2.0, col);
+            }
             Look::Text {
                 s: t,
                 font: f,
@@ -1737,11 +1760,6 @@ impl View {
         match sh {
             Shade::Zone => {
                 cv.fill_rect(r.x, r.y, r.w, r.h, c.bg);
-                if let Ctl::Seam(_) = it.ctl {
-                    if hov {
-                        cv.fill_rect(r.cx() - 0.5, r.y, 1.0, r.h, c.accent.fade(0.7));
-                    }
-                }
             }
             Shade::Bar => {
                 // La barre du haut de la maquette : le fond de la fenetre.

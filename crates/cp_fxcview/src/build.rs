@@ -146,6 +146,14 @@ pub enum Look {
         active: bool,
     },
     Panel(Shade),
+    /// Une couture entre deux panneaux (`row` : ils sont cote a cote) et sa
+    /// poignee ; `grab` px de chaque cote ne se dessinent pas, ils la
+    /// prennent ; `on` : sous la souris, ou tiree.
+    Seam {
+        row: bool,
+        grab: f32,
+        on: bool,
+    },
     /// Une zone qui defile (son rectangle visible ; rien a dessiner).
     Clip(u8),
     Text {
@@ -1040,15 +1048,6 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
         return (b.items, content);
     }
     let solved = ws_solve(v, w, h);
-    // Les coutures (glisser = la place des deux voisins).
-    for (i, s) in solved.seams.iter().enumerate() {
-        b.push(
-            R::new(s.rect.x, s.rect.y, s.rect.w, s.rect.h),
-            Ctl::LSeam(i as u8),
-            Look::Panel(Shade::Zone),
-            "",
-        );
-    }
     for g in &solved.groups {
         // Un panneau seul : une carte et sa bande de titre (qu'on tire
         // comme un onglet). Plusieurs : les onglets de la maquette, le trait
@@ -1139,6 +1138,29 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
         }
     }
     scroll_bars(&mut b, v, &content);
+    // Les coutures (glisser = la place des deux voisins), par-dessus les
+    // panneaux : leur prise mord de 2 px sur leur bord, jusqu'a la barre de
+    // defilement.
+    let grab = b.s(2.0).round().max(2.0);
+    for (i, s) in solved.seams.iter().enumerate() {
+        let row = s.dir == cp_ui::layout::Dir::Row;
+        let (gx, gy) = if row { (grab, 0.0) } else { (0.0, grab) };
+        b.push(
+            R::new(
+                s.rect.x - gx,
+                s.rect.y - gy,
+                s.rect.w + 2.0 * gx,
+                s.rect.h + 2.0 * gy,
+            ),
+            Ctl::LSeam(i as u8),
+            Look::Seam {
+                row,
+                grab,
+                on: v.seam_lit(i as u8, s),
+            },
+            "Drag: resize · double-click: equal",
+        );
+    }
     if v.big.is_open() {
         crate::big::overlay(&mut b, v, d, w, h);
     }
