@@ -948,6 +948,10 @@ impl App {
                 }
             }
             Ctl::ModGlobal => self.mods_toggle_global(),
+            // Une place vide de SHAPES : sa forme nait la, son editeur s'ouvre.
+            Ctl::Tile(s) if self.mods_idle(s) => {
+                self.mods_new_shape((s - cp_fxc::slots::shapes::BASE) as u8)
+            }
             Ctl::Tile(s) => {
                 // Un clic choisit la tuile, un second ne choisit plus rien.
                 self.mods_pick(s);
@@ -1374,11 +1378,16 @@ impl App {
     pub(crate) fn fxc_arm(&mut self, slot: i32) {
         match band_of(slot) {
             // Une forme eteinte qu'on relie s'allume (le JSFX pose s'il
-            // manque).
+            // manque) ; une place vide (une tuile inactive de SHAPES) : sa
+            // forme nait, un sinus.
             Some(Band::Shape(n)) => {
                 if let (Some(t), Some(fx)) = (self.fxc_t(), self.fxc_ensure_shapes()) {
                     let p = cp_fxc::slots::shapes::p(n as usize, cp_shape::jsfx::Field::On);
                     if self.r.xc_get_raw(t, fx, p).0 < 0.5 {
+                        if self.mods_idle(slot) {
+                            self.mods_wake(n);
+                            return;
+                        }
                         self.r.xc_set_raw(t, fx, p, 1.0);
                         self.fxc_read_shapes(true);
                         self.mods_refresh_rows();

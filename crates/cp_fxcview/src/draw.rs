@@ -1274,6 +1274,7 @@ impl View {
                 phase,
                 sel,
                 hl,
+                idle,
             } => self.draw_tile(
                 cv,
                 text,
@@ -1291,6 +1292,7 @@ impl View {
                     phase: *phase,
                     sel: *sel,
                     hl: *hl,
+                    idle: *idle,
                 },
             ),
             Look::Steps {
@@ -1632,7 +1634,11 @@ impl View {
         } else {
             (c.bar, c.seam)
         };
-        rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
+        // Une place vide : le contour seul, sans fond tant qu'on ne la vise
+        // pas.
+        if !a.idle || a.hl || hov {
+            rrect(cv, r.x, r.y, r.w, r.h, rr, bg);
+        }
         rline(cv, r.x, r.y, r.w, r.h, rr, 1.0, line);
         let (px, py) = (tk.s(5.0), tk.s(3.0));
         let head = tk.s(14.0);
@@ -2083,6 +2089,7 @@ pub(crate) struct TileArt<'a> {
     pub phase: Option<(f32, f32)>,
     pub sel: bool,
     pub hl: bool,
+    pub idle: bool,
 }
 
 /// Le glyphe du mode d'une forme (la maquette) : une boucle, un cercle aux

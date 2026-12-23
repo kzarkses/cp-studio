@@ -218,10 +218,15 @@ impl App {
     // Creer
     // -----------------------------------------------------------------------
 
-    /// Le « + » d'une categorie.
+    /// Le « + » d'une categorie. SHAPES : la premiere place vide (les quatre
+    /// toujours montrees d'abord, les suivantes apres).
     pub(crate) fn mods_add(&mut self, cat: Cat) {
         match cat {
-            Cat::Shape => self.mods_new_shape(),
+            Cat::Shape => {
+                if let Some(n) = self.mods_free_slot(false) {
+                    self.mods_new_shape(n);
+                }
+            }
             Cat::Note => {
                 let missing = self.fxc.own.missing_notes();
                 let pick = match missing.as_slice() {
@@ -248,39 +253,57 @@ impl App {
         }
     }
 
-    /// Un slot libre du JSFX Shapes de la piste montree (pose au besoin) :
-    /// ni a elle, ni a un global, ni allume ; un slot que des liens lisent
-    /// encore en dernier.
-    fn mods_free_slot(&mut self) -> Option<(Tk, usize, u8)> {
+    /// Un slot libre pour une forme de la piste montree, ou pour la copie d'un
+    /// global (`mods::free_slot`). Rien n'est pose : sans JSFX Shapes, aucun
+    /// n'est allume.
+    fn mods_free_slot(&mut self, global: bool) -> Option<u8> {
         let t = self.fxc.tk?;
-        let fx = self.fxc_ensure_shapes()?;
         let map = self.mods_map(t);
-        let lit = self.shapes_lit(t, fx);
+        let lit = self
+            .shapes_fx_of(t)
+            .map(|fx| self.shapes_lit(t, fx))
+            .unwrap_or_default();
         let linked = mods::used_sources(&self.fxc.t);
-        match mods::free_slot(&self.fxc.own, &map, &lit, &linked) {
-            Some(s) => Some((t, fx, s)),
-            None => {
-                self.fxc_say("Sixteen shapes already on this track");
-                None
-            }
+        self.own_load();
+        let s = mods::free_slot(&self.fxc.own, &map, &lit, &linked, global);
+        if s.is_none() {
+            self.fxc_say("Sixteen shapes already on this track");
         }
+        s
     }
 
-    /// « Shape n » : un sinus en boucle, dans un slot libre, choisi.
-    fn mods_new_shape(&mut self) {
-        let Some((t, fx, s)) = self.mods_free_slot() else {
-            return;
+    /// Une place de SHAPES que rien ne tient (`slot` : 301..316) ? Le panneau
+    /// en montre toujours (`mods::idle_slots`) ; rien ne vit sur la piste.
+    pub(crate) fn mods_idle(&self, slot: i32) -> bool {
+        self.fxc.tk.is_some() && shapes::slot(slot).is_some() && !self.mods_here(slot)
+    }
+
+    /// Une forme neuve dans la place `n`, choisie : son editeur s'ouvre. Un
+    /// pas d'annulation.
+    pub(crate) fn mods_new_shape(&mut self, n: u8) {
+        self.fxc_in_one_step("WorkStation: add shape", |app| {
+            if app.mods_wake(n) {
+                app.fxc.view.sel_slot = shapes::code(n as usize);
+            }
+        });
+    }
+
+    /// La forme de la place `n` (1..16) nait : un sinus en boucle, « Shape
+    /// n », allumee, le JSFX Shapes pose s'il manque. Faux : elle n'a pas pu.
+    pub(crate) fn mods_wake(&mut self, n: u8) -> bool {
+        let (Some(t), Some(fx)) = (self.fxc.tk, self.fxc_ensure_shapes()) else {
+            return false;
         };
         let mut shape = Preset::Sine.shape();
         // Une graine a elle : deux formes au hasard ne tirent pas pareil.
         shape.seed = self.fxc.rng.int(1, cp_shape::model::SEED_MAX as i64) as u32;
-        self.shape_put(t, fx, s as usize, &shape, true, Some(true));
+        self.shape_put(t, fx, n as usize, &shape, true, Some(true));
         self.own_load();
-        self.fxc.own.add_shape(s, shape);
+        self.fxc.own.add_shape(n, shape);
         self.own_save();
-        self.fxc.view.sel_slot = shapes::code(s as usize);
         self.fxc_count("mod_shape");
         self.mods_changed();
+        true
     }
 
     /// Une source de note posee sur la piste (la palette de PATCH), choisie.
@@ -334,7 +357,8 @@ impl App {
         if let Some(s) = map.slot_of(id) {
             return Some(s);
         }
-        let (t, fx, slot) = self.mods_free_slot()?;
+        let slot = self.mods_free_slot(true)?;
+        let fx = self.fxc_ensure_shapes()?;
         map.pairs.push((id, slot));
         self.shape_put(t, fx, slot as usize, &shape, true, Some(true));
         self.mods_set_map(t, &map);
@@ -457,8 +481,9 @@ impl App {
     }
 
     /// Retire un modulateur de la piste, en un pas d'annulation : ses liens se
-    /// relachent, son slot s'eteint (une forme), il disparait ; une source de
-    /// note reste au panneau, sans lien ni effet.
+    /// relachent, son slot s'eteint (une forme), il disparait (une des quatre
+    /// premieres redevient une place vide) ; une source de note reste au
+    /// panneau, sans lien ni effet.
     fn mods_remove_own(&mut self, slot: i32) {
         let label = match band_of(slot) {
             Some(Band::Note(_)) => "WorkStation: release links",
@@ -471,6 +496,9 @@ impl App {
         let Some(t) = self.fxc.tk else { return };
         mods::release(&mut self.fxc.t, slot);
         if let (Some(n), Some(fx)) = (shapes::slot(slot), self.shapes_fx_of(t)) {
+            if let Some(g) = self.fxc.chain.fx.get(fx).map(|f| f.guid.clone()) {
+                mods::release_settings(&mut self.fxc.t, &g, n);
+            }
             self.r
                 .xc_set_raw(t, fx, shapes::p(n, cp_shape::jsfx::Field::On), 0.0);
             self.fxc_read_shapes(true);

@@ -1252,6 +1252,127 @@ fn tiles_of(v: &View, cat: cp_fxc::mods::Cat) -> Vec<i32> {
     tiles
 }
 
+/// Les places vides de SHAPES a l'ecran : leur nom, dans l'ordre.
+fn idle_of(v: &View) -> Vec<String> {
+    v.items()
+        .iter()
+        .filter_map(|i| match &i.look {
+            Look::Tile {
+                title, idle: true, ..
+            } => Some(title.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn four_shapes_are_always_there() {
+    use cp_fxc::mods::Cat;
+    use cp_shape::Preset;
+    let th = his_theme();
+    let mut b = Bench::new(1500, 820);
+    b.th = th.clone();
+    let mut v = fx_view();
+    v.show_panel("mods");
+    let mut w = world();
+    let p = plan(&w.t, &chain(), &Ctx::default());
+    // Une piste neuve : quatre places vides, eteintes, un sinus chacune.
+    w.mods.clear();
+    let d = Data {
+        seq: None,
+        ..data(&w, &p)
+    };
+    v.layout(&d, &th, 1500.0, 820.0);
+    assert_eq!(tiles_of(&v, Cat::Shape), [301, 302, 303, 304]);
+    let sine = Preset::Sine.shape();
+    for i in v.items() {
+        if let (Ctl::Tile(301..=304), Look::Tile { pts, on, glyph, .. }) = (&i.ctl, &i.look) {
+            assert!(!on && *glyph == Some(true) && pts.len() > 20);
+            for (x, y) in pts {
+                assert!((sine.value_at(*x as f64) - *y as f64).abs() < 1e-3);
+            }
+        }
+    }
+    // Un clic la fait naitre (le module) ; sa pastille tiree sur un bouton
+    // la lie, par le geste de toujours.
+    let r = rect(&v, &Ctl::Tile(303));
+    v.event(&down(r.cx(), r.cy(), Button::Left, none()));
+    assert!(matches!(
+        v.event(&up(r.cx(), r.cy(), Button::Left, none())),
+        Some(Act::Click(Ctl::Tile(303), _))
+    ));
+    let dot = rect(&v, &Ctl::TileDot(302));
+    let k = Ctl::Knob(pkey("{A}", 1));
+    let kr = rect(&v, &k);
+    v.event(&down(dot.cx(), dot.cy(), Button::Left, none()));
+    v.event(&mv(kr.cx(), kr.cy(), none()));
+    assert_eq!(
+        v.event(&up(kr.cx(), kr.cy(), Button::Left, none())),
+        Some(Act::Drop(302, k))
+    );
+    // Une place vide n'est une forme pour personne d'autre : ROLL n'en tire
+    // aucune, n'en pose aucune, et MO sait que la piste n'a pas de forme ;
+    // PATCH n'a pas de noeud pour elle.
+    let rw = crate::rollui::world_of(&d);
+    assert!(rw.shapes.is_empty() && rw.sources.is_empty());
+    assert!(!rw.knobs.iter().any(|c| c.key.starts_with("shp:")));
+    let s = Settings {
+        mod_prob: 0.5,
+        ..Settings::default()
+    };
+    assert_eq!(
+        cp_fxc::rollmod::wants_shape(&rw, &s),
+        s.area_on(cp_fxc::rollall::Area::Shp)
+    );
+    let g = crate::patch::graph(&d, &v, &cp_ui::Tokens::of(&th));
+    assert!(!g.nodes.iter().any(|n| n.id == "mod:301"));
+    // La forme 2 est nee : elle vit parmi trois places vides, le compte ne
+    // dit qu'elle.
+    let mut w1 = world();
+    w1.mods = vec![shape_row(0, "Shape 2", Some(302), Preset::Sine.shape())];
+    let d1 = Data {
+        seq: None,
+        ..data(&w1, &p)
+    };
+    v.sel_slot = 302;
+    b.shot(&mut v, &d1, "mods_second");
+    v.layout(&d1, &th, 1500.0, 820.0);
+    assert_eq!(tiles_of(&v, Cat::Shape), [301, 302, 303, 304]);
+    assert_eq!(idle_of(&v), ["Shape 1", "Shape 3", "Shape 4"]);
+    assert_eq!(crate::rollui::world_of(&d1).shapes.len(), 1);
+    // La forme 3 retiree, parmi six : sa place attend de nouveau.
+    let mut w2 = world();
+    w2.mods = [301, 302, 304, 305, 306]
+        .map(|s| {
+            shape_row(
+                0,
+                &cp_fxc::mods::default_name(s),
+                Some(s),
+                Preset::Saw.shape(),
+            )
+        })
+        .to_vec();
+    let d2 = data(&w2, &p);
+    v.layout(&d2, &th, 1500.0, 820.0);
+    assert_eq!(
+        tiles_of(&v, Cat::Shape),
+        [301, 302, 303, 304, 305, 306],
+        "in place order"
+    );
+    assert_eq!(idle_of(&v), ["Shape 3"]);
+    // Une piste d'avant : un global tient la place 1 (il est dans GLOBAL) ;
+    // quatre places quand meme, jamais la sienne.
+    let mut w3 = world();
+    w3.mods = vec![shape_row(7, "Wobble", Some(301), Preset::Sine.shape())];
+    let d3 = data(&w3, &p);
+    v.layout(&d3, &th, 1500.0, 820.0);
+    assert_eq!(idle_of(&v), ["Shape 2", "Shape 3", "Shape 4", "Shape 5"]);
+    assert_eq!(
+        v.items().iter().filter(|i| i.ctl == Ctl::Tile(301)).count(),
+        1
+    );
+}
+
 #[test]
 fn the_note_sources_are_always_there() {
     // Une piste neuve : ni leur effet, ni une ligne dans ses modulateurs.
@@ -1334,6 +1455,7 @@ fn a_fresh_track_has_a_blank_workstation() {
             .any(|i| matches!(i.ctl, Ctl::ModTile(_) | Ctl::SlotOn | Ctl::ModGlobal))
     );
     assert_eq!(tiles_of(&v, cp_fxc::mods::Cat::Note), [231, 232, 233, 234]);
+    assert_eq!(idle_of(&v), ["Shape 1", "Shape 2", "Shape 3", "Shape 4"]);
     // Les tetes ou l'on cree, sans compte ; pas de SEQUENCER sans
     // sequenceur.
     assert_eq!(cat_heads(&v), ["SHAPES", "NOTES", "GLOBAL"]);

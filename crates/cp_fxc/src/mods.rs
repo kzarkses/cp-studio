@@ -6,8 +6,10 @@
 //! - [`TrackMods`] : les modulateurs d'une piste (`P_EXT:CPS_SHAPES`) : ses
 //!   formes (un nom, une couleur, le slot, la forme elle-meme : ses points
 //!   et ses reglages, pour l'editeur et la boite aux lettres du JSFX) et ses
-//!   sources de note (NOTE, VEL, RAND, OCT, du JSFX Notes). La numerotation
-//!   est celle de la piste (« Shape 1 » d'abord).
+//!   sources de note (NOTE, VEL, RAND, OCT, du JSFX Notes). Une forme porte
+//!   le numero de sa place (« Shape 3 » dans le slot 3, [`shape_name`]) ; les
+//!   quatre premieres places se montrent toujours, vides ou non
+//!   ([`idle_slots`]).
 //! - [`Mods`] : les formes GLOBALES du projet (ProjExtState), des boucles
 //!   (LOOP) seulement : un nom, une couleur, la forme. Sur chaque piste qui
 //!   s'en sert, une COPIE vit dans un slot de son JSFX Shapes (REAPER ne lie
@@ -375,6 +377,44 @@ pub fn next_numbered<'a>(names: impl Iterator<Item = &'a str> + Clone, base: &st
         .unwrap_or_else(|| base.to_string())
 }
 
+/// Les places de SHAPES toujours montrees : les formes 1 a 4.
+pub const BASE_SHAPES: usize = 4;
+
+/// LES PLACES VIDES de SHAPES, celles qui se montrent sans exister (rien sur
+/// la piste) : chaque place 1 a 4 que ni une forme de la piste (`own`) ni la
+/// copie d'un global (`copies`) ne tient ; une piste d'avant dont un global
+/// tient l'une d'elles en montre d'autres, pour qu'il y ait toujours quatre
+/// formes ou places.
+pub fn idle_slots(own: &[u8], copies: &[u8]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for s in 1..=shapes::SLOTS as u8 {
+        if s > BASE_SHAPES as u8 && own.len() + out.len() >= BASE_SHAPES {
+            break;
+        }
+        if !own.contains(&s) && !copies.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// Le nom d'une forme qui nait dans la place `n` : « Shape n ». Un nom qu'une
+/// forme de la piste porte deja (`own` : ses places et leurs noms) : le
+/// premier numero que ni une forme ni une des quatre premieres places vides
+/// ne prend. La tuile d'une place vide et la forme qui y nait disent le meme.
+pub fn shape_name(own: &[(u8, &str)], n: u8) -> String {
+    let name = |k: usize| format!("Shape {k}");
+    let taken = |c: &str| own.iter().any(|o| o.1 == c);
+    let idle = |k: usize| k <= BASE_SHAPES && !own.iter().any(|o| o.0 as usize == k);
+    let mine = name(n as usize);
+    if !taken(&mine) {
+        return mine;
+    }
+    (1..)
+        .find(|&k| !idle(k) && !taken(&name(k)))
+        .map_or(mine, name)
+}
+
 /// Un modulateur de la piste : une forme (301..316) ou une source de note
 /// (231..234).
 #[derive(Clone, Debug, PartialEq)]
@@ -520,15 +560,25 @@ impl TrackMods {
         next_numbered(self.list.iter().map(|m| m.name.as_str()), base)
     }
 
-    /// Une forme neuve dans le slot `n` (1..16) : « Shape k », la couleur du
+    /// Le nom d'une forme qui nait dans le slot `n` ([`shape_name`]).
+    fn name_at(&self, n: u8) -> String {
+        let own: Vec<(u8, &str)> = self
+            .list
+            .iter()
+            .filter_map(|m| Some((shapes::slot(m.slot)? as u8, m.name.as_str())))
+            .collect();
+        shape_name(&own, n)
+    }
+
+    /// Une forme neuve dans le slot `n` (1..16) : « Shape n », la couleur du
     /// slot. Rend son nom (rien : le slot est deja a elle).
     pub fn add_shape(&mut self, n: u8, shape: Shape) -> Option<String> {
-        let name = self.next_name("Shape");
+        let name = self.name_at(n);
         self.add_named(n, &name, shape).then_some(name)
     }
 
     /// Une forme qui garde son nom (un global rendu a sa piste, une forme
-    /// migree) ; un nom deja pris sur la piste devient « Shape k ». Faux si
+    /// migree) ; un nom deja pris sur la piste devient « Shape n ». Faux si
     /// le slot est deja a elle.
     pub fn add_named(&mut self, n: u8, name: &str, shape: Shape) -> bool {
         let slot = shapes::code(n as usize);
@@ -537,7 +587,7 @@ impl TrackMods {
         }
         let name = clean(name);
         let name = if name.is_empty() || self.list.iter().any(|m| m.name == name) {
-            self.next_name("Shape")
+            self.name_at(n)
         } else {
             name
         };
@@ -634,16 +684,26 @@ impl TrackMods {
     }
 }
 
-/// Le slot d'une forme neuve (ou d'une copie d'un global) : ni a une forme
-/// de la piste, ni a un global, ni allume ; un slot que des liens lisent
-/// encore passe en dernier (ils se reveilleraient). Aucun : les 16 sont
-/// pris.
-pub fn free_slot(own: &TrackMods, map: &SlotMap, lit: &[u8], linked: &[i32]) -> Option<u8> {
-    let free: Vec<u8> = (1..=shapes::SLOTS as u8)
+/// Le slot d'une forme neuve (la premiere place vide de SHAPES, puis les
+/// suivantes) ou de la copie d'un global (`global` : hors des quatre places
+/// de SHAPES, tant qu'il en reste d'autres) : ni a une forme de la piste, ni
+/// a un global, ni allume ; un slot que des liens lisent encore passe en
+/// dernier (ils se reveilleraient). Aucun : les 16 sont pris.
+pub fn free_slot(
+    own: &TrackMods,
+    map: &SlotMap,
+    lit: &[u8],
+    linked: &[i32],
+    global: bool,
+) -> Option<u8> {
+    let mut free: Vec<u8> = (1..=shapes::SLOTS as u8)
         .filter(|&s| {
             !own.has(shapes::code(s as usize)) && map.id_of(s).is_none() && !lit.contains(&s)
         })
         .collect();
+    if global {
+        free.sort_by_key(|&s| s <= BASE_SHAPES as u8);
+    }
     free.iter()
         .copied()
         .find(|s| !linked.contains(&shapes::code(*s as usize)))
@@ -714,6 +774,18 @@ pub fn release(t: &mut Track, slot: i32) -> usize {
         n += 1;
     }
     n
+}
+
+/// Une forme retiree (la place `n`, dans le JSFX Shapes `guid`) : plus rien
+/// ne mene ses reglages. La forme qui renait a sa place est un sinus, rien
+/// d'autre.
+pub fn release_settings(t: &mut Track, guid: &str, n: usize) {
+    for f in shapes::MODULABLE {
+        if let Some(ps) = t.params.get_mut(&crate::model::pkey(guid, shapes::p(n, f))) {
+            ps.srcs.clear();
+            ps.sel = false;
+        }
+    }
 }
 
 /// Chaque lien de la source `slot` (et ses liens sur liens).
@@ -951,16 +1023,16 @@ mod tests {
     }
 
     #[test]
-    fn a_new_track_counts_its_shapes_from_one() {
+    fn a_shape_is_named_after_its_place() {
         let mut t = TrackMods::default();
-        assert_eq!(t.add_shape(3, Shape::default()).as_deref(), Some("Shape 1"));
+        assert_eq!(t.add_shape(3, Shape::default()).as_deref(), Some("Shape 3"));
         assert_eq!(
             t.add_shape(1, Preset::Adsr.shape()).as_deref(),
-            Some("Shape 2")
+            Some("Shape 1")
         );
         assert!(t.add_shape(1, Shape::default()).is_none());
         assert!(t.remove(303));
-        assert_eq!(t.add_shape(5, Shape::default()).as_deref(), Some("Shape 1"));
+        assert_eq!(t.add_shape(5, Shape::default()).as_deref(), Some("Shape 5"));
         assert_eq!(t.shape_slots(), vec![1, 5]);
         assert_eq!(t.get(305).unwrap().color, 4);
         assert_eq!(t.shape(301).unwrap().mode, Mode::Sustain);
@@ -968,9 +1040,9 @@ mod tests {
         assert_eq!(t.missing_notes(), vec![231, 232, 233, 234]);
         assert!(t.add_note(232) && !t.add_note(232) && !t.add_note(240));
         assert!(t.wants_notes());
-        // Un nom deja pris devient « Shape k ».
+        // Un nom deja pris devient « Shape n ».
         assert!(t.add_named(9, "Shape 1", Shape::default()));
-        assert_eq!(t.get(309).unwrap().name, "Shape 3");
+        assert_eq!(t.get(309).unwrap().name, "Shape 9");
         // Un dessin neuf cesse de suivre l'ampli ; un reglage, non.
         t.get_mut(301).unwrap().follow_amp = true;
         let mut s = t.shape(301).unwrap().clone();
@@ -1001,21 +1073,65 @@ mod tests {
         map.pairs.push((9, 2));
         // Les slots 2 (un global), 3 et 6 sont allumes ; VEL est lue.
         assert!(t.adopt(&[6, 3, 2], &map, &[232, 221, 307], &|_| Shape::default()));
-        assert_eq!(t.get(303).unwrap().name, "Shape 1");
-        assert_eq!(t.get(306).unwrap().name, "Shape 2");
+        assert_eq!(t.get(303).unwrap().name, "Shape 3");
+        assert_eq!(t.get(306).unwrap().name, "Shape 6");
         assert!(!t.has(302) && !t.has(307) && t.has(232));
         assert!(!t.adopt(&[6, 3, 2], &map, &[232], &|_| Shape::default()));
         // 1 a la piste, 2 a un global, 3 allume ; 4 a encore des liens.
         let mut own = TrackMods::default();
         own.add_shape(1, Shape::default());
-        assert_eq!(free_slot(&own, &map, &[3], &[304]), Some(5));
+        assert_eq!(free_slot(&own, &map, &[3], &[304], false), Some(5));
         for s in 5..=16 {
             own.add_shape(s, Shape::default());
         }
-        assert_eq!(free_slot(&own, &map, &[3], &[304]), Some(4));
+        assert_eq!(free_slot(&own, &map, &[3], &[304], false), Some(4));
+        assert_eq!(free_slot(&own, &map, &[3], &[304], true), Some(4));
         own.add_shape(4, Shape::default());
-        assert_eq!(free_slot(&own, &map, &[3], &[304]), None);
+        assert_eq!(free_slot(&own, &map, &[3], &[304], false), None);
         assert_eq!(SlotMap::from_text("1:16,2:17,3:16").pairs, vec![(1, 16)]);
+    }
+
+    #[test]
+    fn four_places_always_wait_in_shapes() {
+        // Une piste neuve : quatre places vides ; elles se remplissent, la
+        // cinquieme forme s'ajoute apres.
+        assert_eq!(idle_slots(&[], &[]), [1, 2, 3, 4]);
+        assert_eq!(idle_slots(&[2], &[]), [1, 3, 4]);
+        assert!(idle_slots(&[1, 2, 3, 4], &[]).is_empty());
+        // Une des quatre retiree, meme avec d'autres apres : elle attend de
+        // nouveau.
+        assert_eq!(idle_slots(&[1, 3, 4, 5, 6], &[]), [2]);
+        // Une piste d'avant : un global tient la place 1 ; quatre formes ou
+        // places quand meme.
+        assert_eq!(idle_slots(&[], &[1]), [2, 3, 4, 5]);
+        assert_eq!(idle_slots(&[3], &[1, 2, 5]), [4, 6, 7]);
+        // Une forme neuve prend la premiere place vide ; la copie d'un global
+        // laisse les quatre a SHAPES tant qu'elle le peut.
+        let (mut own, map) = (TrackMods::default(), SlotMap::default());
+        own.add_shape(2, Shape::default());
+        assert_eq!(free_slot(&own, &map, &[], &[], false), Some(1));
+        assert_eq!(free_slot(&own, &map, &[], &[], true), Some(5));
+        for s in 5..=16 {
+            own.add_shape(s, Shape::default());
+        }
+        assert_eq!(free_slot(&own, &map, &[], &[], true), Some(1));
+    }
+
+    #[test]
+    fn an_idle_place_says_the_name_its_shape_will_have() {
+        // Le nom de la place 3, puis celui de la forme qui y nait.
+        assert_eq!(shape_name(&[], 3), "Shape 3");
+        // Une piste d'avant (la forme de la place 2 s'appelle « Shape 1 ») :
+        // la place 1 n'en prend ni le nom, ni celui d'une autre place vide.
+        let mut t = TrackMods::default();
+        t.add_named(2, "Shape 1", Shape::default());
+        let own = [(2, "Shape 1")];
+        assert_eq!(shape_name(&own, 1), "Shape 2");
+        assert_eq!(shape_name(&own, 3), "Shape 3");
+        assert_eq!(t.add_shape(1, Shape::default()).as_deref(), Some("Shape 2"));
+        // Un nom choisi ne deplace pas les autres.
+        assert!(t.rename(302, "Wob"));
+        assert_eq!(t.add_shape(4, Shape::default()).as_deref(), Some("Shape 4"));
     }
 
     fn linked_track() -> Track {
@@ -1031,6 +1147,23 @@ mod tests {
         t.params.insert("{A}#2".into(), b);
         t.pad.src_y = 231;
         t
+    }
+
+    #[test]
+    fn a_removed_shape_leaves_nothing_on_its_settings() {
+        // L'amount de la forme 2 mene par une autre : la forme retiree, plus
+        // rien ne le mene ; la forme 3 garde le sien.
+        let mut t = Track::default();
+        let key = |n: usize| crate::model::pkey("{H}", shapes::p(n, shapes::Field::Amount));
+        for n in [2, 3] {
+            let mut ps = PState::default();
+            ps.add_source(301).unwrap();
+            t.params.insert(key(n), ps);
+        }
+        release_settings(&mut t, "{H}", 2);
+        assert!(!t.params[&key(2)].sel && t.params[&key(2)].srcs.is_empty());
+        assert!(t.params[&key(3)].sel);
+        assert_eq!(used_sources(&t), vec![301]);
     }
 
     #[test]

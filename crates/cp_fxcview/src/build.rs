@@ -223,7 +223,8 @@ pub enum Look {
     },
     /// Une tuile de modulateur : sa petite onde (les vrais points d'une
     /// forme ; vide : le dessin de sa source), le glyphe de son mode (vrai
-    /// une boucle, faux une enveloppe), sa tete de lecture.
+    /// une boucle, faux une enveloppe), sa tete de lecture. `idle` : une
+    /// place vide (rien sur la piste), un contour sans fond.
     Tile {
         title: String,
         color: Color,
@@ -234,6 +235,7 @@ pub enum Look {
         phase: Option<(f32, f32)>,
         sel: bool,
         hl: bool,
+        idle: bool,
     },
     Steps {
         n: u8,
@@ -3350,6 +3352,29 @@ struct TileOf {
     name: String,
     /// La couleur d'un global sans copie (son rang).
     color: u8,
+    /// Une place vide de SHAPES (`mods::idle_slots`) : rien sur la piste ;
+    /// un clic, ou sa pastille tiree sur un bouton, y fait naitre un sinus.
+    idle: bool,
+}
+
+/// Les places vides de SHAPES sur la piste montree : (la place 1..16, le nom
+/// qu'aura sa forme). Elles ne sont que montrees : rien d'autre (PATCH, ROLL,
+/// les menus) ne les voit.
+fn idle_shapes(d: &Data) -> Vec<(u8, String)> {
+    let slot = |m: &crate::ModRow| cp_fxc::slots::shapes::slot(m.slot?).map(|n| n as u8);
+    let (mut own, mut copies) = (Vec::new(), Vec::new());
+    for m in d.mods {
+        match slot(m) {
+            Some(n) if m.global() => copies.push(n),
+            Some(n) => own.push((n, m.name.as_str())),
+            None => {}
+        }
+    }
+    let mine: Vec<u8> = own.iter().map(|o| o.0).collect();
+    mods::idle_slots(&mine, &copies)
+        .into_iter()
+        .map(|n| (n, mods::shape_name(&own, n)))
+        .collect()
 }
 
 fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
@@ -3380,6 +3405,7 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                     phase: None,
                     sel: false,
                     hl: v.hover == Ctl::ModTile(t.id),
+                    idle: false,
                 },
                 "Not on this track yet · click: use it here",
             );
@@ -3387,6 +3413,7 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         };
         let col = src_color(b.th, slot);
         let on = match band_of(slot) {
+            _ if t.idle => false,
             Some(Band::Shape(_)) => crate::shapes::row_of(d, slot).is_some_and(|m| m.on),
             _ => !mods::muted(d.t, slot),
         };
@@ -3398,13 +3425,26 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 color: col,
                 on,
                 count: d.t.use_count(slot),
-                pts: crate::shapes::mini(d, Some(slot), 0),
-                glyph: crate::shapes::glyph_of(d, Some(slot), 0),
+                pts: if t.idle {
+                    crate::shapes::wave_pts(&cp_shape::Shape::default(), 48)
+                } else {
+                    crate::shapes::mini(d, Some(slot), 0)
+                },
+                glyph: if t.idle {
+                    Some(true)
+                } else {
+                    crate::shapes::glyph_of(d, Some(slot), 0)
+                },
                 phase: crate::shapes::head(d, slot),
-                sel: v.sel_slot == slot,
+                sel: v.sel_slot == slot && !t.idle,
                 hl: v.hover == Ctl::Tile(slot) || v.hover == Ctl::TileDot(slot),
+                idle: t.idle,
             },
-            "Click: edit · drag the dot onto a knob · right-click: more",
+            if t.idle {
+                "Not used yet · click: add this shape · drag its dot onto a knob"
+            } else {
+                "Click: edit · drag the dot onto a knob · right-click: more"
+            },
         );
         b.push(
             R::new(
@@ -3424,9 +3464,11 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let grid = |n: usize| (th0 + tg) * n.div_ceil(cols) as f32 - tg;
     // LES CATEGORIES, dans l'ordre de la maquette (SHAPES, SEQUENCER, NOTES,
     // GLOBAL). Une categorie ou l'on cree montre toujours sa tete et son
-    // « + » ; NOTES, toujours ses quatre sources (rien a creer, rien a
-    // compter : leur effet se pose quand on en tire une sur un bouton) ;
-    // SEQUENCER n'a ni « + » ni tete sans sequenceur.
+    // « + » ; SHAPES, toujours quatre tuiles (ses places vides attenuees, un
+    // sinus chacune ; le compte ne dit que les formes) ; NOTES, toujours ses
+    // quatre sources (rien a creer, rien a compter : leur effet se pose quand
+    // on en tire une sur un bouton) ; SEQUENCER n'a ni « + » ni tete sans
+    // sequenceur.
     let hh = tk.s(14.0);
     let mut first = true;
     for cat in Cat::ALL {
@@ -3445,29 +3487,40 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
                 id: m.id,
                 name: m.name.clone(),
                 color: m.color,
+                idle: false,
             })
             .collect();
-        if cat == Cat::Seq && d.seq.is_some() {
-            tiles.extend([221, 222].map(|s| TileOf {
-                slot: Some(s),
-                id: 0,
-                name: mods::default_name(s),
-                color: 0,
-            }));
-        }
-        if cat == Cat::Note {
-            for s in 231..=234 {
-                if !tiles.iter().any(|t| t.slot == Some(s)) {
-                    tiles.push(TileOf {
-                        slot: Some(s),
-                        id: 0,
-                        name: mods::default_name(s),
-                        color: 0,
-                    });
-                }
+        let fixed = |s: i32| TileOf {
+            slot: Some(s),
+            id: 0,
+            name: mods::default_name(s),
+            color: 0,
+            idle: false,
+        };
+        match cat {
+            Cat::Shape => {
+                tiles.extend(idle_shapes(d).into_iter().map(|(n, name)| TileOf {
+                    name,
+                    idle: true,
+                    ..fixed(cp_fxc::slots::shapes::code(n as usize))
+                }));
+                tiles.sort_by_key(|t| t.slot);
             }
-            tiles.sort_by_key(|t| t.slot);
+            Cat::Seq if d.seq.is_some() => tiles.extend([221, 222].map(fixed)),
+            Cat::Note => {
+                for s in 231..=234 {
+                    if !tiles.iter().any(|t| t.slot == Some(s)) {
+                        tiles.push(fixed(s));
+                    }
+                }
+                tiles.sort_by_key(|t| t.slot);
+            }
+            _ => {}
         }
+        let count = match cat {
+            Cat::Note => 0,
+            _ => tiles.iter().filter(|t| !t.idle).count(),
+        };
         let shapes_here = d
             .mods
             .iter()
@@ -3479,7 +3532,6 @@ fn sources_tab(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             Cat::Global => Some("A new global shape: every track sees it"),
             Cat::Seq | Cat::Note => None,
         };
-        let count = if cat == Cat::Note { 0 } else { tiles.len() };
         if cat == Cat::Seq && tiles.is_empty() {
             continue;
         }
