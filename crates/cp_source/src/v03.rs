@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use crate::dsp::{self, CUT_OCT, Decimator, GTable, Rng, Smooth, TICK, Tables};
+use crate::dsp::{self, CUT_OCT, Decimator, GTable, Rng, TICK, Tables};
 use crate::sample::Sample;
 use crate::wavetable::{self, WtMips};
 use crate::{
@@ -16,6 +16,64 @@ use crate::{
     gate_duty, gate_hz, gate_sync_beats, grain_ms, layer_param, layer_x, note_of, p, pitch_mod_st,
     pitch_st, poly_of, time_s, unison_of, x, xfade_ms,
 };
+
+// SON LISSAGE, fige avec lui (deux poles de 1,5 ms) : celui du moteur courant
+// en a trois.
+
+const ZTAU: f64 = 0.0015;
+
+/// Le coefficient d'un pole pour 1..=32 echantillons (index = longueur).
+pub(crate) fn smooth_k(sr: f64) -> [f64; TICK + 1] {
+    std::array::from_fn(|n| 1.0 - (-(n as f64) / (ZTAU * sr)).exp())
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Smooth {
+    pub target: f64,
+    z1: f64,
+    /// La valeur lissee (fin du dernier tick).
+    pub z: f64,
+    pub moving: bool,
+}
+
+impl Smooth {
+    pub fn at(v: f64) -> Smooth {
+        Smooth {
+            target: v,
+            z1: v,
+            z: v,
+            moving: false,
+        }
+    }
+
+    pub fn set(&mut self, v: f64) {
+        if v != self.target {
+            self.target = v;
+            self.moving = true;
+        }
+    }
+
+    /// Pose la valeur sans lisser.
+    pub fn snap(&mut self, v: f64) {
+        *self = Smooth::at(v);
+    }
+
+    /// Avance d'un tick (coefficient `k` de sa longueur).
+    #[inline]
+    pub fn tick(&mut self, k: f64) {
+        if !self.moving {
+            return;
+        }
+        self.z1 += (self.target - self.z1) * k;
+        self.z += (self.z1 - self.z) * k;
+        let eps = 1e-9 * (1.0 + self.target.abs());
+        if (self.z - self.target).abs() < eps && (self.z1 - self.target).abs() < eps {
+            self.z1 = self.target;
+            self.z = self.target;
+            self.moving = false;
+        }
+    }
+}
 
 /// SA TABLE, figee avec lui (la v0.2 lit la meme) : 128 reglages, chaque
 /// couche a la forme 0,5, et A qui joue toujours. Celle du moteur courant
@@ -583,7 +641,7 @@ impl Engine03 {
             sr,
             params,
             sm: [Smooth::default(); N_SM],
-            kt: dsp::smooth_k(sr),
+            kt: smooth_k(sr),
             gtab: GTable::new(sr),
             tabs: dsp::tables(),
             wt: wavetable::mips(),

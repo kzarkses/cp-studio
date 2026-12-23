@@ -139,7 +139,11 @@ fn a_fresh_layer_is_a_sine() {
 }
 
 /// Un son d'avant l'allumage de A (il n'en dit rien : A allumee) reste celui
-/// de la v0.3, couches, FM et bascules de B et C comprises.
+/// de la v0.3, couches, FM et bascules de B et C comprises. (Le fondu d'une
+/// bascule est plus doux que le sien, trois poles pour deux : les 50 ms qui la
+/// suivent ne se comparent pas ; et une couche dont plus rien ne se sert
+/// arrete sa phase, un peu plus tard qu'avant : rallumee, elle ne se compare
+/// que si une autre s'en servait.)
 #[test]
 fn a_sound_from_before_the_a_switch_is_unchanged() {
     type Setup = fn(&mut Vals);
@@ -176,7 +180,10 @@ fn a_sound_from_before_the_a_switch_is_unchanged() {
             b.note_on(57, 0.9);
             let mut worst: f64 = 0.0;
             let mut top: f64 = 0.0;
-            for on in [1.0, 0.0, 1.0] {
+            for (k, on) in [1.0, 0.0, 1.0].into_iter().enumerate() {
+                if k == 2 && !name.starts_with("FM") {
+                    break;
+                }
                 a.set_param(p::B_ON, on);
                 b.set_param(p::B_ON, on);
                 let la = render(&mut a, 9600, block);
@@ -184,7 +191,7 @@ fn a_sound_from_before_the_a_switch_is_unchanged() {
                 for (cl, cr) in lb.chunks_mut(block).zip(rb.chunks_mut(block)) {
                     b.process(cl, cr);
                 }
-                for (x, y) in la.iter().zip(&lb) {
+                for (x, y) in la.iter().zip(&lb).skip(2400) {
                     worst = worst.max((x - y).abs() as f64);
                 }
                 top = top.max(peak(&lb));
