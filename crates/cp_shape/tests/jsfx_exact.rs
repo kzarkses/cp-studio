@@ -1576,6 +1576,38 @@ fn the_live_channel_takes_whole_versions_for_its_own_key() {
 /// la forme nouvelle.
 #[test]
 fn the_state_keeps_what_the_live_channel_holds() {
+    state_keeps("live_overlay", Late::Seen);
+}
+
+/// LA REGION N'EST PAS ENCORE ARRIVEE (le curseur ecrit n'atteint le JSFX
+/// qu'au bloc suivant) : l'etat sauve dans cet instant garde quand meme les
+/// points, par la cle de la region ; de deux regions a cette instance, la
+/// derniere donnee. Avant, le pas d'annulation gardait la forme d'avant, et
+/// Ctrl+Z y revenait.
+#[test]
+fn the_state_finds_a_region_not_yet_told() {
+    state_keeps("live_untold", Late::Untold);
+}
+
+/// UN ETAT RELU ET RESAUVE AVANT TOUT BLOC (deux Ctrl+Z de suite) est
+/// celui qu'on a relu, pas celui qui jouait.
+#[test]
+fn a_state_read_back_is_the_one_saved_again() {
+    state_keeps("live_staged", Late::Staged);
+}
+
+/// Ou en est le JSFX quand l'etat se sauve.
+#[derive(Clone, Copy, PartialEq)]
+enum Late {
+    /// Il connait sa region ; la derniere ecriture attend un bloc.
+    Seen,
+    /// Sa region ne lui est pas encore arrivee.
+    Untold,
+    /// Il vient de relire un etat, aucun bloc n'a tourne.
+    Staged,
+}
+
+fn state_keeps(name: &'static str, late: Late) {
     let eel = need_eelrun!();
     let old = with(Preset::Triangle.shape(), |s| {
         s.sync = None;
@@ -1591,25 +1623,46 @@ fn the_state_keeps_what_the_live_channel_holds() {
     });
     let rec = Rec::default();
     let state =
-        std::env::temp_dir().join(format!("cp_shape_eel_overlay_{}.bin", std::process::id()));
-    let w = Work::new("live_overlay");
+        std::env::temp_dir().join(format!("cp_shape_eel_{name}_{}.bin", std::process::id()));
+    let w = Work::new(name);
     let mut lines = vec![
         "srate 48000".to_string(),
         "block 128".into(),
         "play 0".into(),
-        format!("set {} {REGION}", jsfx::REGION + 1),
     ];
+    // Deux regions donnees a la meme cle : la premiere ne sert plus.
+    let region = if late == Late::Untold {
+        let first = live::claim(&rec, KEY);
+        live::put(&rec, first, 3, KEY, &old);
+        live::claim(&rec, KEY + 1.0);
+        live::claim(&rec, KEY)
+    } else {
+        lines.push(format!("set {} {REGION}", jsfx::REGION + 1));
+        REGION
+    };
     for f in jsfx::SETTINGS {
         lines.push(format!("set {} {}", slider(3, f), jsfx::value(&old, f)));
     }
     lines.push(format!("set {} 1", slider(3, Field::On)));
-    live::put(&rec, REGION, 3, KEY, &old);
+    if late != Late::Untold {
+        live::put(&rec, REGION, 3, KEY, &old);
+    }
     rec.lines(&mut lines);
     lines.push("run 1024".into());
     // La nouvelle forme ecrite, l'etat sauve avant tout bloc.
-    live::put(&rec, REGION, 3, KEY, &new);
+    live::put(&rec, region, 3, KEY, &new);
     rec.lines(&mut lines);
     lines.push(format!("save {}", state.display()));
+    if late == Late::Staged {
+        // L'ancienne forme joue de nouveau ; l'etat de la nouvelle est relu
+        // et resauve dans le meme instant.
+        lines.push("run 1024".into());
+        live::put(&rec, REGION, 3, KEY, &old);
+        rec.lines(&mut lines);
+        lines.push("run 1024".into());
+        lines.push(format!("load {}", state.display()));
+        lines.push(format!("save {}", state.display()));
+    }
     let _ = run_lines(&eel, &w, &lines);
     // Ailleurs (gmem vide), l'etat relu : la forme nouvelle.
     let mut lines = vec![

@@ -320,6 +320,7 @@ GL_S = 0.02;
 // deux tampons de cle, nombre, sustain, phase et quatre nombres par point).
 G_HDR = 16;
 G_KEYS = 2;
+G_ALLOC = 3;
 G_RHDR = 4;
 G_BUF = 4 + MAXP * 4;
 G_SLOT = 2 + 2 * G_BUF;
@@ -1068,14 +1069,31 @@ file_avail(0) >= 0 ? (
   // Ce que le canal vivant tient et que @block n'a pas encore pris (le pas
   // d'annulation pose juste apres l'ecriture de la fin d'un geste) : l'etat
   // le garde deja. Une copie recommencee pendant la lecture garde SER.
-  memcpy(SCR, SER, SERLEN);
+  // Un etat relu que @block n'a pas encore pris passe devant SER.
+  sz_st = zs_seq != zs_seen;
+  memcpy(SCR, sz_st ? STAGE : SER, SERLEN);
+  // Sa region : celle du curseur, si elle est a cette instance ; sinon la
+  // derniere que le module lui a donnee (le curseur qu'il vient d'ecrire
+  // n'arrive qu'au bloc suivant), cherchee par sa cle.
   sz_rg = floor(sh_region + 0.5);
-  sz_rg >= 1 && sz_rg <= G_NREG ? (
+  sz_ok = sz_rg >= 1 && sz_rg <= G_NREG;
+  sz_c = sz_ok && gmem[G_HDR + (sz_rg - 1) * G_REGION] === zs_key ? 0 : gmem[G_ALLOC];
+  sz_j = 1;
+  while (sz_j <= G_NREG && sz_j <= sz_c) (
+    sz_i = (sz_c - sz_j) % G_NREG;
+    gmem[G_HDR + sz_i * G_REGION] === zs_key ? (
+      sz_rg = sz_i + 1;
+      sz_ok = 1;
+      sz_c = 0;
+    );
+    sz_j += 1;
+  );
+  sz_ok ? (
     sz_i = 0;
     loop(NS,
       sz_sb = G_HDR + (sz_rg - 1) * G_REGION + G_RHDR + sz_i * G_SLOT;
       sz_v = gmem[sz_sb];
-      sz_v >= 1 && sz_v !== RT[sz_i * RSTR + R_LSEEN] ? (
+      sz_v >= 1 && (sz_rg != sh_rg_seen || sz_v !== RT[sz_i * RSTR + R_LSEEN]) ? (
         sz_b = sz_sb + 2 + (sz_v - 2 * floor(sz_v / 2)) * G_BUF;
         sz_n = max(0, min(MAXP, floor(gmem[sz_b + 1] + 0.5)));
         gmem[sz_b] === zs_key && sz_n >= 2 ? (
@@ -1086,7 +1104,7 @@ file_avail(0) >= 0 ? (
           sz_d[3] = sz_p < 0 || sz_p >= 1 ? 0 : sz_p;
           sz_j = 0;
           loop(sz_n * 4, sz_d[4 + sz_j] = gmem[sz_b + 4 + sz_j]; sz_j += 1; );
-          gmem[sz_sb + 1] > sz_v + 1 ? memcpy(sz_d, SER + sz_i * SSTR, SSTR);
+          gmem[sz_sb + 1] > sz_v + 1 ? memcpy(sz_d, (sz_st ? STAGE : SER) + sz_i * SSTR, SSTR);
         );
       );
       sz_i += 1;

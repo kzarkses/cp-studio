@@ -2765,9 +2765,12 @@ impl SelfTest {
                         field(&st, "pop")
                     ),
                 );
+                // Les ROLL d'avant ont laisse une centaine de liens : presque
+                // tout bouge. Une telle image tient dans celle d'un ecran a
+                // 60 Hz, avec de la marge (un seul lien : moins de 2 ms).
                 let src_ms = field(&st, "src_ms").parse::<f64>().unwrap_or(99.0);
                 self.say(
-                    field(&st, "moving") == "1" && field(&st, "clock") == "1" && src_ms < 4.0,
+                    field(&st, "moving") == "1" && field(&st, "clock") == "1" && src_ms < 12.0,
                     format!(
                         "FX Constellation : un LFO pose fait tourner les images sans la souris (mobile {}, horloge {}, une image de sources {src_ms:.2} ms : {})",
                         field(&st, "moving"),
