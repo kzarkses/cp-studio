@@ -3437,7 +3437,7 @@ impl SelfTest {
                 };
                 let st = ask("open", &g);
                 self.say(
-                    has(&st, "old=1") && has(&st, "info=1"),
+                    has(&st, "old=1") && has(&st, "still=1") && has(&st, "info=1"),
                     format!("Panneau : une case d'un ancien projet, ouverte et reecrite, reste la meme ; {st}"),
                 );
                 self.key_args = g;

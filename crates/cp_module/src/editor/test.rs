@@ -33,15 +33,27 @@ impl App {
                 self.ed_open_cell(g, SCENE, &c);
                 // Un geste qui ne change rien : la case est la meme, sans pas.
                 self.ed_act(vec![Act::CellCommit("Nothing")]);
-                let same = self.ed_cell_clip(g, SCENE).as_ref() == Some(&c)
-                    && self.ed.hist.undo().is_none();
+                let now = self.ed_cell_clip(g, SCENE);
+                let same = now.as_ref() == Some(&c);
+                let still = self.ed.hist.undo().is_none();
+                // Ce qui a change, pour le journal.
+                if let Some(n) = now.filter(|_| !same) {
+                    let (a, b) = (c.to_cpc1(), n.to_cpc1());
+                    self.host
+                        .info(&format!("Panneau : relue {a} ; reecrite {b}"));
+                }
                 let info = self.ed.ed.info.as_ref();
                 let info = info.is_some_and(|i| i.named == "Bass" && i.bars == 1.0);
                 // (Arrange Rec, juste avant, l'a mise sur le transport.)
                 self.ses.ses.clock = cp_session::ClockMode::Free;
                 self.ses.ses.q = cp_session::Quant::Off;
                 self.ses_with(|s, e| s.launch(e, col, SCENE));
-                format!("panel old={} info={}", bit(same), bit(info))
+                format!(
+                    "panel old={} still={} info={}",
+                    bit(same),
+                    bit(still),
+                    bit(info)
+                )
             }
             "count" => {
                 let port = self.ses.ses.cols[col].port;

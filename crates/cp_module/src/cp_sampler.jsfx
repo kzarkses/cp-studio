@@ -662,8 +662,12 @@ zs_reload ? (
   );
 );
 slider2 != last_rev ? (
+  // L'etat pris au milieu de cette lecture (l'autre fil) se dit incomplet.
+  mb_busy = 1;
   last_rev = slider2;
   read_mailbox();
+  mb_gen += 1;
+  mb_busy = 0;
 );
 retry_ours();
 load_step();
@@ -777,11 +781,21 @@ loop(vtop,
 // Les chemins voulus et le compteur lu ; la matiere ne se sauve pas (un
 // .RPP de cent megaoctets serait un defaut). Relu (projet, annulation,
 // preset) : @block recharge ce qui a change.
-zs_ver = 1;
+// REAPER prend l'etat a la fin d'un geste, parfois pendant que @block lit la
+// boite : le compteur y serait deja « lu », la liste encore vide, et une
+// annulation rendait un kit muet. `zs_ok` dit si l'etat est entier ; sinon,
+// relu, la boite de son compteur se relit.
+zs_ver = 2;
+zs_gen = mb_gen;
 file_var(0, zs_ver);
 file_var(0, last_rev);
 file_mem(0, PW, NP * PLEN);
-file_avail(0) >= 0 ? zs_reload = 1;
+zs_ok = !mb_busy && mb_gen == zs_gen;
+zs_ver >= 2 ? file_var(0, zs_ok);
+file_avail(0) >= 0 ? (
+  zs_ver >= 2 && !zs_ok ? last_rev = -1;
+  zs_reload = 1;
+);
 
 @gfx 420 360
 // Rien a regler ici : le kit se regle dans CP Studio (Sampler). Ce panneau
