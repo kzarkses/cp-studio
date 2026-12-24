@@ -81,9 +81,7 @@ impl Reaper {
         let Some(g) = self.xc_guid(t) else {
             return (String::new(), None);
         };
-        self.fx_track(&g)
-            .map(|f| (f.name, f.color))
-            .unwrap_or_default()
+        self.fx_track_head(&g).unwrap_or_default()
     }
 
     /// Le numero de la piste (1 = la premiere, 0 = la maitre).

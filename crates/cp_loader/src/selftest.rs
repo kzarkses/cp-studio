@@ -2774,6 +2774,13 @@ impl SelfTest {
                 act("batch");
                 let st = out();
                 self.say(st.starts_with("batch OK"), format!("Lots d'effets : {st}"));
+                // La barre : la piste suivante, la liste, le verrou.
+                act("nav");
+                let st = out();
+                self.say(
+                    st.starts_with("nav OK"),
+                    format!("Changer de piste dans la WorkStation : {st}"),
+                );
                 act("laws");
                 let st = out();
                 self.say(

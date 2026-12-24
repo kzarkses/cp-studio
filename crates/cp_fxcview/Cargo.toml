@@ -17,5 +17,8 @@ cp_ui = { path = "../cp_ui" }
 workspace = true
 
 [dev-dependencies]
+# (La barre des deux vues se compare au pixel : `tests/topbar.rs`.)
+cp_session = { path = "../cp_session" }
+cp_sessionview = { path = "../cp_sessionview" }
 cp_sys = { path = "../cp_sys" }
 cp_theme = { path = "../cp_theme" }

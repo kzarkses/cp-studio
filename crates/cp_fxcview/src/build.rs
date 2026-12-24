@@ -11,6 +11,7 @@ use cp_fxc::mods::{self, Cat};
 use cp_fxc::slots::{Band, band_of, color, long_label, short_label, source_center};
 use cp_gfx::text::Align;
 use cp_gfx::{Color, rgb};
+use cp_ui::topbar::TopBar;
 use cp_ui::{Icon, Theme, Tokens};
 
 use crate::osc::Face;
@@ -551,6 +552,17 @@ pub enum Look {
     Motif(Box<crate::seqpats::MLook>),
     /// Le panneau CHORDS (`chordpad::PLook`).
     Play(Box<crate::chordpad::PLook>),
+    /// Le titre de la barre du haut.
+    BarTitle(String),
+    /// La piste de la barre du haut.
+    Track(Box<crate::topbar::TrackLook>),
+    /// Une icone de la barre qui alerte (le verrou, REAPER etant ailleurs).
+    BarAlert(Icon),
+    /// La piste ou REAPER se trouve ; `full` : son nom tient.
+    Away {
+        tag: crate::topbar::Tag,
+        full: bool,
+    },
     /// Une puce ou lacher une pastille (un lien du bouton vise) : son point,
     /// « Shape 1 · 35 % ».
     DropChip {
@@ -1032,7 +1044,7 @@ pub(crate) fn ws_body(v: &View, w: f32, h: f32) -> R {
     let gap = s(6.0);
     R::new(
         gap,
-        bar_h + gap,
+        bar_h + TopBar::at(v.scale).under,
         (w - 2.0 * gap).max(0.0),
         (h - bar_h - foot - 2.0 * gap).max(0.0),
     )
@@ -1043,8 +1055,7 @@ pub(crate) fn ws_body(v: &View, w: f32, h: f32) -> R {
 /// seulement quand ils sont montres).
 pub(crate) fn ws_bars(v: &View, w: f32, h: f32) -> (f32, f32) {
     let s = |x: f32| (x * v.scale).round();
-    let row = s(32.0);
-    let bar_h = s(6.0) + if w < s(820.0) { 2.0 * row } else { row };
+    let bar_h = TopBar::at(v.scale).height(crate::topbar::rows(v.scale, w));
     let foot = if v.dock.shown {
         v.dock.bounds(w, h, v.scale).3 + s(4.0)
     } else {
@@ -1086,8 +1097,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
         return (b.items, content);
     }
     let (bar_h, foot) = ws_bars(v, w, h);
-    let (row, two) = (tk.h.bar, bar_h > b.s(40.0));
-    command_bar(&mut b, v, d, w, row, two);
+    crate::topbar::command_bar(&mut b, v, d, w);
     let Some(_) = d.track else {
         let r = R::new(0.0, bar_h, w, h - bar_h - foot);
         b.text(
@@ -1390,327 +1400,6 @@ fn scroll_bars(b: &mut B, v: &View, content: &[f32; ZONES]) {
             "",
         );
     }
-}
-
-// ---------------------------------------------------------------------------
-// La barre de commande
-// ---------------------------------------------------------------------------
-
-/// L'aide et les reglages, au bout de la barre ; rend le bord gauche des
-/// reglages.
-fn bar_tools(b: &mut B, w: f32, y: f32, sq: f32) -> f32 {
-    let help = w - b.s(8.0) - sq;
-    b.icon_btn(
-        R::new(help, y, sq, sq),
-        Ctl::Help,
-        Icon::Help,
-        false,
-        "Help",
-    );
-    let x = help - sq - b.tk.sp.x4;
-    b.icon_btn(
-        R::new(x, y, sq, sq),
-        Ctl::Settings,
-        Icon::Settings,
-        false,
-        "Settings",
-    );
-    x
-}
-
-fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, row: f32, two: bool) {
-    let tk = b.tk;
-    let c = tk.c;
-    // Une piste sans WorkStation : la barre garde ce qui n'est pas un reglage
-    // de la piste (la vue, la piste, le verrou, charger un preset, les
-    // reglages, l'aide).
-    let live = d.blank.is_none();
-    b.panel(
-        R::new(0.0, 0.0, w, b.s(6.0) + if two { 2.0 * row } else { row }),
-        Shade::Bar,
-    );
-    // La maquette : des cases de 24 px dans une barre de 32 (6 px de marge,
-    // 2 de plus dedans), 6 px entre elles.
-    let ch = tk.h.lg;
-    let sq = ch;
-    let gap = tk.sp.x6;
-    let mut y = b.s(6.0) + (row - ch) / 2.0;
-    let mut x = b.s(8.0);
-    let narrow = w < b.s(1100.0);
-    if !narrow {
-        let t = "WorkStation";
-        let tw0 = tk.text_w(F::Title, t).ceil();
-        b.text(
-            R::new(x + tk.sp.x2, y, tw0 + 2.0, ch),
-            t,
-            F::Title,
-            c.bright,
-            Align::Left,
-        );
-        x += tk.sp.x2 + tw0 + tk.sp.x4 + gap;
-    }
-    // PANELS | PATCH (la maquette : juste apres le titre ; 10 / 700, 10 px de
-    // chaque cote, les deux parts collees).
-    let labels = ["PANELS", "PATCH"];
-    let ws = b.seg_widths(&labels, F::Seg, 10.0);
-    x = b.seg_at(
-        x,
-        y,
-        ch,
-        &[(None, labels[0]), (None, labels[1])],
-        &ws,
-        v.patch.on as usize,
-        |i| Ctl::ViewMode(i as u8),
-        &[
-            "PANELS: the same track, the same objects, in panels",
-            "PATCH: the whole track as nodes and cables",
-        ],
-        F::Seg,
-    ) + tk.sp.x4
-        + gap;
-    // La piste suivie, et le verrou.
-    let name = d.track.map_or("—".to_string(), |t| {
-        if t.is_empty() {
-            "—".into()
-        } else {
-            t.to_string()
-        }
-    });
-    let pad = tk.inset.field_x;
-    // Pas la place de tout : le nom de la piste cede d'abord la sienne (le
-    // verrou et le preset le suivent ; sur une seule rangee, les
-    // instantanes, le morph et les cinq gestes aussi).
-    let (pmax, smax) = if narrow {
-        (130.0, 100.0)
-    } else {
-        (220.0, 160.0)
-    };
-    let tools = 5.0 * (sq + tk.sp.x4) + b.s(20.0);
-    let morph = d.morph.map_or(0.0, |_| b.s(24.0) + gap);
-    let mut after = 2.0 * (sq + gap) + tk.sp.x4 + b.s(40.0 + pmax + 8.0);
-    if !two {
-        after += gap + b.s(40.0 + smax) + sq + gap + tools + morph;
-    }
-    let most = (w - x - after).clamp(b.s(60.0), b.s(200.0));
-    let fw = (tk.text_w(F::Body, &name) + 2.0 * pad + 2.0)
-        .clamp(b.s(60.0), most)
-        .ceil();
-    b.panel(R::new(x, y, fw, ch), Shade::Group);
-    b.text(
-        R::new(x + pad, y, fw - 2.0 * pad, ch),
-        &name,
-        F::Body,
-        if d.track.is_none() {
-            c.disabled
-        } else if d.track == Some("MASTER") {
-            c.warn
-        } else {
-            c.bright
-        },
-        Align::Left,
-    );
-    x += fw + gap;
-    b.icon_btn(
-        R::new(x, y, sq, ch),
-        Ctl::Lock,
-        if d.locked { Icon::Lock } else { Icon::LockOpen },
-        d.locked,
-        "Lock: stay on this track whatever REAPER selects",
-    );
-    x += sq + gap + tk.sp.x4;
-    // Un nom de la barre : 6 px, (le point d'un preset modifie,) le nom, la
-    // fleche juste apres, 6 px.
-    let field_w = |t: &str, dot: bool, max: f32| {
-        (tk.s(6.0)
-            + if dot { tk.s(6.0) + tk.sp.x5 } else { 0.0 }
-            + tk.text_w(F::Body, t)
-            + tk.sp.x5
-            + tk.icon.sm as f32
-            + tk.s(6.0)
-            + 2.0)
-            .clamp(tk.s(70.0), max)
-            .ceil()
-    };
-    let chev = b.s(20.0);
-    // Le preset : ‹ son nom › enregistrer, sur un fond commun.
-    let ptxt = if d.preset.is_empty() {
-        "No preset".to_string()
-    } else {
-        d.preset.to_string()
-    };
-    let pw = field_w(&ptxt, d.modified, b.s(pmax));
-    let ends = chev * 2.0 + if live { sq } else { 0.0 };
-    // Dans une vue ancree, le nom prend ce qui reste de la rangee.
-    let pw = pw.min((w - b.s(8.0) - x - ends).floor().max(b.s(40.0)));
-    let gw = ends + pw;
-    b.panel(R::new(x, y, gw, ch), Shade::Group);
-    b.icon_btn(
-        R::new(x, y, chev, ch),
-        Ctl::PresetPrev,
-        Icon::ChevronLeft,
-        false,
-        "Previous preset",
-    );
-    b.push(
-        R::new(x + chev, y, pw, ch),
-        Ctl::PresetField,
-        Look::Field {
-            text: ptxt,
-            modified: d.modified,
-            muted: d.preset.is_empty(),
-        },
-        &if !live {
-            "Load a preset".to_string()
-        } else if d.preset.is_empty() {
-            "Preset: none\nClick: save, load, init, rename…".to_string()
-        } else {
-            format!(
-                "Preset: {}{}\nClick: save, load, init, rename…",
-                d.preset,
-                if d.modified { " (modified)" } else { "" }
-            )
-        },
-    );
-    b.icon_btn(
-        R::new(x + chev + pw, y, chev, ch),
-        Ctl::PresetNext,
-        Icon::ChevronRight,
-        false,
-        "Next preset",
-    );
-    if !live {
-        bar_tools(b, w, if two { y + row } else { y }, ch);
-        return;
-    }
-    b.icon_btn(
-        R::new(x + 2.0 * chev + pw, y, sq, ch),
-        Ctl::PresetSave,
-        Icon::Save,
-        false,
-        "Save the preset",
-    );
-    x += gw + gap;
-    // Les instantanes du preset : ‹ son nom › capturer.
-    let sw = field_w(&d.snapshot_label, false, b.s(smax));
-    let sw = if two {
-        let room = w - b.s(16.0) - 2.0 * chev - sq - gap - tools - morph;
-        sw.min(room.floor().max(b.s(40.0)))
-    } else {
-        sw
-    };
-    let gw = chev * 2.0 + sw + sq;
-    // Pas la place au bout de la premiere rangee : au debut de la seconde,
-    // devant les gestes.
-    let top = y;
-    if two && x + gw + morph > w - b.s(8.0) {
-        (x, y) = (b.s(8.0), y + row);
-    }
-    b.panel(R::new(x, y, gw, ch), Shade::Group);
-    b.icon_btn(
-        R::new(x, y, chev, ch),
-        Ctl::SnapPrev,
-        Icon::ChevronLeft,
-        false,
-        "Previous snapshot",
-    );
-    b.push(
-        R::new(x + chev, y, sw, ch),
-        Ctl::SnapField,
-        Look::Field {
-            text: d.snapshot_label.clone(),
-            modified: false,
-            muted: !d.has_preset,
-        },
-        "Snapshots: the mapping and the pad, inside the preset",
-    );
-    b.icon_btn(
-        R::new(x + chev + sw, y, chev, ch),
-        Ctl::SnapNext,
-        Icon::ChevronRight,
-        false,
-        "Next snapshot",
-    );
-    b.button_ex(
-        R::new(x + 2.0 * chev + sw, y, sq, ch),
-        Ctl::SnapAdd,
-        "",
-        Some(Icon::Camera),
-        false,
-        d.has_preset,
-        Tone::Normal,
-        "Capture a new snapshot",
-    );
-    x += gw + gap;
-    if let Some(m) = d.morph {
-        // (Devant les cinq gestes de droite quand ils sont sur sa rangee.)
-        let right = if two && y == top {
-            w - b.s(8.0)
-        } else {
-            w - b.s(8.0) - tools - gap
-        };
-        let mw = (right - x).clamp(b.s(24.0), b.s(100.0));
-        b.push(
-            R::new(x, y + b.s(8.0), mw, ch - b.s(16.0)),
-            Ctl::Morph,
-            Look::Fader {
-                v: m,
-                label: String::new(),
-                enabled: true,
-                bi: None,
-            },
-            "Morph between the A and B captures",
-        );
-    }
-    // A droite (la maquette) : les gestes sur le fond des groupes, 4 px
-    // entre eux ; les reglages et l'aide sans fond.
-    let y = if two { top + row } else { top };
-    let ig = tk.sp.x4;
-    let mut rx = bar_tools(b, w, y, ch);
-    rx -= sq + ig;
-    b.button_ex(
-        R::new(rx, y, sq, ch),
-        Ctl::ReleaseLinks,
-        "",
-        Some(Icon::Unlink),
-        false,
-        true,
-        Tone::Bar,
-        "Release every FX Constellation link of this track (values stay)",
-    );
-    rx -= sq + ig;
-    b.button_ex(
-        R::new(rx, y, sq, ch),
-        Ctl::StopEngines,
-        "",
-        Some(Icon::Stop),
-        d.engine_runs,
-        true,
-        Tone::Bar,
-        "Stop Walk and Figures on every track (links stay)",
-    );
-    let cap = if d.capture > 0 {
-        d.capture.to_string()
-    } else {
-        String::new()
-    };
-    let cw = if d.capture > 0 {
-        (tk.s(5.0) + tk.icon.lg as f32 + tk.sp.x5 + tk.text_w(F::Label, &cap) + tk.s(5.0) + 2.0)
-            .ceil()
-            .max(sq)
-    } else {
-        sq
-    };
-    rx -= cw + ig;
-    b.button_ex(
-        R::new(rx, y, cw, ch),
-        Ctl::Capture,
-        &cap,
-        Some(Icon::Circle),
-        d.capture > 0,
-        true,
-        Tone::Bar,
-        "Capture to envelopes: the armed pad axes and macros are written while REAPER plays",
-    );
 }
 
 // ---------------------------------------------------------------------------

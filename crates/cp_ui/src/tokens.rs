@@ -371,6 +371,25 @@ fn advance_em(c: char) -> f32 {
     }
 }
 
+/// [`Tokens::text_w`] sans theme : l'echelle suffit.
+pub fn text_w(scale: f32, role: Role, s: &str) -> f32 {
+    let (px, w, em, fam) = role.spec();
+    let size = (px * scale).round();
+    // Prudente : un 600 se compte comme un gras (GDI rendait le demi-gras en
+    // gras), et les avances d'un petit corps s'arrondissent vers le haut (le
+    // crenage de GDI). Mieux vaut un pixel d'air qu'un nom coupe.
+    let bold = if w >= 600 { 1.08 } else { 1.0 };
+    let n = s.chars().count();
+    let sum: f32 = if fam == 1 {
+        n as f32 * (0.55 * size).round()
+    } else {
+        s.chars()
+            .map(|c| (advance_em(c) * bold * size + 0.3).round())
+            .sum()
+    };
+    sum + em * px * scale * n.saturating_sub(1) as f32
+}
+
 impl Tokens {
     /// Les jetons d'un theme (a son echelle).
     pub fn of(th: &Theme) -> Tokens {
@@ -500,22 +519,7 @@ impl Tokens {
     /// Une estimation de la largeur d'un texte dans un role (la mise en page
     /// n'a pas les polices ; le dessin, lui, mesure).
     pub fn text_w(&self, role: Role, s: &str) -> f32 {
-        let (px, w, em, fam) = role.spec();
-        let size = (px * self.scale).round();
-        // Prudente : un 600 se compte comme un gras (GDI rendait le
-        // demi-gras en gras), et les avances d'un petit corps s'arrondissent
-        // vers le haut (le crenage de GDI). Mieux vaut un pixel d'air qu'un
-        // nom coupe.
-        let bold = if w >= 600 { 1.08 } else { 1.0 };
-        let n = s.chars().count();
-        let sum: f32 = if fam == 1 {
-            n as f32 * (0.55 * size).round()
-        } else {
-            s.chars()
-                .map(|c| (advance_em(c) * bold * size + 0.3).round())
-                .sum()
-        };
-        sum + em * px * self.scale * n.saturating_sub(1) as f32
+        text_w(self.scale, role, s)
     }
 
     /// Le fond d'une surface survolee (la maquette n'en dessine pas : un pas

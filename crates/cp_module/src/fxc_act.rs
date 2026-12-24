@@ -20,7 +20,7 @@ use cp_sys::ui::{self, MenuEntry};
 use cp_ui::pop::{BankAct, BankData, BankItem, BankOut, Out, Pop};
 
 use crate::ask::Ask;
-use crate::fxc_settings::{POP_ASK, POP_HELP, POP_SETTINGS, SECTION_PARAMS};
+use crate::fxc_settings::{POP_ASK, POP_HELP, POP_SETTINGS, POP_TRACKS, SECTION_PARAMS};
 use cp_ui::Mods;
 
 use crate::App;
@@ -515,6 +515,10 @@ impl App {
             self.fxc_settings_out(out);
             return;
         }
+        if ctx == POP_TRACKS {
+            self.fxc_track_out(&out);
+            return;
+        }
         // Une etoile, l'ordre, la taille du menu rapide : il reste ouvert.
         if let Out::Quick(q) = &out {
             self.fx_quick_keep(q);
@@ -678,6 +682,8 @@ impl App {
             // Rendu par `fxc_act` avant d'arriver ici.
             Act::Pop(..) => {}
             Act::Changed => self.fxc.prefs_dirty = true,
+            Act::TrackStep { by, wrap } => self.fxc_track_step(by, wrap),
+            Act::TrackName => self.fxc_track_rename(),
             Act::Click(c, m) => self.fxc_click(c, m),
             Act::Menu(c, x, y) => self.fxc_menu(c, x, y),
             Act::Value(c, v) => self.fxc_value(c, v),
@@ -889,6 +895,10 @@ impl App {
             Ctl::Lock => {
                 self.fxc.locked = !self.fxc.locked;
             }
+            Ctl::TrackPrev => self.fxc_track_step(-1, true),
+            Ctl::TrackNext => self.fxc_track_step(1, true),
+            Ctl::TrackField => self.fxc_track_list(),
+            Ctl::TrackAway => self.fxc_track_join(),
             Ctl::Capture => {
                 let (x, y) = self.fxc.view.mouse;
                 self.fxc_capture_menu(x, y);
@@ -2140,6 +2150,7 @@ impl App {
             Ctl::FxHead(g) | Ctl::FxVerb(g, _) => self.fxc_fx_menu(&g, x, y),
             Ctl::Batch(_) => self.fxc_batch_menu(x, y),
             Ctl::PresetField => self.fxc_preset_menu(x, y),
+            Ctl::TrackField => self.fxc_track_list(),
             Ctl::SnapField => self.fxc_snap_menu(x, y),
             Ctl::WalkSync => {
                 let cur = self.fxc.t.pad.walk_sync;

@@ -25,6 +25,10 @@ pub struct FxTrack {
     pub fx: Vec<(String, bool)>,
 }
 
+/// Le nom d'une piste et sa couleur (rouge, vert, bleu ; aucune : celle du
+/// theme).
+pub type TrackHead = (String, Option<(u8, u8, u8)>);
+
 impl Reaper {
     fn fb<F: Copy>(&self, name: &CStr) -> Option<F> {
         // SAFETY: les appelants nomment une fonction du SDK avec sa signature.
@@ -171,13 +175,11 @@ impl Reaper {
         unsafe { is(m) }.then(|| MASTER.to_string())
     }
 
-    /// La piste, son nom, sa couleur et ses effets.
-    pub fn fx_track(&self, guid: &str) -> Option<FxTrack> {
+    /// Le nom d'une piste (« Track 3 » si elle n'en a pas, « MASTER ») et sa
+    /// couleur.
+    pub fn fx_track_head(&self, guid: &str) -> Option<TrackHead> {
         type Num = unsafe extern "C" fn(P, *const c_char) -> f64;
         type Color = unsafe extern "C" fn(P) -> i32;
-        type Count = unsafe extern "C" fn(P) -> i32;
-        type Name = unsafe extern "C" fn(P, i32, *mut c_char, i32) -> bool;
-        type En = unsafe extern "C" fn(P, i32) -> bool;
         let tr = self.fb_track(guid)?;
         let mut name = if guid == MASTER {
             "MASTER".to_string()
@@ -200,6 +202,16 @@ impl Reaper {
                 ((c >> 16) & 0xFF) as u8,
             ))
         });
+        Some((name, color))
+    }
+
+    /// La piste, son nom, sa couleur et ses effets.
+    pub fn fx_track(&self, guid: &str) -> Option<FxTrack> {
+        type Count = unsafe extern "C" fn(P) -> i32;
+        type Name = unsafe extern "C" fn(P, i32, *mut c_char, i32) -> bool;
+        type En = unsafe extern "C" fn(P, i32) -> bool;
+        let tr = self.fb_track(guid)?;
+        let (name, color) = self.fx_track_head(guid)?;
         let mut fx = Vec::new();
         if let (Some(c), Some(nm), Some(en)) = (
             self.fb::<Count>(c"TrackFX_GetCount"),

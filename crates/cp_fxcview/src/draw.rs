@@ -8,8 +8,9 @@ use cp_gfx::path::Path;
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color};
 use cp_ui::paint::{Corners, rline, rline_c, rrect, rrect_c};
+use cp_ui::pop::R as PR;
 use cp_ui::tokens::Type;
-use cp_ui::{Icon, IconCache, Theme, Tokens};
+use cp_ui::{Icon, IconCache, Theme, Tokens, topbar};
 
 use crate::build::{Chip, Disp, F, Item, Look, PadLook, Ring, Shade, Tone, src_color};
 use crate::{Ctl, R, View};
@@ -642,7 +643,8 @@ impl View {
                     cv.fill_circle(x + d / 2.0, r.cy(), d / 2.0, c.warn);
                     x += d + tk.sp.x5;
                 }
-                let interactive = it.ctl != Ctl::None;
+                // (Tres courte, la place est au nom : on y clique quand meme.)
+                let interactive = it.ctl != Ctl::None && r.w >= tk.s(56.0);
                 let isz = tk.icon.sm;
                 let room = (r.right()
                     - x
@@ -1502,6 +1504,14 @@ impl View {
                 crate::chordui::draw(cv, text, icons, tk, r, l, self.chord.field(), hov);
             }
             Look::Motif(l) => crate::seqpats::draw(cv, text, tk, r, l, hov),
+            Look::BarTitle(t) => {
+                topbar::title(cv, text, tk, PR::new(r.x, r.y, r.w, r.h), t);
+            }
+            Look::Track(l) => crate::topbar::draw_track(cv, text, icons, tk, r, l, hov),
+            Look::BarAlert(ic) => crate::topbar::draw_alert(cv, icons, tk, r, *ic, hov),
+            Look::Away { tag, full } => {
+                crate::topbar::draw_away(cv, text, icons, tk, r, tag, *full, hov);
+            }
             Look::Play(l) => crate::chordpad::draw(cv, text, icons, tk, r, l, hov),
             Look::Osc(l) => crate::osc::draw(cv, text, tk, r, l, hov),
             Look::DropChip { label, color } => {
@@ -1569,11 +1579,14 @@ impl View {
                 Some(c.seam),
                 c.dim,
             ),
-            (Tone::Bar, alert) => (
-                if hv { tk.hover(c.panel) } else { c.panel },
-                None,
-                if alert { c.danger } else { c.text },
-            ),
+            (Tone::Bar, alert) => {
+                let (bg, ink) = topbar::cell_colors(tk, topbar::Cell::Group, hv);
+                (
+                    bg.unwrap_or(clear),
+                    None,
+                    if alert { c.danger } else { ink },
+                )
+            }
             (Tone::Quiet, _) => (
                 if hv { c.raised } else { clear },
                 None,
@@ -1594,11 +1607,10 @@ impl View {
                 None,
                 c.on_accent,
             ),
-            _ if label.is_empty() => (
-                if hv { c.raised } else { clear },
-                None,
-                if hv { c.bright } else { c.text },
-            ),
+            _ if label.is_empty() => {
+                let (bg, ink) = topbar::cell_colors(tk, topbar::Cell::Plain, hv);
+                (bg.unwrap_or(clear), None, ink)
+            }
             _ => (
                 if hv { tk.hover(c.raised) } else { c.raised },
                 Some(c.seam),
@@ -1808,8 +1820,7 @@ impl View {
                 cv.fill_rect(r.x, r.y, r.w, r.h, c.bg);
             }
             Shade::Bar => {
-                // La barre du haut de la maquette : le fond de la fenetre.
-                cv.fill_rect(r.x, r.y, r.w, r.h, c.bg);
+                topbar::ground(cv, tk, PR::new(r.x, r.y, r.w, r.h));
             }
             Shade::Card => {
                 // Un panneau seul : #3d3d3d, bord fin, 6 px, sans ombre.
@@ -1854,7 +1865,7 @@ impl View {
             }
             Shade::Edge(col) => rline(cv, r.x, r.y, r.w, r.h, tk.r.band, 1.0, col),
             Shade::Group => {
-                rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, c.panel);
+                topbar::group(cv, tk, PR::new(r.x, r.y, r.w, r.h));
             }
             Shade::Nothing => {}
             Shade::Flat(col, k) => {

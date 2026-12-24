@@ -29,12 +29,14 @@ mod bank;
 mod key;
 mod quick;
 mod shelf;
+mod tracks;
 pub use bank::{BankAct, BankData, BankItem, BankOut};
 pub use key::{KEY_BANDS, KeyData, KeyKnob, KeyOut, KeyPlot, KeyRecipe, plain_track};
 pub use quick::batch::{BATCH_MAX, QuickBatch, QuickTile, at_text};
 pub use quick::{
     Glyph, QUICK_RECENT, QUICK_SIZE, QuickData, QuickGroup, QuickItem, QuickOut, draw_ear,
 };
+pub use tracks::{NEW_TRACK, TrackRow};
 
 use crate::paint::{Corners, rline, rline_c, rrect, rrect_c};
 use crate::tokens::Type;
@@ -414,6 +416,8 @@ enum Kind {
     Shelf(Box<shelf::Shelf>),
     /// La liste des presets ([`Pop::bank`]).
     Bank(Box<bank::Bank>),
+    /// La liste des pistes ([`Pop::tracks`]).
+    Tracks(Box<tracks::Tracks>),
     /// Des pastilles de couleur, en grille : un clic choisit (`Pick` de son
     /// rang + 1), « Default » rend [`SWATCH_DEFAULT`].
     Swatches {
@@ -637,6 +641,38 @@ impl Pop {
         }
     }
 
+    /// Les pistes du projet sous (x, y), `cur` la presente ; un choix rend
+    /// son `id`, la derniere ligne [`NEW_TRACK`].
+    pub fn tracks(ctx: u32, rows: Vec<TrackRow>, cur: Option<u32>, x: f32, y: f32) -> Pop {
+        Pop::new(
+            ctx,
+            Kind::Tracks(Box::new(tracks::Tracks::new(rows, cur))),
+            x,
+            y,
+        )
+    }
+
+    /// La liste des pistes est ouverte.
+    pub fn is_tracks(&self) -> bool {
+        matches!(self.kind, Kind::Tracks(_))
+    }
+
+    /// Les noms que la liste des pistes montre, dans l'ordre.
+    pub fn track_names(&self) -> Vec<String> {
+        match &self.kind {
+            Kind::Tracks(t) => t.names(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Un point de la ligne de cette piste (les essais) ; elle est visible.
+    pub fn track_spot(&self, id: u32) -> Option<(f32, f32)> {
+        match &self.kind {
+            Kind::Tracks(t) => t.spot(id),
+            _ => None,
+        }
+    }
+
     /// L'infobulle de ce qui est sous la souris : un numero (il change avec
     /// elle), le texte.
     pub fn tip(&self) -> Option<(u32, String)> {
@@ -852,7 +888,8 @@ impl Pop {
             | Kind::Finder { .. }
             | Kind::Quick(_)
             | Kind::Shelf(_)
-            | Kind::Bank(_) => true,
+            | Kind::Bank(_)
+            | Kind::Tracks(_) => true,
             Kind::Panel(st) => st.focus.is_some(),
             _ => false,
         }
@@ -887,6 +924,7 @@ impl Pop {
                 Kind::Quick(q) => q.pasted(),
                 Kind::Shelf(s) => s.pasted(),
                 Kind::Bank(b) => b.pasted(),
+                Kind::Tracks(t) => t.pasted(),
                 _ => {}
             }
         }
@@ -899,6 +937,7 @@ impl Pop {
             Kind::Quick(q) => q.field.selected().to_string(),
             Kind::Shelf(s) => s.field.selected().to_string(),
             Kind::Bank(b) => b.field.selected().to_string(),
+            Kind::Tracks(t) => t.field.selected().to_string(),
             Kind::Panel(st) => st
                 .focus
                 .and_then(|id| st.adds.get(&id))
@@ -914,6 +953,7 @@ impl Pop {
             Kind::Quick(q) => Some(&mut q.field),
             Kind::Shelf(s) => Some(&mut s.field),
             Kind::Bank(b) => Some(&mut b.field),
+            Kind::Tracks(t) => Some(&mut t.field),
             Kind::Panel(st) => {
                 let id = st.focus?;
                 Some(st.adds.entry(id).or_default())
@@ -1049,6 +1089,10 @@ impl Pop {
             Kind::Bank(b) => {
                 b.layout(th, text, w, h, self.at);
                 self.bodies.push(b.card);
+            }
+            Kind::Tracks(t) => {
+                t.layout(th, w, h, self.at);
+                self.bodies.push(t.card);
             }
             Kind::Swatches { colors, cols, .. } => {
                 let (cell, gap, pad, head) = (th.s(22.0), th.s(4.0), th.s(10.0), th.s(24.0));
@@ -1273,7 +1317,7 @@ impl Pop {
             }
             return out;
         }
-        if let Kind::Key(_) | Kind::Shelf(_) | Kind::Bank(_) = &self.kind {
+        if let Kind::Key(_) | Kind::Shelf(_) | Kind::Bank(_) | Kind::Tracks(_) = &self.kind {
             let mouse = !matches!(ev, Ev::Key { .. } | Ev::Char(_));
             if mouse && !self.laid {
                 return None;
@@ -1282,6 +1326,7 @@ impl Pop {
                 Kind::Key(k) => k.event(ev),
                 Kind::Shelf(s) => s.event(ev),
                 Kind::Bank(b) => b.event(ev),
+                Kind::Tracks(t) => t.event(ev),
                 _ => (None, false),
             };
             if changed {
@@ -1533,7 +1578,8 @@ impl Pop {
             | Kind::Quick(_)
             | Kind::Key(_)
             | Kind::Shelf(_)
-            | Kind::Bank(_) => None,
+            | Kind::Bank(_)
+            | Kind::Tracks(_) => None,
         }
     }
 
@@ -1628,7 +1674,8 @@ impl Pop {
             | Kind::Quick(_)
             | Kind::Key(_)
             | Kind::Shelf(_)
-            | Kind::Bank(_) => None,
+            | Kind::Bank(_)
+            | Kind::Tracks(_) => None,
             Kind::Finder { field, items, hot } => {
                 let n = find_shown(items, &field.text).len();
                 match k {
@@ -1697,6 +1744,10 @@ impl Pop {
         }
         if let Kind::Bank(b) = &self.kind {
             b.draw(cv, &p, text, icons);
+            return;
+        }
+        if let Kind::Tracks(t) = &self.kind {
+            t.draw(cv, &p, text, icons);
             return;
         }
         for b in &self.bodies {
@@ -1773,7 +1824,7 @@ impl Pop {
                 self.buttons(cv, text, &p, ok, *danger);
             }
             Kind::Panel(st) => self.draw_panel(cv, text, icons, &p, st),
-            Kind::Quick(_) | Kind::Key(_) | Kind::Shelf(_) | Kind::Bank(_) => {}
+            Kind::Quick(_) | Kind::Key(_) | Kind::Shelf(_) | Kind::Bank(_) | Kind::Tracks(_) => {}
             Kind::Finder { field, items, hot } => {
                 let r = self.bodies[0];
                 body(cv, &p, r);

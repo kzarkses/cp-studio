@@ -243,6 +243,9 @@ pub(crate) struct CPart {
     /// Le dernier Init (sa piste, l'etat qu'il a ecrit, ce que la vue a
     /// oublie) : une annulation le rend a la vue (`fxc_init.rs`).
     pub(crate) init_undo: Option<crate::fxc_init::InitUndo>,
+    /// Ce que la barre dit de la piste, et de quoi en changer
+    /// (`fxc_track.rs`).
+    pub(crate) nav: crate::fxc_track::Nav,
 }
 
 /// Les mots caches par defaut : ceux de l'ancienne version.
@@ -402,6 +405,7 @@ impl CPart {
             mods_rows: Vec::new(),
             peak: 0.0,
             init_undo: None,
+            nav: Default::default(),
         }
     }
 }
@@ -563,6 +567,8 @@ impl App {
             self.fxc.locked = false;
         }
         let want = self.r.xc_selected();
+        // (Changer de piste depuis la vue : `fxc_go`, qui choisit aussi dans
+        // REAPER ; ce battement n'y trouve alors rien a faire.)
         let want_guid = want.and_then(|t| self.r.xc_guid(t)).unwrap_or_default();
         // La maitre seule choisie : on reste ou l'on est, sauf si le reglage
         // demande de la suivre.
@@ -583,6 +589,7 @@ impl App {
         self.fxc_keyboard_release();
         self.fxc.tk = tk;
         self.fxc.guid = guid;
+        self.fxc_track_watch();
         // Un geste de forme ne passe pas d'une piste a l'autre.
         self.fxc.amp_live = None;
         self.fxc.live_copies = None;
@@ -905,13 +912,8 @@ impl App {
     /// Les donnees de l'image.
     pub(crate) fn fxc_layout(&mut self, w: f32, h: f32) {
         let th = self.fxc_theme();
-        let (name, color) = self
-            .fxc
-            .tk
-            .map(|t| self.r.xc_track_name(t))
-            .map_or((None, None), |(n, c)| (Some(n), c));
         let blank = self.fxc_blank().then(|| cp_fxcview::Blank {
-            color: color.map(|(r, g, b)| cp_gfx::rgb(r, g, b)),
+            color: self.fxc.nav.shown.as_ref().and_then(|t| t.color),
         });
         let msg = self.fxc.flash.as_ref().map(|f| f.0.clone());
         let mut view = std::mem::take(&mut self.fxc.view);
@@ -930,8 +932,12 @@ impl App {
         };
         let morph = (p.t.morph_a.is_some() && p.t.morph_b.is_some()).then_some(p.morph);
         let led = p.t.params.values().filter(|s| s.led()).count();
+        let tag = p.tk.and(p.nav.shown.as_ref());
         let d = Data {
-            track: name.as_deref(),
+            track: tag.map(|t| t.name.as_str()),
+            track_num: tag.map_or(0, |t| t.num),
+            track_color: tag.and_then(|t| t.color),
+            away: p.nav.away.as_ref(),
             blank,
             track_guid: &p.guid,
             // La crete de la sortie : lue seulement pour PATCH.
@@ -1149,6 +1155,7 @@ impl App {
         let down = self.fxc.view.dragging();
         if self.fxc.ticks % 3 == 0 && !down {
             self.fxc_follow();
+            self.fxc_track_watch();
         }
         // Le popover d'un bouton module : s'ouvrir au survol, se fermer de
         // lui-meme ; ses valeurs dans les unites de l'effet.

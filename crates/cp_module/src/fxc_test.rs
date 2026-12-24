@@ -73,6 +73,7 @@ impl App {
             "blank" => self.fxc_selftest_blank(),
             "ampsrc" => self.fxc_selftest_ampsrc(),
             "batch" => self.fxc_selftest_batch(),
+            "nav" => self.fxc_selftest_nav(),
             // L'atelier des sons d'usine (`fxc_usine`).
             "usine" => {
                 let text = r.ext_get(SECTION, "usine").unwrap_or_default();
@@ -1973,6 +1974,182 @@ impl App {
             list.join(" "),
             names.join(","),
             lost.join(",")
+        )
+    }
+
+    /// CHANGER DE PISTE DANS LA BARRE, sur trois pistes neuves (la premiere
+    /// est un dossier, la deuxieme n'a pas de nom) : les fleches, la molette,
+    /// Alt + fleche, la liste qu'on filtre ; le verrou reste, se voit, suit
+    /// la navigation ; la maitre. Rien de tout cela n'est un pas
+    /// d'annulation. Puis renommer, et une piste neuve (un pas chacun). Les
+    /// pistes du test partent a la fin.
+    fn fxc_selftest_nav(&mut self) -> String {
+        use crate::fxc_settings::POP_TRACKS;
+        use cp_sys::fxb::MASTER;
+        use cp_ui::pop::{NEW_TRACK, Out};
+        use cp_ui::vk;
+        let r = self.r;
+        let prev = (self.fxc.tk, self.fxc.guid.clone(), self.fxc.locked);
+        let mut g: Vec<String> = Vec::new();
+        for (name, fold) in [("CPC nav 1", 1.0), ("", 0.0), ("CPC nav 3", -1.0)] {
+            let Some(t) = r.xc_insert_track_end() else {
+                return "nav FAIL no track".into();
+            };
+            r.xc_set_track_name(t, name);
+            r.xc_set_track_value(t, "I_FOLDERDEPTH", fold);
+            g.push(r.xc_guid(t).unwrap_or_default());
+        }
+        if self.fxc.win.is_none() {
+            self.fxc_open();
+        }
+        self.fxc.locked = false;
+        r.xc_undo_point("CPC test: three tracks");
+        let label = r.xc_undo_label();
+        let tracks = || (0..r.xc_track_count()).filter_map(|i| r.xc_track_index(i));
+        // La vue et REAPER sur cette piste, elle seule choisie.
+        let on = |a: &App, g: &str| {
+            let sel = tracks().filter(|t| r.xc_track_value(*t, "I_SELECTED") != 0.0);
+            a.fxc.guid == g
+                && r.fx_selected_track().as_deref() == Some(g)
+                && sel.count() == (g != MASTER) as usize
+        };
+        let click = |a: &mut App, c: Ctl| a.fxc_act(Act::Click(c, Mods::default()));
+        let key = |a: &mut App, k: u32, alt: bool| {
+            let mods = Mods {
+                alt,
+                ..Mods::default()
+            };
+            let ev = Ev::Key {
+                vk: k,
+                mods,
+                text: None,
+            };
+            if let Some(act) = a.fxc.view.event(&ev) {
+                a.fxc_act(act);
+            }
+        };
+        let typed = |a: &mut App, s: &str| {
+            for c in s.chars() {
+                a.fxc.view.event(&Ev::Char(c));
+            }
+        };
+        let beats = |a: &mut App| {
+            for _ in 0..6 {
+                a.fxc_tick();
+            }
+        };
+        let shows = |a: &mut App, c: Ctl| {
+            a.fxc.view.mark_full();
+            a.fxc_render(true);
+            a.fxc.view.items().iter().any(|i| i.ctl == c)
+        };
+        self.fxc_go(&g[0]);
+        let mut out = vec![("go", on(self, &g[0]))];
+        let t0 = std::time::Instant::now();
+        click(self, Ctl::TrackNext);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        out.push(("next", on(self, &g[1])));
+        click(self, Ctl::TrackPrev);
+        out.push(("prev", on(self, &g[0])));
+        // La molette s'arrete a la derniere piste ; une fleche fait le tour.
+        for _ in 0..4 {
+            self.fxc_act(Act::TrackStep { by: 1, wrap: false });
+        }
+        out.push(("wheel", on(self, &g[2])));
+        key(self, vk::LEFT, true);
+        out.push(("key", on(self, &g[1])));
+        key(self, vk::RIGHT, true);
+        click(self, Ctl::TrackNext);
+        let first = self.fxc.guid.clone();
+        click(self, Ctl::TrackPrev);
+        out.push(("wrap", first != g[2] && on(self, &g[2])));
+        // La liste : la suite des pistes, ce qu'on tape, Entree.
+        click(self, Ctl::TrackField);
+        let names = self.fxc.view.pop.as_ref().map(|p| p.track_names());
+        let names = names.unwrap_or_default();
+        let nameless = format!("Track {}", r.xc_track_count() - 1);
+        let tail = ["CPC nav 1", nameless.as_str(), "CPC nav 3"];
+        out.push((
+            "list",
+            names.first().is_some_and(|n| n == "Master") && names.ends_with(&tail.map(Into::into)),
+        ));
+        typed(self, "nav 1");
+        key(self, vk::RETURN, false);
+        out.push(("pick", on(self, &g[0]) && self.fxc.view.pop.is_none()));
+        // Verrouillee, REAPER ailleurs : elle reste, elle le dit ; la fleche
+        // emmene le verrou ; la puce rejoint REAPER.
+        click(self, Ctl::Lock);
+        r.select_only_track(&g[2]);
+        beats(self);
+        let away = self.fxc.nav.away.as_ref().map(|t| t.name.clone());
+        out.push((
+            "lock",
+            self.fxc.guid == g[0]
+                && away.as_deref() == Some("CPC nav 3")
+                && shows(self, Ctl::TrackAway),
+        ));
+        click(self, Ctl::TrackNext);
+        beats(self);
+        out.push((
+            "lock_moves",
+            on(self, &g[1]) && self.fxc.locked && self.fxc.nav.away.is_none(),
+        ));
+        r.select_only_track(&g[2]);
+        beats(self);
+        click(self, Ctl::TrackAway);
+        out.push((
+            "join",
+            on(self, &g[2]) && self.fxc.locked && !shows(self, Ctl::TrackAway),
+        ));
+        click(self, Ctl::Lock);
+        // La maitre, par la liste ; le battement ne la quitte pas.
+        click(self, Ctl::TrackField);
+        typed(self, "master");
+        key(self, vk::RETURN, false);
+        beats(self);
+        out.push(("master", on(self, MASTER)));
+        out.push(("no_undo", r.xc_undo_label() == label));
+        // Renommer celle qui n'a pas de nom : la saisie part vide.
+        self.fxc_go(&g[1]);
+        self.fxc_act(Act::TrackName);
+        typed(self, "CPC nav 2");
+        key(self, vk::RETURN, false);
+        let shown = self.fxc.nav.shown.as_ref().map(|t| t.name.clone());
+        out.push((
+            "rename",
+            shown.as_deref() == Some("CPC nav 2") && r.xc_undo_label() == "Rename track",
+        ));
+        // Une piste neuve, au bout, montree tout de suite.
+        let n = r.xc_track_count();
+        self.fxc_act(Act::Pop(POP_TRACKS, Out::Pick(NEW_TRACK)));
+        let new = self.fxc.guid.clone();
+        out.push((
+            "new",
+            r.xc_track_count() == n + 1
+                && !g.contains(&new)
+                && on(self, &new)
+                && r.xc_undo_label() == "New track",
+        ));
+        // Les pistes partent, la suite du test retrouve la sienne.
+        let made = |t: Tk| r.xc_guid(t).is_some_and(|x| g.contains(&x) || x == new);
+        self.fxc.dirty_at = None;
+        self.fxc_arrive(prev.0, prev.1);
+        self.fxc.locked = prev.2;
+        for t in tracks() {
+            r.xc_set_track_value(t, "I_SELECTED", made(t) as u8 as f64);
+        }
+        // 40005 : supprimer les pistes choisies.
+        r.main_on_command(40005);
+        self.fxc_sync_tick(false);
+        let ok = out.iter().all(|o| o.1);
+        let list: Vec<String> = out
+            .iter()
+            .map(|(k, v)| format!("{k}={}", *v as u8))
+            .collect();
+        format!(
+            "nav {} {} ms={ms:.1}",
+            if ok { "OK" } else { "FAIL" },
+            list.join(" ")
         )
     }
 
