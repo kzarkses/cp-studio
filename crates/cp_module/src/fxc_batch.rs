@@ -75,6 +75,9 @@ impl App {
     pub(crate) fn fxc_batch_show(&mut self) {
         let chain = self.batch_seen();
         let mut at = (None, 0);
+        for r in &mut self.fxc.rows {
+            r.tile = None;
+        }
         if let Some(b) = self.fxc.batches.get_mut(&self.fxc.guid) {
             b.sync(&chain);
             let live = b.live(&chain);
