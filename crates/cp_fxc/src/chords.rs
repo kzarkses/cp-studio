@@ -20,6 +20,10 @@
 //!   autour de lui ([`carry`]).
 //! - LA LOI EST CELLE DU JSFX « FX Constellation - Sequencer » (`ch_under`),
 //!   dans le meme ordre ; `tests/seq_exact.rs` les compare.
+//! - LA SUITE SE JOUE AUSSI (le module CHORDS, maquette validee le
+//!   2026-12-24) : [`Key::voice`] choisit les notes de chaque accord, au plus
+//!   pres de celles d'avant ; [`Hands`] dit comment on les joue (ecart,
+//!   basse, octave ; tenu, gratte, en rythme).
 //! - Une gamme qui n'a pas sept degres (pentatoniques, blues, chromatique)
 //!   prend ses accords dans celle qui la porte : majeure ou mineure.
 
@@ -33,6 +37,8 @@ pub const MAX: usize = 16;
 pub const LONGEST: u8 = 64;
 /// Une mesure.
 pub const BAR: u8 = 16;
+/// Le plus grand accord range ([`Chord::pack`]).
+pub const PACK_MAX: f64 = 8_388_607.0;
 
 /// Les qualites que l'accord prend a la gamme : la triade, la septieme.
 pub const TRI: u8 = 0;
@@ -143,8 +149,36 @@ pub struct Chord {
     /// Sa duree, en seiziemes de mesure (1..=[`LONGEST`]).
     pub n: u8,
     /// Son renversement (0 : la fondamentale ; au plus 3, moins s'il n'a que
-    /// trois notes).
+    /// trois notes) : la boucle monte avec lui.
     pub inv: u8,
+    /// La fondamentale choisie pour ses notes jouees (sinon, sans
+    /// renversement, celles de tous : [`Hands::inv`]).
+    pub fix: bool,
+    /// Son ecart a lui ([`Spread`]) ; aucun : celui de tous.
+    pub spr: Option<Spread>,
+}
+
+/// L'ecart des notes jouees.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Spread {
+    #[default]
+    Close,
+    /// La deuxieme note monte d'une octave.
+    Open,
+    /// La premiere descend aussi.
+    Wide,
+}
+
+impl Spread {
+    pub const ALL: [Spread; 3] = [Spread::Close, Spread::Open, Spread::Wide];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Spread::Close => "Close",
+            Spread::Open => "Open",
+            Spread::Wide => "Wide",
+        }
+    }
 }
 
 impl Chord {
@@ -155,6 +189,22 @@ impl Chord {
             q,
             n,
             inv: 0,
+            fix: false,
+            spr: None,
+        }
+    }
+
+    /// Le renversement choisi pour lui (aucun : celui de tous).
+    pub fn own_inv(&self) -> Option<u8> {
+        (self.fix || self.inv > 0).then_some(self.inv)
+    }
+
+    /// Le meme, a ce renversement (aucun : celui de tous).
+    pub fn at_inv(self, inv: Option<u8>) -> Chord {
+        Chord {
+            inv: inv.unwrap_or(0).min(3),
+            fix: inv.is_some(),
+            ..self
         }
     }
 
@@ -164,23 +214,31 @@ impl Chord {
     }
 
     /// Ce que son curseur range : `degre + 8 (alteration + 3) + 64 qualite +
-    /// 2048 duree + 262144 renversement`.
+    /// 2048 duree + 262144 renversement + 1048576 fondamentale choisie +
+    /// 2097152 (ecart + 1)` : 23 bits, un nombre exact partout.
     pub fn pack(&self) -> f64 {
         f64::from(self.d.min(6))
             + 8.0 * f64::from(i32::from(self.alt.clamp(-3, 4)) + 3)
             + 64.0 * f64::from(self.q.min(QUALS.len() as u8 - 1))
             + 2048.0 * f64::from(self.n.clamp(1, LONGEST))
             + 262_144.0 * f64::from(self.inv.min(3))
+            + 1_048_576.0 * f64::from(self.fix)
+            + 2_097_152.0 * self.spr.map_or(0.0, |s| s as u8 as f64 + 1.0)
     }
 
     pub fn unpack(v: f64) -> Chord {
-        let v = (v + 0.5).floor().clamp(0.0, 1_048_575.0) as u32;
+        let v = (v + 0.5).floor().clamp(0.0, PACK_MAX) as u32;
         Chord {
             d: (v & 7).min(6) as u8,
             alt: ((v >> 3) & 7) as i8 - 3,
             q: ((v >> 6) & 31).min(QUALS.len() as u32 - 1) as u8,
             n: ((v >> 11) & 127).clamp(1, u32::from(LONGEST)) as u8,
-            inv: (v >> 18) as u8,
+            inv: ((v >> 18) & 3) as u8,
+            fix: (v >> 20) & 1 != 0,
+            spr: match v >> 21 {
+                0 => None,
+                k => Some(Spread::ALL[k as usize - 1]),
+            },
         }
     }
 }
@@ -213,9 +271,165 @@ impl Follow {
 /// La suite d'un pattern.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Prog {
+    /// La boucle la suit.
     pub on: bool,
     pub follow: Follow,
     pub list: Vec<Chord>,
+    /// Ce que son premier curseur range d'autre : comment elle se joue
+    /// ([`Hands::bits`]).
+    pub hands: u16,
+}
+
+/// Comment un accord se joue.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum How {
+    #[default]
+    Hold,
+    /// Les notes se suivent, comme un gratte.
+    Strum,
+    /// Seize pas, chacun sa force.
+    Rhythm,
+}
+
+impl How {
+    pub const ALL: [How; 3] = [How::Hold, How::Strum, How::Rhythm];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            How::Hold => "Hold",
+            How::Strum => "Strum",
+            How::Rhythm => "Rhythm",
+        }
+    }
+}
+
+/// LES MAINS : comment la suite d'un pattern se joue (le module CHORDS).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hands {
+    /// La fondamentale, dessous.
+    pub bass: bool,
+    pub how: How,
+    /// -2..=2.
+    pub oct: i8,
+    /// Le renversement de ceux qui n'en ont pas choisi (aucun : au plus pres
+    /// de l'accord d'avant).
+    pub inv: Option<u8>,
+    pub spread: Spread,
+    /// 0..1 : de 6 a 76 ms d'une note a la suivante.
+    pub strum: f64,
+    pub gate: f64,
+    pub vel: f64,
+    /// La force de chaque pas de Rhythm (0..=7).
+    pub steps: [u8; 16],
+}
+
+/// La plus grande force d'un pas de Rhythm.
+pub const FORCE: u8 = 7;
+
+impl Default for Hands {
+    fn default() -> Hands {
+        Hands {
+            bass: true,
+            how: How::Hold,
+            oct: 0,
+            inv: None,
+            spread: Spread::Close,
+            strum: 0.35,
+            gate: 0.9,
+            vel: 0.75,
+            steps: [7, 0, 0, 5, 0, 0, 6, 0, 0, 0, 6, 0, 4, 0, 0, 3],
+        }
+    }
+}
+
+impl Hands {
+    /// Ses curseurs a elle : gratte, tenue, velocite, les pas (deux fois
+    /// huit).
+    pub const VALUES: usize = 5;
+
+    /// Ce que le premier curseur de la suite range, sauf « la boucle suit »
+    /// (`Prog::hands`) : `basse absente + 2 facon + 8 octave (sur 3 bits) +
+    /// 64 renversement (0 : aucun) + 512 ecart`.
+    pub fn bits(&self) -> u16 {
+        u16::from(!self.bass)
+            | (self.how as u16) << 1
+            | ((self.oct.clamp(-2, 2) & 7) as u16) << 3
+            | self.inv.map_or(0, |i| u16::from(i.min(3)) + 1) << 6
+            | (self.spread as u16) << 9
+    }
+
+    pub fn values(&self) -> [f64; Hands::VALUES] {
+        let half = |k: usize| {
+            (0..8).fold(0u32, |a, i| {
+                a | u32::from(self.steps[k + i].min(FORCE)) << (3 * i)
+            })
+        };
+        [
+            self.strum.clamp(0.0, 1.0),
+            self.gate.clamp(0.0, 1.0),
+            self.vel.clamp(0.0, 1.0),
+            f64::from(half(0)),
+            f64::from(half(8)),
+        ]
+    }
+
+    pub fn of(bits: u16, get: impl Fn(usize) -> f64) -> Hands {
+        let half = |i: usize| (get(i) + 0.5).floor().clamp(0.0, 16_777_215.0) as u32;
+        let (a, b) = (half(3), half(4));
+        let oct = (bits >> 3 & 7) as i8;
+        Hands {
+            bass: bits & 1 == 0,
+            how: How::ALL[usize::from(bits >> 1 & 3).min(2)],
+            oct: if oct > 3 { oct - 8 } else { oct },
+            inv: (bits >> 6 & 7).checked_sub(1).map(|i| i.min(3) as u8),
+            spread: Spread::ALL[usize::from(bits >> 9 & 3).min(2)],
+            strum: get(0),
+            gate: get(1),
+            vel: get(2),
+            steps: std::array::from_fn(|i| {
+                let v = if i < 8 { a } else { b };
+                (v >> (3 * (i % 8)) & 7) as u8
+            }),
+        }
+    }
+
+    /// Le retard d'une note sur celle d'en dessous, en secondes.
+    pub fn gap(&self) -> f64 {
+        match self.how {
+            How::Strum => 0.006 + 0.07 * self.strum,
+            _ => 0.0,
+        }
+    }
+
+    /// La velocite MIDI d'une frappe de force `f` (0..1).
+    pub fn velocity(&self, f: f64) -> u8 {
+        ((1.0 + 126.0 * self.vel) * f + 0.5)
+            .floor()
+            .clamp(1.0, 127.0) as u8
+    }
+}
+
+/// La colonne des pads : ce que la gamme donne a chaque touche blanche.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Col {
+    #[default]
+    Triad,
+    Seventh,
+    Ninth,
+    Sus,
+}
+
+impl Col {
+    pub const ALL: [Col; 4] = [Col::Triad, Col::Seventh, Col::Ninth, Col::Sus];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Col::Triad => "Triad",
+            Col::Seventh => "7th",
+            Col::Ninth => "9th",
+            Col::Sus => "Sus",
+        }
+    }
 }
 
 impl Prog {
@@ -257,7 +471,7 @@ impl Prog {
     /// Les valeurs que ses curseurs rangent (on, loi, nombre, accords).
     pub fn values(&self) -> [f64; 3 + MAX] {
         let mut v = [0.0; 3 + MAX];
-        v[0] = if self.on { 1.0 } else { 0.0 };
+        v[0] = f64::from(u16::from(self.on) | self.hands << 1);
         v[1] = self.follow as u8 as f64;
         v[2] = self.list.len().min(MAX) as f64;
         for (x, c) in v[3..].iter_mut().zip(&self.list) {
@@ -268,8 +482,10 @@ impl Prog {
 
     pub fn of_values(get: impl Fn(usize) -> f64) -> Prog {
         let n = (get(2) + 0.5).floor().clamp(0.0, MAX as f64) as usize;
+        let first = (get(0) + 0.5).floor().clamp(0.0, 4095.0) as u16;
         Prog {
-            on: get(0) > 0.5,
+            on: first & 1 != 0,
+            hands: first >> 1,
             follow: Follow::of(get(1)),
             list: (0..n).map(|i| Chord::unpack(get(3 + i))).collect(),
         }
@@ -576,6 +792,135 @@ impl Key {
         }
     }
 
+    /// SES NOTES AU-DESSUS DE SA FONDAMENTALE, serrees, de bas en haut :
+    /// l'echelle de l'accord, puis ses neuviemes, onziemes et treiziemes une
+    /// octave plus haut (`cv_stack` du JSFX).
+    pub fn stack(&self, c: &Chord) -> Vec<i32> {
+        let lad = self.ladder(c);
+        if c.q <= SEV {
+            return lad.iter().map(|t| t.1).collect();
+        }
+        let mut v: Vec<i32> = QUALS[(c.q as usize).min(QUALS.len() - 1)]
+            .0
+            .iter()
+            .map(|(s, l)| s + if lad.iter().any(|t| t.0 == *l) { 0 } else { 12 })
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// LES NOTES D'UN ACCORD, SERREES : au renversement `inv`, ou (aucun) a
+    /// celui qui bouge le moins depuis `prev` ; a l'octave la plus proche
+    /// (`cv_voice` du JSFX). Le cout se compte en entiers, multiplie par
+    /// 20 fois le nombre de notes : aucun arrondi ne departage deux places.
+    pub fn voice(&self, c: &Chord, inv: Option<u8>, prev: &[i32]) -> Vec<i32> {
+        let st = self.stack(c);
+        let n = st.len() as i32;
+        let last = self.ladder(c).len() - 1;
+        let ks = match inv {
+            Some(i) => usize::from(i).min(last)..=usize::from(i).min(last),
+            None => 0..=last,
+        };
+        let root = 48 + m12(self.t + self.root(c));
+        let moves = |a: &[i32], b: &[i32]| -> i32 {
+            a.iter()
+                .map(|x| b.iter().map(|y| (x - y).abs()).min().unwrap_or(0))
+                .sum()
+        };
+        let mut best: Option<(i32, Vec<i32>)> = None;
+        for k in ks {
+            for u in [-12, 0, 12] {
+                let v: Vec<i32> = st
+                    .iter()
+                    .enumerate()
+                    .map(|(j, s)| root + s + u + if j < k { 12 } else { 0 })
+                    .collect();
+                let far = (v.iter().sum::<i32>() - 61 * n).abs();
+                let cost = if prev.is_empty() {
+                    2 * far + 3 * n * k as i32
+                } else {
+                    7 * far + 20 * n * (moves(&v, prev) + moves(prev, &v))
+                };
+                if best.as_ref().is_none_or(|b| cost < b.0) {
+                    best = Some((cost, v));
+                }
+            }
+        }
+        let mut v = best.map(|b| b.1).unwrap_or_default();
+        v.sort_unstable();
+        v
+    }
+
+    /// CE QUE L'ACCORD JOUE, de ses notes serrees `v` : son ecart, l'octave,
+    /// la basse, la transposition (`cv_play` du JSFX).
+    pub fn played(&self, c: &Chord, v: &[i32], h: &Hands, tr: i32) -> Vec<u8> {
+        let mut v = v.to_vec();
+        let spr = c.spr.unwrap_or(h.spread);
+        if v.len() > 2 && spr != Spread::Close {
+            v[1] += 12;
+            if spr == Spread::Wide {
+                v[0] -= 12;
+            }
+            v.sort_unstable();
+        }
+        for x in &mut v {
+            *x += 12 * i32::from(h.oct);
+        }
+        let bass = 36 + m12(self.t + self.root(c));
+        if h.bass && v.first().is_some_and(|x| *x > bass + 2) {
+            v.insert(0, bass);
+        }
+        v.iter().map(|x| (x + tr).clamp(0, 127) as u8).collect()
+    }
+
+    /// Les notes serrees de toute la suite : chaque accord part de celui
+    /// d'avant.
+    pub fn voices(&self, list: &[Chord], h: &Hands) -> Vec<Vec<i32>> {
+        let mut out: Vec<Vec<i32>> = Vec::with_capacity(list.len());
+        for c in list {
+            let prev = out.last().map_or(&[][..], Vec::as_slice);
+            let v = self.voice(c, c.own_inv().or(h.inv), prev);
+            out.push(v);
+        }
+        out
+    }
+
+    /// Ce que joue chaque accord de la suite.
+    pub fn chain(&self, list: &[Chord], h: &Hands, tr: i32) -> Vec<Vec<u8>> {
+        let v = self.voices(list, h);
+        list.iter()
+            .zip(&v)
+            .map(|(c, v)| self.played(c, v, h, tr))
+            .collect()
+    }
+
+    /// LES DOUZE PADS, comme les touches d'un clavier : les sept accords de
+    /// la gamme (les blanches, do a si), puis cinq d'ailleurs qui y menent
+    /// (les noires) ; `ch_key` du JSFX.
+    pub fn pads(&self, col: Col) -> [Chord; 12] {
+        let white = |d: u8| {
+            let deg = i32::from(d);
+            let up = |n: i32| self.semi(deg + n) - self.semi(deg);
+            let q = match (col, up(2), up(4), up(6)) {
+                (Col::Triad, ..) => TRI,
+                (Col::Seventh, ..) => SEV,
+                (Col::Sus, ..) => SUS4,
+                (Col::Ninth, 4, 7, 11) => 16,
+                (Col::Ninth, 4, 7, _) => 15,
+                (Col::Ninth, 3, 7, 10) => 17,
+                (Col::Ninth, ..) => SEV,
+            };
+            Chord::new(d, q, BAR)
+        };
+        const MIN: [(i32, u8); 5] = [(1, 2), (2, 6), (5, 2), (7, 6), (0, 2)];
+        const MAJ: [(i32, u8); 5] = [(1, 2), (2, 6), (5, 3), (8, 2), (10, 2)];
+        let black = if self.sc[2] == 3 { MIN } else { MAJ };
+        std::array::from_fn(|i| match i.checked_sub(7) {
+            None => white(i as u8),
+            Some(k) => self.chord(black[k].0, black[k].1),
+        })
+    }
+
     /// Les sept accords de la gamme, pour une qualite.
     pub fn row(&self, q: u8) -> [Chord; 7] {
         [0u8, 1, 2, 3, 4, 5, 6].map(|d| Chord::new(d, q, BAR))
@@ -836,9 +1181,23 @@ mod tests {
                 for q in 0..QUALS.len() as u8 {
                     for n in [1, 2, 16, 64] {
                         for inv in 0..4 {
-                            let c = Chord { d, alt, q, n, inv };
+                            let c = Chord {
+                                d,
+                                alt,
+                                q,
+                                n,
+                                inv,
+                                fix: (d + n) % 2 == 1,
+                                spr: [
+                                    None,
+                                    Some(Spread::Close),
+                                    Some(Spread::Open),
+                                    Some(Spread::Wide),
+                                ][usize::from((d + inv) % 4)],
+                            };
                             let v = c.pack();
-                            assert!(v <= 1_048_575.0 && v == v.floor());
+                            assert!(v <= PACK_MAX && v == v.floor());
+                            assert_eq!(v as f32 as f64, v);
                             assert_eq!(Chord::unpack(v), c);
                         }
                     }
@@ -846,7 +1205,7 @@ mod tests {
             }
         }
         // Un curseur vide ou faux reste un accord.
-        for v in [-5.0, 0.0, 7.0, 262_143.0, 1_048_575.0, 1e9] {
+        for v in [-5.0, 0.0, 7.0, 262_143.0, 1_048_575.0, PACK_MAX, 1e9] {
             let c = Chord::unpack(v);
             assert!(c.d < 7 && c.n >= 1 && c.n <= LONGEST && usize::from(c.q) < QUALS.len());
         }
@@ -858,6 +1217,7 @@ mod tests {
             on: true,
             follow: Follow::Tones,
             list: vec![Chord::new(0, SEV, 8), Chord::new(4, 6, 24)],
+            hands: 0,
         };
         let v = p.values();
         assert_eq!(Prog::of_values(|i| v[i]), p);
@@ -983,12 +1343,137 @@ mod tests {
     }
 
     #[test]
+    fn the_hands_go_round_their_sliders() {
+        let d = Hands::default();
+        assert_eq!(d.bits(), 0);
+        assert_eq!(Hands::of(0, |i| d.values()[i]), d);
+        for how in How::ALL {
+            for spread in Spread::ALL {
+                for inv in [None, Some(0), Some(1), Some(2), Some(3)] {
+                    for oct in -2..=2 {
+                        let h = Hands {
+                            bass: oct % 2 == 0,
+                            how,
+                            oct,
+                            inv,
+                            spread,
+                            strum: 0.1,
+                            gate: 1.0,
+                            vel: 0.0,
+                            steps: std::array::from_fn(|i| (i % 8) as u8),
+                        };
+                        let v = h.values();
+                        assert!(h.bits() < 2048 && v[3..].iter().all(|x| *x < 16_777_216.0));
+                        assert_eq!(Hands::of(h.bits(), |i| v[i]), h);
+                        // La suite garde ce qu'elle ne lit pas.
+                        let p = Prog {
+                            hands: h.bits(),
+                            on: true,
+                            ..Prog::default()
+                        };
+                        let v = p.values();
+                        assert_eq!(Prog::of_values(|i| v[i]), p);
+                    }
+                }
+            }
+        }
+        assert_eq!((d.velocity(1.0), d.velocity(0.0)), (96, 1));
+    }
+
+    /// Chaque qualite, chaque renversement, chaque ecart : des notes toutes
+    /// differentes, dans l'accord, a portee de main.
+    #[test]
+    fn a_chord_is_playable() {
+        for (sc, t) in [(MINOR, 9), (MAJOR, 0), (MAJOR, 6)] {
+            let k = Key::new(t, &sc, false);
+            let mut prev = Vec::new();
+            for q in 0..QUALS.len() as u8 {
+                for d in 0..7 {
+                    for inv in [None, Some(0), Some(1), Some(2), Some(3)] {
+                        let c = Chord::new(d, q, 16);
+                        let v = k.voice(&c, inv, &prev);
+                        let pc: Vec<i32> = k.tones(&c).iter().map(|x| m12(x.0 + t)).collect();
+                        assert_eq!(v.len(), pc.len());
+                        assert!(v.iter().all(|x| pc.contains(&m12(*x))));
+                        // La basse demandee est dessous.
+                        if let Some(i) = inv {
+                            let lad = k.ladder(&c);
+                            let low = lad[usize::from(i).min(lad.len() - 1)].1;
+                            assert_eq!(m12(v[0]), m12(t + k.root(&c) + low), "{c:?} {inv:?}");
+                        }
+                        for spread in Spread::ALL {
+                            for bass in [false, true] {
+                                let h = Hands {
+                                    spread,
+                                    bass,
+                                    ..Hands::default()
+                                };
+                                let p = k.played(&c, &v, &h, 0);
+                                assert!(p.windows(2).all(|w| w[0] < w[1]), "{c:?} {p:?}");
+                                assert!(p[0] >= 33 && p[p.len() - 1] <= 96, "{c:?} {p:?}");
+                                assert!(p.len() <= 8);
+                            }
+                        }
+                        prev = v;
+                    }
+                }
+            }
+        }
+    }
+
+    /// La suite de la maquette : les accords s'enchainent de pres.
+    #[test]
+    fn a_chain_moves_little() {
+        let k = am();
+        let list = [
+            Chord::new(0, SEV, 16),
+            Chord::new(5, TRI, 16),
+            Chord::new(2, SEV, 16),
+            Chord::new(6, TRI, 8),
+            Chord::new(4, 6, 8),
+        ];
+        let h = Hands {
+            bass: false,
+            ..Hands::default()
+        };
+        let v = k.chain(&list, &h, 0);
+        assert_eq!(v[0], [57, 60, 64, 67]);
+        assert_eq!(v[1], [57, 60, 65]);
+        for w in v.windows(2) {
+            let top = |x: &[u8]| i32::from(x[x.len() - 1]);
+            assert!((top(&w[0]) - top(&w[1])).abs() <= 5, "{v:?}");
+        }
+        // La basse : la fondamentale, dessous.
+        let b = k.chain(&list, &Hands::default(), 0);
+        assert_eq!(b[1], [41, 57, 60, 65]);
+    }
+
+    #[test]
+    fn twelve_pads_like_the_keys() {
+        let k = am();
+        let names = |c| k.pads(c).map(|c| k.name(&c)).join(" ");
+        assert_eq!(names(Col::Triad), "Am B° C Dm Em F G B♭ B7 D E7 A");
+        assert_eq!(
+            names(Col::Ninth),
+            "Am9 Bø7 Cmaj9 Dm9 Em9 Fmaj9 G9 B♭ B7 D E7 A"
+        );
+        assert!(names(Col::Sus).starts_with("Asus4 Bsus4 Csus4"));
+        let k = Key::new(0, &MAJOR, false);
+        let names = |c| k.pads(c).map(|c| k.name(&c)).join(" ");
+        assert_eq!(
+            names(Col::Seventh),
+            "Cmaj7 Dm7 Em7 Fmaj7 G7 Am7 Bø7 D♭ D7 Fm A♭ B♭"
+        );
+    }
+
+    #[test]
     fn an_edit_keeps_the_chord_one_hears() {
         let c = |d: u8, n: u8| Chord::new(d, TRI, n);
         let p = |l: &[Chord]| Prog {
             on: true,
             follow: Follow::Key,
             list: l.to_vec(),
+            hands: 0,
         };
         let (a, b, x, y) = (c(0, 16), c(5, 16), c(2, 16), c(6, 16));
         let old = p(&[a, b, x, y]);

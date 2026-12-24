@@ -37,10 +37,10 @@
 //!   (l'arpege suit des notes tenues) ; les notes entrantes ne transposent
 //!   rien.
 
-use crate::chords::{Key, Prog};
+use crate::chords::{FORCE, Hands, How, Key, Prog};
 
 /// Le nombre de valeurs d'un pattern (`NPV` du JSFX).
-pub const NPV: usize = 226;
+pub const NPV: usize = 231;
 
 /// Le recouvrement d'une note glissee sur la suivante (un tic a 960 par
 /// noire) : la note suivante part avant la fin de celle-ci.
@@ -96,6 +96,8 @@ pub mod at {
     /// La ligne CHORDS : allumee, sa loi, le nombre d'accords, les accords
     /// (`chords::Prog::values`).
     pub const CHORDS: usize = 207;
+    /// Comment ils se jouent (`chords::Hands::values`).
+    pub const HANDS: usize = 226;
 }
 
 /// `SPDT` : les vitesses d'une voie. Les tiers du JSFX
@@ -153,11 +155,16 @@ pub fn default_of(i: usize) -> f64 {
         205 => 0.0,
         206 => 1.0,
         207 => 1.0,
+        226 => 0.35,
+        227 => 0.9,
+        228 => 0.75,
+        229 => 1_575_431.0,
+        230 => 6_308_224.0,
         _ => 0.0,
     }
 }
 
-/// Un pattern : ses 226 valeurs dans l'ordre du JSFX (PATP).
+/// Un pattern : ses 231 valeurs dans l'ordre du JSFX (PATP).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pattern(pub Vec<f64>);
 
@@ -170,7 +177,8 @@ impl Pattern {
             7..205 => 20 + (i - 7),
             205 => 227,
             206 => 228,
-            _ => 230 + (i - at::CHORDS),
+            207..226 => 230 + (i - at::CHORDS),
+            _ => 251 + (i - at::HANDS),
         }
     }
 
@@ -189,6 +197,40 @@ impl Pattern {
         for (i, v) in p.values().into_iter().enumerate() {
             self.set(at::CHORDS + i, v);
         }
+    }
+
+    /// Comment ses accords se jouent.
+    pub fn hands(&self) -> Hands {
+        Hands::of(self.prog().hands, |i| self.get(at::HANDS + i))
+    }
+
+    pub fn set_hands(&mut self, h: &Hands) {
+        let mut p = self.prog();
+        p.hands = h.bits();
+        self.set(at::CHORDS, p.values()[0]);
+        for (i, v) in h.values().into_iter().enumerate() {
+            self.set(at::HANDS + i, v);
+        }
+    }
+
+    /// Le meme, sous la grille d'un autre pattern : ses accords, sa tonalite
+    /// (la grille globale).
+    pub fn under(&self, of: &Pattern) -> Pattern {
+        let mut p = self.clone();
+        let mut g = self.prog();
+        g.list = of.prog().list;
+        p.set_prog(&g);
+        for i in [at::ROOT, at::SCALE] {
+            p.set(i, of.get(i));
+        }
+        p
+    }
+
+    /// Sa tonalite.
+    pub fn key(&self) -> Key {
+        let law = Law::of(self);
+        let d: Vec<i32> = law.degs.iter().map(|x| *x as i32).collect();
+        Key::new(jround(self.get(at::ROOT)) as i32, &d, false)
     }
 
     /// Les defauts (PDEF) : un pattern efface.
@@ -490,6 +532,156 @@ pub fn render(p: &Pattern, chan: u8) -> Rendered {
     render_span(p, chan, 0, round(p))
 }
 
+/// CE QU'UN CLIP PREND DU PATTERN : ses accords, sa boucle, ou les deux.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Take {
+    pub chords: bool,
+    pub looped: bool,
+}
+
+/// LE CLIP D'UN PATTERN, au tempo `bpm` (le gratte se compte en secondes).
+/// Avec ses accords, il dure la suite entiere ; la boucle seule, un tour
+/// ([`round`]). Sans accord ecrit, la boucle reste.
+pub fn clip(p: &Pattern, chan: u8, take: Take, bpm: f64) -> Rendered {
+    let law = Law::of(p);
+    let total = f64::from(p.prog().total()) / 4.0;
+    if !take.chords || total <= 0.0 {
+        return render(p, chan);
+    }
+    let mut out = render_chords(p, chan, bpm);
+    if take.looped {
+        // Assez de pas pour couvrir la suite ; ce qui depasse se coupe.
+        let steps = ((total / law.step_t - 1e-6).ceil() as usize).max(1);
+        let l = render_span(p, chan, 0, steps);
+        let mut all: Vec<SeqNote> = l
+            .notes
+            .into_iter()
+            .filter(|n| n.start < total - 1e-6)
+            .map(|n| SeqNote {
+                len: n.len.min(total - n.start),
+                ..n
+            })
+            .collect();
+        all.append(&mut out.notes);
+        out.notes = all;
+        out.steps = steps;
+        weave(&mut out.notes);
+    }
+    out
+}
+
+/// Plusieurs patterns bout a bout.
+pub fn join(parts: Vec<Rendered>) -> Rendered {
+    let mut out = Rendered {
+        notes: Vec::new(),
+        beats: 0.0,
+        steps: 0,
+    };
+    for r in parts {
+        out.notes.extend(r.notes.into_iter().map(|n| SeqNote {
+            start: n.start + out.beats,
+            ..n
+        }));
+        out.beats += r.beats;
+        out.steps += r.steps;
+    }
+    out
+}
+
+/// LA BOUCLE ET LES ACCORDS SUR LA MEME NOTE : une piste MIDI n'en tient
+/// qu'une. Celle qui part coupe celle d'avant, et la plus longue des deux
+/// tient ; parties ensemble, une seule (`n_send` du JSFX).
+fn weave(notes: &mut Vec<SeqNote>) {
+    notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut open: [Option<usize>; 128] = [None; 128];
+    let mut dead = vec![false; notes.len()];
+    for i in 0..notes.len() {
+        let n = notes[i];
+        let slot = &mut open[usize::from(n.pitch & 127)];
+        if let Some(j) = *slot {
+            let end = notes[j].start + notes[j].len;
+            // Une note glissee mord d'un tic sur la suivante : elle reste.
+            if end > n.start + 1.5 * SLIDE_OVERLAP {
+                notes[j].len = n.start - notes[j].start;
+                dead[j] = notes[j].len < 1e-6;
+                notes[i].len = n.len.max(end - n.start);
+                if dead[j] {
+                    notes[i].vel = notes[j].vel;
+                }
+            }
+        }
+        *slot = Some(i);
+    }
+    let mut i = 0;
+    notes.retain(|_| {
+        i += 1;
+        !dead[i - 1]
+    });
+}
+
+/// LES ACCORDS D'UN PATTERN, un tour de la suite depuis le temps 0
+/// (`cp_step`, `cp_strike` du JSFX), au tempo `bpm`.
+pub fn render_chords(p: &Pattern, chan: u8, bpm: f64) -> Rendered {
+    let (prog, h) = (p.prog(), p.hands());
+    let beat = bpm.clamp(20.0, 960.0) / 60.0;
+    let key = p.key();
+    let tr = {
+        let d = (jround(p.get(at::TRANSP)) as i32).rem_euclid(12);
+        if d > 6 { d - 12 } else { d }
+    };
+    let notes = key.chain(&prog.list, &h, tr);
+    let total = prog.total();
+    // Le swing de la boucle retarde les seiziemes impairs.
+    let swing = p.get(at::SWING) * 0.005;
+    let date = |k: u32| (f64::from(k) + if k % 2 == 1 { swing } else { 0.0 }) * 0.25;
+    // Les frappes : date, duree, force, accord.
+    let mut hits: Vec<(f64, f64, f64, usize)> = Vec::new();
+    let mut a = 0;
+    for (i, c) in prog.list.iter().enumerate() {
+        let n = u32::from(c.n);
+        if h.how == How::Rhythm {
+            let lv = |k: u32| h.steps[(k % 16) as usize];
+            for q in (0..n).filter(|q| lv(a + q) > 0) {
+                let run = (1..16)
+                    .find(|r| q + r >= n || lv(a + q + r) > 0)
+                    .unwrap_or(16);
+                let len = ((date(a + q + run) - date(a + q)) * h.gate).max(0.0625);
+                hits.push((date(a + q), len, f64::from(lv(a + q)) / f64::from(FORCE), i));
+            }
+        } else {
+            let len = f64::from(n) * (0.35 + 0.65 * h.gate) * 0.25;
+            hits.push((date(a), len, 1.0, i));
+        }
+        a += n;
+    }
+    let end = f64::from(total) / 4.0;
+    let mut out = Vec::new();
+    for (k, (t, len, f, i)) in hits.iter().enumerate() {
+        // Une frappe coupe la precedente ; la derniere, le bout du clip.
+        let cut = hits.get(k + 1).map_or(end, |n| n.0);
+        for (j, m) in notes[*i].iter().enumerate() {
+            let g = j as f64 * h.gap() * beat;
+            let (s, e) = (t + g, (t + len.max(g + 0.05 * beat)).min(cut));
+            if e - s > 1e-6 {
+                out.push(SeqNote {
+                    start: s,
+                    len: e - s,
+                    pitch: *m,
+                    vel: h.velocity(*f),
+                    chan: chan.min(15),
+                    prob: 100,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    Rendered {
+        notes: out,
+        beats: end,
+        steps: total as usize,
+    }
+}
+
 /// Les pas de TRIG d'un tour. Sous des accords : assez de boucles pour que la
 /// boucle et la suite retombent ensemble sur leur debut ; au-dela de
 /// [`ROUND_BARS`] mesures, les boucles qui couvrent la suite une fois.
@@ -629,6 +821,9 @@ mod tests {
         let p = Pattern::from_params(|k| k as f64);
         assert_eq!(p.get(0), 3.0);
         assert_eq!(p.get(205), 227.0);
+        assert_eq!((p.get(207), p.get(225)), (230.0, 248.0));
+        assert_eq!((p.get(at::HANDS), p.get(NPV - 1)), (251.0, 255.0));
+        assert_eq!(d.hands(), Hands::default());
     }
 
     #[test]

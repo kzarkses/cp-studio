@@ -347,16 +347,16 @@ mod tests {
     #[test]
     fn sliders_go_back_to_their_defaults_but_the_internal_ones() {
         let mut text = String::from("desc:t\n");
-        for n in 1..=250 {
+        for n in 1..=256 {
             text.push_str(&format!("slider{n}:s{n}={}<0,1000,1>S{n}\n", n % 7));
         }
         let sl = js(&text);
-        assert_eq!(sl.len(), 250);
+        assert_eq!(sl.len(), 256);
         let def = |p: usize| ((p + 1) % 7) as f64;
         assert!(seq_writes(&sl, &def).is_empty());
         let moved = |p: usize| def(p) + 3.0;
         let w = seq_writes(&sl, &moved);
-        assert_eq!(w.len(), 250 - seq::INTERNAL.len());
+        assert_eq!(w.len(), 256 - seq::INTERNAL.len());
         assert!(
             w.iter()
                 .all(|(p, v)| !seq::INTERNAL.contains(p) && *v == def(*p))

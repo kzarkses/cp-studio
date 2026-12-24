@@ -662,13 +662,41 @@ pub mod seq {
     pub const REQ: usize = 222;
     /// La place dans la suite d'accords (seiziemes ; -1 : rien ne la suit).
     pub const CHORD_AT: usize = 249;
+    /// LES ACCORDS JOUES : les marques de la piste (`PLAYER_*`).
+    pub const PLAYER: usize = 250;
+    /// Allumes.
+    pub const PLAYER_ON: u32 = 1;
+    /// Leur grille est celle de toutes les pistes qui la suivent.
+    pub const PLAYER_GLOBAL: u32 = 2;
+    /// La piste suit la grille globale.
+    pub const PLAYER_FOLLOW: u32 = 4;
+    /// La colonne des pads (`chords::Col`), sur deux bits.
+    pub const PLAYER_COL: u32 = 3;
+    /// La case de gmem que ce sequenceur tient ([`super::seq::zone`]) : il la
+    /// choisit et la montre.
+    pub const ZONE: usize = 225;
+    /// L'espace de gmem du sequenceur, et la case d'un numero (`zp` du JSFX).
+    pub const GMEM: &std::ffi::CStr = c"CP_FXC_FAST";
+    pub const fn zone(n: usize) -> usize {
+        4_194_304 + n * 256
+    }
+    /// Dans sa case : la piste a suivre (0 : la derniere globale qui parle ;
+    /// -1 : aucune), la file des pads (son compte ; huit accords et leur
+    /// force), ce que l'accord tenu fait sonner (version, compte, notes), et
+    /// l'histoire des appuis (son compte ; accord, place, qui, force).
+    pub const Z_FOLLOW: usize = 5;
+    pub const Z_HELD: usize = 4;
+    pub const Z_PADS: usize = 160;
+    pub const Z_NOTES: usize = 200;
+    pub const Z_HITS: usize = 220;
     /// La demande « tout effacer » : seize patterns a leurs defauts, un seul
     /// defini, le premier (`pt_resetall` du JSFX).
     pub const OP_RESET: u32 = 6;
     /// Les curseurs internes (la revision, les tetes, l'etat, les sorties, la
     /// derniere note, la demande de des, le canal rapide, le pattern courant,
     /// son masque, le suivant, la demande, le canal et le jeton des
-    /// patterns) : ni ranges quand le sequenceur part, ni remis par Init.
+    /// patterns, la tete des accords) : ni ranges quand le sequenceur part, ni
+    /// remis par Init.
     pub const INTERNAL: [usize; 16] = [
         12, 13, 14, 15, 16, 17, 18, 19, 218, 219, 220, 221, 222, 225, 226, CHORD_AT,
     ];

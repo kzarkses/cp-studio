@@ -25,10 +25,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cp_fxc::chords::{Chord, Follow, Key, Prog, QUALS, carried};
+use cp_fxc::chords::{Chord, Col, Follow, Hands, How, Key, Prog, QUALS, Spread, carried};
 use cp_fxc::seqclip::{
-    self, CHANCE, GATE, NPV, OCT, PITCH, Pattern, SLIDE, SLIDE_OVERLAP, TRIG, VEL, at,
+    self, CHANCE, GATE, NPV, OCT, PITCH, Pattern, Rendered, SLIDE, SLIDE_OVERLAP, TRIG, Take, VEL,
+    at,
 };
+use cp_fxc::slots::seq;
 
 fn eelrun() -> Option<PathBuf> {
     let p = match std::env::var_os("EELRUN") {
@@ -525,8 +527,14 @@ fn random_prog(g: &mut Lcg) -> Prog {
                 q: g.int(0, QUALS.len() as i64 - 1) as u8,
                 n: [2, 3, 4, 6, 8, 16][g.int(0, 5) as usize],
                 inv: g.int(0, 3) as u8,
+                fix: g.chance(30),
+                spr: match g.int(0, 3) {
+                    0 => None,
+                    k => Some(Spread::ALL[k as usize - 1]),
+                },
             })
             .collect(),
+        hands: 0,
     }
 }
 
@@ -562,8 +570,11 @@ fn the_chords_move_the_loop_as_the_jsfx_does() {
                             q: (i + 13 * half).min(QUALS.len() as u8 - 1),
                             n: 4,
                             inv: g.int(0, 3) as u8,
+                            fix: false,
+                            spr: None,
                         })
                         .collect(),
+                    hands: 0,
                 });
                 n += check(
                     &exe,
@@ -775,6 +786,7 @@ fn a_pattern_waits_for_the_end_of_the_chords() {
         on: true,
         follow: Follow::Key,
         list: l.iter().map(|&(d, n)| Chord::new(d, 0, n)).collect(),
+        hands: 0,
     };
     let (a, b) = (long(&[(0, 16), (5, 16), (2, 8)]), long(&[(3, 12), (4, 12)]));
     let (p, _, _) = loop_of(&mut g, &a);
@@ -830,4 +842,502 @@ fn a_pattern_waits_for_the_end_of_the_chords() {
     }
     let last = t.last().unwrap().1[1];
     assert!((last - 4.0).abs() < 0.1, "apres le saut : {last}");
+}
+
+// ---------------------------------------------------------------------------
+// LES ACCORDS JOUES (le module CHORDS)
+// ---------------------------------------------------------------------------
+
+/// Des mains au hasard.
+fn random_hands(g: &mut Lcg) -> Hands {
+    Hands {
+        bass: g.chance(60),
+        how: How::ALL[g.int(0, 2) as usize],
+        oct: g.int(-1, 1) as i8,
+        inv: match g.int(0, 5) {
+            k @ 0..=3 => Some(k as u8),
+            _ => None,
+        },
+        spread: Spread::ALL[g.int(0, 2) as usize],
+        strum: g.int(0, 10) as f64 / 10.0,
+        gate: g.int(2, 10) as f64 / 10.0,
+        vel: g.int(0, 10) as f64 / 10.0,
+        steps: std::array::from_fn(|_| if g.chance(50) { 0 } else { g.int(1, 7) as u8 }),
+    }
+}
+
+/// Le lecteur d'accords allume, la boucle ou non.
+fn play_lines(p: &Pattern, srate: f64, block: u32, looped: bool) -> Vec<String> {
+    let mut lines = vec![
+        format!("srate {srate}"),
+        format!("block {block}"),
+        "tempo 120".into(),
+        "play 0".into(),
+        "set 12 1".into(),
+        format!("set 1 {}", u8::from(looped)),
+        "set 251 1".into(),
+    ];
+    lines.extend(set_lines(p));
+    lines
+}
+
+/// Les notes du JSFX contre un clip rendu, sans ordre entre celles d'une meme
+/// date ; rend le nombre de notes comparees.
+fn against(name: &str, text: &str, want: &Rendered, spb: f64) -> usize {
+    let frames = (want.beats * spb).round() as i64;
+    let mut js: Vec<JNote> = notes_of(text)
+        .into_iter()
+        .filter(|n| n.on < frames - 1)
+        .collect();
+    let said = |js: &[JNote]| {
+        js.iter()
+            .map(|n| (n.on, n.pitch, n.off))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        js.len(),
+        want.notes.len(),
+        "{name} : JSFX {:?}\nrendu {:?}",
+        said(&js),
+        want.notes
+            .iter()
+            .map(|n| ((n.start * spb).round(), n.pitch, (n.start + n.len) * spb))
+            .collect::<Vec<_>>()
+    );
+    for n in &want.notes {
+        let at = n.start * spb;
+        let k = js
+            .iter()
+            .position(|j| j.pitch == n.pitch && j.vel == n.vel && (j.on as f64 - at).abs() <= 1.0)
+            .unwrap_or_else(|| panic!("{name} : {n:?} a {at} ne joue pas : {:?}", said(&js)));
+        let j = js.remove(k);
+        let end = (n.start + n.len) * spb;
+        let off = j.off.map_or(f64::MAX, |o| o as f64);
+        // Au bout du clip, la suite reprend et coupe ; une glisse garde son tic.
+        let tic = SLIDE_OVERLAP * spb;
+        assert!(
+            (-3.0 - tic..=1.5).contains(&(off - end))
+                || ((end - frames as f64).abs() < 1.5 && off >= end - 3.0),
+            "{name} : {n:?} finit a {off} (attendu {end})"
+        );
+    }
+    want.notes.len()
+}
+
+/// CE QUE LES ACCORDS JOUENT, contre le JSFX : chaque facon, chaque ecart, le
+/// swing, des durees impaires ; puis avec la boucle, sur le meme canal.
+#[test]
+fn the_chords_play_as_they_are_rendered() {
+    let Some(exe) = eelrun() else {
+        eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
+        return;
+    };
+    let mut g = Lcg(0xace5_0f5a);
+    let (mut n, mut both) = (0, 0);
+    for k in 0..90 {
+        let looped = k % 3 == 2;
+        let mut p = random_pattern(&mut g);
+        let mut prog = random_prog(&mut g);
+        prog.on = !looped || g.chance(80);
+        p.set_prog(&prog);
+        p.set_hands(&random_hands(&mut g));
+        assert_eq!(p.prog().list, prog.list);
+        let take = Take {
+            chords: true,
+            looped,
+        };
+        let want = seqclip::clip(&p, 0, take, 120.0);
+        let srate = 12000.0;
+        let spb = srate * 0.5;
+        let frames = (want.beats * spb).round() as i64;
+        let mut lines = play_lines(&p, srate, [32, 64, 97, 128][k % 4], looped);
+        lines.push("play 1".into());
+        lines.push("beat 0".into());
+        lines.push(format!("run {}", frames + 700));
+        lines.push("play 0".into());
+        lines.push("run 300".into());
+        lines.push("sent".into());
+        let name = format!("joues_{k}");
+        let text = eel(&exe, &name, &lines);
+        // Rien ne reste tenu a l'arret.
+        assert!(notes_of(&text).iter().all(|n| n.off.is_some()), "{name}");
+        let c = against(&name, &text, &want, spb);
+        n += c;
+        both += if looped { c } else { 0 };
+    }
+    eprintln!("seq_exact : {n} notes d'accords comparees au rendu ({both} avec la boucle)");
+    assert!(n > 2000 && both > 500, "{n} {both}");
+}
+
+/// Les hauteurs qui sonnent a la frame `t`.
+fn open_at(notes: &[JNote], t: i64) -> Vec<u8> {
+    let mut v: Vec<u8> = notes
+        .iter()
+        .filter(|n| n.on <= t && n.off.is_none_or(|o| o > t))
+        .map(|n| n.pitch)
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// MODIFIER LA SUITE PENDANT QU'ELLE SONNE : a chaque bloc, on entend les
+/// notes de l'accord de la tete, entieres, et une note commune n'est jamais
+/// relancee.
+#[test]
+fn an_edit_is_heard_at_once_and_without_a_gap() {
+    let Some(exe) = eelrun() else {
+        eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
+        return;
+    };
+    let mut g = Lcg(0x0ff_beef);
+    let mut seen = 0;
+    for run in 0..16 {
+        let mut prog = random_prog(&mut g);
+        let (mut p, _, key) = loop_of(&mut g, &prog);
+        let mut h = Hands {
+            how: How::Hold,
+            gate: 1.0,
+            ..random_hands(&mut g)
+        };
+        p.set_hands(&h);
+        prog = p.prog();
+        let mut lines = play_lines(&p, 12000.0, SB as u32, false);
+        for l in ["trace 250", "play 1", "beat 0"] {
+            lines.push(l.into());
+        }
+        let mut want = vec![(0i64, prog.clone(), h.clone())];
+        let mut at = 0i64;
+        for _ in 0..10 {
+            let wait = g.int(20, 300);
+            lines.push(format!("run {}", wait * SB));
+            at += wait;
+            if g.chance(50) {
+                h = Hands {
+                    how: How::Hold,
+                    gate: 1.0,
+                    ..random_hands(&mut g)
+                };
+            } else {
+                prog = retouched(&mut g, &prog);
+            }
+            prog.hands = h.bits();
+            lines.extend(chord_lines(&prog));
+            want.push((at, prog.clone(), h.clone()));
+        }
+        lines.push(format!("run {}", 100 * SB));
+        lines.push("sent".into());
+        let text = eel(&exe, &format!("tenus_{run}"), &lines);
+        let notes = notes_of(&text);
+        for (f, v) in traces(&text) {
+            let b = f / SB - 1;
+            // La suite ecrite avant le bloc joue a ce bloc ou au suivant.
+            if want.iter().any(|w| w.0 == b) {
+                continue;
+            }
+            let w = want.iter().rev().find(|w| w.0 <= b).unwrap();
+            let all = key.chain(&w.1.list, &w.2, 0);
+            let i = w.1.at(v[0] as u32).unwrap();
+            // Au milieu du bloc ; ceux ou un accord commence ne comptent pas.
+            let next = (v[0] + SB as f64 / S16 as f64) as u32 % w.1.total();
+            if w.1.at(next) != Some(i) || (v[0].fract() < 1e-6 && w.1.start(i) == v[0] as u32) {
+                continue;
+            }
+            assert_eq!(
+                open_at(&notes, b * SB + SB / 2),
+                all[i],
+                "suite {run}, bloc {b}, tete {} : {:?}",
+                v[0],
+                w.1.list[i]
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen > 5000, "{seen}");
+}
+
+/// LES PADS ET LES TOUCHES : un accord entier, tenu ; la grille se tait et
+/// reprend au suivant ; la boucle passe sous lui ; l'histoire que REC lit.
+#[test]
+fn a_held_pad_plays_its_chord() {
+    let Some(exe) = eelrun() else {
+        eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
+        return;
+    };
+    let prog = Prog {
+        on: true,
+        follow: Follow::Key,
+        list: vec![Chord::new(0, 0, 16), Chord::new(5, 0, 16)],
+        hands: 0,
+    };
+    let mut g = Lcg(5);
+    let (mut p, degs, key) = loop_of(&mut g, &prog);
+    let h = Hands::default();
+    p.set_hands(&h);
+    // Le premier numero de case : 2 (le compte commence a 1).
+    let z = seq::zone(2);
+    let pad = key.pads(Col::Seventh)[4];
+    let voices = key.voices(&prog.list, &h);
+    let mut lines = play_lines(&p, 12000.0, SB as u32, true);
+    lines.push("play 1".into());
+    lines.push("beat 0".into());
+    lines.push(format!("run {}", 6 * S16));
+    // Un pad de la fenetre, tenu quatre seiziemes.
+    lines.push(format!("gmem {} {} 1", z + seq::Z_PADS + 2, pad.pack()));
+    lines.push(format!("gmem {} 1", z + seq::Z_PADS));
+    lines.push(format!("run {}", 4 * S16));
+    lines.push(format!("gprint {} {}", z + seq::Z_HITS, z + seq::Z_HELD));
+    lines.push(format!("gmem {} -1 0", z + seq::Z_PADS + 4));
+    lines.push(format!("gmem {} 2", z + seq::Z_PADS));
+    lines.push(format!("run {}", 8 * S16));
+    // La touche mi, a l'arret : le troisieme accord de la gamme, en triade.
+    lines.push("play 0".into());
+    lines.push(format!("run {SB}"));
+    lines.push("note 0 64 100".into());
+    lines.push(format!("run {}", 10 * SB));
+    lines.push("off 0 64".into());
+    lines.push(format!("run {}", 10 * SB));
+    lines.push(format!(
+        "gprint {}",
+        (0..13)
+            .map(|k| (z + seq::Z_HITS + k).to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    ));
+    lines.push("sent".into());
+    let text = eel(&exe, "pads", &lines);
+    let notes = notes_of(&text);
+    let chords: Vec<JNote> = notes.iter().copied().filter(|n| n.vel != 100).collect();
+    let first = key.played(&prog.list[0], &voices[0], &h, 0);
+    let has = |t: i64, want: &[u8]| {
+        let on = open_at(&notes, t);
+        assert!(
+            want.iter().all(|x| on.contains(x)),
+            "{t} : {want:?} dans {on:?}"
+        );
+        assert!(open_at(&chords, t).iter().all(|x| want.contains(x)));
+    };
+    has(3 * S16, &first);
+    // Le pad : ses notes, au plus pres de ce qui sonnait.
+    let v = key.voice(&pad, None, &voices[0]);
+    let held = key.played(&pad, &v, &h, 0);
+    has(6 * S16 + SB, &held);
+    has(10 * S16 - SB, &held);
+    // Relache : rien, jusqu'a l'accord suivant.
+    assert!(open_at(&chords, 12 * S16).is_empty());
+    let second = key.played(&prog.list[1], &voices[1], &h, 0);
+    has(17 * S16, &second);
+    // La boucle passe sous l'accord tenu.
+    for n in notes.iter().filter(|n| n.vel == 100 && n.on < 18 * S16) {
+        let k = (n.on + 1) / S16;
+        let c = match k {
+            6..10 => pad,
+            0..16 => prog.list[0],
+            _ => prog.list[1],
+        };
+        let d = degs[(k % 16) as usize];
+        let x = 12 * 5 + 9 + key.under(key.semi(d), &c, Follow::Key);
+        assert_eq!(i32::from(n.pitch), x, "pas {k}");
+    }
+    // La touche : do mi sol (et sa basse), a sa force.
+    let c = key.pads(Col::Triad)[2];
+    let t = 18 * S16 + SB + 5 * SB;
+    let mut want = key.played(&c, &key.voice(&c, None, &voices[1]), &h, 0);
+    want.sort_unstable();
+    assert_eq!(open_at(&notes, t), want);
+    let hit = notes.iter().find(|n| n.on == 18 * S16 + SB).unwrap();
+    assert_eq!(hit.vel, h.velocity(100.0 / 127.0));
+    assert!(notes.iter().all(|n| n.off.is_some()));
+    // L'histoire : quatre appuis ; le premier au sixieme seizieme.
+    let said: HashMap<usize, f64> = text
+        .lines()
+        .filter_map(|l| {
+            let (i, v) = l.strip_prefix("gmem ")?.split_once(" = ")?;
+            Some((i.parse().ok()?, v.parse().ok()?))
+        })
+        .collect();
+    let at = |k: usize| said[&(z + seq::Z_HITS + k)];
+    assert_eq!(at(0), 4.0);
+    assert_eq!((at(4), at(6)), (pad.pack(), -1.0));
+    assert!((at(5) - 6.0).abs() < 0.01, "{}", at(5));
+    assert_eq!(at(8), -1.0);
+    assert_eq!((at(12), at(9)), (Chord::unpack(c.pack()).pack(), at(9)));
+    assert_eq!(said[&(z + seq::Z_HELD)], 0.0 + pad.pack() + 1.0);
+}
+
+/// Les douze touches donnent les douze pads, dans chaque gamme et chaque
+/// colonne.
+#[test]
+fn every_key_is_its_pad() {
+    let Some(exe) = eelrun() else {
+        eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
+        return;
+    };
+    let z = seq::zone(2);
+    const PAD: [usize; 12] = [0, 7, 1, 8, 2, 3, 9, 4, 10, 5, 11, 6];
+    let mut n = 0;
+    for scale in 0..16 {
+        for (i, col) in Col::ALL.into_iter().enumerate() {
+            let mut p = Pattern::defaults();
+            p.set(at::SCALE, f64::from(scale));
+            p.set(at::ROOT, f64::from((scale * 5) % 12));
+            let mut lines = play_lines(&p, 12000.0, 100, false);
+            lines.push(format!("set 251 {}", 1 + 8 * i));
+            for k in 0..12 {
+                lines.push(format!("note 0 {} 90", 60 + k));
+                lines.push("run 100".into());
+                lines.push(format!("gprint {}", z + seq::Z_HELD));
+                lines.push(format!("off 0 {}", 60 + k));
+                lines.push("run 100".into());
+            }
+            let text = eel(&exe, &format!("touches_{scale}_{i}"), &lines);
+            let got: Vec<Chord> = text
+                .lines()
+                .filter_map(|l| l.strip_prefix("gmem ")?.split_once(" = ")?.1.parse().ok())
+                .map(|v: f64| Chord::unpack(v - 1.0))
+                .collect();
+            let pads = p.key().pads(col);
+            assert_eq!(got.len(), 12);
+            for k in 0..12 {
+                n += usize::from(got[k] == pads[PAD[k]]);
+                assert_eq!(got[k], pads[PAD[k]], "gamme {scale}, {col:?}, touche {k}");
+            }
+        }
+    }
+    assert_eq!(n, 16 * 4 * 12);
+}
+
+/// LA GRILLE GLOBALE : la piste qui suit lit la grille a la DATE ou elle vaut
+/// (la piste globale peut etre calculee en avance), prend sa tonalite, et la
+/// piste globale ecrit ce que l'autre lit.
+#[test]
+fn a_track_follows_the_global_chords() {
+    let Some(exe) = eelrun() else {
+        eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
+        return;
+    };
+    let mut g = Lcg(99);
+    let own = Prog {
+        on: true,
+        follow: Follow::Key,
+        list: vec![Chord::new(3, 0, 16)],
+        hands: 0,
+    };
+    let (p, degs, _) = loop_of(&mut g, &own);
+    let (a, b) = (random_prog(&mut g).list, random_prog(&mut g).list);
+    // Re mineur puis mi mineur, dites par la case 7.
+    let z = seq::zone(7);
+    let entry = |k: usize, serial: u32, since: f64, org: i64, root: i32, l: &[Chord]| {
+        let v: Vec<String> = l.iter().map(|c| c.pack().to_string()).collect();
+        format!(
+            "gmem {} {serial} {since} {org} {root} 2 {} {}",
+            z + 16 + 24 * k,
+            l.len(),
+            v.join(" ")
+        )
+    };
+    let mut lines: Vec<String> = ["srate 12000", "tempo 120", "play 0", "set 12 1"]
+        .map(String::from)
+        .to_vec();
+    lines.push(format!("block {SB}"));
+    lines.extend(set_lines(&p));
+    lines.push("set 251 4".into());
+    lines.push(entry(0, 1, -1e9, 0, 2, &a));
+    lines.push(format!("gmem {} 0", z + 2));
+    lines.push(format!("gmem {} 2 1", z));
+    lines.push(format!("run {SB}"));
+    lines.push(format!("gmem {} 7", seq::zone(2) + seq::Z_FOLLOW));
+    lines.push(format!("run {SB}"));
+    lines.push("trace 250".into());
+    lines.push("play 1".into());
+    lines.push("beat 0".into());
+    lines.push(format!("run {}", 10 * S16));
+    // La piste globale, en avance, a deja change au 20e seizieme (5 noires).
+    lines.push(entry(1, 2, 5.0, 4, 4, &b));
+    lines.push(format!("gmem {} 1", z + 2));
+    lines.push(format!("gmem {} 4", z));
+    lines.push(format!("run {}", 30 * S16));
+    // Plus de grille globale : la sienne.
+    lines.push(format!("gmem {} -1", seq::zone(2) + seq::Z_FOLLOW));
+    lines.push(format!("run {}", 20 * S16));
+    lines.push("sent".into());
+    let text = eel(&exe, "globale", &lines);
+    let sc = [0, 2, 3, 5, 7, 8, 10];
+    let mut n = [0; 3];
+    for j in notes_of(&text) {
+        let k = (j.on + 1) / S16;
+        let (which, list, org, root) = match k {
+            0..20 => (0, &a, 0, 2),
+            20..40 => (1, &b, 4, 4),
+            _ => (2, &own.list, 0, 9),
+        };
+        let key = Key::new(root, &sc, false);
+        let w = Prog {
+            list: list.clone(),
+            ..own.clone()
+        };
+        let at = (k - org).rem_euclid(i64::from(w.total())) as u32;
+        let c = list[w.at(at).unwrap()];
+        let d = degs[(k % 16) as usize];
+        let x = 12 * 5 + root + key.under(key.semi(d), &c, Follow::Key);
+        assert_eq!(i32::from(j.pitch), x, "pas {k} sous {c:?}");
+        n[which] += 1;
+    }
+    assert_eq!(n, [20, 20, 20]);
+
+    // Ce que la piste globale ecrit : sa grille, une modification a sa date,
+    // et le pattern demande avant qu'il ne joue.
+    let z = seq::zone(2);
+    let mut lines: Vec<String> = ["srate 12000", "tempo 120", "play 0", "set 12 1"]
+        .map(String::from)
+        .to_vec();
+    lines.push(format!("block {SB}"));
+    lines.extend(set_lines(&p));
+    lines.push("set 251 2".into());
+    lines.push(format!("run {SB}"));
+    lines.push(format!("set 223 {}", 4096 + 256 + 1));
+    lines.push(format!("run {SB}"));
+    let mut other = own.clone();
+    other.list = b.clone();
+    lines.extend(chord_lines(&other));
+    lines.push(format!("run {}", 2 * SB));
+    lines.push(format!("set 223 {}", 2 * 4096 + 256));
+    lines.push("set 225 2".into());
+    lines.push(format!("run {SB}"));
+    lines.push("play 1".into());
+    lines.push("beat 0".into());
+    lines.push(format!("run {}", 6 * S16));
+    let mut edit = own.clone();
+    edit.list = a.clone();
+    lines.extend(chord_lines(&edit));
+    lines.push(format!("run {}", 2 * SB));
+    let dump = |z: usize| {
+        format!(
+            "gprint {}",
+            (0..136)
+                .map(|k| (z + k).to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    };
+    lines.push(dump(z));
+    lines.push(format!("set 223 {}", 3 * 4096 + 256 + 1));
+    lines.push(format!("run {SB}"));
+    lines.push(dump(z));
+    let text = eel(&exe, "globale_dit", &lines);
+    let all: Vec<f64> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("gmem ")?.split_once(" = ")?.1.parse().ok())
+        .collect();
+    let (one, two) = all.split_at(136);
+    assert_eq!((one[0] as i64 % 2, one[1]), (0, 1.0));
+    let last = &one[16 + 24 * one[2] as usize..][..24];
+    let packs = |l: &[Chord]| l.iter().map(Chord::pack).collect::<Vec<_>>();
+    assert_eq!((last[3], last[4], last[5]), (9.0, 2.0, a.len() as f64));
+    assert_eq!(last[6..6 + a.len()], packs(&a));
+    assert!((last[1] - 1.5).abs() < 0.05, "la date : {}", last[1]);
+    // Le pattern 2, a la mesure suivante.
+    assert_eq!(two[3], 1.0);
+    let next = &two[112..];
+    assert_eq!((next[1], next[5]), (4.0, b.len() as f64));
+    assert_eq!(next[6..6 + b.len()], packs(&b));
 }
