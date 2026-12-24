@@ -1710,6 +1710,8 @@ impl App {
         self.fxc.locked = true;
         let click = |a: &mut App, c: Ctl| a.fxc_act(Act::Click(c, Mods::default()));
         click(self, Ctl::StartSynth);
+        // La gamme de Musical se lit dans son sequenceur.
+        self.fxc_seq_add();
         let own = r
             .xc_fx_add(t, "JS:CP FX Constellation/CP_FC_Reverb.jsfx", None)
             .and_then(|i| r.xc_fx_guid(t, i))
@@ -1758,7 +1760,8 @@ impl App {
                 let j = self.fxc.seq.clone();
                 let raw = |p: usize| j.as_ref().map_or(0.5, |j| j.r(p));
                 let b = panels::lane_base(1);
-                let whole = (0..16).all(|i| (raw(b + i) - raw(b + i).round()).abs() < 1e-6);
+                let whole =
+                    j.is_some() && (0..16).all(|i| (raw(b + i) - raw(b + i).round()).abs() < 1e-6);
                 let tr = raw(9).round() as i32;
                 out.push(("mus_key".into(), whole && ctx.shifts(tr)));
             }
@@ -1775,12 +1778,14 @@ impl App {
             want.is_some_and(|e| !e.snap.vals.iter().any(|(k, v)| far(k, v)))
         };
         let last = tiles(self);
+        let mut pre = None;
         for (i, k, n) in [
             (1, RollKind::Musical, 0),
             (3, RollKind::Apocalypse, 3),
             (0, RollKind::Apocalypse, 0),
             (3, RollKind::Apocalypse, 3),
         ] {
+            pre = Some(self.fxc_roll_snap(None));
             self.fxc_act(Act::RollBack(i));
             std::thread::sleep(std::time::Duration::from_millis(120));
             settle(self);
@@ -1796,9 +1801,10 @@ impl App {
         std::thread::sleep(std::time::Duration::from_millis(120));
         settle(self);
         out.push(("undo".into(), tiles(self).is_empty() && mine(self)));
-        let first = self.fxc.hist.get(&track).map(|h| h.entries[0].snap.clone());
+        // Une forme nee d'un tirage reste a la piste : l'etat d'avant ce
+        // retour, pas celui du depart.
         let loose = self.fxc_roll_loose();
-        let far = first
+        let far = pre
             .and_then(|f| rollear::differs(&self.fxc_roll_snap(None), &f, &|k| loose.contains(k)));
         out.push(("undo_vals".into(), far.is_none()));
         self.fxc.batches.remove(&track);
