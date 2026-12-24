@@ -25,9 +25,14 @@ pub const SUB_DELAY: Duration = Duration::from_millis(200);
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color};
 
+mod key;
 mod quick;
+mod shelf;
+pub use key::{KEY_BANDS, KeyData, KeyKnob, KeyOut, KeyPlot, KeyRecipe, plain_track};
 pub use quick::batch::{BATCH_MAX, QuickBatch, QuickTile, at_text};
-pub use quick::{Glyph, QUICK_RECENT, QUICK_SIZE, QuickData, QuickGroup, QuickItem, QuickOut};
+pub use quick::{
+    Glyph, QUICK_RECENT, QUICK_SIZE, QuickData, QuickGroup, QuickItem, QuickOut, draw_ear,
+};
 
 use crate::paint::{Corners, rline, rline_c, rrect, rrect_c};
 use crate::tokens::Type;
@@ -239,6 +244,8 @@ pub enum KeyRoute {
 /// Ce que le popover rend a l'appelant.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Out {
+    /// Un geste du panneau d'une ecoute ([`Pop::key_panel`]).
+    Key(KeyOut),
     /// Un choix de menu (le popover se ferme).
     Pick(u32),
     /// Le nom saisi (Entree ou le bouton ; le popover se ferme).
@@ -379,6 +386,10 @@ enum Kind {
     },
     /// Le menu rapide d'ajout d'effet ([`Pop::quick`]).
     Quick(Box<quick::Quick>),
+    /// Le panneau d'une ecoute ([`Pop::key_panel`]).
+    Key(Box<key::KeyPan>),
+    /// Le menu d'ajout de la Session ([`Pop::shelf`]).
+    Shelf(Box<shelf::Shelf>),
     /// Des pastilles de couleur, en grille : un clic choisit (`Pick` de son
     /// rang + 1), « Default » rend [`SWATCH_DEFAULT`].
     Swatches {
@@ -532,6 +543,63 @@ impl Pop {
     /// taille rendent `Out::Quick` sans fermer.
     pub fn quick(ctx: u32, data: QuickData, x: f32, y: f32) -> Pop {
         Pop::new(ctx, Kind::Quick(Box::new(quick::Quick::new(data))), x, y)
+    }
+
+    /// Le panneau d'une ecoute : son bord gauche en `x` (a droite de la
+    /// tranche) ; s'il n'y tient pas, son bord droit en `left` ; son haut en
+    /// `y`.
+    pub fn key_panel(ctx: u32, data: KeyData, x: f32, left: f32, y: f32) -> Pop {
+        Pop::new(ctx, Kind::Key(Box::new(key::KeyPan::new(data, left))), x, y)
+    }
+
+    /// Le panneau d'une ecoute relit ses donnees (rien si c'est un autre
+    /// popover).
+    pub fn set_key(&mut self, data: KeyData) {
+        if let Kind::Key(k) = &mut self.kind {
+            if k.set(data) {
+                self.stamp += 1;
+            }
+        }
+    }
+
+    /// Ce que montre le panneau d'une ecoute.
+    pub fn key_data(&self) -> Option<&KeyData> {
+        match &self.kind {
+            Kind::Key(k) => Some(k.data()),
+            _ => None,
+        }
+    }
+
+    /// Un bouton du popover est tenu (son geste n'est pas fini).
+    pub fn holding(&self) -> bool {
+        match &self.kind {
+            Kind::Key(k) => k.dragging(),
+            _ => self.slide.is_some(),
+        }
+    }
+
+    /// Le menu d'ajout de la Session (tous nos effets d'un regard, puis les
+    /// tiers) sous (x, y).
+    pub fn shelf(ctx: u32, data: QuickData, x: f32, y: f32) -> Pop {
+        Pop::new(ctx, Kind::Shelf(Box::new(shelf::Shelf::new(data))), x, y)
+    }
+
+    /// Les noms que ce menu montre en clair (ce qui repond).
+    pub fn shelf_shown(&mut self) -> Vec<String> {
+        match &mut self.kind {
+            Kind::Shelf(s) => s.shown(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// L'infobulle de ce qui est sous la souris : un numero (il change avec
+    /// elle), le texte.
+    pub fn tip(&self) -> Option<(u32, String)> {
+        match &self.kind {
+            Kind::Key(k) => k.tip(),
+            Kind::Shelf(s) => s.tip(),
+            _ => None,
+        }
     }
 
     /// L'etat des lots a change : le menu rapide ouvert le montre.
@@ -735,7 +803,7 @@ impl Pop {
     /// popover, pas a REAPER).
     pub fn wants_text(&self) -> bool {
         match &self.kind {
-            Kind::Ask { .. } | Kind::Finder { .. } | Kind::Quick(_) => true,
+            Kind::Ask { .. } | Kind::Finder { .. } | Kind::Quick(_) | Kind::Shelf(_) => true,
             Kind::Panel(st) => st.focus.is_some(),
             _ => false,
         }
@@ -766,8 +834,10 @@ impl Pop {
         let done = self.field_mut().map(|f| f.insert(one)).is_some();
         if done {
             self.stamp += 1;
-            if let Kind::Quick(q) = &mut self.kind {
-                q.pasted();
+            match &mut self.kind {
+                Kind::Quick(q) => q.pasted(),
+                Kind::Shelf(s) => s.pasted(),
+                _ => {}
             }
         }
     }
@@ -777,6 +847,7 @@ impl Pop {
         match &self.kind {
             Kind::Ask { field, .. } => field.selected().to_string(),
             Kind::Quick(q) => q.field.selected().to_string(),
+            Kind::Shelf(s) => s.field.selected().to_string(),
             Kind::Panel(st) => st
                 .focus
                 .and_then(|id| st.adds.get(&id))
@@ -790,6 +861,7 @@ impl Pop {
         match &mut self.kind {
             Kind::Ask { field, .. } | Kind::Finder { field, .. } => Some(field),
             Kind::Quick(q) => Some(&mut q.field),
+            Kind::Shelf(s) => Some(&mut s.field),
             Kind::Panel(st) => {
                 let id = st.focus?;
                 Some(st.adds.entry(id).or_default())
@@ -904,6 +976,14 @@ impl Pop {
             Kind::Quick(q) => {
                 q.layout(th, text, w, h, self.at);
                 self.bodies.push(q.card);
+            }
+            Kind::Key(k) => {
+                k.layout(th, w, h, self.at);
+                self.bodies.push(k.card);
+            }
+            Kind::Shelf(s) => {
+                s.layout(th, text, w, h, self.at);
+                self.bodies.push(s.card);
             }
             Kind::Swatches { colors, cols, .. } => {
                 let (cell, gap, pad, head) = (th.s(22.0), th.s(4.0), th.s(10.0), th.s(24.0));
@@ -1123,6 +1203,21 @@ impl Pop {
                 return None;
             }
             let (out, changed) = q.event(ev);
+            if changed {
+                self.stamp += 1;
+            }
+            return out;
+        }
+        if let Kind::Key(_) | Kind::Shelf(_) = &self.kind {
+            let mouse = !matches!(ev, Ev::Key { .. } | Ev::Char(_));
+            if mouse && !self.laid {
+                return None;
+            }
+            let (out, changed) = match &mut self.kind {
+                Kind::Key(k) => k.event(ev),
+                Kind::Shelf(s) => s.event(ev),
+                _ => (None, false),
+            };
             if changed {
                 self.stamp += 1;
             }
@@ -1363,7 +1458,12 @@ impl Pop {
                 Hit::Cancel => Some(Out::Closed),
                 _ => None,
             },
-            Kind::Panel(_) | Kind::Swatches { .. } | Kind::Finder { .. } | Kind::Quick(_) => None,
+            Kind::Panel(_)
+            | Kind::Swatches { .. }
+            | Kind::Finder { .. }
+            | Kind::Quick(_)
+            | Kind::Key(_)
+            | Kind::Shelf(_) => None,
         }
     }
 
@@ -1454,7 +1554,7 @@ impl Pop {
                 None
             }
             Kind::Confirm { .. } => (k == vk::RETURN).then_some(Out::Yes),
-            Kind::Swatches { .. } | Kind::Quick(_) => None,
+            Kind::Swatches { .. } | Kind::Quick(_) | Kind::Key(_) | Kind::Shelf(_) => None,
             Kind::Finder { field, items, hot } => {
                 let n = find_shown(items, &field.text).len();
                 match k {
@@ -1511,6 +1611,14 @@ impl Pop {
         // Le menu rapide pose son voile sous son ombre.
         if let Kind::Quick(q) = &self.kind {
             q.draw(cv, &p, th, text, icons);
+            return;
+        }
+        if let Kind::Key(k) = &self.kind {
+            k.draw(cv, &p, text, icons);
+            return;
+        }
+        if let Kind::Shelf(s) = &self.kind {
+            s.draw(cv, &p, th, text, icons);
             return;
         }
         for b in &self.bodies {
@@ -1574,7 +1682,7 @@ impl Pop {
                 self.buttons(cv, text, &p, ok, *danger);
             }
             Kind::Panel(st) => self.draw_panel(cv, text, icons, &p, st),
-            Kind::Quick(_) => {}
+            Kind::Quick(_) | Kind::Key(_) | Kind::Shelf(_) => {}
             Kind::Finder { field, items, hot } => {
                 let r = self.bodies[0];
                 body(cv, &p, r);

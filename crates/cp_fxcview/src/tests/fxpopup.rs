@@ -104,6 +104,7 @@ fn mock() -> QuickData {
             vendor: 0,
             fav: false,
             rolls: true,
+            hears: false,
             hay: format!("{n} {}", FAMS[*f as usize]).to_lowercase(),
         })
         .collect();
@@ -123,6 +124,7 @@ fn mock() -> QuickData {
             vendor: vendors.iter().position(|x| x == v).unwrap() as u16,
             fav: false,
             rolls: true,
+            hears: false,
             hay: format!("{n} {v} {}", types[*t]).to_lowercase(),
         });
     }

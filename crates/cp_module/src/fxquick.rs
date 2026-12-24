@@ -98,6 +98,7 @@ pub(crate) fn quick_data(cat: &Catalog, st: &Store) -> QuickData {
             vendor: 0,
             fav: st.is_fav(cat, i),
             rolls: true,
+            hears: false,
             hay: p.haystack().to_string(),
         });
     }
@@ -148,6 +149,7 @@ pub(crate) fn quick_data(cat: &Catalog, st: &Store) -> QuickData {
             vendor: vend_ix.get(vendor_of(p)).copied().unwrap_or(0),
             fav: st.is_fav(cat, i),
             rolls: p.kind != Kind::Chain && !p.instrument,
+            hears: false,
             hay: p.haystack().to_string(),
         });
     }

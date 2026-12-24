@@ -285,7 +285,7 @@ pub fn luma(c: Color) -> f32 {
 }
 
 /// Un gris decale de `d` niveaux (chaque composante, bornee).
-fn shift(c: Color, d: i32) -> Color {
+pub fn shift(c: Color, d: i32) -> Color {
     let f = |v: u8| (v as i32 + d).clamp(0, 255) as u8;
     rgb(f(c.r), f(c.g), f(c.b))
 }

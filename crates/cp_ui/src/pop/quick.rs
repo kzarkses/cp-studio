@@ -74,10 +74,13 @@ const G_PLUG: &str = "M9 3V8M15 3V8M6 8h12v4a6 6 0 0 1-12 0zM12 18v3";
 const G_CLOCK: &str = "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM12 7V12l3.6 2.4";
 const G_HOUSE: &str = "M3 12.4L12 4l9 8.4M6 10v10h12V10";
 const G_ALL: &str = "M4 6h16M4 12h16M4 18h16";
-const G_STAR: &str =
+pub(crate) const G_STAR: &str =
     "M12 2.6l2.84 5.9 6.46.84-4.72 4.48 1.2 6.4L12 17.1l-5.78 3.12 1.2-6.4L2.7 9.34l6.46-.84z";
 const G_SEARCH: &str = "M17 10a7 7 0 1 0-14 0 7 7 0 1 0 14 0zM16 16l6 6";
-const G_X: &str = "M6 6l12 12M18 6L6 18";
+pub(crate) const G_X: &str = "M6 6l12 12M18 6L6 18";
+/// L'oreille : ce qui ecoute, ou peut ecouter, une autre piste.
+const G_EAR: &str = "M6.4 9.2a5.8 5.8 0 0 1 11.6 0c0 4.6-4.4 5.2-4.4 8.6a3.4 3.4 0 0 1-6.4 1.4M9.8 9.8a2.6 2.6 0 0 1 5-.6";
+pub(crate) const G_TRASH: &str = "M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14";
 const G_CHECK: &str = "M4 13l5 5L20 6";
 const G_DASH: &str = "M4 12h16";
 const G_CHEV_DOWN: &str = "M6 9l6 6 6-6";
@@ -125,6 +128,21 @@ impl Glyph {
         }
     }
 
+    /// Le signe dans un carre de `size` px, son coin en (x, y).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        self,
+        cv: &mut Canvas<'_>,
+        icons: &mut IconCache,
+        x: f32,
+        y: f32,
+        size: f32,
+        c: Color,
+    ) {
+        let (st, fi, sw) = self.path();
+        glyph_ui(cv, icons, st, fi, sw, x, y, size, c);
+    }
+
     /// (trace, remplissage, epaisseur sur la grille de 24).
     fn path(self) -> (&'static str, &'static str, f32) {
         match self {
@@ -142,6 +160,11 @@ impl Glyph {
             Glyph::Plug => (G_PLUG, "", 2.4),
         }
     }
+}
+
+/// L'oreille dans un carre de `size` px, son coin en (x, y).
+pub fn draw_ear(cv: &mut Canvas<'_>, icons: &mut IconCache, x: f32, y: f32, size: f32, c: Color) {
+    glyph_ui(cv, icons, G_EAR, "", 2.6, x, y, size, c);
 }
 
 /// Un effet du menu rapide.
@@ -165,6 +188,8 @@ pub struct QuickItem {
     pub fav: bool,
     /// Un lot peut le tirer (ni un instrument, ni une chaine).
     pub rolls: bool,
+    /// Il peut ecouter une autre piste (l'oreille, dans la Session).
+    pub hears: bool,
     /// Ce que la recherche lit (minuscules) : nom, editeur, sorte...
     pub hay: String,
 }
@@ -2141,7 +2166,7 @@ impl Quick {
 
 /// Un glyphe en donnees SVG (grille de 24) a `size` px, coin en (x, y).
 #[allow(clippy::too_many_arguments)]
-fn glyph_ui(
+pub(crate) fn glyph_ui(
     cv: &mut Canvas<'_>,
     icons: &mut IconCache,
     stroke: &str,
