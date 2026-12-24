@@ -14,7 +14,7 @@ use crate::clip::{
 use crate::time::{ClockMode, LATENCY_S, Quant, Timeline};
 
 mod audio;
-pub use audio::{AudioPlay, Plan, Shape};
+pub use audio::{AudioPlay, ENV_CURVES, Plan, Shape};
 
 // ---------------------------------------------------------------------------
 // Le moteur, vu de la Session

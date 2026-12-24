@@ -21,8 +21,9 @@ pub use clip::{
     color_rgb,
 };
 pub use session::{
-    AudioSrc, AudioView, CellState, ColRun, Column, Engine, Hush, Input, LaneClip, Motion, Play,
-    Played, RecLive, RecPoll, SceneMeta, Session, Shape, Take, TrackInfo, Undone, unfold,
+    AudioSrc, AudioView, CellState, ColRun, Column, ENV_CURVES, Engine, Hush, Input, LaneClip,
+    Motion, Play, Played, RecLive, RecPoll, SceneMeta, Session, Shape, Take, TrackInfo, Undone,
+    unfold,
 };
 pub use time::{ClockMode, Quant, Timeline};
 

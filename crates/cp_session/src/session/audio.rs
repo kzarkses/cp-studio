@@ -14,6 +14,12 @@ const SWAP_S: f64 = 0.005;
 /// (l'etireur est rendu) et sa vitesse s'ajuste a la mesure.
 const SETTLE_S: f64 = 0.5;
 
+/// Les courbes de l'enveloppe, pour le moteur (attaque, chute, relachement ;
+/// -1..1, 0 : droite). Elle monte vite puis se pose, et tombe comme un son :
+/// a mi-chemin, 57 % de l'attaque, un quart de la chute, un tiers du
+/// relachement.
+pub const ENV_CURVES: [f64; 3] = [0.1435, -0.5283, -0.3406];
+
 /// Ce qu'une voix fait de sa matiere, a part de sa region et de son gain.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Shape {

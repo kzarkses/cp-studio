@@ -176,3 +176,46 @@ fn un_arret_trop_proche_pour_son_fondu_ne_saute_pas() {
     let last = x.iter().rposition(|v| *v != 0.0).unwrap() as i64;
     assert!((last - (40 * 64 + 960)).abs() < 70, "{last}");
 }
+
+/// Les trois courbes que la Session donne a l'enveloppe (les memes nombres
+/// que `cp_session::ENV_CURVES`) : ce que l'editeur dessine est ce qui sonne.
+#[test]
+fn l_enveloppe_passe_ou_on_la_dessine() {
+    use Param::*;
+    let mut h = AudioHost::new(None, SR);
+    // Une matiere constante : on n'entend que l'enveloppe.
+    let c = h.load_samples(vec![0.5f32; 48000], 1, SR).unwrap();
+    block(&mut h, 256);
+    let v: VoiceH = h.play(0, c, 0, 48000, false, 1.0).unwrap();
+    for (p, x) in [
+        (Attack, 0.1),
+        (Decay, 0.2),
+        (Sustain, 0.4),
+        (Release, 0.3),
+        (ACurve, 0.1435),
+        (DCurve, -0.5283),
+        (RCurve, -0.3406),
+        (Env, 1.0),
+    ] {
+        h.set(v, p, x);
+    }
+    let mut l = Vec::new();
+    while l.len() < 48000 {
+        l.extend(block(&mut h, 256).chunks(2).map(|f| f[0]));
+    }
+    let law = |x: f64, k: f64| x / (x + k * (1.0 - x));
+    let full = l[(0.1 * SR) as usize];
+    for (t, want) in [
+        (0.05, law(0.5, 0.742)),
+        (0.15, 1.0 - 0.6 * law(0.25, 1.0 / 3.0)),
+        (0.2, 1.0 - 0.6 * law(0.5, 1.0 / 3.0)),
+        (0.5, 0.4),
+        (0.85, 0.4 * (1.0 - law(0.5, 0.4925))),
+    ] {
+        let got = l[(t * SR) as usize] / full;
+        assert!(
+            (got - want).abs() < 0.01,
+            "{t} s : {got:.3}, dessine {want:.3}"
+        );
+    }
+}

@@ -254,6 +254,11 @@ impl Engine for Eng<'_> {
                 }
             }
             if s.env.is_some() != o.env.is_some() {
+                if s.env.is_some() {
+                    for (k, c) in cp_session::ENV_CURVES.into_iter().enumerate() {
+                        set(14 + k as u32, c);
+                    }
+                }
                 set(9, s.env.is_some() as i32 as f64);
             }
         }
