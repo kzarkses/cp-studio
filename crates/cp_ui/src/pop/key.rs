@@ -192,7 +192,7 @@ impl KeyPan {
     }
 
     /// Les colonnes de FROM : autant de noms lisibles qu'il en tient.
-    fn from_cols(&self) -> usize {
+    fn cols_of_from(&self) -> usize {
         match self.d.froms.len() {
             n @ 0..=3 => n.max(1),
             4 => 2,
@@ -204,7 +204,7 @@ impl KeyPan {
         self.scale = th.scale;
         let s = |v: f32| th.s(v);
         self.hits.clear();
-        let (cols, n) = (self.from_cols(), self.d.froms.len());
+        let (cols, n) = (self.cols_of_from(), self.d.froms.len());
         let rows = n.div_ceil(cols);
         let vis = rows.min(FROM_ROWS);
         self.from_top = self.from_top.min(rows - vis);
@@ -260,7 +260,8 @@ impl KeyPan {
         let mut ix = card.right() - s(5.0) - iw;
         for (show, hit) in [
             (true, Hit::Close),
-            (true, Hit::Remove),
+            // Rien d'ecoute encore : rien a retirer.
+            (!self.d.knobs.is_empty(), Hit::Remove),
             (self.d.listen.is_some(), Hit::Listen),
         ] {
             if show {
@@ -641,7 +642,7 @@ impl KeyPan {
                     self.seg(cv, p, text, *hr, k, KEY_BANDS[i], None, on, hot);
                 }
                 Hit::From(i) => {
-                    let (n, per) = (d.froms.len(), self.from_cols());
+                    let (n, per) = (d.froms.len(), self.cols_of_from());
                     let k = Corners::seg(i % per == 0, i % per == per - 1 || i + 1 == n);
                     let (name, c) = &d.froms[i];
                     self.seg(cv, p, text, *hr, k, name, Some(*c), d.src == Some(i), hot);
@@ -672,7 +673,7 @@ impl KeyPan {
         for (first, name) in [
             (Hit::Move(0), "MOVES"),
             (Hit::Band(0), "HEARS"),
-            (Hit::From(self.from_top * self.from_cols()), "FROM"),
+            (Hit::From(self.from_top * self.cols_of_from()), "FROM"),
         ] {
             if let Some((hr, _)) = self.hits.iter().find(|(_, h)| *h == first) {
                 let lx = r.x + s(10.0);
@@ -691,7 +692,7 @@ impl KeyPan {
             }
         }
         // FROM continue plus bas (ou plus haut) : un filet.
-        let rows = d.froms.len().div_ceil(self.from_cols());
+        let rows = d.froms.len().div_ceil(self.cols_of_from());
         if rows > FROM_ROWS {
             let fr = self.from_r;
             let h = fr.h * FROM_ROWS as f32 / rows as f32;

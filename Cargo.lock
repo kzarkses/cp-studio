@@ -195,6 +195,7 @@ version = "0.1.0"
 name = "cp_sessionview"
 version = "0.1.0"
 dependencies = [
+ "cp_fxc",
  "cp_gfx",
  "cp_session",
  "cp_sys",

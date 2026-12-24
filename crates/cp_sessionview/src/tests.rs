@@ -11,6 +11,8 @@ use cp_ui::{Button, Ev, IconCache, Mods, Theme};
 
 use super::*;
 
+mod sidechain;
+
 /// Un moteur qui accepte tout et ne joue rien.
 struct Null {
     now: i64,
@@ -193,21 +195,22 @@ fn session(e: &mut Null) -> (Session, Vec<Strip>) {
             input: "In 1/2".into(),
             meter: [0.5, 0.45],
             fx: vec![
-                ("ReaComp".into(), true),
-                ("ReaEQ".into(), false),
-                ("ReaDelay".into(), true),
-                ("ReaVerb".into(), true),
+                ("ReaComp", true).into(),
+                ("ReaEQ", false).into(),
+                ("ReaDelay", true).into(),
+                ("ReaVerb", true).into(),
             ],
             sends: vec![
                 SendRow {
                     name: "Reverb bus".into(),
                     vol: 0.5,
-                    mute: false,
+                    ..Default::default()
                 },
                 SendRow {
                     name: "Delay bus".into(),
                     vol: 1.0,
                     mute: true,
+                    ..Default::default()
                 },
             ],
             ..Default::default()
@@ -219,7 +222,7 @@ fn session(e: &mut Null) -> (Session, Vec<Strip>) {
             midi_out: "Hydrasynth".into(),
             monitor: 1,
             meter: [0.2, 0.2],
-            fx: vec![("Vital".into(), true)],
+            fx: vec![("Vital", true).into()],
             ..Default::default()
         },
         Strip {
@@ -323,7 +326,7 @@ fn la_grille_au_repos_et_en_jeu() {
     b.shot(&mut v, &ses, &strips, 0, "01_au_repos");
     // Une console haute : effets, envois et fader, chacun sa place.
     let mh = v.mixer_h;
-    v.mixer_h = 300.0;
+    v.mixer_h = 410.0;
     b.shot(&mut v, &ses, &strips, 0, "16_console_haute");
     v.mixer_h = mh;
     // Deux cases lancees, une qui attend, une prise qui attend.
@@ -621,7 +624,7 @@ fn scenes_arrets_en_tetes_et_barre() {
         Hit::Scene(0),
         Hit::Strip(0, Part::Mute),
     ] {
-        assert!(v.label(&ses, h).is_some(), "{h:?}");
+        assert!(v.label(&ses, &strips, h).is_some(), "{h:?}");
     }
 }
 
@@ -655,7 +658,7 @@ fn une_scene_nommee_elargit_la_gouttiere() {
             keep: false
         })
     );
-    let tip = v.label(&ses, Hit::Scene(1)).unwrap();
+    let tip = v.label(&ses, &strips, Hit::Scene(1)).unwrap();
     assert!(tip.contains("Couplet") && tip.contains("Alt+click: delete"));
     // Alt + clic l'enleve, meme deux fois de suite (Windows dit alors
     // double clic) ; AltGr compte pour Alt.
@@ -814,7 +817,7 @@ fn l_onglet_de_la_vue_ancree() {
     assert!(v.on_tab(x, y) && !v.on_tab(300.0, 1.0));
     assert_eq!(center(&v, &ses, &th, Hit::Tool(Tool::Clock)).0, tx);
     assert!(
-        v.label(&ses, Hit::DockHandle)
+        v.label(&ses, &strips, Hit::DockHandle)
             .unwrap()
             .contains("another docker")
     );
@@ -909,7 +912,8 @@ fn back_to_arrangement_s_allume_quand_la_session_tient_des_pistes() {
     let at = center(&v, &ses, &th, Hit::Tool(Tool::BackToArrange));
     let idle = b.s.get(at.0 as i32, at.1 as i32);
     assert_eq!(
-        v.label(&ses, Hit::Tool(Tool::BackToArrange)).as_deref(),
+        v.label(&ses, &strips, Hit::Tool(Tool::BackToArrange))
+            .as_deref(),
         Some("Back to Arrangement: the arrangement plays")
     );
     ses.hushed.push(cp_session::Hush {
@@ -921,7 +925,7 @@ fn back_to_arrangement_s_allume_quand_la_session_tient_des_pistes() {
     let lit = b.s.get(at.0 as i32, at.1 as i32);
     assert_ne!(idle, lit, "le bouton ne change pas");
     assert!(
-        v.label(&ses, Hit::Tool(Tool::BackToArrange))
+        v.label(&ses, &strips, Hit::Tool(Tool::BackToArrange))
             .is_some_and(|t| t.contains("1 track(s)"))
     );
 }
@@ -956,7 +960,7 @@ fn la_tranche_comme_la_console_de_reaper() {
     strips[2].midi_in = true;
     strips[2].selected = true;
     let mut v = View::new();
-    v.mixer_h = 300.0;
+    v.mixer_h = 410.0;
     let mut b = Bench::new(620, 640);
     b.shot(&mut v, &ses, &strips, 0, "17_tranche_reaper");
     let th = b.th.clone();
@@ -973,14 +977,14 @@ fn la_tranche_comme_la_console_de_reaper() {
         Some(Act::Monitor(1))
     );
     // Des lignes d'effets vides : un clic ajoute un effet.
-    let (x, y) = center(&v, &ses, &th, Hit::Strip(1, Part::FxEmpty(1)));
+    let (x, y) = center(&v, &ses, &th, Hit::Strip(1, Part::FxEmpty));
     assert_eq!(
         v.event(&ses, &strips, &th, &down(x, y, Button::Left, m)),
         Some(Act::AddFx(1))
     );
     // Une ligne d'envoi vide : cliquee, le choix d'une piste ; glissee sur
     // une autre colonne, un envoi vers elle.
-    let (x, y) = center(&v, &ses, &th, Hit::Strip(0, Part::SendEmpty(1)));
+    let (x, y) = center(&v, &ses, &th, Hit::Strip(0, Part::SendEmpty));
     v.event(&ses, &strips, &th, &down(x, y, Button::Left, m));
     assert!(matches!(
         v.event(&ses, &strips, &th, &up(x, y)),
@@ -1013,20 +1017,15 @@ fn la_tranche_comme_la_console_de_reaper() {
         v.event(&ses, &strips, &th, &down(x, y, Button::Left, m)),
         Some(Act::SelectTrack(3))
     );
-    for p in [
-        Part::Arm,
-        Part::Monitor,
-        Part::FxEmpty(3),
-        Part::SendEmpty(1),
-    ] {
-        assert!(v.label(&ses, Hit::Strip(0, p)).is_some(), "{p:?}");
+    for p in [Part::Arm, Part::Monitor, Part::FxEmpty, Part::SendEmpty] {
+        assert!(v.label(&ses, &strips, Hit::Strip(0, p)).is_some(), "{p:?}");
     }
 }
 
 /// Une tranche haute : les quatre effets de la premiere colonne se montrent.
 fn tall(v: &mut View) {
-    v.mixer_h = 300.0;
-    v.fx_h = 85.0;
+    v.mixer_h = 410.0;
+    v.fx_h = 150.0;
 }
 
 #[test]
@@ -1107,7 +1106,7 @@ fn les_effets_comme_la_console_et_la_grammaire() {
             copy: false
         })
     );
-    let (xe, ye) = center(&v, &ses, &th, Hit::Strip(1, Part::FxEmpty(2)));
+    let (xe, ye) = center(&v, &ses, &th, Hit::Strip(1, Part::FxEmpty));
     v.event(&ses, &strips, &th, &down(x0, y0, Button::Left, m));
     v.event(&ses, &strips, &th, &mv(xe, ye, m));
     assert_eq!(
@@ -1133,7 +1132,7 @@ fn les_envois_un_clic_ouvre_leurs_reglages() {
     let (ses, strips) = session(&mut e);
     let mut v = View::new();
     tall(&mut v);
-    v.sends_h = 51.0;
+    v.sends_h = 60.0;
     let mut b = Bench::new(620, 700);
     b.draw(&mut v, &ses, &strips, 0);
     let th = b.th.clone();
@@ -1208,7 +1207,9 @@ fn les_envois_un_clic_ouvre_leurs_reglages() {
 #[test]
 fn la_sortie_portee_fait_un_envoi_ou_un_sidechain() {
     let mut e = Null { now: 0 };
-    let (ses, strips) = session(&mut e);
+    let (ses, mut strips) = session(&mut e);
+    // ReaComp a quatre entrees : il peut ecouter une autre piste.
+    strips[0].fx[0].ears = Ears::Pins;
     let mut v = View::new();
     tall(&mut v);
     let mut b = Bench::new(620, 700);
@@ -1217,7 +1218,7 @@ fn la_sortie_portee_fait_un_envoi_ou_un_sidechain() {
     let m = Mods::default();
     // La sortie de la basse (colonne 1), a droite de son pan.
     let (ox, oy) = center(&v, &ses, &th, Hit::Strip(1, Part::Out));
-    assert!(v.label(&ses, Hit::Strip(1, Part::Out)).is_some());
+    assert!(v.label(&ses, &strips, Hit::Strip(1, Part::Out)).is_some());
     // Un clic : la liste des pistes (un envoi).
     v.event(&ses, &strips, &th, &down(ox, oy, Button::Left, m));
     assert!(matches!(
@@ -1229,14 +1230,22 @@ fn la_sortie_portee_fait_un_envoi_ou_un_sidechain() {
     v.event(&ses, &strips, &th, &down(ox, oy, Button::Left, m));
     v.event(&ses, &strips, &th, &mv(cx, cy, m));
     assert_eq!(v.route_drag(), Some(1));
-    assert_eq!(v.route_target(&ses, &th, 1, cx, cy), Some((0, Some(0))));
+    assert_eq!(
+        v.route_target(&ses, &th, 1, cx, cy),
+        Some(Land::Fx {
+            dest: 0,
+            fx: 0,
+            param: None
+        })
+    );
     b.shot(&mut v, &ses, &strips, 0, "21_sidechain");
     assert_eq!(
         v.event(&ses, &strips, &th, &up(cx, cy)),
         Some(Act::Sidechain {
             col: 1,
             dest: 0,
-            fx: 0
+            fx: 0,
+            param: None
         })
     );
     // Portee ailleurs sur une colonne (son en-tete, sa tranche) : un envoi.
@@ -1254,7 +1263,7 @@ fn la_sortie_portee_fait_un_envoi_ou_un_sidechain() {
     v.event(&ses, &strips, &th, &mv(sx, sy, m));
     assert_eq!(v.event(&ses, &strips, &th, &up(sx, sy)), None);
     // Une ligne d'envoi vide se porte de meme (sur un effet : sidechain).
-    let (ex, ey) = center(&v, &ses, &th, Hit::Strip(2, Part::SendEmpty(0)));
+    let (ex, ey) = center(&v, &ses, &th, Hit::Strip(2, Part::SendEmpty));
     v.event(&ses, &strips, &th, &down(ex, ey, Button::Left, m));
     v.event(&ses, &strips, &th, &mv(cx, cy, m));
     assert_eq!(
@@ -1262,7 +1271,8 @@ fn la_sortie_portee_fait_un_envoi_ou_un_sidechain() {
         Some(Act::Sidechain {
             col: 2,
             dest: 0,
-            fx: 0
+            fx: 0,
+            param: None
         })
     );
     // Clic droit sur la sortie : la liste des pistes aussi (un menu).
@@ -1412,7 +1422,7 @@ fn un_pattern_porte_d_une_autre_vue_arrive_dans_une_case_libre() {
     let mut e = Null { now: 0 };
     let (ses, strips) = session(&mut e);
     let mut v = View::new();
-    let mut b = Bench::new(620, 640);
+    let mut b = Bench::new(620, 860);
     b.draw(&mut v, &ses, &strips, 0);
     let th = b.th.clone();
     let cell = |col, scene| Hit::Cell {
