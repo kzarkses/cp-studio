@@ -16,7 +16,7 @@ use crate::reaper::Reaper;
 type P = *mut c_void;
 
 /// Une piste, tenue par son pointeur (verifie a chaque appel).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Tk(usize);
 
 impl Tk {
@@ -1135,8 +1135,17 @@ impl Reaper {
 impl Reaper {
     /// Ce que « Annuler » annulerait (vide : rien).
     pub fn xc_undo_label(&self) -> String {
+        self.history_label(c"Undo_CanUndo2")
+    }
+
+    /// Ce que « Refaire » referait (vide : rien).
+    pub fn xc_redo_label(&self) -> String {
+        self.history_label(c"Undo_CanRedo2")
+    }
+
+    fn history_label(&self, name: &CStr) -> String {
         type F = unsafe extern "C" fn(P) -> *const c_char;
-        let Some(f) = self.xf::<F>(c"Undo_CanUndo2") else {
+        let Some(f) = self.xf::<F>(name) else {
             return String::new();
         };
         // SAFETY: projet nul = courant ; la chaine est a REAPER, copiee ici.

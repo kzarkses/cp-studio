@@ -29,7 +29,7 @@ const IDENT: &str = "cp_studio_transport";
 /// `view_tabs` et de `Act::View`) : leur nom, ce qui les ouvre, ce qui les
 /// ferme. La croix d'un onglet de docker ferme par la meme ligne
 /// (`crate::docking::tab_close_op`).
-pub(crate) const VIEW_OPS: [(&str, crate::WinOp, crate::WinOp); 9] = {
+pub(crate) const VIEW_OPS: [(&str, crate::WinOp, crate::WinOp); 10] = {
     use crate::WinOp as W;
     [
         ("Arrange", W::ViewArrange, W::ViewArrange),
@@ -41,6 +41,7 @@ pub(crate) const VIEW_OPS: [(&str, crate::WinOp, crate::WinOp); 9] = {
         ("WorkStation", W::FxcOpen, W::FxcClose),
         ("Sampler", W::SmpOpen, W::SmpClose),
         ("Harmony", W::HmyOpen, W::HmyClose),
+        ("Scope", W::ScpOpen, W::ScpClose),
     ]
 };
 
@@ -529,6 +530,14 @@ impl App {
                 self.placed(
                     self.hmy.win.as_ref().map(|w| (w.hwnd, w.place)),
                     self.hmy_in_band(),
+                ),
+            ),
+            tab(
+                "Scope",
+                Icon::AudioLines,
+                self.placed(
+                    self.scp.win.as_ref().map(|w| (w.hwnd, w.place)),
+                    self.scp_in_band(),
                 ),
             ),
         ]
@@ -1299,6 +1308,11 @@ impl App {
                     let e = self.hmy_place_entries();
                     let id = self.transport_menu(x, y, &e);
                     self.hmy_place_pick(id);
+                }
+                9 => {
+                    let e = self.scp_place_entries();
+                    let id = self.transport_menu(x, y, &e);
+                    self.scp_place_pick(id);
                 }
                 _ => {}
             },

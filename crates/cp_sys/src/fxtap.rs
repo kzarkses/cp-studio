@@ -108,6 +108,14 @@ impl Reaper {
         (at.map(|i| i as usize).collect(), n as usize)
     }
 
+    /// L'identite que la prise du bout s'est donnee, relue dans son curseur
+    /// (0 : elle n'a pas encore tourne). `None` : la piste n'en porte pas.
+    pub fn tap_key(&self, t: Tk) -> Option<f64> {
+        let tr = self.xp(t)?;
+        let n = self.chain_raw(tr);
+        (n > 0 && self.chain_is_tap(tr, n - 1)).then(|| self.xc_get_raw(t, n as usize - 1, 0).0)
+    }
+
     /// Ote les prises de ces pistes d'un projet qui n'est peut-etre plus
     /// devant : un autre onglet. Un projet ferme, une piste partie : rien.
     pub fn taps_clear_in(&self, project: usize, tracks: &[Tk]) {
@@ -233,6 +241,21 @@ impl Reaper {
 #[cfg(test)]
 mod tests {
     use super::out_pair;
+
+    /// Un compte d'effets pris ailleurs verrait la prise : la WorkStation, le
+    /// Sampler, les tranches en auraient une de plus.
+    #[test]
+    fn un_seul_endroit_compte_les_effets() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.extension().is_none_or(|x| x != "rs") || p.ends_with("fxtap.rs") {
+                continue;
+            }
+            let t = std::fs::read_to_string(&p).unwrap();
+            assert!(!t.contains("TrackFX_GetCount"), "{}", p.display());
+        }
+    }
 
     #[test]
     fn la_paire_de_sorties_de_la_maitre() {

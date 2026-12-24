@@ -679,15 +679,14 @@ impl Reaper {
 
     /// L'indice d'un effet de la piste dont le nom contient `part`.
     pub fn track_fx_find(&self, guid: &str, part: &str) -> Option<i32> {
-        type Count = unsafe extern "C" fn(P) -> i32;
         type Name = unsafe extern "C" fn(P, i32, *mut c_char, i32) -> bool;
         let tr = self.track_of(guid)?;
-        let c: Count = self.tf(c"TrackFX_GetCount")?;
+        let n = self.chain_len(tr);
         let nm: Name = self.tf(c"TrackFX_GetFXName")?;
         let low = part.to_lowercase();
         // SAFETY: piste vivante ; tampon de 512 octets annonce.
         unsafe {
-            (0..c(tr)).find(|&i| {
+            (0..n).find(|&i| {
                 let mut buf = vec![0u8; 512];
                 nm(tr, i, buf.as_mut_ptr() as *mut c_char, 512)
                     && CStr::from_ptr(buf.as_ptr() as *const c_char)

@@ -184,3 +184,20 @@ fn a_long_list_opens_on_the_current_track_and_stays_inside() {
         assert_eq!(b.pop.rects()[0], r);
     }
 }
+
+#[test]
+fn a_list_without_new_track_never_offers_it() {
+    let mut b = Bed::new(some(0), Some(105), (900.0, 700.0));
+    let tall = b.pop.rects()[0].h;
+    b.pop = Pop::tracks(9, some(0), Some(105), 60.0, 36.0).no_new();
+    b.lay();
+    assert!(b.pop.track_spot(NEW_TRACK).is_none());
+    // La fleche s'arrete sur la derniere piste.
+    assert_eq!(b.key(vk::DOWN), None);
+    assert_eq!(b.key(vk::RETURN), Some(Out::Pick(105)));
+    // Rien ne repond : Entree ne choisit rien.
+    b.typed("zzz");
+    assert_eq!(b.key(vk::DOWN), None);
+    assert_eq!(b.key(vk::RETURN), None);
+    assert!(b.pop.rects()[0].h < tall);
+}

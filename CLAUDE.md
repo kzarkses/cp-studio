@@ -121,6 +121,19 @@ le dit (« fil audio ... : loin du coeur 0 »).
   dans le pas : des points passes par gmem ne s'annulent que si un curseur est
   reecrit au relachement, dans le bloc (`App::shape_put`).
 
+- LA PRISE DE SCOPE (`cp_sys::fxtap`, `cp_module/src/scope/tap.rs`). Regarder
+  une piste pose un JSFX au bout de sa chaine ; le module l'ignore A LA SOURCE :
+  tout compte d'effets de `cp_sys` passe par `chain_len`, tout ajout a la fin
+  par `chain_slot` (un essai le garde). Elle est posee et retiree sans bloc
+  d'annulation, et son identite se LIT, jamais ne s'ecrit. La maitre n'a aucun
+  effet : le chargeur garde ce qui sort de la carte (`cp_audio::outtap`, EXT 3)
+  et `App::scp_master` rend la source unique que toutes les vues partagent ;
+  `App::scp_eq` rend ce qui entre dans un EQ 3.
+- LES PISTES SE CALCULENT EN AVANCE (deux dixiemes de seconde) : ce qu'un JSFX
+  ecrit dans gmem n'est pas encore entendu. `scope/ring.rs` lit par la
+  `play_position` de chaque bloc, sinon une piste devancerait la maitre. gmem se
+  lit par bloc (`Gmem::read_block` : 3200 valeurs en 0,03 ms, 0,25 une a une).
+
 - LES TOUCHES GLOBALES. Un raccourci que l'utilisateur a declare « global »
   dans REAPER (section 102 de `reaper-kb.ini` : Ctrl+Z, par exemple) part AVANT
   le crochet « accelerator » : aucune vue ne le voyait. Le chargeur repond a

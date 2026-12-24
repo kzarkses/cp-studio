@@ -661,6 +661,14 @@ impl Pop {
         )
     }
 
+    /// La liste des pistes, sans « New track ».
+    pub fn no_new(mut self) -> Pop {
+        if let Kind::Tracks(t) = &mut self.kind {
+            t.no_new = true;
+        }
+        self
+    }
+
     /// La liste des pistes est ouverte.
     pub fn is_tracks(&self) -> bool {
         matches!(self.kind, Kind::Tracks(_))
