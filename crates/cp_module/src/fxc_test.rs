@@ -1570,17 +1570,40 @@ impl App {
                 a.fxc.batch_at,
             )
         };
+        // Les reglages (un vu-metre s'ecrit seul, a chaque bloc : il ne compte
+        // pas).
         let vals = |g: &str| -> Vec<f64> {
             r.xc_fx_index(t, g)
                 .map(|i| {
                     (0..r.xc_param_count(t, i))
-                        .map(|p| r.xc_get(t, i, p))
+                        .map(
+                            |p| match cp_fxc::house::is_meter(&r.xc_param_name(t, i, p)) {
+                                true => 0.0,
+                                false => r.xc_get(t, i, p),
+                            },
+                        )
                         .collect()
                 })
                 .unwrap_or_default()
         };
         let near = |a: &[f64], b: &[f64]| {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3)
+        };
+        // Ce qui n'est pas revenu, par son nom.
+        let off = |g: &str, b: &[f64]| -> Vec<String> {
+            let Some(i) = r.xc_fx_index(t, g) else {
+                return vec!["gone".into()];
+            };
+            let a = vals(g);
+            let same = |k: usize| match (a.get(k), b.get(k)) {
+                (Some(x), Some(y)) => (x - y).abs() < 1e-3,
+                _ => false,
+            };
+            (0..a.len().max(b.len()))
+                .filter(|k| !same(*k))
+                .map(|k| format!("{}.{}", r.xc_fx_name(t, i), r.xc_param_name(t, i, k)))
+                .map(|n| n.replace(' ', "_"))
+                .collect()
         };
         let on = |g: &str| r.xc_fx_index(t, g).is_some_and(|i| r.xc_fx_enabled(t, i));
         let undo = |a: &mut App| {
@@ -1669,6 +1692,9 @@ impl App {
                 && (0..3).all(|i| near(&vals(&c.0[i]), &kept[i]))
                 && c.0.iter().all(|g| on(g)),
         ));
+        let lost: Vec<String> = (c.0.iter().zip(&kept))
+            .flat_map(|(g, k)| off(g, k))
+            .collect();
         out.push(("relink", c.0.get(1).is_some_and(|g| led(self, g))));
         // Ctrl+Z : le deuxieme lot.
         undo(self);
@@ -1729,10 +1755,11 @@ impl App {
             .map(|(k, v)| format!("{k}={}", *v as u8))
             .collect();
         format!(
-            "batch {} {} ms={ms:.0} last={}",
+            "batch {} {} ms={ms:.0} last={} lost={}",
             if ok { "OK" } else { "FAIL" },
             list.join(" "),
-            names.join(",")
+            names.join(","),
+            lost.join(",")
         )
     }
 
