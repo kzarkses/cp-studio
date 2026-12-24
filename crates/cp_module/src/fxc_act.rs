@@ -362,6 +362,9 @@ const M_BYPASS: u32 = 3000;
 const M_DMOD: u32 = 5000;
 const M_DCLEAR: u32 = 9900;
 
+/// Le rythme en coups, parmi les reglages d'un sequenceur retire.
+const PARK_HITS: &str = "hits=";
+
 impl App {
     pub(crate) fn fxc_t(&self) -> Option<Tk> {
         self.fxc.tk.filter(|&t| self.r.xc_guid(t).is_some())
@@ -660,7 +663,7 @@ impl App {
             }
             Act::Step(c, k, v) => self.fxc_step(c, k, v),
             Act::Chords(p) => self.fxc_chords_put(&p),
-            Act::SeqRaw(l) => self.fxc_seq_raw(&l),
+            Act::SeqHits(h, done) => self.chords_hits(*h, done),
             Act::Hear(h) => self.chords_hear(h),
             Act::Note(n, on) => self.fxc_key_gesture(n, on),
             Act::ReorderFx(g, before) => self.fxc_reorder(&g, before.as_deref()),
@@ -3158,7 +3161,13 @@ impl App {
         if let Some(fx) = self.fxc_insert(cp_fxc::slots::seq::ADD, Some(at)) {
             if let Some(park) = self.r.xc_track_ext(t, cp_fxc::slots::seq::PARK) {
                 for kv in park.split(';') {
-                    if let Some((p, v)) = kv.split_once('=') {
+                    if let Some(w) = kv.strip_prefix(PARK_HITS) {
+                        let w: Vec<f64> = w.split(' ').filter_map(|x| x.parse().ok()).collect();
+                        let at = |i: usize| w.get(i).copied().unwrap_or(0.0);
+                        if let Some(h) = cp_fxc::chords::Rhythm::of_words(at) {
+                            self.chords_write_rhythm(t, fx, &h, true);
+                        }
+                    } else if let Some((p, v)) = kv.split_once('=') {
                         if let (Ok(p), Ok(v)) = (p.parse::<usize>(), v.parse::<f64>()) {
                             if p != 1 {
                                 self.r.xc_set_raw(t, fx, p, v);
@@ -3212,10 +3221,14 @@ impl App {
         {
             return;
         }
-        let park: Vec<String> = (0..self.r.xc_param_count(t, fx))
+        let mut park: Vec<String> = (0..self.r.xc_param_count(t, fx))
             .filter(|p| !cp_fxc::slots::seq::INTERNAL.contains(p))
             .map(|p| format!("{p}={:.9}", self.r.xc_get_raw(t, fx, p).0))
             .collect();
+        if let Some(h) = &self.fxc.chords.rhythm {
+            let w: Vec<String> = h.words().iter().map(f64::to_string).collect();
+            park.push(format!("{PARK_HITS}{}", w.join(" ")));
+        }
         match self.fxc_retire(fx) {
             Ok(()) => {
                 self.r

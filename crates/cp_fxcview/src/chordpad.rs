@@ -7,17 +7,23 @@
 //!   blancs sont la gamme, les cinq noirs viennent d'ailleurs : les touches
 //!   d'un clavier MIDI les jouent dans le meme ordre (do a si).
 //! - Dans la ligne : un clic choisit (et fait entendre, a l'arret), glisser
-//!   deplace, Ctrl + glisser copie, Alt + clic retire, le bord regle la
-//!   duree, le clic droit ouvre ses verbes : les gestes de la ligne du
-//!   sequenceur (`chordui`), sur la MEME suite.
-//! - Inversion et Spread reglent l'accord choisi, ou tous.
+//!   de cote deplace, Ctrl + glisser copie, Alt + clic retire, le bord regle
+//!   la duree, le clic droit ouvre ses verbes : les gestes de la ligne du
+//!   sequenceur (`chordui`), sur la MEME suite. Glisser debout : la hauteur
+//!   de cet accord, cran par cran ([`chords::Key::step`]) ; les autres ne
+//!   bougent pas.
+//! - Inversion, Spread et l'octave reglent l'accord choisi, ou tous.
+//! - Rhythm : une liste de coups ([`Rhythm`], la maquette `ChordsHits`). Un
+//!   clic en pose un ; de cote, sa place ; debout, sa force ; son bord, sa
+//!   longueur ; Maj : hors de la grille. Un pattern garde ses seize pas tant
+//!   qu'on n'y touche pas.
 //! - REC ecrit ce qu'on joue ([`cp_fxc::chords::record`]).
 //! - La pastille « Clip » se tire dans la Session ou l'arrangement.
 //! - GLOBAL : les autres pistes peuvent suivre cette suite. Une piste qui
 //!   suit la montre et l'edite ; son son, sa boucle et sa facon de jouer
 //!   restent a elle.
 
-use cp_fxc::chords::{self, Chord, Col, FORCE, Hands, How, Spread};
+use cp_fxc::chords::{self, Chord, Col, Hands, Hit, How, Rhythm, Spread};
 use cp_fxc::seqclip::{self, Pattern, Take, at};
 use cp_fxc::slots::seq as player;
 use cp_gfx::text::{Align, Font, TextCache};
@@ -68,11 +74,29 @@ pub enum P {
     Line,
     Cell(u8),
     Edge(u8),
+    /// Un cran plus haut (vrai) ou plus bas, sur l'accord choisi.
+    Lift(bool),
+    /// Le meme, dans les reglages.
+    Step(bool),
+    /// Laisser l'accord choisi : les reglages reviennent a tous.
+    All,
     Add,
     How(u8),
-    /// Les seize pas de Rhythm.
-    Steps,
+    /// Le rythme : sa grille ([`GRIDS`]), sa longueur ([`Rhythm::LENS`]),
+    /// un au hasard.
+    Grid(u8),
+    Span(u8),
+    RollHits,
+    /// Ses coups : la bande, un coup, son bord.
+    Hits,
+    Hit(u8),
+    HitEnd(u8),
 }
+
+/// Les grilles du rythme, en 48es de seizieme.
+pub const GRIDS: [u16; 5] = [96, 64, 48, 32, 24];
+const GRID_NAMES: [&str; 5] = ["1/8", "1/8T", "1/16", "1/16T", "1/32"];
+const SPAN_NAMES: [&str; 3] = ["1/2", "1 bar", "2 bars"];
 
 /// Les durees d'un accord qu'on pose (seiziemes).
 pub const LENS: [u8; 3] = [8, 16, 32];
@@ -88,6 +112,8 @@ pub struct ChordsData<'a> {
     /// L'accord tenu (un pad, une touche), et les notes qu'il fait sonner.
     pub held: Option<Chord>,
     pub notes: &'a [u8],
+    /// Le rythme en coups du pattern courant (aucun : ses seize pas).
+    pub rhythm: Option<&'a Rhythm>,
 }
 
 /// Ce que le panneau demande d'entendre.
@@ -97,7 +123,18 @@ pub enum Hear {
     Hold(Chord),
     /// L'accord `i` de la suite, un instant, comme il y sera joue.
     Cell(u8),
+    /// Cet accord, un instant (un geste en cours : la suite ne l'a pas
+    /// encore).
+    Once(Chord),
     Off,
+}
+
+/// Ce qu'on tire d'un coup du rythme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grab {
+    New,
+    Move,
+    End,
 }
 
 /// Un geste du panneau (`Drag::Play`).
@@ -110,8 +147,15 @@ pub enum G {
         y0: f32,
         moved: bool,
     },
-    /// Les pas de Rhythm (le dernier ecrit : pas, force).
-    Steps(Option<(u8, u8)>),
+    /// Le coup `i` de [`PadUi::from`]. Le premier mouvement choisit : debout
+    /// (vrai), sa force ; de cote, sa place ou sa longueur.
+    Hit {
+        i: usize,
+        grab: Grab,
+        x0: f32,
+        y0: f32,
+        tall: Option<bool>,
+    },
 }
 
 /// Ou tomberait un accord : a la place du `i`, ou insere devant lui.
@@ -152,6 +196,13 @@ pub struct PadUi {
     on: bool,
     runs: bool,
     hands: Hands,
+    /// La grille du rythme (son rang dans [`GRIDS`]).
+    pub grid: u8,
+    /// Le rythme montre ; celui du debut du geste, et ce que dit le coup
+    /// qu'on tire (sa place, le mot).
+    pub(crate) rhythm: Rhythm,
+    from: Rhythm,
+    hot: Option<(u16, String)>,
     /// Les notes de chaque accord de la suite.
     all: Vec<Vec<u8>>,
     drawn: Option<Drawn>,
@@ -177,6 +228,10 @@ impl Default for PadUi {
             on: false,
             runs: false,
             hands: Hands::default(),
+            grid: 2,
+            rhythm: Rhythm::of_steps(&Hands::default().steps),
+            from: Rhythm::of_steps(&[0; 16]),
+            hot: None,
             all: Vec::new(),
             drawn: None,
             ghost: None,
@@ -231,7 +286,13 @@ impl View {
         let h = Hands::of(self.chord.prog.hands, |i| {
             j.r(Pattern::param_of(at::HANDS + i))
         });
+        let pulled = matches!(self.drag, Some(Drag::Play(G::Hit { .. })));
         let ui = &mut self.play;
+        if !pulled {
+            let steps = || Rhythm::of_steps(&h.steps);
+            ui.rhythm = d.chords.rhythm.cloned().unwrap_or_else(steps);
+        }
+        let hits = (pulled || d.chords.rhythm.is_some()).then(|| ui.rhythm.clone());
         ui.hands = h;
         ui.col = col_of(j);
         ui.pat = j.r(player::PAT).round().clamp(0.0, 15.0) as u8;
@@ -242,7 +303,7 @@ impl View {
         if !self.layout.shows("chords") {
             return;
         }
-        let mut p = chordui::pattern_of(j);
+        let mut p = chordui::pattern_of(j).hitting(hits);
         p.set_prog(&self.chord.prog);
         let of = (p, j.r(0) > 0.5, d.amp.tempo.bpm);
         if self.play.drawn.as_ref().is_none_or(|x| x.of != of) {
@@ -297,12 +358,12 @@ impl View {
                 Some(Some(Act::Hear(Hear::Hold(c))))
             }
             P::Cell(i) | P::Edge(i) => {
-                Some(self.line_press(i as usize, matches!(p, P::Edge(_)), x, b, mods))
+                let edge = matches!(p, P::Edge(_));
+                Some(self.line_press(i as usize, edge, (x, y), b, mods))
             }
-            P::Steps if left => {
-                self.drag = Some(Drag::Play(G::Steps(None)));
-                Some(self.step_to(x, y, mods.alt))
-            }
+            P::Hits if left => Some(self.hit_press(None, Grab::New, x, y, mods)),
+            P::Hit(i) if left => Some(self.hit_press(Some(i.into()), Grab::Move, x, y, mods)),
+            P::HitEnd(i) if left => Some(self.hit_press(Some(i.into()), Grab::End, x, y, mods)),
             P::Pattern(k) if left && mods.ctrl => {
                 let cur = self.play.pat;
                 let m = &mut self.play.multi;
@@ -344,7 +405,14 @@ impl View {
     }
 
     /// Un appui sur un accord de la ligne, ou sur son bord.
-    fn line_press(&mut self, i: usize, edge: bool, x: f32, b: Button, mods: Mods) -> Option<Act> {
+    fn line_press(
+        &mut self,
+        i: usize,
+        edge: bool,
+        at: (f32, f32),
+        b: Button,
+        mods: Mods,
+    ) -> Option<Act> {
         let n = self.chord.prog.list.get(i)?.n;
         self.chord_close();
         match b {
@@ -366,7 +434,7 @@ impl View {
                 let total = self.chord.prog.total();
                 self.drag = Some(Drag::Chord(ChordDrag::new(
                     i,
-                    x,
+                    at,
                     (sx, w),
                     mods.ctrl,
                     edge.then_some((n, total)),
@@ -395,45 +463,167 @@ impl View {
         (!self.play.runs).then_some(Act::Hear(Hear::Cell(i as u8)))
     }
 
-    /// Le pas sous la souris prend la force de sa hauteur (Alt : muet).
-    fn step_to(&mut self, x: f32, y: f32, mute: bool) -> Option<Act> {
-        let r = self.rect_of(&Ctl::Play(P::Steps))?;
-        let i = (((x - r.x) / r.w.max(1.0) * 16.0).floor()).clamp(0.0, 15.0) as u8;
-        let v = 1.0 - (y - r.y) / r.h.max(1.0);
-        let f = if mute || v < 0.12 {
-            0
-        } else {
-            (v * f32::from(FORCE)).round().clamp(1.0, f32::from(FORCE)) as u8
-        };
-        let last = match self.drag {
-            Some(Drag::Play(G::Steps(l))) => l,
-            _ => None,
-        };
-        if last == Some((i, f)) {
+    /// Un accord tire debout : un cran tous les neuf pixels, depuis la ou il
+    /// etait.
+    pub(crate) fn line_lift(&mut self, mut g: ChordDrag, y: f32) -> Option<Act> {
+        let to = (g.up(y) / (9.0 * self.scale)).trunc() as i32;
+        let was = g.lift.replace(to);
+        self.drag = Some(Drag::Chord(g));
+        if was == Some(to) {
             return None;
         }
-        self.drag = Some(Drag::Play(G::Steps(Some((i, f)))));
-        let mut h = self.play.hands.clone();
-        // Une souris rapide : ceux d'entre deux suivent la droite.
-        match last {
-            Some((k, g)) if k.abs_diff(i) > 1 => {
-                let (n, a) = (f32::from(k.abs_diff(i)), f32::from(g));
-                for q in k.min(i) + 1..k.max(i) {
-                    let t = f32::from(q.abs_diff(k)) / n;
-                    h.steps[q as usize] = (a + (f32::from(f) - a) * t).round() as u8;
-                }
-            }
-            _ => {}
+        let i = g.chord();
+        let mut p = self.chord.base.clone();
+        let key = self.chord.key?;
+        let mut v = key.voices(&p.list, &self.play.hands).get(i)?.clone();
+        for _ in 0..to.abs() {
+            let Some(c) = key.step(&p.list[i], &v, to > 0) else {
+                break;
+            };
+            v = key.own(&c, &[]);
+            p.list[i] = c;
         }
-        h.steps[i as usize] = f;
-        self.play.hands = h.clone();
         self.mark();
-        let v = h.values();
-        Some(Act::SeqRaw(
-            [3, 4]
-                .map(|k| (Pattern::param_of(at::HANDS + k), v[k]))
-                .to_vec(),
-        ))
+        let now = p.list[i];
+        if self.chord.prog.list.get(i) == Some(&now) {
+            return Some(Act::Changed);
+        }
+        self.chord.prog = p;
+        // A l'arret, on l'entend (REC ecrirait ce qu'on entend).
+        let hear = !self.play.runs && !self.play.rec;
+        Some(if hear {
+            Act::Hear(Hear::Once(now))
+        } else {
+            Act::Changed
+        })
+    }
+
+    /// Un appui dans la bande des coups : sur un coup (`i`), ou a cote.
+    fn hit_press(&mut self, i: Option<usize>, grab: Grab, x: f32, y: f32, m: Mods) -> Option<Act> {
+        let r = self.rect_of(&Ctl::Play(P::Hits))?;
+        let mut from = self.play.rhythm.clone();
+        let room = from.hits.len() < Rhythm::MOST;
+        let i = match i {
+            Some(i) if m.alt => {
+                from.hits.remove(i);
+                self.mark();
+                return Some(Act::SeqHits(Box::new(from), true));
+            }
+            Some(i) if m.ctrl && grab == Grab::Move && room => {
+                from.hits.push(*from.hits.get(i)?);
+                from.hits.len() - 1
+            }
+            Some(i) => i,
+            None if m.alt || !room => return None,
+            None => {
+                let g = GRIDS[usize::from(self.play.grid)];
+                let u = ((x - r.x) / r.w.max(1.0) * f32::from(from.len)).max(0.0) as u16;
+                let at = if m.shift { u } else { u / g * g };
+                let v = 1.0 - (y - r.y) / r.h.max(1.0);
+                from.hits.push(Hit {
+                    at: at.min(from.len - g),
+                    len: g,
+                    force: (v * 127.0).round().clamp(WEAK, 127.0) as u8,
+                });
+                from.hits.len() - 1
+            }
+        };
+        self.drag = Some(Drag::Play(G::Hit {
+            i,
+            grab,
+            x0: x,
+            y0: y,
+            tall: None,
+        }));
+        self.play.from = from;
+        self.mark();
+        if grab != Grab::New {
+            return None;
+        }
+        let h = self.play.from.hits[i];
+        self.hit_set(i, h, len_name(h.len))
+    }
+
+    /// Le coup `i` du depart, tel que le geste le veut.
+    fn hit_set(&mut self, i: usize, h: Hit, says: String) -> Option<Act> {
+        let mut r = self.play.from.clone();
+        r.hits.remove(i);
+        r.hits.push(h);
+        let r = r.tidy();
+        self.play.hot = Some((h.at, says));
+        self.mark();
+        if r == self.play.rhythm {
+            return Some(Act::Changed);
+        }
+        self.play.rhythm = r.clone();
+        Some(Act::SeqHits(Box::new(r), false))
+    }
+
+    fn hit_drag(&mut self, g: G, x: f32, y: f32, m: Mods) -> Option<Act> {
+        let G::Hit {
+            i,
+            grab,
+            x0,
+            y0,
+            tall,
+        } = g
+        else {
+            return None;
+        };
+        let r = self.rect_of(&Ctl::Play(P::Hits))?;
+        let (dx, dy) = ((x - x0).abs(), (y - y0).abs());
+        let tall = match tall {
+            Some(t) => t,
+            None if dx.max(dy) < 4.0 * self.scale => return None,
+            None => grab != Grab::End && dy > dx,
+        };
+        self.drag = Some(Drag::Play(G::Hit {
+            i,
+            grab,
+            x0,
+            y0,
+            tall: Some(tall),
+        }));
+        let len = f32::from(self.play.from.len);
+        let mut h = *self.play.from.hits.get(i)?;
+        if tall {
+            let by = (y0 - y) / r.h.max(1.0) * if m.shift { 0.25 } else { 1.0 };
+            h.force = (f32::from(h.force) + by * 127.0).round().clamp(WEAK, 127.0) as u8;
+            return self.hit_set(i, h, h.force.to_string());
+        }
+        let grid = f32::from(GRIDS[usize::from(self.play.grid)]);
+        let (u, least) = if m.shift {
+            (1.0, f32::from(Rhythm::SHORT))
+        } else {
+            (grid, grid)
+        };
+        let snap = |v: f32| (v / u).round() * u;
+        let by = (x - x0) / r.w.max(1.0) * len;
+        let (at, end) = (f32::from(h.at), f32::from(h.end()));
+        if grab == Grab::Move {
+            h.at = snap(at + by).clamp(0.0, len - least) as u16;
+            let says = place_name(h.at);
+            return self.hit_set(i, h, says);
+        }
+        // Un coup neuf s'etend jusqu'a la case sous la souris.
+        let end = match grab {
+            Grab::New => snap((x - r.x) / r.w.max(1.0) * len + u / 2.0),
+            _ => snap(end + by),
+        };
+        h.len = (end - at).clamp(least.min(len - at), len - at) as u16;
+        self.hit_set(i, h, len_name(h.len))
+    }
+
+    /// La longueur du rythme montre.
+    pub fn rhythm_len(&self) -> u16 {
+        self.play.rhythm.len
+    }
+
+    /// Les pixels que la tete du rythme parcourt en un seizieme.
+    pub(crate) fn hits_speed(&self) -> Option<f64> {
+        let r = self.rect_of(&Ctl::Play(P::Hits))?;
+        let steps = f64::from(self.play.rhythm.len) / f64::from(Rhythm::STEP);
+        Some(f64::from(r.w) / steps)
     }
 
     /// Ou tomberait un accord lache la.
@@ -470,7 +660,7 @@ impl View {
 
     pub(crate) fn play_drag(&mut self, g: G, x: f32, y: f32, mods: Mods) -> Option<Act> {
         match g {
-            G::Steps(_) => self.step_to(x, y, mods.alt),
+            G::Hit { .. } => self.hit_drag(g, x, y, mods),
             G::Pad {
                 c,
                 i,
@@ -499,7 +689,17 @@ impl View {
     pub(crate) fn play_up(&mut self, g: G) -> Option<Act> {
         self.mark();
         match g {
-            G::Steps(_) => Some(Act::Changed),
+            G::Hit { grab, tall, .. } => {
+                self.play.hot = None;
+                // Un clic sur un coup, sans le tirer : rien.
+                let same =
+                    grab != Grab::New && tall.is_none() && self.play.rhythm == self.play.from;
+                Some(if same {
+                    Act::Changed
+                } else {
+                    Act::SeqHits(Box::new(self.play.rhythm.clone()), true)
+                })
+            }
             G::Pad { c, moved, .. } => {
                 let at = self.play.place.take();
                 self.play.ghost = None;
@@ -512,8 +712,11 @@ impl View {
         }
     }
 
-    /// Le geste s'arrete sans lacher.
-    pub(crate) fn play_cancel(&mut self) -> Option<Act> {
+    /// Le geste s'arrete sans lacher : un coup reste ou il est.
+    pub(crate) fn play_cancel(&mut self, g: G) -> Option<Act> {
+        if let G::Hit { .. } = g {
+            return self.play_up(g);
+        }
         self.play.ghost = None;
         self.play.place = None;
         self.mark();
@@ -566,7 +769,7 @@ impl View {
         let mut p = self.chord.prog.clone();
         let mut h = self.play.hands.clone();
         match c {
-            P::Start | P::On | P::Global | P::From(_) | P::Col(_) => return ask(c),
+            P::Start | P::On | P::Global | P::From(_) | P::Col(_) | P::RollHits => return ask(c),
             P::Rec => self.play.rec = !self.play.rec,
             P::Roll => {
                 self.play.sel = None;
@@ -615,6 +818,35 @@ impl View {
                     self.pending.extend(a);
                 }
                 return Some(self.chord_put(p));
+            }
+            P::All => self.play.sel = None,
+            P::Lift(up) | P::Step(up) => {
+                let i = self.play.sel?;
+                let (key, v) = (self.chord.key?, p.list.get(i)?);
+                let now = key.voices(&p.list, &h);
+                if let Some(x) = key.step(v, &now[i], up) {
+                    p.list[i] = x;
+                    let a = self.hear_cell(i);
+                    self.pending.extend(a);
+                    return Some(self.chord_put(p));
+                }
+            }
+            P::Oct(up) if self.play.sel.is_some() => {
+                let i = self.play.sel?;
+                let x = p.list.get_mut(i)?;
+                x.oct = (x.oct + if up { 1 } else { -1 }).clamp(-2, 2);
+                let a = self.hear_cell(i);
+                self.pending.extend(a);
+                return Some(self.chord_put(p));
+            }
+            P::Grid(i) => self.play.grid = i.min(4),
+            P::Span(i) => {
+                let r = self
+                    .play
+                    .rhythm
+                    .stretched(Rhythm::LENS[usize::from(i.min(2))]);
+                self.mark();
+                return Some(Some(Act::SeqHits(Box::new(r), true)));
             }
             P::Bass | P::Oct(_) | P::How(_) => {
                 match c {
@@ -760,10 +992,20 @@ pub enum PLook {
         notes: [(f32, f32); 4],
         tint: Color,
     },
-    Steps {
-        vals: [u8; 16],
-        play: Option<u8>,
+    /// La bande des coups : ses traits de grille, ses temps (0..1).
+    Lane {
+        grid: Vec<f32>,
+        beats: Vec<f32>,
     },
+    /// Un coup : sa force (0..1), s'il tombe sur un temps, ce qu'il dit
+    /// quand on le tire.
+    Hit {
+        v: f32,
+        beat: bool,
+        says: Option<String>,
+    },
+    /// Un cran plus haut, plus bas, dans un accord.
+    Nudge(bool),
     /// Le clavier (do 1 a do 6) et ses notes qui sonnent.
     Keys {
         on: Vec<u8>,
@@ -1081,12 +1323,16 @@ fn body(b: &mut B, v: &View, d: &Data, j: &Js, key: &chords::Key, outer: R) -> f
     y = fl.bottom() + gap;
 
     // ---- Ce qui s'etire : la ligne d'abord ----------------------------------
-    // La maquette : 152, 160, 74, 64. Plus bas, chacun rend ce qu'il peut.
+    // La maquette : 152, 160, 112, 64. Plus bas, chacun rend ce qu'il peut,
+    // le jeu d'abord.
     let left = outer.bottom() - s(8.0) - y;
     let full = s(152.0 + 160.0 + 74.0 + 64.0) + 3.0 * gap;
     let (mut pads_h, mut line_h, mut keys_h) = (s(152.0), s(160.0), s(64.0));
+    let mut hh = s(74.0);
     if wide {
-        let more = left - full;
+        let how = (left - full).clamp(0.0, s(38.0));
+        hh += how;
+        let more = left - full - how;
         line_h += more.clamp(-s(46.0), s(160.0));
         if more > s(160.0) {
             pads_h += (more - s(160.0)).min(s(60.0));
@@ -1150,14 +1396,65 @@ fn body(b: &mut B, v: &View, d: &Data, j: &Js, key: &chords::Key, outer: R) -> f
         name: cur_c.map_or("All chords".into(), |c| key.name(c)),
         tint: cur_c.map_or(tk.c.faint, |c| chordui::color(key, c)),
     };
-    let oct = format!("{}{} oct", if hands.oct > 0 { "+" } else { "" }, hands.oct);
+    let oct = cur_c.map_or(hands.oct, |c| c.oct);
+    let oct = format!("{}{oct} oct", if oct > 0 { "+" } else { "" });
+    // Un accord choisi : ses crans, a la place de la basse de tous.
     let bass = |b: &mut B, r: R| {
+        if cur_c.is_some() {
+            for (up, tip) in [
+                (false, "Lower, one note at a time"),
+                (true, "Higher, one note at a time"),
+            ] {
+                let ic = if up {
+                    Icon::ChevronUp
+                } else {
+                    Icon::ChevronDown
+                };
+                let look = match with(btn("", false), Some(ic), false, Tint::Plain) {
+                    PLook::Btn {
+                        label,
+                        icon,
+                        on,
+                        enabled,
+                        bold,
+                        tint,
+                        ..
+                    } => PLook::Btn {
+                        label,
+                        icon,
+                        on,
+                        enabled,
+                        bold,
+                        tint,
+                        ends: (!up, up),
+                    },
+                    l => l,
+                };
+                let half = (r.w / 2.0).round();
+                let (x, w) = if up {
+                    (r.x + half, r.w - half)
+                } else {
+                    (r.x, half)
+                };
+                item(b, R::new(x, r.y, w, r.h), Some(P::Step(up)), look, tip);
+            }
+            return;
+        }
         item(
             b,
             r,
             Some(P::Bass),
             btn("Bass", hands.bass),
             "The root, an octave below",
+        );
+    };
+    let all = |b: &mut B, r: R| {
+        item(
+            b,
+            r,
+            Some(P::All),
+            btn("All", false),
+            "Back to all the chords",
         );
     };
     let octave = |b: &mut B, r: R| {
@@ -1180,7 +1477,11 @@ fn body(b: &mut B, v: &View, d: &Data, j: &Js, key: &chords::Key, outer: R) -> f
             item(b, R::new(x0, cy, side, ch), Some(p.2), btn(p.0, p.1), p.3);
             cy += ch + s(3.0);
         }
-        item(b, R::new(rx, y, rside, s(16.0)), None, dot, "");
+        let aw = if cur_c.is_some() { s(28.0) } else { 0.0 };
+        item(b, R::new(rx, y, rside - aw, s(16.0)), None, dot, "");
+        if cur_c.is_some() {
+            all(b, R::new(rx + rside - aw, y - s(1.0), aw, s(18.0)));
+        }
         let mut cy = y + s(21.0);
         for (name, parts, ws) in [
             ("Inversion", &invs, &[1.6, 1.0, 1.0, 1.0, 1.0][..]),
@@ -1207,6 +1508,10 @@ fn body(b: &mut B, v: &View, d: &Data, j: &Js, key: &chords::Key, outer: R) -> f
         bass(b, r);
         let r = fl.place(s(84.0));
         octave(b, r);
+        if cur_c.is_some() {
+            let r = fl.place(s(28.0));
+            all(b, r);
+        }
         y = fl.bottom() + gap;
     }
     let live = v.chord_live().filter(|_| ui.runs);
@@ -1288,13 +1593,12 @@ fn body(b: &mut B, v: &View, d: &Data, j: &Js, key: &chords::Key, outer: R) -> f
     let tips = [
         "The chord holds",
         "The notes follow each other, like a strum",
-        "Sixteen steps, each with its force",
+        "A rhythm: where each hit falls, how long, how hard",
     ];
     let how_part = |i: usize| {
         let h = How::ALL[i];
         (h.label(), h == hands.how, P::How(i as u8), tips[i])
     };
-    let hh = s(74.0);
     let knobs_w = s(148.0);
     let (wx, ww, kx) = if wide {
         let mut cy = y;
@@ -1313,22 +1617,22 @@ fn body(b: &mut B, v: &View, d: &Data, j: &Js, key: &chords::Key, outer: R) -> f
             &[1.0; 3],
         );
         y += ch + s(4.0);
+        if hands.how == How::Rhythm {
+            rhythm_tools(b, ui, R::new(x0, y, w, ch));
+            y += ch + s(5.0);
+        }
         (x0, w - knobs_w - s(8.0), x0 + w - knobs_w)
     };
     let (now, tint) = sounding(v, d, key, live);
-    let well = R::new(wx, y, ww, hh);
+    let mut well = R::new(wx, y, ww, hh);
     if hands.how == How::Rhythm {
-        let at = v.chord.head.filter(|_| live.is_some());
-        item(
-            b,
-            well,
-            Some(P::Steps),
-            PLook::Steps {
-                vals: hands.steps,
-                play: at.map(|a| (a as u32 % 16) as u8),
-            },
-            "Drag: the force of each step · at the bottom: silent",
-        );
+        if wide {
+            rhythm_tools(b, ui, R::new(wx, y, ww, ch));
+            let top = ch + s(5.0);
+            well = R::new(wx, y + top, ww, hh - top);
+        }
+        let head = v.chord.head.filter(|_| live.is_some());
+        lane(b, ui, well, head);
     } else {
         let end = 0.05 + 0.93 * (0.35 + 0.65 * hands.gate as f32);
         let lag = match hands.how {
@@ -1404,6 +1708,109 @@ fn body(b: &mut B, v: &View, d: &Data, j: &Js, key: &chords::Key, outer: R) -> f
         );
     }
     y - outer.y + s(8.0)
+}
+
+/// La grille, la longueur et le de du rythme, sur une rangee.
+fn rhythm_tools(b: &mut B, ui: &PadUi, r: R) {
+    let tk = b.tk;
+    let s = |x: f32| tk.s(x);
+    let grids: Vec<(&str, bool, P, &str)> = GRID_NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let i = i as u8;
+            (*l, ui.grid == i, P::Grid(i), "The grid · Shift: off it")
+        })
+        .collect();
+    let spans: Vec<(&str, bool, P, &str)> = SPAN_NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let on = ui.rhythm.len == Rhythm::LENS[i];
+            (*l, on, P::Span(i as u8), "The length of the rhythm")
+        })
+        .collect();
+    let die = R::new(r.right() - s(26.0), r.y, s(26.0), r.h);
+    let gw = [1.0, 1.05, 1.0, 1.15, 1.0];
+    let (gr, sr) = if r.w >= s(540.0) {
+        let lw = s(162.0);
+        let sr = R::new(die.x - s(8.0) - lw, r.y, lw, r.h);
+        let tw = tk.text_w(F::CapsSm, "LENGTH").ceil() + s(8.0);
+        let (gl, sl) = (
+            R::new(r.x, r.y, s(33.0), r.h),
+            R::new(sr.x - tw, r.y, tw, r.h),
+        );
+        b.text(gl, "GRID", F::CapsSm, tk.c.dim, Align::Left);
+        b.text(sl, "LENGTH", F::CapsSm, tk.c.dim, Align::Left);
+        (R::new(gl.right(), r.y, s(240.0), r.h), sr)
+    } else {
+        let w = (die.x - r.x - 2.0 * s(6.0)).max(0.0);
+        let g = (w * 0.58).round();
+        (
+            R::new(r.x, r.y, g, r.h),
+            R::new(r.x + g + s(6.0), r.y, w - g, r.h),
+        )
+    };
+    seg(b, gr, &grids, &gw);
+    seg(b, sr, &spans, &[0.9, 1.0, 1.1]);
+    item(
+        b,
+        die,
+        Some(P::RollHits),
+        with(btn("", true), Some(Icon::Dices), true, Tint::Accent),
+        "A random rhythm, on this grid",
+    );
+}
+
+/// La bande des coups ; `head` : la place dans la suite (seiziemes).
+fn lane(b: &mut B, ui: &PadUi, r: R, head: Option<f64>) {
+    let tk = b.tk;
+    let s = |x: f32| tk.s(x);
+    let (rh, len) = (&ui.rhythm, f32::from(ui.rhythm.len));
+    let every = |u: u16| -> Vec<f32> {
+        let l = (1..rh.len.div_ceil(u)).map(|k| f32::from(k * u) / len);
+        l.collect()
+    };
+    let beat = 4 * Rhythm::STEP;
+    item(
+        b,
+        r,
+        Some(P::Hits),
+        PLook::Lane {
+            grid: every(GRIDS[usize::from(ui.grid)]),
+            beats: every(beat),
+        },
+        "Click: a hit · drag: its length · Shift: off the grid",
+    );
+    for (i, h) in rh.hits.iter().enumerate().filter(|(_, h)| h.at < rh.len) {
+        let x = r.x + r.w * f32::from(h.at) / len;
+        let to = r.x + r.w * f32::from(h.end().min(rh.len)) / len;
+        let w = (to - x - s(2.0)).max(2.0);
+        let hot = ui.hot.as_ref().filter(|t| t.0 == h.at);
+        item(
+            b,
+            R::new(x, r.y, w, r.h),
+            Some(P::Hit(i as u8)),
+            PLook::Hit {
+                v: f32::from(h.force) / 127.0,
+                beat: h.at % beat == 0,
+                says: hot.map(|t| t.1.clone()),
+            },
+            "Sideways: move · up, down: force · its edge: length · Ctrl+drag: copy · Alt+click: remove",
+        );
+        let e = s(8.0).min(w * 0.4);
+        b.push(
+            R::new(x + w - e, r.y, e, r.h),
+            Ctl::Play(P::HitEnd(i as u8)),
+            Look::Panel(crate::build::Shade::Nothing),
+            "Its length · Shift: off the grid",
+        );
+    }
+    if let Some(at) = head {
+        let f = (at * f64::from(Rhythm::STEP) / f64::from(len)).fract() as f32;
+        let hr = R::new((r.x + r.w * f).round(), r.y, tk.sp.x2, r.h);
+        item(b, hr, None, PLook::Head { rec: false }, "");
+    }
 }
 
 /// « Track | <la piste Global> » : d'ou viennent les accords.
@@ -1502,7 +1909,7 @@ fn line(b: &mut B, v: &View, key: &chords::Key, r: R) {
                 live: live == Some(i),
                 sel: ui.sel == Some(i),
             },
-            "Click: choose · drag: move · Ctrl+drag: copy · Alt+click: remove · right-click: more",
+            "Click: choose · up, down: its height · sideways: move · Ctrl+drag: copy · Alt+click: remove · right-click: more",
         );
         let ew = s(10.0).min((z - a) * 0.35);
         item(
@@ -1513,6 +1920,22 @@ fn line(b: &mut B, v: &View, key: &chords::Key, r: R) {
             "Length, by beats · Shift: by sixteenths",
         );
         from = to;
+    }
+    // Les crans de l'accord choisi, pres de son bord.
+    if let Some(i) = ui.sel.filter(|i| *i < prog.list.len()) {
+        let to = x_of((prog.start(i) + u32::from(prog.list[i].n)) as f32);
+        let room = to - x_of(prog.start(i) as f32);
+        let (nw, nh) = (s(24.0), s(22.0));
+        if room >= s(62.0) && well.h >= s(86.0) {
+            let (x, y) = (to - s(3.0 + 10.0) - nw, well.bottom() - s(6.0) - 2.0 * nh);
+            for (up, y, tip) in [
+                (true, y, "Higher, one note at a time"),
+                (false, y + nh, "Lower, one note at a time"),
+            ] {
+                let nr = R::new(x, y, nw, nh);
+                item(b, nr, Some(P::Lift(up)), PLook::Nudge(up), tip);
+            }
+        }
     }
     let pw = if prog.list.is_empty() { r.w } else { s(34.0) };
     item(
@@ -1542,6 +1965,45 @@ fn line(b: &mut B, v: &View, key: &chords::Key, r: R) {
 // ---------------------------------------------------------------------------
 // Le dessin
 // ---------------------------------------------------------------------------
+
+/// La force la plus faible d'un coup.
+const WEAK: f32 = 6.0;
+
+/// La longueur d'un coup, en valeur de note quand elle en a une.
+fn len_name(n: u16) -> String {
+    let of = [
+        (768, "1 bar"),
+        (384, "1/2"),
+        (288, "1/4."),
+        (192, "1/4"),
+        (144, "1/8."),
+        (128, "1/4T"),
+        (96, "1/8"),
+        (72, "1/16."),
+        (64, "1/8T"),
+        (48, "1/16"),
+        (32, "1/16T"),
+        (24, "1/32"),
+    ];
+    match of.iter().find(|x| x.0 == n) {
+        Some(x) => x.1.into(),
+        None => {
+            let t = format!("{:.2}", f32::from(n) / f32::from(Rhythm::STEP));
+            format!("{}/16", t.trim_end_matches('0').trim_end_matches('.'))
+        }
+    }
+}
+
+/// La place d'un coup : son temps, et ce qui en depasse (« 2 + .25 »).
+fn place_name(at: u16) -> String {
+    let beat = 4 * Rhythm::STEP;
+    let (n, f) = (at / beat + 1, f32::from(at % beat) / f32::from(beat));
+    if f == 0.0 {
+        return n.to_string();
+    }
+    let t = format!("{f:.2}");
+    format!("{n} + {}", t.trim_start_matches('0').trim_end_matches('0'))
+}
 
 /// L'encre sur une couleur d'accord.
 const INK: Color = rgb(0x0b, 0x0c, 0x0e);
@@ -1625,7 +2087,12 @@ pub(crate) fn draw(
                 _ => s(12.0),
             };
             let lw = text.measure_t(f.font, label, f.track).ceil() + 1.0;
-            let x = (r.cx() - (sz + s(5.0) + lw) / 2.0).round();
+            let whole = if label.is_empty() {
+                sz
+            } else {
+                sz + s(5.0) + lw
+            };
+            let x = (r.cx() - whole / 2.0).round();
             let iy = (r.cy() - sz / 2.0).round();
             icons.draw(cv, *ic, x, iy, sz as u16, fg, matches!(sz as u16, 0..=9));
             let tx = x + sz + s(5.0);
@@ -1892,38 +2359,55 @@ pub(crate) fn draw(
                 cv.fill_rect(a, y, (z - a).max(1.0), h, *tint);
             }
         }
-        PLook::Steps { vals, play } => {
+        PLook::Lane { grid, beats } => {
             rrect(cv, r.x, r.y, r.w, r.h, tk.r.band, c.field);
-            let (m, g) = (s(4.0), s(3.0));
-            let w = (r.w - 2.0 * m - 15.0 * g) / 16.0;
-            let h = r.h - 2.0 * m;
-            for (i, v) in vals.iter().enumerate() {
-                let x = r.x + m + (w + g) * i as f32;
-                let here = *play == Some(i as u8);
-                let bg = if here {
-                    c.select
-                } else {
-                    rgb(0x36, 0x36, 0x36)
-                };
-                rrect(cv, x, r.y + m, w, h, tk.r.chip, bg);
-                let col = if here {
-                    c.value.mix(c.bright, 0.3)
-                } else if i % 4 == 0 {
-                    c.accent_beat
-                } else {
-                    c.accent
-                };
-                let vh = h * f32::from(*v) / f32::from(FORCE);
-                if vh > 0.5 {
-                    let y = r.y + m + h - vh;
-                    let k = if *v == FORCE {
-                        Corners::ALL
-                    } else {
-                        Corners::BOTTOM
-                    };
-                    rrect_c(cv, x, y, w, vh, tk.r.chip, k, col);
+            for (l, col) in [
+                (grid, rgb(0x38, 0x38, 0x38)),
+                (beats, rgb(0x56, 0x56, 0x56)),
+            ] {
+                for t in l {
+                    cv.fill_rect((r.x + r.w * t).round(), r.y, 1.0, r.h, col);
                 }
             }
+        }
+        PLook::Hit { v, beat, says } => {
+            let base = if *beat { c.accent_beat } else { c.accent };
+            let col = match (says.is_some(), hov) {
+                (true, _) => base.mix(c.bright, 0.5),
+                (_, true) => base.mix(c.bright, 0.15),
+                _ => base,
+            };
+            let h = (r.h * v).max(3.0 * tk.scale).min(r.h);
+            let y = r.bottom() - h;
+            rrect_c(cv, r.x, y, r.w, h, s(2.0), Corners::ALL, col);
+            cv.fill_rect(r.x, y, r.w, tk.sp.x2, col.mix(WHITE, 0.75));
+            if let Some(t) = says {
+                let f = ft(tk, 10.0, 700);
+                let w = text.measure(f.font, t).ceil() + 1.0;
+                // Dans la barre quand elle est assez haute, sinon dessus.
+                let (ty, ink) = if h >= s(18.0) {
+                    (y + s(4.0), INK)
+                } else {
+                    (y - s(14.0), c.bright)
+                };
+                let x = r.x + s(3.0);
+                put(text, cv, f, x, ty, w, s(12.0), t, ink, Align::Left);
+            }
+        }
+        PLook::Nudge(up) => {
+            let k = if *up { Corners::TOP } else { Corners::BOTTOM };
+            let bg = rgb(0x4a, 0x4a, 0x4a);
+            let bg = if hov { tk.hover(bg) } else { bg };
+            rrect_c(cv, r.x, r.y, r.w, r.h, tk.r.ctl, k, bg);
+            rline_c(cv, r.x, r.y, r.w, r.h, tk.r.ctl, 1.0, k, c.seam);
+            let sz = s(12.0);
+            let ic = if *up {
+                Icon::ChevronUp
+            } else {
+                Icon::ChevronDown
+            };
+            let (x, y) = ((r.cx() - sz / 2.0).round(), (r.cy() - sz / 2.0).round());
+            icons.draw(cv, ic, x, y, sz as u16, c.bright, false);
         }
         PLook::Keys { on, tint } => keys(cv, text, tk, r, on, *tint),
     }

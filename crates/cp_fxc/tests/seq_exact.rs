@@ -25,7 +25,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cp_fxc::chords::{Chord, Col, Follow, Hands, How, Key, Prog, QUALS, Spread, carried};
+use cp_fxc::chords::{
+    Chord, Col, Follow, Hands, Hit, How, Key, Prog, QUALS, Rhythm, Spread, carried,
+};
 use cp_fxc::seqclip::{
     self, CHANCE, GATE, NPV, OCT, PITCH, Pattern, Rendered, SLIDE, SLIDE_OVERLAP, TRIG, Take, VEL,
     at,
@@ -532,6 +534,12 @@ fn random_prog(g: &mut Lcg) -> Prog {
                     0 => None,
                     k => Some(Spread::ALL[k as usize - 1]),
                 },
+                oct: if g.chance(60) { 0 } else { g.int(-2, 2) as i8 },
+            })
+            // Range avec une octave, un renversement est choisi.
+            .map(|c| Chord {
+                fix: c.fix || (c.oct != 0 && c.inv > 0),
+                ..c
             })
             .collect(),
         hands: 0,
@@ -572,6 +580,7 @@ fn the_chords_move_the_loop_as_the_jsfx_does() {
                             inv: g.int(0, 3) as u8,
                             fix: false,
                             spr: None,
+                            oct: i as i8 % 5 - 2,
                         })
                         .collect(),
                     hands: 0,
@@ -967,6 +976,245 @@ fn the_chords_play_as_they_are_rendered() {
     }
     eprintln!("seq_exact : {n} notes d'accords comparees au rendu ({both} avec la boucle)");
     assert!(n > 2000 && both > 500, "{n} {both}");
+}
+
+/// Un rythme en coups : sur sa grille, ou libre.
+fn random_rhythm(g: &mut Lcg) -> Rhythm {
+    let grid = [96, 64, 48, 32, 24, 7][g.int(0, 5) as usize];
+    let len = Rhythm::LENS[g.int(0, 2) as usize];
+    let mut hits = Vec::new();
+    for i in 0..1536 / grid {
+        if g.chance(45) {
+            hits.push(Hit {
+                at: (i * grid) as u16,
+                len: g.int(6, 400) as u16,
+                force: g.int(1, 127) as u8,
+            });
+        }
+    }
+    Rhythm { len, hits }.tidy()
+}
+
+/// La demande d'un rythme, telle que la fenetre l'ecrit.
+fn ask_lines(token: u32, r: Option<&Rhythm>) -> Vec<String> {
+    let w = r.map_or(vec![0.0], Rhythm::words);
+    let w: Vec<String> = w.iter().map(f64::to_string).collect();
+    vec![
+        format!("gmem {} {token} {}", seq::ask(token), w.join(" ")),
+        format!("set {} {token}", seq::RHYTHM + 1),
+    ]
+}
+
+/// Le rythme que le sequenceur de la case `z` montre.
+fn shown_of(text: &str, z: usize) -> (f64, Option<Rhythm>) {
+    let at: HashMap<usize, f64> = text
+        .lines()
+        .filter_map(|l| {
+            let (i, v) = l.strip_prefix("gmem ")?.split_once(" = ")?;
+            Some((i.parse().ok()?, v.parse().ok()?))
+        })
+        .collect();
+    let z = seq::shown(z);
+    assert_eq!(at[&z] % 2.0, 0.0, "une ecriture en cours");
+    let r = Rhythm::of_words(|i| at.get(&(z + 2 + i)).copied().unwrap_or(0.0));
+    (at[&(z + 1)], r)
+}
+
+fn show_line(z: usize) -> String {
+    let l: Vec<String> = (0..Rhythm::WORDS + 2)
+        .map(|k| (seq::shown(z) + k).to_string())
+        .collect();
+    format!("gprint {}", l.join(" "))
+}
+
+/// LE RYTHME EN COUPS, contre le JSFX : triolets, triples croches, places
+/// libres, le swing, trois longueurs de motif, des accords plus courts que
+/// lui ; a des blocs de toutes tailles.
+#[test]
+fn the_hits_play_as_they_are_rendered() {
+    let Some(exe) = eelrun() else {
+        eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
+        return;
+    };
+    let mut g = Lcg(0x51_ab_c0de);
+    let mut n = 0;
+    for k in 0..80 {
+        let mut p = random_pattern(&mut g);
+        if k % 2 == 0 {
+            p.set(at::SWING, 0.0);
+        }
+        p.set_prog(&random_prog(&mut g));
+        p.set_hands(&Hands {
+            how: How::Rhythm,
+            ..random_hands(&mut g)
+        });
+        let r = random_rhythm(&mut g);
+        let p = p.hitting(Some(r));
+        let looped = k % 4 == 3;
+        let take = Take {
+            chords: true,
+            looped,
+        };
+        let want = seqclip::clip(&p, 0, take, 120.0);
+        let srate = 24000.0;
+        let spb = srate * 0.5;
+        let frames = (want.beats * spb).round() as i64;
+        let mut lines = play_lines(&p, srate, [32, 64, 97, 128, 512][k % 5], looped);
+        lines.extend(ask_lines(7 + k as u32, p.1.as_ref()));
+        lines.push("play 1".into());
+        lines.push("beat 0".into());
+        lines.push(format!("run {}", frames + 700));
+        lines.push("play 0".into());
+        lines.push("run 600".into());
+        lines.push(show_line(2));
+        lines.push("sent".into());
+        let name = format!("coups_{k}");
+        let text = eel(&exe, &name, &lines);
+        assert!(notes_of(&text).iter().all(|n| n.off.is_some()), "{name}");
+        assert_eq!(shown_of(&text, 2), (7.0 + k as f64, p.1.clone()), "{name}");
+        n += against(&name, &text, &want, spb);
+    }
+    eprintln!("seq_exact : {n} notes d'un rythme en coups comparees au rendu");
+    assert!(n > 4000, "{n}");
+}
+
+/// UN RYTHME VOYAGE AVEC SON PATTERN : une variation l'emporte, un autre
+/// pattern a le sien, une copie le prend, Clear le rend aux seize pas ; le
+/// projet le garde, une demande pas encore lue comprise.
+#[test]
+fn a_rhythm_belongs_to_its_pattern() {
+    let Some(exe) = eelrun() else {
+        eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
+        return;
+    };
+    let mut g = Lcg(77);
+    let [a, b, c] = [0; 3].map(|_| random_rhythm(&mut g));
+    let p = Pattern::defaults();
+    let mut w = Work::new("rythmes");
+    let (one, two) = (w.file("un.bin"), w.file("deux.bin"));
+    let ask = |n: u32, op: u32, arg: u32| format!("set 223 {}", n * 4096 + op * 256 + arg);
+    let mut lines = play_lines(&p, 12000.0, 64, false);
+    lines.push("run 64".into());
+    lines.push(show_line(2));
+    let text = eel(&exe, "rythme_aucun", &lines);
+    assert_eq!(shown_of(&text, 2), (0.0, None));
+    let mut step = |l: Vec<String>, want: &Rhythm, token: f64| {
+        lines.pop();
+        lines.extend(l);
+        lines.push("run 64".into());
+        lines.push(show_line(2));
+        let text = eel(&exe, "rythme_pas", &lines);
+        assert_eq!(shown_of(&text, 2), (token, Some(want.clone())));
+    };
+    step(ask_lines(70, Some(&a)), &a, 70.0);
+    // Le pattern 4 nait de lui, puis prend le sien.
+    step(vec![ask(1, 1, 3)], &a, 70.0);
+    step(ask_lines(71, Some(&b)), &b, 71.0);
+    step(vec![ask(2, 1, 0)], &a, 71.0);
+    step(vec![ask(3, 1, 3)], &b, 71.0);
+    // Copie du 1 sur le 4 ; puis Clear du 1.
+    step(vec![ask(4, 2, 3)], &a, 71.0);
+    step(ask_lines(72, Some(&b)), &b, 72.0);
+    step(vec![ask(5, 3, 0)], &b, 72.0);
+    // Range : une demande que le fil audio n'a pas lue y est.
+    lines.pop();
+    lines.push(format!("save {}", one.display()));
+    lines.extend(ask_lines(73, Some(&c)));
+    lines.push(format!("save {}", two.display()));
+    eel(&exe, "rythme_range", &lines);
+    let bank = |f: &Path| seqclip::bank_of_ser(&std::fs::read(f).unwrap()).unwrap();
+    let r = |b: &seqclip::Bank, k: usize| b.pats[k].as_ref().unwrap().1.clone();
+    let (x, y) = (bank(&one), bank(&two));
+    assert_eq!((x.cur, r(&x, 0), r(&x, 3)), (3, None, Some(b.clone())));
+    assert_eq!((r(&y, 0), r(&y, 3)), (None, Some(c.clone())));
+    // Relu : le jeton du curseur ne se rejoue pas, meme si sa case dit autre
+    // chose ; la demande suivante passe.
+    let mut lines = play_lines(&p, 12000.0, 64, false);
+    lines.push(format!("load {}", two.display()));
+    lines.extend(ask_lines(73, Some(&a)));
+    lines.push("run 64".into());
+    lines.push(show_line(2));
+    let text = eel(&exe, "rythme_relu", &lines);
+    assert_eq!(shown_of(&text, 2), (73.0, Some(c)));
+    lines.pop();
+    lines.extend(ask_lines(74, Some(&a)));
+    lines.push("run 64".into());
+    lines.push(show_line(2));
+    let text = eel(&exe, "rythme_suite", &lines);
+    assert_eq!(shown_of(&text, 2), (74.0, Some(a)));
+}
+
+/// UN GESTE SUR LE RYTHME s'entend sans attendre le curseur : la case porte
+/// son jeton ; le lacher l'ecrit pour de bon. Vingt gestes en pleine lecture
+/// ne laissent pas une note tenue, et apres le dernier c'est le rendu.
+#[test]
+fn a_gesture_on_the_hits_is_heard_at_once() {
+    let Some(exe) = eelrun() else {
+        eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
+        return;
+    };
+    let mut g = Lcg(0xacc0);
+    let live = |t: u32, r: &Rhythm| {
+        let mut l = ask_lines(t, Some(r));
+        l.pop();
+        l.push(format!("gmem {} {t}", seq::zone(2) + seq::Z_RHYTHM));
+        l
+    };
+    for k in 0..12 {
+        let mut p = random_pattern(&mut g);
+        p.set(at::SWING, 0.0);
+        p.set_prog(&random_prog(&mut g));
+        p.set_hands(&Hands {
+            how: How::Rhythm,
+            ..random_hands(&mut g)
+        });
+        let [a, b] = [0; 2].map(|_| random_rhythm(&mut g));
+        let mut lines = play_lines(&p, 24000.0, [32, 64, 97, 512][k % 4], false);
+        lines.extend(ask_lines(10, Some(&a)));
+        lines.push("run 600".into());
+        // Dans la main : montre, sans le curseur.
+        lines.extend(live(11, &b));
+        lines.push("run 600".into());
+        lines.push(show_line(2));
+        let text = eel(&exe, &format!("geste_{k}"), &lines);
+        assert_eq!(shown_of(&text, 2), (11.0, Some(b.clone())), "geste {k}");
+        lines.pop();
+        lines.push("play 1".into());
+        lines.push("beat 0".into());
+        for t in 12..32 {
+            lines.push(format!("run {}", g.int(300, 9000)));
+            lines.extend(live(t, &random_rhythm(&mut g)));
+        }
+        lines.push("run 3000".into());
+        // Lache.
+        lines.push(format!("gmem {} 0", seq::zone(2) + seq::Z_RHYTHM));
+        lines.extend(ask_lines(32, Some(&a)));
+        lines.push("run 3000".into());
+        lines.push(show_line(2));
+        lines.push("play 0".into());
+        lines.push("run 600".into());
+        lines.push("sent".into());
+        let text = eel(&exe, &format!("gestes_{k}"), &lines);
+        assert_eq!(shown_of(&text, 2), (32.0, Some(a.clone())), "gestes {k}");
+        let l = notes_of(&text);
+        assert!(l.iter().all(|n| n.off.is_some()), "gestes {k}");
+        // Rejoue du debut : le rendu.
+        let take = Take {
+            chords: true,
+            looped: false,
+        };
+        let want = seqclip::clip(&p.clone().hitting(Some(a)), 0, take, 120.0);
+        let at = lines.len() - 2;
+        lines.truncate(at);
+        lines.extend(["play 0", "run 5120", "sent"].map(String::from));
+        let past = notes_of(&eel(&exe, &format!("gestes_{k}"), &lines)).len();
+        lines.pop();
+        lines.extend(["play 1".into(), "beat 0".into()]);
+        lines.push(format!("run {}", (want.beats * 12000.0).round() as i64));
+        lines.extend(["play 0", "run 600", "sent"].map(String::from));
+        let n = notes_of(&eel(&exe, &format!("gestes_{k}"), &lines)).len() - past;
+        assert_eq!(n, want.notes.len(), "gestes {k}");
+    }
 }
 
 /// Les hauteurs qui sonnent a la frame `t`.

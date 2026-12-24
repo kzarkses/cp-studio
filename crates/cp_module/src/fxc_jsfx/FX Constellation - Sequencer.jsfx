@@ -226,29 +226,29 @@ slider223:seq_preq=0<0,4194303,1>-Pattern Request
 slider224:seq_pnote=1<0,10,1{Off,C-1,C0,C1,C2,C3,C4,C5,C6,C7,C8}>Pattern Notes
 slider225:seq_pq=0<0,4,1{Now,Next Beat,Next Bar,Pattern End,Chords End}>Pattern Change
 slider226:seq_pch=0<0,1023,1>-Chords Channel (internal)
-slider227:seq_ptok=0<0,16777215,1>-Unused (internal)
+slider227:seq_rtok=0<0,16777215,1>-Rhythm (internal)
 slider228:seq_arpm=0<0,5,1{Up,Down,Up/Down,Down/Up,As Played,Random}>Arp Order
 slider229:seq_arpo=1<1,4,1>Arp Octaves
 slider230:seq_arpl=0<0,1,1{Off,On}>Arp Latch
 slider231:seq_chon=1<0,4095,1>-Chords
 slider232:seq_chlaw=0<0,2,1{Key,Tones,Shift}>-Chords Follow
 slider233:seq_chn=0<0,16,1>-Chords Count
-slider234:seq_ch1=0<0,8388607,1>-Chord 1
-slider235:seq_ch2=0<0,8388607,1>-Chord 2
-slider236:seq_ch3=0<0,8388607,1>-Chord 3
-slider237:seq_ch4=0<0,8388607,1>-Chord 4
-slider238:seq_ch5=0<0,8388607,1>-Chord 5
-slider239:seq_ch6=0<0,8388607,1>-Chord 6
-slider240:seq_ch7=0<0,8388607,1>-Chord 7
-slider241:seq_ch8=0<0,8388607,1>-Chord 8
-slider242:seq_ch9=0<0,8388607,1>-Chord 9
-slider243:seq_ch10=0<0,8388607,1>-Chord 10
-slider244:seq_ch11=0<0,8388607,1>-Chord 11
-slider245:seq_ch12=0<0,8388607,1>-Chord 12
-slider246:seq_ch13=0<0,8388607,1>-Chord 13
-slider247:seq_ch14=0<0,8388607,1>-Chord 14
-slider248:seq_ch15=0<0,8388607,1>-Chord 15
-slider249:seq_ch16=0<0,8388607,1>-Chord 16
+slider234:seq_ch1=0<0,16777215,1>-Chord 1
+slider235:seq_ch2=0<0,16777215,1>-Chord 2
+slider236:seq_ch3=0<0,16777215,1>-Chord 3
+slider237:seq_ch4=0<0,16777215,1>-Chord 4
+slider238:seq_ch5=0<0,16777215,1>-Chord 5
+slider239:seq_ch6=0<0,16777215,1>-Chord 6
+slider240:seq_ch7=0<0,16777215,1>-Chord 7
+slider241:seq_ch8=0<0,16777215,1>-Chord 8
+slider242:seq_ch9=0<0,16777215,1>-Chord 9
+slider243:seq_ch10=0<0,16777215,1>-Chord 10
+slider244:seq_ch11=0<0,16777215,1>-Chord 11
+slider245:seq_ch12=0<0,16777215,1>-Chord 12
+slider246:seq_ch13=0<0,16777215,1>-Chord 13
+slider247:seq_ch14=0<0,16777215,1>-Chord 14
+slider248:seq_ch15=0<0,16777215,1>-Chord 15
+slider249:seq_ch16=0<0,16777215,1>-Chord 16
 slider250:seq_chp=-1<-1,2047,0.001>-Chord Position
 slider251:seq_cf=0<0,31,1>-Chords Player
 slider252:seq_cstr=0.35<0,1,0.001>Chords Strum
@@ -318,6 +318,13 @@ GLT   = 12576;
 EVQ   = 12608; // 256 x 4 : nos evenements du bloc, dans l'ordre des dates
 REF   = 13632; // 16 x 128 : combien des notres tiennent chaque note
 RON   = 15680; // 16 x 128 : la date de son debut
+CHU   = 17728; // 17 : l'octave a lui de chaque accord (-2..2)
+VAU   = 17760; // 17 x 8 : ses notes serrees sans son reglage a lui (d'ou part le suivant)
+RHB   = 17920; // 16 x RHS : le rythme de chaque pattern (`rh_*`)
+RHT   = 20480; // RHS : celui qu'ecrit @serialize (a lui seul)
+RHS   = 160;   // 0 : 0 les pas des curseurs, 1 une liste ; 1 : sa longueur ; 2 : le compte ; puis (place + 2048 longueur, force)
+RHM   = 64;    // les coups d'un rythme, au plus
+RHG   = 4456448; // gmem : 64 demandes de RHS cases, puis le rythme montre par chaque sequenceur
 QTB[32] = 3; QTB[33] = 0; QTB[34] = 0; QTB[35] = 4; QTB[36] = 2; QTB[37] = 7; QTB[38] = 4;
 QTB[48] = 3; QTB[49] = 0; QTB[50] = 0; QTB[51] = 3; QTB[52] = 2; QTB[53] = 7; QTB[54] = 4;
 QTB[64] = 3; QTB[65] = 0; QTB[66] = 0; QTB[67] = 3; QTB[68] = 2; QTB[69] = 6; QTB[70] = 4;
@@ -625,6 +632,7 @@ loop(12, DEG[i] = i; i += 1;);
 // Les accords : rien ne sonne, rien n'est calcule, aucune grille suivie.
 cp_n = 0; cp_hold = -1; cp_id = -2; cp_was = 0; cp_chase = 0; pd_n = 0; pd_i = 0;
 cv_d = 1; cv_m = 0; cv_hp = -1; cv_rt = -99; cv_tr = 0; VOB[17 * 8] = 0; VZ[0] = 0; ACN[0] = 0;
+c_sub = 0; c_ns = 0; rh_pub = 1;
 c_last = -1; lp_was = 0; gl_on = 0; gl_was = 0; gl_v = -1; gl_b = -1; gl_d = 0; gl_ok = 0; gl_h = -1;
 gp_d = 2; gp_e = 0; gp_s = 0; gp_p = -1; gp_pa = -1; ch_new = 0;
 i = 0;
@@ -639,6 +647,9 @@ pt_boot < 0.5 ? (
   ar_n = 0; ar_phys = 0; ar_i = 0; ar_srt = 0; ar_lat = 0; ar_qn = 0; ar_qi = 0; ar_lnm = -1;
   i = 0;
   loop(128, ARK[i] = 0; i += 1;);
+  i = 0;
+  loop(16, RHB[i * RHS] = 0; i += 1;);
+  rh_tok = 0; rh_say = 0; rh_live = 0; rh_ver = 0;
   pt_boot = 1;
 );
 
@@ -692,8 +703,22 @@ function ch_semi(d) local(oc) ( oc = floor(d / 7); oc * 12 + PSC[d - oc * 7]; );
 
 // La suite candidate (CHW, n accords) devient celle qui joue. `ch_len` : sa
 // duree en seiziemes (0 : rien a suivre).
+// A partir de 8388608, il porte son octave (`Chord::pack`) : base mixte
+// 7 x 8 x 29 x 64 x 5 x 4 x 4.
 function ch_unpack(v, i) local(e) (
   e = CHD + i * 4;
+  CHU[i] = 0;
+  v >= 8388608 ? (
+    v -= 8388608;
+    e[0] = v % 7; v = floor(v / 7);
+    e[1] = (v & 7) - 3; v = floor(v / 8);
+    e[2] = v % 29; v = floor(v / 29);
+    e[3] = (v & 63) + 1; v = floor(v / 64);
+    CHO[i] = v % 5 - 1; v = floor(v / 5);
+    CHI[i] = max(0, CHO[i]);
+    CHS[i] = v & 3; v = floor(v / 4);
+    CHU[i] = v < 2 ? v - 2 : v - 1;
+  ) : (
   e[0] = min(v & 7, 6);
   e[1] = ((v >> 3) & 7) - 3;
   e[2] = min((v >> 6) & 31, 28);
@@ -701,6 +726,12 @@ function ch_unpack(v, i) local(e) (
   CHI[i] = (v >> 18) & 3;
   CHO[i] = (CHI[i] > 0 || ((v >> 20) & 1)) ? CHI[i] : -1;
   CHS[i] = (v >> 21) & 3;
+  );
+);
+
+// La duree d'un accord range, en seiziemes.
+function ch_dur(v) (
+  v >= 8388608 ? (floor((v - 8388608) / 1624) & 63) + 1 : max(1, min(64, (v >> 11) & 127));
 );
 
 function ch_load(n) local(i v) (
@@ -778,7 +809,7 @@ function ch_sync(t, how) local(n i v f same p a k) (
       p -= a;
       i = ch_carry(i, n);
       k = 0;
-      loop(i, p += max(1, min(64, (CHW[k] >> 11) & 127)); k += 1;);
+      loop(i, p += ch_dur(CHW[k]); k += 1;);
       ch_org = ch_16(t) - p;
     );
     ch_load(n);
@@ -1036,12 +1067,21 @@ function cv_play(i, tr) local(b d n sp j r) (
   loop(n, d[j] = max(0, min(127, d[j] + tr)); j += 1;);
 );
 
-function cv_one(i, pb, tr) ( cv_voice(i, CHO[i] >= 0 ? CHO[i] : ((hp >> 7) & 7) - 1, pb, VOB + i * 8); cv_play(i, tr); );
+// Ses notes, son reglage a lui compris : un renversement choisi ne depend que
+// de l'accord (au plus pres du milieu), puis son octave. `VAU` garde celles
+// qu'il aurait sans : le suivant part de la, il ne bouge pas.
+function cv_one(i, pb, tr) local(b j) (
+  b = VOB + i * 8;
+  cv_voice(i, ((hp >> 7) & 7) - 1, pb, VAU + i * 8);
+  CHO[i] >= 0 ? cv_voice(i, CHO[i], VZ, b) : memcpy(b, VAU + i * 8, 8);
+  CHU[i] != 0 ? ( j = 1; loop(b[0], b[j] += 12 * CHU[i]; j += 1;); );
+  cv_play(i, tr);
+);
 
 // La suite entiere : chaque accord part de celui d'avant.
 function cv_all() local(i) (
   i = 0;
-  loop(ch_n, cv_one(i, i > 0 ? VOB + (i - 1) * 8 : VZ, cp_tr); i += 1;);
+  loop(ch_n, cv_one(i, i > 0 ? VAU + (i - 1) * 8 : VZ, cp_tr); i += 1;);
 );
 
 // ---- ce qui sonne ------------------------------------------------------------
@@ -1099,7 +1139,7 @@ function cp_strike(o, i, f, len) local(b n v k e g gap) (
     k += 1;
   );
   cp_n = n;
-  memcpy(VOB + 17 * 8, VOB + i * 8, 8);
+  memcpy(VOB + 17 * 8, VAU + i * 8, 8);
 );
 
 // La force du pas p de Rhythm (0..7).
@@ -1108,15 +1148,94 @@ function cp_lv(p) (
   p < 8 ? (floor(seq_cra + 0.5) >> (p * 3)) & 7 : (floor(seq_crb + 0.5) >> ((p - 8) * 3)) & 7;
 );
 
-// La date du seizieme k (noires) : le swing de la boucle retarde les impairs.
-function c_date(k) ( (k + (m_mod(k, 2) > 0.5 ? seq_swing * 0.005 : 0)) * 0.25; );
+// La date de la place x (en seiziemes, fraction comprise), en noires : le swing
+// de la boucle retarde les impairs ; ce qui tombe entre deux s'etire avec eux.
+function c_date(x) local(k f w) (
+  k = floor(x); f = x - k; w = seq_swing * 0.005;
+  (m_mod(k, 2) > 0.5 ? k + w + f * (1 - w) : k + f * (1 + w)) * 0.25;
+);
+
+// ---- LE RYTHME EN COUPS (`chords::Rhythm`) -----------------------------------
+// Un coup : sa place, sa longueur (en 48es de seizieme, 768 par mesure), sa
+// force (1..127). Un pattern sans liste joue les seize pas de ses curseurs.
+// ⚠ PLUS UN CURSEUR DE LIBRE : la liste vient par gmem (une demande : son jeton
+// en tete, puis la liste), et `seq_rtok`, ecrit apres, dit de la lire ; elle
+// voyage avec les patterns (@serialize).
+function rh_set(d, z) local(n k) (
+  n = max(0, min(RHM, floor(gmem[z + 2] + 0.5)));
+  d[0] = gmem[z] > 0.5; d[1] = max(384, min(1536, floor(gmem[z + 1] / 384 + 0.5) * 384)); d[2] = n;
+  k = 3;
+  loop(2 * n, d[k] = gmem[z + k]; k += 1;);
+);
+function rh_req(t) ( RHG + (t & 63) * (RHS + 1); );
+function rh_get(t) local(z) (
+  z = rh_req(t);
+  (t > 0 && gmem[z] == t) ? rh_set(RHB + pt_cur * RHS, z + 1);
+  rh_say = t; rh_pub = 1;
+);
+// Un geste en cours dit son jeton dans la case du sequenceur, sans curseur :
+// il s'entend, et ne laisse qu'un pas d'annulation, au lacher.
+function rh_take() local(t) (
+  t = gmem[zp + 140];
+  t != rh_live ? ( rh_live = t; t > 0 ? rh_get(t); );
+  seq_rtok != rh_tok ? ( rh_tok = seq_rtok; rh_get(rh_tok); );
+);
+// Ce que la fenetre en lit : la version (impaire : on y ecrit), le jeton, la
+// liste du pattern courant.
+function rh_show() local(z b k) (
+  z = RHG + 16384 + zp_c * (RHS + 2);
+  (rh_pub || gmem[z] != rh_ver) ? (
+    rh_pub = 0; b = RHB + pt_cur * RHS;
+    rh_ver = (gmem[z] | 1) + 2;
+    gmem[z] = rh_ver; gmem[z + 1] = rh_say; k = 0;
+    loop(b[0] ? 3 + 2 * b[2] : 1, gmem[z + 2 + k] = b[k]; k += 1;);
+    rh_ver += 1; gmem[z] = rh_ver;
+  );
+);
+function rh_copy(a, b) ( memcpy(RHB + b * RHS, RHB + a * RHS, RHS); );
+
+// La place du seizieme k dans la suite, en 48es, et le debut de son motif.
+function rh_at(k) local(p) ( p = k - ch_org; p -= floor(p / ch_len) * ch_len; p * 48; );
+
+// LE PROCHAIN COUP hors de la grille des seiziemes, dans celui qui court : son
+// 48e (0 : aucun).
+function rh_next() local(b q m d k) (
+  b = RHB + pt_cur * RHS; m = 48;
+  (cp_mode == 2 && b[0] && ch_len > 0) ? (
+    q = rh_at(c_last); q -= floor(q / b[1]) * b[1]; k = 3;
+    loop(b[2],
+      d = (b[k] & 2047) - q;
+      (d > c_sub && d < m) ? ( m = d; );
+      k += 2;
+    );
+  );
+  m < 48 ? m : 0;
+);
+
+// Apres un saut a la date t : les coups deja passes de ce seizieme.
+function rh_seek(t) ( c_sub = 0; while (c_sub < 47 && c_date(c_last + (c_sub + 1) / 48) < t - 0.000001) ( c_sub += 1; ); );
+
+// Le coup au 48e s du seizieme k, a l'offset o ; il s'arrete avec son accord.
+function cp_hit(k, s, o) local(b p q j n) (
+  b = RHB + pt_cur * RHS;
+  p = rh_at(k) + s; q = p - floor(p / b[1]) * b[1];
+  j = 3;
+  loop(b[2],
+    (b[j] & 2047) == q ? (
+      ch_find(floor(p / 48));
+      n = min(floor(b[j] / 2048), (ch_fa + CHD[ch_fi * 4 + 3]) * 48 - p);
+      cp_strike(o, ch_fi, b[j + 1] / 127, max(0.0625, (c_date(k + (s + n) / 48) - c_date(k + s / 48)) * seq_cgate) * spb_s);
+    );
+    j += 2;
+  );
+);
 
 // Le seizieme k de la suite, a l'offset o.
 function cp_step(k, o) local(p q n lv run) (
   p = k - ch_org; p -= floor(p / ch_len) * ch_len;
   ch_find(p);
   q = p - ch_fa; n = CHD[ch_fi * 4 + 3];
-  cp_mode == 2 ? (
+  (cp_mode == 2 && RHB[pt_cur * RHS]) ? cp_hit(k, 0, o) : cp_mode == 2 ? (
     lv = cp_lv(p);
     lv > 0 ? (
       run = 1;
@@ -1164,7 +1283,7 @@ function cp_morph(t) local(l b n i k e f en v p) (
       );
       k += 1;
     );
-    memcpy(VOB + 17 * 8, VOB + ch_fi * 8, 8);
+    memcpy(VOB + 17 * 8, VAU + ch_fi * 8, 8);
   );
 );
 
@@ -1196,6 +1315,7 @@ function pd_chord(v, pb, tr) local(i) (
     ch_unpack(v, 16);
     i >= 0 ? (
       memcpy(VOB + 16 * 8, VOB + i * 8, 8);
+      memcpy(VAU + 16 * 8, VAU + i * 8, 8);
       cv_play(16, tr);
     ) : cv_one(16, pb, tr);
     v;
@@ -1233,7 +1353,7 @@ function pd_arp(o, id, v, f) local(k n e b) (
     ACN[0] = 0; cp_hold = -1; cp_id = -2; ch_i = -1;
     f > 0 ? ( v = pd_chord(v, VOB + 17 * 8, 0); v < 0 ? ( f = 0; ); );
     f > 0 ? (
-      memcpy(VOB + 17 * 8, VOB + 16 * 8, 8);
+      memcpy(VOB + 17 * 8, VAU + 16 * 8, 8);
       b = VOP + 16 * 10; k = 1;
       loop(b[0],
         ar_qn < 256 ? ( e = ARQ + ar_qn * 4; e[0] = o; e[1] = 144; e[2] = b[k]; e[3] = 100; ar_qn += 1; );
@@ -1321,8 +1441,8 @@ function zp_claim() local(z) (
     z = CHG + zp_c * 256;
     gmem[z + 8] = zp_k;
     gmem[z + 1] = 0; gmem[z + 3] = 0; gmem[z + 4] = 0; gmem[z + 5] = 0; gmem[z + 6] = 0;
-    gmem[z + 160] = 0; gmem[z + 201] = 0; gmem[z + 220] = 0;
-    zp_pad = 0; gp_d = 2; gp_p = -1; gl_c = -1;
+    gmem[z + 160] = 0; gmem[z + 201] = 0; gmem[z + 220] = 0; gmem[z + 140] = 0;
+    rh_live = 0; rh_pub = 1; zp_pad = 0; gp_d = 2; gp_p = -1; gl_c = -1;
   );
   zp = z;
   seq_pch = zp_c;
@@ -1443,9 +1563,9 @@ function cp_block(t) local(l act) (
   act != cp_was ? (
     cp_was = act;
     act ? ( cp_chase = 1; ) : cp_hush(0);
-    c_last = ceil(t * 4 - 0.000001) - 1;
+    c_last = ceil(t * 4 - 0.000001) - 1; rh_seek(t);
   );
-  act ? 0 : ( c_last = ceil(t * 4 - 0.000001) - 1; );
+  act ? 0 : ( c_last = ceil(t * 4 - 0.000001) - 1; rh_seek(t); );
   l = ch_near(transp + in_tr);
   (cv_d || hp != cv_hp || rt != cv_rt || l != cp_tr) ? (
     cp_tr = l; cv_hp = hp; cv_rt = rt; cv_d = 0; cv_m = 1;
@@ -1609,7 +1729,7 @@ function seq_reset(t) local(L) (
   // d'accords se compte a nouveau du temps 0.
   ar_i = 0;
   ch_org = gl_on ? GLB[2] : 0;
-  c_last = ceil(t * 4 - 0.000001) - 1;
+  c_last = ceil(t * 4 - 0.000001) - 1; rh_seek(t);
   cp_chase = 1; gp_d = 2;
 );
 
@@ -1620,6 +1740,7 @@ function seq_reset(t) local(L) (
 function pt_save(n) local(i b) (
   b = PATM + n * 256; i = 0;
   loop(NPV, b[i] = slider(PATP[i]); i += 1;);
+  n != pt_cur ? rh_copy(pt_cur, n);
   pt_mask |= (1 << n);
 );
 
@@ -1627,6 +1748,7 @@ function pt_save(n) local(i b) (
 function pt_load(n) local(i b) (
   b = PATM + n * 256; i = 0;
   loop(NPV, slider(PATP[i]) = b[i]; i += 1;);
+  rh_pub = 1;
   rev += 1;
   sliderchange(-1);
 );
@@ -1634,6 +1756,7 @@ function pt_load(n) local(i b) (
 function pt_defs(n) local(i b) (
   b = PATM + n * 256; i = 0;
   loop(NPV, b[i] = PDEF[i]; i += 1;);
+  RHB[n * RHS] = 0; rh_pub = 1;
   pt_mask |= (1 << n);
 );
 
@@ -1654,6 +1777,7 @@ function pt_copy(a, b) local(i) (
   (a != b && ((pt_mask >> a) & 1)) ? (
     i = 0;
     loop(NPV, PATM[b * 256 + i] = PATM[a * 256 + i]; i += 1;);
+    rh_copy(a, b);
     pt_mask |= (1 << b);
     b == pt_cur ? pt_load(b);
     );
@@ -1833,7 +1957,8 @@ function ov_upto(o) local(e t) (
 // Les dates du prochain pas de la boucle et du prochain seizieme des accords.
 function cx_next() (
   tl = lp_on ? tsw(k_last + 1) : 1000000000;
-  tc = cp_was ? c_date(c_last + 1) : 1000000000;
+  c_ns = cp_was ? rh_next() : 0;
+  tc = cp_was ? c_date(c_ns ? c_last + c_ns / 48 : c_last + 1) : 1000000000;
 );
 
 function fire(k, o) local(tT on pr nt vl sl gt dist L) (
@@ -2032,7 +2157,9 @@ src = 0;
 // dupliquee, annulation) : la derniere demande est dans le slider, la rejouer
 // relirait une boite perimee. Une instance NEUVE (posee par Lua) execute la
 // sienne : c'est ainsi qu'une mise a niveau lui rend ses patterns.
-pt_ser > 0.5 ? ( pt_lreq = seq_preq; pt_ser = 0; );
+pt_ser > 0.5 ? ( pt_lreq = seq_preq; rh_tok = seq_rtok; rh_say = rh_tok; rh_pub = 1; pt_ser = 0; );
+// Avant la demande : la liste est celle du pattern qu'on edite.
+rh_take();
 seq_preq != pt_lreq ? (
   pt_lreq = seq_preq;
   pq_v = m_mod(floor(seq_preq + 0.5), 4096);
@@ -2119,6 +2246,8 @@ lp_on != lp_was ? (
     ar_i = 0;
   ); ) : note_kill(0);
 );
+rh_take();
+rh_show();
 gp_tell(b0);
 cp_block(b0);
 
@@ -2153,8 +2282,13 @@ src != 0 ? (
       o < 0 ? ( o = 0; );
       o > samplesblock - 1 ? ( o = samplesblock - 1; );
       pd_upto(o);
-      c_last += 1;
-      cp_hold < 0 ? cp_step(c_last, o);
+      c_ns ? (
+        c_sub = c_ns;
+        cp_hold < 0 ? cp_hit(c_last, c_sub, o);
+      ) : (
+        c_last += 1; c_sub = 0;
+        cp_hold < 0 ? cp_step(c_last, o);
+      );
     ) : (
     k = k_last + 1;
     // Au plus proche, pas par troncature : une date exacte relue a 1e-12 sous
@@ -2287,18 +2421,48 @@ file_avail(0) >= 0 ? (
       );
       s_k += 1;
     );
+    // LES RYTHMES EN COUPS (depuis la version 2), dans le meme ordre.
+    s_k = 0;
+    loop(16,
+      s_b = RHB + s_k * RHS; s_b[0] = 0;
+      (s_ver > 1.5 && ((s_msk >> s_k) & 1)) ? (
+        s_x = 0; file_var(0, s_x);
+        s_x > 0.5 ? (
+          s_x = 768; file_var(0, s_x); s_b[1] = max(384, min(1536, floor(s_x / 384 + 0.5) * 384));
+          s_x = 0; file_var(0, s_x); s_b[2] = max(0, min(RHM, floor(s_x + 0.5)));
+          s_i = 0;
+          loop(2 * s_b[2], s_x = 0; file_var(0, s_x); s_b[3 + s_i] = s_x; s_i += 1;);
+          s_b[0] = 1;
+        );
+      );
+      s_k += 1;
+    );
     pt_cur = s_cur; pt_mask = s_msk; pt_pend = -1; pt_at = -1;
     pt_ser = 1;
   );
 ) : (
   // Le courant d'abord dans sa case : c'est elle qui s'ecrit.
   pt_save(pt_cur);
-  s_mk = 7301; s_ver = 1; s_nv = NPV; s_cur = pt_cur; s_msk = pt_mask;
+  s_mk = 7301; s_ver = 2; s_nv = NPV; s_cur = pt_cur; s_msk = pt_mask;
   file_var(0, s_mk); file_var(0, s_ver); file_var(0, s_nv);
   file_var(0, s_cur); file_var(0, s_msk);
   s_k = 0;
   loop(16,
     ((s_msk >> s_k) & 1) ? file_mem(0, PATM + s_k * 256, NPV);
+    s_k += 1;
+  );
+  // ⚠ UNE DEMANDE QUE @block N'A PAS ENCORE LUE est dans l'etat qu'on range :
+  // un pas d'annulation la prend juste apres son ecriture.
+  s_k = 0;
+  loop(16,
+    ((s_msk >> s_k) & 1) ? (
+      s_b = RHB + s_k * RHS;
+      (s_k == pt_cur && seq_rtok != rh_tok && seq_rtok > 0 && gmem[rh_req(seq_rtok)] == seq_rtok) ? (
+        rh_set(RHT, rh_req(seq_rtok) + 1); s_b = RHT;
+      );
+      s_x = s_b[0]; file_var(0, s_x);
+      s_b[0] ? file_mem(0, s_b + 1, 2 + 2 * s_b[2]);
+    );
     s_k += 1;
   );
 );

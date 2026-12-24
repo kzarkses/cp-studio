@@ -38,7 +38,11 @@ pub const LONGEST: u8 = 64;
 /// Une mesure.
 pub const BAR: u8 = 16;
 /// Le plus grand accord range ([`Chord::pack`]).
-pub const PACK_MAX: f64 = 8_388_607.0;
+pub const PACK_MAX: f64 = 16_777_215.0;
+/// A partir d'ici, un accord range porte son octave.
+const PACK_OCT: u32 = 8_388_608;
+/// Les octaves d'un accord, dans l'ordre ou elles se rangent.
+const OCTS: [i8; 4] = [-2, -1, 1, 2];
 
 /// Les qualites que l'accord prend a la gamme : la triade, la septieme.
 pub const TRI: u8 = 0;
@@ -156,6 +160,8 @@ pub struct Chord {
     pub fix: bool,
     /// Son ecart a lui ([`Spread`]) ; aucun : celui de tous.
     pub spr: Option<Spread>,
+    /// Son octave a lui (-2..=2), en plus de celle de tous.
+    pub oct: i8,
 }
 
 /// L'ecart des notes jouees.
@@ -191,6 +197,7 @@ impl Chord {
             inv: 0,
             fix: false,
             spr: None,
+            oct: 0,
         }
     }
 
@@ -199,11 +206,12 @@ impl Chord {
         (self.fix || self.inv > 0).then_some(self.inv)
     }
 
-    /// Le meme, a ce renversement (aucun : celui de tous).
+    /// Le meme, a ce renversement (aucun : celui de tous, a sa hauteur).
     pub fn at_inv(self, inv: Option<u8>) -> Chord {
         Chord {
             inv: inv.unwrap_or(0).min(3),
             fix: inv.is_some(),
+            oct: if inv.is_some() { self.oct } else { 0 },
             ..self
         }
     }
@@ -216,7 +224,27 @@ impl Chord {
     /// Ce que son curseur range : `degre + 8 (alteration + 3) + 64 qualite +
     /// 2048 duree + 262144 renversement + 1048576 fondamentale choisie +
     /// 2097152 (ecart + 1)` : 23 bits, un nombre exact partout.
+    ///
+    /// A une octave a lui, il lui faudrait 26 bits, plus qu'un curseur n'en
+    /// rend exactement : il se range alors en base mixte, au-dessus de
+    /// [`PACK_OCT`] (`ch_unpack` du JSFX). Les autres ne changent pas.
     pub fn pack(&self) -> f64 {
+        if let Some(o) = OCTS.iter().position(|o| *o == self.oct.clamp(-2, 2)) {
+            let own = self.own_inv().map_or(0, |i| u32::from(i.min(3)) + 1);
+            let spr = self.spr.map_or(0, |s| s as u32 + 1);
+            let v = [
+                (o as u32, 4),
+                (spr, 4),
+                (own, 5),
+                (u32::from(self.n.clamp(1, LONGEST)) - 1, 64),
+                (u32::from(self.q).min(QUALS.len() as u32 - 1), 29),
+                ((i32::from(self.alt.clamp(-3, 4)) + 3) as u32, 8),
+                (u32::from(self.d.min(6)), 7),
+            ]
+            .into_iter()
+            .fold(0, |a, (x, n)| a * n + x);
+            return f64::from(PACK_OCT + v);
+        }
         f64::from(self.d.min(6))
             + 8.0 * f64::from(i32::from(self.alt.clamp(-3, 4)) + 3)
             + 64.0 * f64::from(self.q.min(QUALS.len() as u8 - 1))
@@ -228,6 +256,32 @@ impl Chord {
 
     pub fn unpack(v: f64) -> Chord {
         let v = (v + 0.5).floor().clamp(0.0, PACK_MAX) as u32;
+        if let Some(mut v) = v.checked_sub(PACK_OCT) {
+            let mut next = |n: u32| {
+                let x = v % n;
+                v /= n;
+                x
+            };
+            let (d, alt, q, n, own, spr, o) = (
+                next(7),
+                next(8),
+                next(29),
+                next(64),
+                next(5),
+                next(4),
+                next(4),
+            );
+            return Chord {
+                d: d as u8,
+                alt: alt as i8 - 3,
+                q: q as u8,
+                n: n as u8 + 1,
+                inv: own.saturating_sub(1) as u8,
+                fix: own > 0,
+                spr: spr.checked_sub(1).map(|k| Spread::ALL[k as usize]),
+                oct: OCTS[o as usize],
+            };
+        }
         Chord {
             d: (v & 7).min(6) as u8,
             alt: ((v >> 3) & 7) as i8 - 3,
@@ -239,6 +293,7 @@ impl Chord {
                 0 => None,
                 k => Some(Spread::ALL[k as usize - 1]),
             },
+            oct: 0,
         }
     }
 }
@@ -411,6 +466,176 @@ impl Hands {
         ((1.0 + 126.0 * self.vel) * f + 0.5)
             .floor()
             .clamp(1.0, 127.0) as u8
+    }
+}
+
+/// Un coup du rythme : sa place dans le motif et sa longueur, en 48es de
+/// seizieme (une double croche de triolet en fait 32, une triple croche 24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Hit {
+    pub at: u16,
+    pub len: u16,
+    /// 1..=127.
+    pub force: u8,
+}
+
+impl Hit {
+    pub fn end(&self) -> u16 {
+        self.at + self.len
+    }
+}
+
+/// LE RYTHME D'UN PATTERN, EN COUPS (la maquette `ChordsHits`, validee le
+/// 2026-12-24) : chacun sa place, sa longueur, sa force, sur un motif d'une
+/// demie, d'une ou de deux mesures. Ce qui depasse un motif raccourci reste :
+/// il revient avec sa longueur.
+///
+/// Un pattern qui n'en a pas joue ses seize pas ([`Hands::steps`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rhythm {
+    pub len: u16,
+    pub hits: Vec<Hit>,
+}
+
+impl Rhythm {
+    /// Un seizieme.
+    pub const STEP: u16 = 48;
+    pub const BAR: u16 = 16 * Rhythm::STEP;
+    /// Les longueurs du motif.
+    pub const LENS: [u16; 3] = [Rhythm::BAR / 2, Rhythm::BAR, Rhythm::BAR * 2];
+    /// Ses coups, au plus (`RHM` du JSFX).
+    pub const MOST: usize = 64;
+    /// Ses cases, une fois range (`RHS` du JSFX).
+    pub const WORDS: usize = 160;
+    /// Le coup le plus court.
+    pub const SHORT: u16 = 6;
+
+    /// Les seize pas, en coups : les memes dates, les memes longueurs.
+    pub fn of_steps(steps: &[u8; 16]) -> Rhythm {
+        let on = |i: usize| steps[i % 16] > 0;
+        let hits = (0..16)
+            .filter(|i| on(*i))
+            .map(|i| Hit {
+                at: i as u16 * Rhythm::STEP,
+                len: (1..16).find(|r| on(i + r)).unwrap_or(16) as u16 * Rhythm::STEP,
+                force: (u32::from(steps[i].min(FORCE)) * 127 / u32::from(FORCE)) as u8,
+            })
+            .collect();
+        Rhythm {
+            len: Rhythm::BAR,
+            hits,
+        }
+    }
+
+    /// Range : dans l'ordre, un coup par place, chacun fini quand le suivant
+    /// part, tous dans leurs bornes.
+    pub fn tidy(mut self) -> Rhythm {
+        let near = |l: &u16| (l.abs_diff(self.len), *l);
+        self.len = Rhythm::LENS.into_iter().min_by_key(near).unwrap();
+        let most = Rhythm::LENS[2];
+        self.hits.retain(|h| h.at < most && h.force > 0);
+        for h in &mut self.hits {
+            h.len = h.len.clamp(1, most);
+            h.force = h.force.min(127);
+        }
+        // Deux a la meme place : le dernier pose.
+        self.hits.reverse();
+        self.hits.sort_by_key(|h| h.at);
+        self.hits.dedup_by_key(|h| h.at);
+        self.hits.truncate(Rhythm::MOST);
+        for i in 1..self.hits.len() {
+            let to = self.hits[i].at;
+            let h = &mut self.hits[i - 1];
+            h.len = h.len.min(to - h.at);
+        }
+        self
+    }
+
+    /// Les coups qui jouent.
+    pub fn played(&self) -> impl Iterator<Item = &Hit> {
+        self.hits.iter().filter(|h| h.at < self.len)
+    }
+
+    /// Une autre longueur. Plus long : ce qui jouait se repete, sauf si la
+    /// place est deja prise.
+    pub fn stretched(&self, len: u16) -> Rhythm {
+        let mut out = self.clone();
+        out.len = len;
+        if self.hits.iter().all(|h| h.at < self.len) {
+            for i in 1..len / self.len {
+                let by = i * self.len;
+                let again = |h: &Hit| Hit {
+                    at: h.at + by,
+                    ..*h
+                };
+                out.hits.extend(self.hits.iter().map(again));
+            }
+        }
+        out.tidy()
+    }
+
+    /// Un rythme au hasard sur la grille `grid` : le premier temps toujours,
+    /// les autres souvent, le reste moins. `u` : un tirage 0..1.
+    pub fn rolled(len: u16, grid: u16, mut u: impl FnMut() -> f64) -> Rhythm {
+        let beat = 4 * Rhythm::STEP;
+        let mut hits: Vec<Hit> = Vec::new();
+        for at in (0..len).step_by(usize::from(grid.max(1))) {
+            let odds = match at {
+                0 => 1.0,
+                a if a % beat == 0 => 0.62,
+                a if a % (beat / 2) == 0 => 0.6,
+                _ => 0.34,
+            };
+            if u() >= odds {
+                continue;
+            }
+            let f = if at % beat == 0 {
+                0.75
+            } else {
+                0.45 + 0.35 * u()
+            };
+            hits.push(Hit {
+                at,
+                len: 0,
+                force: (f * 127.0).round() as u8,
+            });
+        }
+        for i in 0..hits.len() {
+            let to = hits.get(i + 1).map_or(len, |h| h.at);
+            hits[i].len = (to - hits[i].at).min(2 * beat);
+        }
+        Rhythm { len, hits }.tidy()
+    }
+
+    /// Ses cases, telles que le JSFX les lit (`rh_set`) : 1, la longueur, le
+    /// compte, puis deux par coup (place + 2048 longueur, force).
+    pub fn words(&self) -> Vec<f64> {
+        let mut v = vec![1.0, f64::from(self.len), self.hits.len() as f64];
+        for h in &self.hits {
+            v.push(f64::from(h.at) + 2048.0 * f64::from(h.len));
+            v.push(f64::from(h.force));
+        }
+        v
+    }
+
+    /// L'inverse ; aucun : les seize pas.
+    pub fn of_words(get: impl Fn(usize) -> f64) -> Option<Rhythm> {
+        let at = |i: usize| (get(i) + 0.5).floor().clamp(0.0, 16_777_215.0) as u32;
+        (at(0) > 0).then(|| {
+            let hits = (0..(at(2) as usize).min(Rhythm::MOST)).map(|i| {
+                let (a, f) = (at(3 + 2 * i), at(4 + 2 * i));
+                Hit {
+                    at: (a & 2047) as u16,
+                    len: (a >> 11) as u16,
+                    force: f.min(127) as u8,
+                }
+            });
+            Rhythm {
+                len: at(1).min(4096) as u16,
+                hits: hits.collect(),
+            }
+            .tidy()
+        })
     }
 }
 
@@ -878,16 +1103,53 @@ impl Key {
         v.iter().map(|x| (x + tr).clamp(0, 127) as u8).collect()
     }
 
-    /// Les notes serrees de toute la suite : chaque accord part de celui
-    /// d'avant.
+    /// Les notes serrees de toute la suite : chaque accord part de celles que
+    /// celui d'avant aurait sans son reglage a lui ; en regler un ne bouge
+    /// que lui (`cv_one` du JSFX).
     pub fn voices(&self, list: &[Chord], h: &Hands) -> Vec<Vec<i32>> {
-        let mut out: Vec<Vec<i32>> = Vec::with_capacity(list.len());
-        for c in list {
-            let prev = out.last().map_or(&[][..], Vec::as_slice);
-            let v = self.voice(c, c.own_inv().or(h.inv), prev);
-            out.push(v);
-        }
-        out
+        let mut prev = Vec::new();
+        list.iter()
+            .map(|c| {
+                prev = self.voice(c, h.inv, &prev);
+                self.own(c, &prev)
+            })
+            .collect()
+    }
+
+    /// Les notes serrees d'un accord, de celles qu'il aurait sans son reglage
+    /// a lui : un renversement choisi ne depend que de l'accord, au plus pres
+    /// du milieu ; puis son octave.
+    pub fn own(&self, c: &Chord, auto: &[i32]) -> Vec<i32> {
+        let v = match c.own_inv() {
+            Some(k) => self.voice(c, Some(k), &[]),
+            None => auto.to_vec(),
+        };
+        v.iter().map(|x| x + 12 * i32::from(c.oct)).collect()
+    }
+
+    /// UN CRAN PLUS HAUT (la note du bas passe au-dessus), ou plus bas (celle
+    /// du haut passe dessous) : l'accord qui joue `v` (ses notes serrees),
+    /// regle ainsi. `None` : deux octaves au plus.
+    pub fn step(&self, c: &Chord, v: &[i32], up: bool) -> Option<Chord> {
+        let n = self.ladder(c).len() as i32;
+        // Ses renversements, d'octave en octave : un rang chacun.
+        let at = |k: i32| self.voice(c, Some(k as u8), &[])[0];
+        let (k, o) = (0..n).find_map(|k| {
+            let d = v.first()? - at(k);
+            (d % 12 == 0).then_some((k, d / 12))
+        })?;
+        // Leur octave du milieu n'est pas la meme pour tous : le rang se
+        // compte sur la note du bas.
+        let low = |k: i32, o: i32| at(k) + 12 * o;
+        let now = low(k, o);
+        let next = (k + if up { 1 } else { -1 }).rem_euclid(n);
+        let o = (-3..=3)
+            .filter(|o| (low(next, *o) - now) * if up { 1 } else { -1 } > 0)
+            .min_by_key(|o| (low(next, *o) - now).abs())?;
+        (o.abs() <= 2).then(|| Chord {
+            oct: o as i8,
+            ..c.at_inv(Some(next as u8))
+        })
     }
 
     /// Ce que joue chaque accord de la suite.
@@ -1245,19 +1507,33 @@ mod tests {
                                     Some(Spread::Open),
                                     Some(Spread::Wide),
                                 ][usize::from((d + inv) % 4)],
+                                oct: ((d + q + n + inv) % 5) as i8 - 2,
                             };
                             let v = c.pack();
                             assert!(v <= PACK_MAX && v == v.floor());
                             assert_eq!(v as f32 as f64, v);
+                            // Un renversement est choisi, dit ou non.
+                            let c = Chord {
+                                fix: c.fix || (c.oct != 0 && inv > 0),
+                                ..c
+                            };
                             assert_eq!(Chord::unpack(v), c);
                         }
                     }
                 }
             }
         }
+        // Sans octave a lui, il se range comme avant.
+        let c = Chord::new(5, SEV, 16).at_inv(Some(2));
+        assert_eq!(
+            c.pack(),
+            5.0 + 24.0 + 64.0 + 32_768.0 + 524_288.0 + 1_048_576.0
+        );
         // Un curseur vide ou faux reste un accord.
-        for v in [-5.0, 0.0, 7.0, 262_143.0, 1_048_575.0, PACK_MAX, 1e9] {
+        let odd = [-5.0, 0.0, 7.0, 262_143.0, 8_388_607.0, 8_388_608.0];
+        for v in odd.into_iter().chain([PACK_MAX, 1e9]) {
             let c = Chord::unpack(v);
+            assert!((-2..=2).contains(&c.oct));
             assert!(c.d < 7 && c.n >= 1 && c.n <= LONGEST && usize::from(c.q) < QUALS.len());
         }
     }
@@ -1497,6 +1773,116 @@ mod tests {
         // La basse : la fondamentale, dessous.
         let b = k.chain(&list, &Hands::default(), 0);
         assert_eq!(b[1], [41, 57, 60, 65]);
+    }
+
+    /// En regler un ne bouge que lui, et ses crans montent d'une note a la
+    /// fois, d'un bout a l'autre.
+    #[test]
+    fn a_chord_moves_alone() {
+        let k = am();
+        let list: Vec<Chord> = [(0, SEV), (5, TRI), (2, SEV), (6, TRI), (4, 6), (3, 21)]
+            .map(|(d, q)| Chord::new(d, q, 16))
+            .to_vec();
+        for h in [None, Some(1)].map(|inv| Hands {
+            inv,
+            ..Hands::default()
+        }) {
+            let was = k.voices(&list, &h);
+            for i in 0..list.len() {
+                for up in [true, false] {
+                    let (mut l, mut v) = (list.clone(), was.clone());
+                    let mut n = 0;
+                    while let Some(c) = k.step(&l[i], &v[i], up) {
+                        l[i] = c;
+                        let now = k.voices(&l, &h);
+                        for (j, (a, b)) in now.iter().zip(&was).enumerate() {
+                            assert!(j == i || a == b, "{j} bouge avec {i}");
+                        }
+                        // Une seule note saute, d'une octave (une neuvieme
+                        // suit la fondamentale) ; la basse monte.
+                        let (a, b) = (&v[i], &now[i]);
+                        let left = a.iter().filter(|x| !b.contains(x)).count();
+                        let ninths = k.stack(&l[i]).len() - k.ladder(&l[i]).len();
+                        assert!((1..=1 + ninths).contains(&left), "{a:?} {b:?}");
+                        assert_eq!(b[0] > a[0], up, "{a:?} {b:?}");
+                        v = now;
+                        n += 1;
+                    }
+                    let c = l[i];
+                    assert!((5..=16).contains(&n) && c.oct.abs() == 2, "{n} {c:?}");
+                    // Le chemin inverse passe par les memes places.
+                    let back = k.step(&c, &v[i], !up).unwrap();
+                    assert_eq!(k.step(&back, &k.own(&back, &[]), up), Some(c));
+                }
+            }
+        }
+        // « Auto » le rend a la suite, a sa hauteur.
+        let c = Chord {
+            oct: -1,
+            ..list[0].at_inv(Some(2))
+        };
+        assert_eq!(c.at_inv(None), list[0]);
+        assert_eq!(c.at_inv(Some(1)).oct, -1);
+    }
+
+    #[test]
+    fn a_rhythm_is_a_list_of_hits() {
+        let h = |at, len, force| Hit { at, len, force };
+        // Les seize pas : les memes dates, le dernier va jusqu'au premier.
+        let r = Rhythm::of_steps(&Hands::default().steps);
+        let at: Vec<_> = r.hits.iter().map(|h| (h.at / 48, h.len / 48)).collect();
+        assert_eq!(at, [(0, 3), (3, 3), (6, 4), (10, 2), (12, 3), (15, 1)]);
+        assert_eq!(r.hits[0].force, 127);
+        let mut one = [0; 16];
+        one[4] = 7;
+        assert_eq!(Rhythm::of_steps(&one).hits, [h(192, 768, 127)]);
+        assert!(Rhythm::of_steps(&[0; 16]).hits.is_empty());
+        // Range et relu.
+        let w = r.words();
+        assert_eq!(w.len(), 3 + 2 * r.hits.len());
+        assert_eq!(
+            Rhythm::of_words(|i| w.get(i).copied().unwrap_or(0.0)),
+            Some(r.clone())
+        );
+        assert_eq!(Rhythm::of_words(|_| 0.0), None);
+        const { assert!(3 + 2 * Rhythm::MOST <= Rhythm::WORDS) };
+        // Mal ecrit : dans l'ordre, un par place, coupe au suivant.
+        let bad = Rhythm {
+            len: 700,
+            hits: vec![
+                h(96, 400, 90),
+                h(0, 0, 200),
+                h(192, 5000, 9),
+                h(96, 48, 50),
+                h(9, 9, 0),
+            ],
+        };
+        let t = bad.tidy();
+        assert_eq!(t.len, Rhythm::BAR);
+        assert_eq!(t.hits, [h(0, 1, 127), h(96, 48, 50), h(192, 1536, 9)]);
+        // Allonge : il se repete ; raccourci : rien ne se perd.
+        let two = r.stretched(1536);
+        assert_eq!(two.hits.len(), 12);
+        assert_eq!(two.hits[6], h(768, 144, 127));
+        let half = two.stretched(384);
+        assert_eq!((half.hits.len(), half.played().count()), (12, 3));
+        assert_eq!(half.stretched(1536), two);
+        // Au hasard : sur sa grille, le premier temps toujours.
+        let mut k = 0.0;
+        for grid in [96, 64, 48, 32, 24] {
+            let r = Rhythm::rolled(1536, grid, || {
+                k = (k + 0.37) % 1.0;
+                k
+            });
+            assert!(r.hits[0].at == 0 && r.hits.len() > 4 && r.hits.len() <= Rhythm::MOST);
+            assert!(
+                r.hits
+                    .iter()
+                    .all(|h| h.at % grid == 0 && h.len >= grid && h.force > 50)
+            );
+        }
+        let full = Rhythm::rolled(1536, 24, || 0.0);
+        assert_eq!(full.hits.len(), Rhythm::MOST);
     }
 
     #[test]

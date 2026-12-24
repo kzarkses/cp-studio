@@ -675,6 +675,23 @@ pub mod seq {
     /// La case de gmem que ce sequenceur tient ([`super::seq::zone`]) : il la
     /// choisit et la montre.
     pub const ZONE: usize = 225;
+    /// LE RYTHME EN COUPS (`chords::Rhythm`) n'a pas de curseur : il passe par
+    /// gmem. Une demande s'ecrit dans sa case ([`ask`] : son jeton, puis ses
+    /// mots), puis son jeton dans ce curseur ; le sequenceur la prend, et
+    /// montre le rythme de son pattern courant ([`shown`] : la version,
+    /// impaire tant qu'il ecrit ; le dernier jeton pris ; les mots). Un geste
+    /// en cours ecrit son jeton dans sa case ([`Z_RHYTHM`]), pas le curseur :
+    /// un seul pas d'annulation, au lacher.
+    pub const RHYTHM: usize = 226;
+    /// Le plus grand jeton.
+    pub const TOKENS: u32 = 16_777_215;
+    const HITS: usize = 4_456_448;
+    pub const fn ask(token: u32) -> usize {
+        HITS + (token as usize & 63) * (crate::chords::Rhythm::WORDS + 1)
+    }
+    pub const fn shown(n: usize) -> usize {
+        HITS + 16_384 + n * (crate::chords::Rhythm::WORDS + 2)
+    }
     /// L'espace de gmem du sequenceur, et la case d'un numero (`zp` du JSFX).
     pub const GMEM: &std::ffi::CStr = c"CP_FXC_FAST";
     pub const fn zone(n: usize) -> usize {
@@ -691,6 +708,7 @@ pub mod seq {
     pub const Z_PADS: usize = 160;
     pub const Z_NOTES: usize = 200;
     pub const Z_HITS: usize = 220;
+    pub const Z_RHYTHM: usize = 140;
     /// Qui a joue, dans l'histoire : un pad de la fenetre, un accord de la
     /// ligne qu'on ecoute ; sinon la touche MIDI.
     pub const BY_PAD: f64 = -1.0;
@@ -700,11 +718,11 @@ pub mod seq {
     pub const OP_RESET: u32 = 6;
     /// Les curseurs internes (la revision, les tetes, l'etat, les sorties, la
     /// derniere note, la demande de des, le canal rapide, le pattern courant,
-    /// son masque, le suivant, la demande, le canal et le jeton des
-    /// patterns, la tete des accords) : ni ranges quand le sequenceur part, ni
+    /// son masque, le suivant, la demande, le canal et le jeton du
+    /// rythme, la tete des accords) : ni ranges quand le sequenceur part, ni
     /// remis par Init.
     pub const INTERNAL: [usize; 16] = [
-        12, 13, 14, 15, 16, 17, 18, 19, 218, 219, 220, 221, 222, 225, 226, CHORD_AT,
+        12, 13, 14, 15, 16, 17, 18, 19, 218, 219, 220, 221, 222, 225, RHYTHM, CHORD_AT,
     ];
 }
 

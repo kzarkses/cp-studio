@@ -82,6 +82,7 @@ pub enum Open {
 pub struct ChordDrag {
     i: usize,
     x0: f32,
+    y0: f32,
     /// La bande : son bord gauche, sa largeur (sans la place du +).
     x: f32,
     w: f32,
@@ -94,14 +95,16 @@ pub struct ChordDrag {
     /// Dans la ligne du panneau CHORDS (`chordpad`), pas celle du
     /// sequenceur.
     pad: bool,
+    /// Tire debout : sa hauteur, en crans depuis le depart.
+    pub(crate) lift: Option<i32>,
 }
 
 impl ChordDrag {
-    /// Un appui en `x0` sur l'accord `i` d'une ligne (son bord gauche, sa
-    /// largeur).
+    /// Un appui en `x0, y0` sur l'accord `i` d'une ligne (son bord gauche,
+    /// sa largeur).
     pub(crate) fn new(
         i: usize,
-        x0: f32,
+        (x0, y0): (f32, f32),
         (x, w): (f32, f32),
         copy: bool,
         edge: Option<(u8, u32)>,
@@ -110,6 +113,7 @@ impl ChordDrag {
         ChordDrag {
             i,
             x0,
+            y0,
             x,
             w,
             moved: false,
@@ -117,7 +121,17 @@ impl ChordDrag {
             taken: false,
             edge,
             pad,
+            lift: None,
         }
+    }
+
+    pub(crate) fn chord(&self) -> usize {
+        self.i
+    }
+
+    /// De combien la souris a monte.
+    pub(crate) fn up(&self, y: f32) -> f32 {
+        self.y0 - y
     }
 
     pub(crate) fn pad(&self) -> bool {
@@ -144,7 +158,7 @@ pub struct ChordUi {
     /// La suite (celle du geste en cours, sinon celle du sequenceur).
     pub(crate) prog: Prog,
     /// Celle du sequenceur.
-    base: Prog,
+    pub(crate) base: Prog,
     /// Celle d'avant la derniere ecriture : le sequenceur la joue encore un
     /// bloc ou deux (le nombre d'images ou l'on s'en souvient).
     was: Option<(Prog, u8)>,
@@ -261,11 +275,13 @@ fn head_of(j: &Js) -> Option<f64> {
 impl View {
     /// La tete a bouge d'un pixel entre deux lectures : une image la suit.
     pub fn chord_moves(&self, was: &Js, now: &Js) -> bool {
+        // La tete de la ligne, ou celle du rythme (la plus vive).
+        let n = f64::from(self.chord.base.total().max(1));
         let px = |j: &Js| {
-            let w = self.chord_strip().or_else(|| self.play_strip())?.1;
-            let w = f64::from(w);
-            let n = f64::from(self.chord.base.total().max(1));
-            Some((head_of(j)? * w / n).round() as i64)
+            let line = self.chord_strip().or_else(|| self.play_strip());
+            let line = line.map(|s| f64::from(s.1) / n);
+            let per = line.into_iter().chain(self.hits_speed()).reduce(f64::max)?;
+            Some((head_of(j)? * per).round() as i64)
         };
         px(was) != px(now)
     }
@@ -522,7 +538,7 @@ impl View {
     pub(crate) fn chord_press(
         &mut self,
         c: &Ctl,
-        x: f32,
+        (x, y): (f32, f32),
         b: Button,
         mods: Mods,
     ) -> Option<Option<Act>> {
@@ -556,7 +572,7 @@ impl View {
                 let (sx, w) = self.chord_strip()?;
                 self.drag = Some(Drag::Chord(ChordDrag::new(
                     i,
-                    x,
+                    (x, y),
                     (sx, w),
                     mods.ctrl,
                     edge.then(|| (n, self.chord.prog.total())),
@@ -568,14 +584,31 @@ impl View {
         }
     }
 
-    pub(crate) fn chord_drag(&mut self, mut g: ChordDrag, x: f32, mods: Mods) -> Option<Act> {
+    pub(crate) fn chord_drag(
+        &mut self,
+        mut g: ChordDrag,
+        x: f32,
+        y: f32,
+        mods: Mods,
+    ) -> Option<Act> {
+        if g.lift.is_some() {
+            return self.line_lift(g, y);
+        }
         let mut p = self.chord.prog.clone();
         if !g.moved {
-            let least = if g.edge.is_some() { 2.0 } else { 5.0 };
-            if (x - g.x0).abs() < least * self.scale {
+            let least = if g.edge.is_some() { 2.0 } else { 5.0 } * self.scale;
+            let (dx, dy) = ((x - g.x0).abs(), (y - g.y0).abs());
+            // Debout, dans le panneau : sa hauteur.
+            let tall = g.pad && g.edge.is_none() && !g.copy && dy > dx;
+            if dx.max(if tall { dy } else { 0.0 }) < least {
                 return None;
             }
             g.moved = true;
+            if tall {
+                g.lift = Some(0);
+                self.chord_took(&g);
+                return self.line_lift(g, y);
+            }
             self.drag = Some(Drag::Chord(g));
             if g.edge.is_none() {
                 self.chord_close();

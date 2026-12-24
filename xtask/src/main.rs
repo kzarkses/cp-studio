@@ -334,6 +334,9 @@ fn reaper_test() -> ExitCode {
         let _ = fs::remove_file(dir.join(f));
     }
     let mut done = [false; 6];
+    // L'annonce d'une nouvelle version de REAPER (une fois par jour) arrete
+    // son demarrage : 2026-12-24, 150 s sans verdict.
+    let mut news = no_news(&run, child.id());
     while !result.exists() && t0.elapsed() < Duration::from_secs(150) {
         for (i, (f, suffix)) in snaps.iter().enumerate() {
             let p = dir.join(f);
@@ -353,6 +356,10 @@ fn reaper_test() -> ExitCode {
     // ouvertes au journal (« Error opening devices » : la carte son est
     // eteinte), puis l'arret.
     std::thread::sleep(Duration::from_secs(1));
+    if let Some(n) = &mut news {
+        let _ = n.kill();
+        let _ = n.wait();
+    }
     if let Ok(None) = child.try_wait() {
         windows_of(&run, child.id());
         let _ = child.kill();
@@ -376,8 +383,39 @@ fn reaper_test() -> ExitCode {
     }
 }
 
-/// Photographie la fenetre du navigateur et la fenetre principale de REAPER
-/// (et rien d'autre de l'ecran) dans `dir`.
+/// Ferme l'annonce d'une nouvelle version dans le REAPER de l'essai (lui
+/// seul), pendant sa premiere minute.
+fn no_news(run: &Path, pid: u32) -> Option<std::process::Child> {
+    let script = r##"param([int]$procId)
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class N {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr p, IntPtr after, string c, string t);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  public static bool Close(uint want) {
+    IntPtr h = IntPtr.Zero;
+    while ((h = FindWindowEx(IntPtr.Zero, h, "#32770", "REAPER New Version Notification")) != IntPtr.Zero) {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p == want) { PostMessage(h, 0x10, IntPtr.Zero, IntPtr.Zero); return true; }
+    }
+    return false;
+  }
+}
+"@
+for ($i = 0; $i -lt 120; $i++) { if ([N]::Close([uint32]$procId)) { break }; Start-Sleep -Milliseconds 500 }
+"##;
+    let ps1 = run.join("news.ps1");
+    fs::write(&ps1, script).ok()?;
+    Command::new("powershell")
+        .current_dir(run)
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&ps1)
+        .arg(pid.to_string())
+        .spawn()
+        .ok()
+}
+
 /// Les boites encore ouvertes d'un processus (classe | titre), ecrites a
 /// l'ecran ; sa fenetre principale n'est pas citee.
 fn windows_of(run: &Path, pid: u32) {
