@@ -587,8 +587,13 @@ impl App {
     fn batch_restore(&mut self, t: Tk, i: usize, g: &str, st: &State) {
         let r = self.r;
         let n = r.xc_param_count(t, i).min(st.vals.len());
-        // Les trois derniers (Bypass, Wet, Delta) sont a REAPER.
-        for (k, v) in st.vals.iter().enumerate().take(n.saturating_sub(3)) {
+        // Des trois derniers (Bypass, Wet, Delta), qui sont a REAPER, le Wet
+        // seul revient.
+        let ours = n.saturating_sub(3);
+        for (k, v) in st.vals.iter().enumerate().take(n) {
+            if k >= ours && r.xc_param_name(t, i, k) != "Wet" {
+                continue;
+            }
             if (r.xc_get(t, i, k) - v).abs() > 1e-9 {
                 r.xc_set(t, i, k, *v);
             }

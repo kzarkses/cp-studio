@@ -815,6 +815,11 @@ impl App {
                     g("Modulate", "Drag a dot onto a knob"),
                     g("Remove", "Alt+click"),
                     g("Roll one axis", "Right-click the axis"),
+                    MenuEntry::Sep,
+                    MenuEntry::off("Batch of FX"),
+                    g("How many, knobs, keep", "Right-click the dice"),
+                    g("Keep one in the next roll", "Its padlock"),
+                    g("Draw from some families", "Ctrl+click them in + Effect"),
                 ];
                 let (x, y) = self.fxc.view.mouse;
                 let pop_e = e.iter().map(help_line).collect();

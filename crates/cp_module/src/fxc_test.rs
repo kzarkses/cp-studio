@@ -1287,6 +1287,10 @@ impl App {
         if let Some(g) = a.0.first() {
             click(self, Ctl::BatchTile(g.clone(), 0));
         }
+        // Le Wet de la troisieme baisse : il revient aussi.
+        if let Some(i) = a.0.get(2).and_then(|g| r.xc_fx_index(t, g)) {
+            r.xc_set(t, i, r.xc_param_count(t, i).saturating_sub(2), 0.7);
+        }
         let kept: Vec<Vec<f64>> = a.0.iter().map(|g| vals(g)).collect();
         r.xc_undo_point("CPC test: before a second batch");
         click(self, Ctl::Batch(bar::ROLL));
