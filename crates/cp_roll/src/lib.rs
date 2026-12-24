@@ -19,6 +19,7 @@
 
 pub mod expr;
 pub mod feel;
+pub mod make;
 
 /// Les gammes : un nom et ses intervalles depuis la tonique.
 pub const SCALES: [(&str, &[i32]); 13] = [
@@ -883,24 +884,88 @@ impl Roll {
         !self.clip.is_empty()
     }
 
+    /// Le presse-papiers s'en va avec ce clip-ci, vers celui qu'on ouvre
+    /// ([`Roll::give_clip`]).
+    pub fn take_clip(&mut self) -> Vec<Note> {
+        std::mem::take(&mut self.clip)
+    }
+
+    /// Le presse-papiers d'un autre clip. Les numeros d'ici ne veulent pas
+    /// dire la meme chose que ceux de la-bas : une note collee portera sa
+    /// propre expression, pas celle de la note qui a ce numero ici.
+    pub fn give_clip(&mut self, mut notes: Vec<Note>) {
+        for n in &mut notes {
+            n.src = 0;
+            n.anchor = n.qn0;
+        }
+        self.clip = notes;
+    }
+
     /// Colle a `at` ; la copie devient la selection.
     pub fn paste(&mut self, at: f64) -> usize {
+        self.paste_ids(at).len()
+    }
+
+    /// [`Roll::paste`] ; rend les numeros des notes, dans l'ordre du
+    /// presse-papiers.
+    pub fn paste_ids(&mut self, at: f64) -> Vec<u64> {
         let clip = self.clip.clone();
         for n in &mut self.notes {
             n.sel = false;
         }
+        let mut ids = Vec::with_capacity(clip.len());
         for c in &clip {
             let id = self.mint();
             let mut n = Note {
                 id,
                 sel: true,
+                src: if c.src == 0 { id } else { c.src },
                 ..*c
             };
             n.place((at + c.qn0).max(0.0));
             self.notes.push(n);
+            ids.push(id);
         }
         self.sort();
-        clip.len()
+        ids
+    }
+
+    /// Un clip deux fois plus long : ses notes (entre `a` et `a + len`)
+    /// recopiees dans la seconde moitie, si elle est vide. Une seconde
+    /// moitie deja ecrite reste comme elle est. Rend chaque copie et la note
+    /// dont elle vient.
+    pub fn twice(&mut self, a: f64, len: f64) -> Vec<(u64, u64)> {
+        let b = a + len;
+        // Un soupcon avant la barre : une note jouee en avance est la
+        // premiere de la seconde moitie.
+        const EARLY: f64 = 0.02;
+        if self
+            .notes
+            .iter()
+            .any(|n| n.qn0 >= b - EARLY && n.qn0 < b + len)
+        {
+            return Vec::new();
+        }
+        let src: Vec<Note> = self
+            .notes
+            .iter()
+            .filter(|n| n.qn0 >= a - EPS && n.qn0 < b - EARLY)
+            .copied()
+            .collect();
+        let mut born = Vec::with_capacity(src.len());
+        for s in src {
+            let id = self.mint();
+            let mut n = Note {
+                id,
+                sel: false,
+                ..s
+            };
+            n.place(s.qn0 + len);
+            self.notes.push(n);
+            born.push((id, s.id));
+        }
+        self.sort();
+        born
     }
 
     /// Colle bout a bout les notes choisies de meme hauteur et de meme canal

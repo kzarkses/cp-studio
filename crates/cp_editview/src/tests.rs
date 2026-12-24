@@ -10,6 +10,8 @@ use cp_ui::{Button, Ev, IconCache, Mods, Theme, vk};
 
 use super::*;
 
+mod panel;
+
 struct Bench {
     s: Surface,
     k: Scratch,
@@ -152,6 +154,22 @@ fn note_xy(v: &Ed, p: i32, q: f64) -> (u64, f32, f32) {
     (n.id, x + w * 0.5, y + h * 0.5)
 }
 
+/// Ce que le module dit d'une case ouverte.
+fn cell_info() -> CellInfo {
+    CellInfo {
+        color: (0xa8, 0x80, 0xe0),
+        bars: 2.0,
+        ..CellInfo::default()
+    }
+}
+
+/// Choisit une ligne de l'oeil, comme le module.
+fn eye(v: &mut Ed, text: &str) -> Vec<Act> {
+    let l = v.pick_list(Pick::Eye);
+    let i = l.iter().position(|c| c.text == text);
+    v.pick(Pick::Eye, i.expect(text))
+}
+
 /// Chaque note a son rang dans la vue.
 fn all_notes_on_screen(v: &Ed) -> bool {
     v.midi().unwrap().roll.notes.iter().all(|n| {
@@ -184,20 +202,42 @@ fn l_editeur_se_dessine() {
     assert_eq!(v.rows.first(), Some(&127));
     assert_eq!(v.rows.last(), Some(&0));
     assert!(all_notes_on_screen(&v));
-    assert!(v.rect_of(Hit::Help).is_some() && v.rect_of(Hit::Rows).is_some());
-    assert!(v.rect_of(Hit::Hear).is_some());
+    // La barre : ce qui sert tout le temps, et l'oeil pour le reste.
+    for h in [
+        Hit::ClipName,
+        Hit::Play,
+        Hit::Snap,
+        Hit::GridMenu,
+        Hit::ScaleMenu,
+        Hit::Follow,
+        Hit::Eye,
+    ] {
+        assert!(v.rect_of(h).is_some(), "{h:?}");
+        assert!(v.label(h).is_some(), "{h:?}");
+    }
     // Seulement les rangs joues.
-    let (x, y) = {
-        let r = v.rect_of(Hit::Rows).unwrap();
-        (r.0 + 4.0, r.1 + 4.0)
+    let r = v.rect_of(Hit::Eye).unwrap();
+    let (x, y) = (r.0 + 4.0, r.1 + 4.0);
+    let a = down(&mut v, x, y, Button::Left, m0());
+    let want = Act::Pick {
+        what: Pick::Eye,
+        x: r.0,
+        y: r.1 + r.3,
     };
-    down(&mut v, x, y, Button::Left, m0());
+    assert_eq!(a, vec![want]);
     up(&mut v, x, y, Button::Left, m0());
+    eye(&mut v, "Only what plays");
     b.shot(&mut v, "2_notes");
     assert_eq!(v.rows.len(), 16);
     assert!(all_notes_on_screen(&v));
-    // Les infobulles portent les mots.
-    assert!(v.label(Hit::Help).unwrap().contains("Middle drag"));
+    // L'aide : une carte par-dessus tout, qu'un clic ferme.
+    eye(&mut v, "Help");
+    b.shot(&mut v, "2_aide");
+    assert_eq!(v.hit(x, y), Hit::Help);
+    down(&mut v, x, y, Button::Left, m0());
+    up(&mut v, x, y, Button::Left, m0());
+    b.draw(&mut v);
+    assert_eq!(v.hit(x, y), Hit::Eye);
     // Rien d'ouvert : un ecran vide.
     let mut e = Ed::new();
     b.shot(&mut e, "0_vide");
@@ -720,15 +760,18 @@ fn le_clip_audio() {
         ..m0()
     };
     b.draw(&mut e);
-    let (px, py) = find_hit(&e, Hit::PitchChip, 1280, 560).unwrap();
+    let (px, py) = find_hit(&e, Hit::Pan(Pb::Knob(Set::Pitch)), 1280, 560).unwrap();
     down(&mut e, px, py, Button::Left, m0());
-    mv(&mut e, px + 20.0, py, m0());
-    assert_eq!(e.audio().unwrap().pitch, 2.0);
-    mv(&mut e, px + 20.0, py, shift);
-    assert_eq!(e.audio().unwrap().pitch, 2.0);
-    mv(&mut e, px + 35.0, py, shift);
-    up(&mut e, px + 35.0, py, Button::Left, shift);
-    assert!((e.audio().unwrap().pitch - 2.15).abs() < 1e-9);
+    mv(&mut e, px, py - 10.0, m0());
+    let p = e.audio().unwrap().pitch;
+    assert!(p >= 2.0 && p.fract() == 0.0, "{p}");
+    mv(&mut e, px, py - 10.0, shift);
+    assert_eq!(e.audio().unwrap().pitch, p);
+    mv(&mut e, px, py - 13.0, shift);
+    let a = up(&mut e, px, py - 13.0, Button::Left, shift);
+    assert_eq!(a, vec![Act::AudioCommit("Pitch")]);
+    let d = e.audio().unwrap().pitch - p;
+    assert!(d > 0.05 && d < 0.6 && d.fract() != 0.0, "{d}");
     // Alt + clic enleve un fondu ; l'autre reste.
     b.draw(&mut e);
     let (fx, fy) = find_hit(&e, Hit::FadeOut, 1280, 560).unwrap();
@@ -853,9 +896,9 @@ fn une_case_audio_de_la_session() {
         .collect();
     e.set_peaks(q0, q1, wave);
     b.shot(&mut e, "4b_case_audio");
-    // Pas de fondus sur une case.
+    // Ses fondus se tirent, comme ceux d'un item.
     let y = e.lay.gy + 6.0;
-    assert_ne!(e.hit(e.x_of(0.0) + 1.0, y), Hit::FadeIn);
+    assert_eq!(e.hit(e.x_of(0.0) + 1.0, y), Hit::FadeIn);
     // On tire la region : elle avance d'une mesure (calee), sa longueur
     // reste.
     let x = e.x_of(6.0);
@@ -877,70 +920,66 @@ fn une_case_audio_de_la_session() {
     mv(&mut e, far, y, m0());
     up(&mut e, far, y, Button::Left, m0());
     assert!((e.audio().unwrap().qn1 - 32.0).abs() < 1e-9);
-    // La moitie, puis le double ; la boucle s'eteint.
+    // La moitie, puis le double ; la boucle s'eteint (section Clip).
+    e.info = Some(cell_info());
+    e.pick_sec(Sec::Clip);
     b.draw(&mut e);
-    let (hx, hy) = find_hit(&e, Hit::LenHalf, 1280, e.lay.gy as i32).expect("÷2");
+    let (hx, hy) = find_hit(&e, Hit::LenHalf, 1280, 560).expect("÷2");
     let a = down(&mut e, hx, hy, Button::Left, m0());
-    assert_eq!(
-        a,
-        vec![Act::AudioLive, Act::AudioCommit("CP Editor: length")]
-    );
+    assert_eq!(a, vec![Act::AudioLive, Act::AudioCommit("Length")]);
     up(&mut e, hx, hy, Button::Left, m0());
     assert!((e.audio().unwrap().qn1 - 18.0).abs() < 1e-9);
     b.draw(&mut e);
-    let (dx, dy) = find_hit(&e, Hit::LenDouble, 1280, e.lay.gy as i32).expect("×2");
+    let (dx, dy) = find_hit(&e, Hit::LenDouble, 1280, 560).expect("×2");
     down(&mut e, dx, dy, Button::Left, m0());
     up(&mut e, dx, dy, Button::Left, m0());
     assert!((e.audio().unwrap().qn1 - 32.0).abs() < 1e-9);
     b.draw(&mut e);
-    let (lx, ly) = find_hit(&e, Hit::LoopToggle, 1280, e.lay.gy as i32).expect("boucle");
+    let (lx, ly) = find_hit(&e, Hit::LoopToggle, 1280, 560).expect("boucle");
     down(&mut e, lx, ly, Button::Left, m0());
     up(&mut e, lx, ly, Button::Left, m0());
     assert!(!e.audio().unwrap().cell.as_ref().unwrap().looped);
     b.shot(&mut e, "4c_case_audio_one_shot");
 }
 
-/// Le cout d'une image de l'editeur, ancre en bas comme chez Cedric
-/// (2123 x 560), et pendant le glisser d'une note. `cargo test -p
-/// cp_editview --release -- --ignored --nocapture banc`
+/// Le cout d'une image de l'editeur, ancre en bas (2123 x 560) : entiere,
+/// puis en tirant une note, comme le module dessine (les zones a refaire
+/// seulement). `cargo test -p cp_editview --release -- --ignored --nocapture
+/// banc`
 #[test]
 #[ignore]
 fn banc_image_editeur() {
-    let mut b = Bench::new(2123, 560);
+    let (w, h) = (2123, 560);
+    let mut b = Bench::new(w, h);
     let mut v = riff();
+    let ms = |t: std::time::Instant, n: f64| t.elapsed().as_secs_f64() * 1000.0 / n;
     b.draw(&mut v);
     let t = std::time::Instant::now();
     for _ in 0..20 {
         v.mark();
         b.draw(&mut v);
     }
-    println!(
-        "banc editeur : {:.2} ms par image",
-        t.elapsed().as_secs_f64() * 1000.0 / 20.0
-    );
-    // Un glisser : 40 mouvements, une image chacun (comme avant).
+    println!("banc editeur : {:.2} ms par image", ms(t, 20.0));
+    let _ = v.take_damage(w, h);
     let id = v.midi().unwrap().roll.notes[3].id;
-    let (x, y, _, _) = v
-        .rect_of(Hit::Note {
-            id,
-            part: Part::Body,
-        })
-        .unwrap();
+    let hit = Hit::Note {
+        id,
+        part: Part::Body,
+    };
+    let (x, y, _, _) = v.rect_of(hit).unwrap();
     let (x, y) = (x + 4.0, y + 3.0);
     down(&mut v, x, y, Button::Left, m0());
     let t = std::time::Instant::now();
     for k in 0..40 {
-        v.event(&Ev::Move {
-            x: x + k as f32 * 3.0,
-            y: y - k as f32,
-            mods: m0(),
-        });
-        b.draw(&mut v);
+        mv(&mut v, x + k as f32 * 3.0, y - k as f32, m0());
+        for r in v.take_damage(w, h) {
+            let mut cv = Canvas::new(&mut b.s, &mut b.k);
+            if cv.push_clip(r.x as f32, r.y as f32, r.w as f32, r.h as f32) {
+                v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th, w as f32, h as f32);
+            }
+        }
     }
-    println!(
-        "banc glisser : {:.2} ms par mouvement",
-        t.elapsed().as_secs_f64() * 1000.0 / 40.0
-    );
+    println!("banc glisser : {:.2} ms par mouvement", ms(t, 40.0));
 }
 
 /// Une vue jamais dessinee redessine toute sa fenetre (elle restait noire).
@@ -1485,10 +1524,7 @@ fn la_timeline_de_l_item_seul() {
     assert_eq!(v.origin(), 0.0);
     // La grille du projet : la noire 16 attire, pas le debut de l'item.
     assert!((v.snap_near(16.01, true) - 16.0).abs() < 1e-9);
-    let r = v.rect_of(Hit::Isolate).expect("le bouton");
-    assert!(v.label(Hit::Isolate).unwrap().contains("Item timeline"));
-    down(&mut v, r.0 + 4.0, r.1 + 4.0, Button::Left, m0());
-    up(&mut v, r.0 + 4.0, r.1 + 4.0, Button::Left, m0());
+    eye(&mut v, "Bars from the item");
     assert!(v.isolate);
     b.draw(&mut v);
     let (a, z) = v.span().unwrap();
@@ -1547,19 +1583,22 @@ fn une_case_midi_regle_sa_longueur() {
         },
         true,
     );
+    e.info = Some(cell_info());
+    e.pick_sec(Sec::Clip);
     b.draw(&mut e);
     b.shot(&mut e, "4d_case_midi");
-    let (x, y) = find_hit(&e, Hit::LenDouble, 1280, e.lay.gy as i32).expect("×2");
+    let (x, y) = find_hit(&e, Hit::LenDouble, 1280, 560).expect("×2");
     let a = down(&mut e, x, y, Button::Left, m0());
-    assert_eq!(a, vec![Act::CellLen(16.0)]);
+    assert_eq!(a, vec![Act::CellCommit("Double length")]);
     up(&mut e, x, y, Button::Left, m0());
     assert!((e.midi().unwrap().qn1 - 16.0).abs() < 1e-9);
     b.draw(&mut e);
-    let (x, y) = find_hit(&e, Hit::LenHalf, 1280, e.lay.gy as i32).expect("÷2");
+    let (x, y) = find_hit(&e, Hit::LenHalf, 1280, 560).expect("÷2");
     assert_eq!(
         down(&mut e, x, y, Button::Left, m0()),
-        vec![Act::CellLen(8.0)]
+        vec![Act::CellCommit("Half length")]
     );
+    assert!((e.midi().unwrap().qn1 - 8.0).abs() < 1e-9);
 }
 
 #[test]
@@ -1579,8 +1618,8 @@ fn la_fin_d_une_case_se_tire_sur_la_regle() {
         true,
     );
     b.draw(&mut e);
-    // La poignee de fin, sur la regle.
-    let ry = e.lay.top + e.lay.ruler_h * 0.5;
+    // La poignee de fin, en haut de la regle ; la boucle est en bas.
+    let ry = e.lay.top + e.lay.ruler_h * 0.25;
     let xb = e.x_of(8.0);
     assert_eq!(e.hit(xb - 2.0, ry), Hit::CellEnd);
     assert_eq!(e.hit(e.x_of(4.0), ry), Hit::Ruler);
@@ -1592,17 +1631,16 @@ fn la_fin_d_une_case_se_tire_sur_la_regle() {
     b.draw(&mut e);
     b.shot(&mut e, "4e_case_fin_tiree");
     let a = up(&mut e, xb - 2.0 + bar * 1.2, ry, Button::Left, m0());
-    assert_eq!(a, vec![Act::CellLen(12.0)]);
+    let commit = vec![Act::CellCommit("Length")];
+    assert_eq!(a, commit);
     // Jamais moins d'une mesure.
     b.draw(&mut e);
     let xb = e.x_of(12.0);
     let far = e.lay.sx - 50.0;
     down(&mut e, xb - 2.0, ry, Button::Left, m0());
     mv(&mut e, far, ry, m0());
-    assert_eq!(
-        up(&mut e, far, ry, Button::Left, m0()),
-        vec![Act::CellLen(4.0)]
-    );
+    assert_eq!(up(&mut e, far, ry, Button::Left, m0()), commit);
+    assert!((e.midi().unwrap().qn1 - 4.0).abs() < 1e-9);
     // Maj : sur la grille.
     b.draw(&mut e);
     e.grid = 1.0;
@@ -1614,13 +1652,13 @@ fn la_fin_d_une_case_se_tire_sur_la_regle() {
     let to = xb - 2.0 + e.lay.ppq * 1.1;
     down(&mut e, xb - 2.0, ry, Button::Left, sh);
     mv(&mut e, to, ry, sh);
-    assert_eq!(
-        up(&mut e, to, ry, Button::Left, sh),
-        vec![Act::CellLen(5.0)]
-    );
+    assert_eq!(up(&mut e, to, ry, Button::Left, sh), commit);
+    assert!((e.midi().unwrap().qn1 - 5.0).abs() < 1e-9);
     // La puce : un clic ouvre le menu, la molette ajoute une mesure.
+    e.info = Some(cell_info());
+    e.pick_sec(Sec::Clip);
     b.draw(&mut e);
-    let (x, y) = find_hit(&e, Hit::LenChip, 1280, e.lay.gy as i32).expect("longueur");
+    let (x, y) = find_hit(&e, Hit::LenChip, 1280, 560).expect("longueur");
     assert!(matches!(
         down(&mut e, x, y, Button::Left, m0())[..],
         [Act::LenMenu { .. }]
@@ -1633,8 +1671,9 @@ fn la_fin_d_une_case_se_tire_sur_la_regle() {
         dy: 1.0,
         mods: m0(),
     });
-    assert_eq!(a, vec![Act::CellLen(8.0)]);
-    assert_eq!(e.set_cell_len(16.0), vec![Act::CellLen(16.0)]);
+    assert_eq!(a, commit);
+    assert!((e.midi().unwrap().qn1 - 8.0).abs() < 1e-9);
+    assert_eq!(e.set_cell_len(16.0), commit);
 }
 
 #[test]
@@ -1661,7 +1700,7 @@ fn la_chance_des_notes_et_le_debut_de_la_boucle() {
     );
     b.draw(&mut e);
     // La lane du bas passe en probabilite par son icone.
-    let (lx, ly) = (e.lay.sx * 0.5, e.lay.vel_y + e.lay.vel_h * 0.5);
+    let (lx, ly) = (e.lay.sx - 20.0, e.lay.vel_y + e.lay.vel_h * 0.5);
     assert_eq!(e.hit(lx, ly), Hit::LaneMode);
     down(&mut e, lx, ly, Button::Left, m0());
     up(&mut e, lx, ly, Button::Left, m0());
@@ -1696,7 +1735,7 @@ fn la_chance_des_notes_et_le_debut_de_la_boucle() {
     mv(&mut e, x1, ry, m0());
     assert_eq!(
         up(&mut e, x1, ry, Button::Left, m0()),
-        vec![Act::CellLoop(4.0)]
+        vec![Act::CellCommit("Loop")]
     );
     assert_eq!(e.midi().unwrap().loop_span(), (4.0, 8.0));
     b.draw(&mut e);
@@ -1710,7 +1749,7 @@ fn la_chance_des_notes_et_le_debut_de_la_boucle() {
         dbl: true,
         mods: m0(),
     });
-    assert_eq!(a, vec![Act::CellLoop(0.0)]);
+    assert_eq!(a, vec![Act::CellCommit("Loop")]);
     assert_eq!(e.midi().unwrap().loop_span(), (0.0, 8.0));
 }
 

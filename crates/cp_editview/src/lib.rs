@@ -19,6 +19,7 @@
 //! - Pas de phrase a l'ecran : les explications sont des infobulles
 //!   ([`Ed::label`]).
 
+mod bar;
 mod draw;
 mod hold;
 pub mod keys;
@@ -29,7 +30,9 @@ mod tests;
 
 pub use cp_roll;
 pub use palette::{Cat, Glyph, Op, Palette};
+pub use panel::{EnvPt, Pb, Sec, Set, TimeOp};
 
+use cp_roll::expr;
 use cp_roll::feel::{Adsr, Feel};
 use cp_roll::{MIN_LEN, Note, Roll, Scale, note_name};
 use cp_ui::{Button, Ev, Mods, vk};
@@ -187,6 +190,32 @@ impl Midi {
         let b = self.loop_b.min(len);
         if b > a + 1e-9 { (a, b) } else { (0.0, len) }
     }
+
+    /// Pose la boucle `a..b` d'une case ; tout le clip : aucune accolade
+    /// (elle suit la longueur).
+    pub fn set_loop(&mut self, a: f64, b: f64) {
+        let len = self.qn1 - self.qn0;
+        let whole = a <= 1e-9 && b >= len - 1e-9;
+        (self.loop_a, self.loop_b) = if whole { (0.0, 0.0) } else { (a, b.min(len)) };
+    }
+
+    /// Une autre longueur : la boucle reste dans le clip, et celle qui
+    /// allait jusqu'au bout y va encore.
+    fn set_len(&mut self, len: f64) {
+        let old = self.qn1 - self.qn0;
+        let (a, b) = self.loop_span();
+        self.qn1 = self.qn0 + len;
+        let b = if b >= old - 1e-9 { len } else { b.min(len) };
+        self.set_loop(if a < b - 1e-9 { a } else { 0.0 }, b);
+    }
+}
+
+/// Le presse-papiers d'un clip a l'autre : ses notes, et ce que chacune
+/// portait la-bas (sa chance, son expression).
+#[derive(Clone, Debug, Default)]
+struct Carry {
+    notes: Vec<Note>,
+    with: Vec<(u8, Vec<expr::Ev>)>,
 }
 
 /// Une note d'une prise MIDI qui court (la Session) : montree en rouge
@@ -293,18 +322,19 @@ pub enum Hit {
     VScroll,
     HScroll,
     // La barre
+    /// Le nom du clip : ouvre sa section.
+    ClipName,
+    Play,
     Snap,
     GridMenu,
     ScaleMenu,
-    Color,
-    Rows,
-    Quantize,
-    Transform,
-    VelToggle,
     Follow,
-    /// Entendre les notes qu'on touche.
-    Hear,
+    /// L'oeil : ce qu'on montre.
+    Eye,
+    /// La carte d'aide, ouverte par l'oeil (un clic la ferme).
     Help,
+    /// Le panneau de gauche, et ce qu'il pose sur les notes ou sur l'onde.
+    Pan(Pb),
     // Le clip audio
     Wave,
     EdgeL,
@@ -312,26 +342,24 @@ pub enum Hit {
     FadeIn,
     FadeOut,
     Gain,
-    GainChip,
-    PitchChip,
-    RateChip,
     Reverse,
     Normalize,
-    /// Une case audio : boucle ou une fois par passe.
+    /// Une case : boucle, ou une fois.
     LoopToggle,
-    /// Une case audio : la longueur de la region, la moitie, le double.
+    /// Une case : sa longueur, la moitie, le double.
     LenChip,
     LenHalf,
     LenDouble,
     /// Une case MIDI : la poignee de sa fin, sur la regle (tirer : sa
     /// longueur).
     CellEnd,
-    /// Une case MIDI : le debut de sa boucle, sur la regle.
+    /// Une case MIDI : le debut de sa boucle, sa fin, et elle entiere, sur
+    /// la regle.
     CellLoop,
+    CellLoopEnd,
+    CellLoopBody,
     /// La lane du bas : velocite ou probabilite (une case).
     LaneMode,
-    /// La timeline de l'item seul (bouton de la barre).
-    Isolate,
     // La palette du clic droit
     /// Un groupe (rang dans [`Cat::EDITOR`]).
     PalCat(u8),
@@ -611,10 +639,13 @@ enum Drag {
         off: f64,
         v0: f64,
     },
-    /// Le debut de la boucle d'une case, tire sur la regle.
+    /// La boucle d'une case, tiree sur la regle (son debut, sa fin, ou elle
+    /// entiere) : l'ecart entre ce bord et la souris, et la boucle au depart.
     CellLoop {
+        what: Hit,
         off: f64,
-        v0: f64,
+        from: (f64, f64),
+        moved: bool,
     },
     /// La probabilite des notes choisies, tiree dans la lane du bas : celles
     /// d'avant le geste.
@@ -624,6 +655,8 @@ enum Drag {
         id: u64,
         fine: Option<(f32, f64)>,
     },
+    /// Un geste du panneau.
+    Pan(panel::PanDrag),
     /// La poignee de la vue, appuyee : un glisser au-dela de quelques
     /// pixels la passe a REAPER.
     Handle {
@@ -644,28 +677,6 @@ enum Drag {
         moved: bool,
     },
 }
-
-/// L'aide : les gestes (l'infobulle du « ? »). Les touches sont celles de
-/// l'editeur MIDI de REAPER.
-pub const HELP: &str = "Notes, as in REAPER\n\
-Click: select   \u{00b7}   Shift: range   \u{00b7}   Ctrl: toggle   \u{00b7}   Alt: erase\n\
-Shift+Alt: the measure   \u{00b7}   Ctrl+Alt: and the later notes\n\
-Shift+Win: double length   \u{00b7}   Ctrl+Win: halve\n\
-Drag: move   \u{00b7}   Shift: no snap   \u{00b7}   Ctrl: copy   \u{00b7}   Shift+Ctrl: one axis\n\
-Shift+Ctrl+Alt drag: pitch out of the scale   \u{00b7}   Ctrl+Win drag: arpeggiate\n\
-Edges: length   \u{00b7}   Ctrl: this note only   \u{00b7}   Alt: stretch\n\
-Velocity, chance: drag   \u{00b7}   Shift: fine   \u{00b7}   Alt or double-click: default\n\
-\n\
-Empty grid\n\
-Click or drag: a new note   \u{00b7}   Ctrl: cursor, drag copies the selection\n\
-Alt: erase   \u{00b7}   Ctrl+Alt drag: a line   \u{00b7}   Shift+Ctrl+Alt drag: notes and chords\n\
-Right drag: lasso   \u{00b7}   right click: the palette\n\
-\n\
-Keys: your REAPER MIDI editor shortcuts\n\
-\n\
-View\n\
-Wheel: scroll   \u{00b7}   Alt+wheel: time   \u{00b7}   Shift+wheel: zoom   \u{00b7}   Ctrl+wheel: row height\n\
-Middle drag: move the view (on the ruler, up/down zooms)";
 
 /// La velocite d'une note neuve, et celle que rend le double-clic.
 const VEL_DEFAULT: i32 = 100;
@@ -743,9 +754,25 @@ pub struct Ed {
     /// Le dernier pas pose : sa place, sa longueur, son heure (les notes
     /// jouees ensemble font un accord).
     step: Option<(f64, f64, std::time::Instant)>,
+    /// Les notes, la barre et la regle sont a redessiner ; le panneau aussi
+    /// s'il montre autre chose (voir [`Ed::take_damage`]).
     dirty: bool,
+    /// Toute la vue est a redessiner.
+    full: bool,
+    /// Seul le panneau a pu changer.
+    pan_touch: bool,
+    /// Le dernier dessin portait une palette ou la carte d'aide.
+    over: bool,
     /// Les zones a redessiner quand tout ne l'est pas (un survol).
     damage: Vec<cp_gfx::IRect>,
+    /// Le panneau de gauche.
+    pub(crate) pan: panel::Panel,
+    /// Ce qu'on entend, et ce qu'un outil donnerait.
+    pub(crate) heard: panel::Heard,
+    /// Montrer ces hauteurs, si elles tiennent (l'apercu d'un accord, une
+    /// transposition).
+    want_span: Option<(i32, i32)>,
+    carry: Carry,
     /// La palette du clic droit, ouverte.
     pub palette: Option<Palette>,
     /// Le groupe qu'elle ouvre (le dernier utilise).
@@ -828,6 +855,13 @@ impl Ed {
             step_input: false,
             step: None,
             dirty: true,
+            full: true,
+            pan_touch: false,
+            over: false,
+            pan: panel::Panel::default(),
+            heard: panel::Heard::default(),
+            want_span: None,
+            carry: Carry::default(),
             edit_cursor: None,
             guide: cp_ui::Guide::default(),
             guide_q: None,
@@ -845,17 +879,19 @@ impl Ed {
 
     /// Tout est a redessiner.
     pub fn mark(&mut self) {
+        self.full = true;
         self.dirty = true;
     }
 
     pub fn take_dirty(&mut self) -> bool {
         self.damage.clear();
-        std::mem::take(&mut self.dirty)
+        self.full = false;
+        std::mem::take(&mut self.pan_touch) | std::mem::take(&mut self.dirty)
     }
 
     /// Quelque chose est a redessiner (tout, ou des zones).
     pub fn needs_draw(&self) -> bool {
-        self.dirty || !self.damage.is_empty()
+        self.dirty || self.pan_touch || !self.damage.is_empty()
     }
 
     /// Les zones de la scene a redessiner : toute la vue, ou celles d'un
@@ -863,10 +899,24 @@ impl Ed {
     /// `w x h` : la taille de la fenetre (pas celle du dernier dessin, qui
     /// n'existe pas encore apres une ouverture ou un rechargement : la vue
     /// restait noire).
+    ///
+    /// Le panneau ne coute rien quand il montre la meme chose : pendant un
+    /// geste sur les notes, elles seules se redessinent.
     pub fn take_damage(&mut self, w: i32, h: i32) -> Vec<cp_gfx::IRect> {
-        if std::mem::take(&mut self.dirty) {
+        let full = std::mem::take(&mut self.full);
+        let dirty = std::mem::take(&mut self.dirty);
+        let touch = std::mem::take(&mut self.pan_touch);
+        let over = self.over || self.palette.is_some() || self.pan.help;
+        if full || (dirty && over) {
             self.damage.clear();
             return vec![cp_gfx::IRect::new(0, 0, w, h)];
+        }
+        let edge = self.pan.right as i32;
+        if dirty {
+            self.damage.push(cp_gfx::IRect::new(edge, 0, w - edge, h));
+        }
+        if (dirty || touch) && self.pan_sig(w, h) != self.pan.drawn {
+            self.damage.push(cp_gfx::IRect::new(0, 0, edge, h));
         }
         let v = cp_gfx::layers::merge(std::mem::take(&mut self.damage));
         if v.len() > 4 {
@@ -882,20 +932,25 @@ impl Ed {
         }
         let pad = (3.0 * self.scale).ceil();
         let old = self.hover;
-        for r in [self.rect_of(old), self.rect_of(h)].into_iter().flatten() {
-            self.damage.push(cp_gfx::IRect::new(
-                (r.0 - pad).floor() as i32,
-                (r.1 - pad).floor() as i32,
-                (r.2 + 2.0 * pad).ceil() as i32 + 1,
-                (r.3 + 2.0 * pad).ceil() as i32 + 1,
-            ));
+        let two = [old, h].map(|h| match h {
+            Hit::Pan(Pb::Back) => None,
+            h => self.rect_of(h),
+        });
+        for r in two.into_iter().flatten() {
+            let r = (r.0 - pad, r.1 - pad, r.2 + 2.0 * pad, r.3 + 2.0 * pad);
+            self.damage.push(irect(r));
         }
-        if (old != Hit::None && self.rect_of(old).is_none())
-            || (h != Hit::None && self.rect_of(h).is_none())
-        {
+        let wide = |h: Hit| match h {
+            // Le bord du panneau, la fin et la boucle du clip : des traits
+            // sans boite.
+            Hit::None | Hit::Pan(Pb::Back) | Hit::Grid | Hit::Ruler => false,
+            h => self.rect_of(h).is_none(),
+        };
+        if wide(old) || wide(h) {
             self.dirty = true;
         }
         self.hover = h;
+        self.pan_hover(h);
     }
 
     /// Les traits qui bougent seuls par-dessus la scene : la ligne a la
@@ -978,24 +1033,37 @@ impl Ed {
                     return Vec::new();
                 };
                 let left = e == H::TrimLeft;
+                let heard: Vec<Note> = self
+                    .midi()
+                    .map(|m| m.roll.notes.iter().map(|n| self.played(n)).collect())
+                    .unwrap_or_default();
                 let Some(md) = self.midi_mut() else {
                     return Vec::new();
                 };
                 // La note sous la souris ; choisie, toutes les choisies que la
                 // souris traverse.
                 let sel = md.roll.get(id).is_some_and(|n| n.sel);
+                // Ce qui se coupe est ce qu'on entend ; ce qui s'ecrit
+                // tient compte de Gate.
+                let gate = md.feel.gate / 100.0;
+                let heard: Vec<Note> = heard
+                    .iter()
+                    .filter(|n| sel || n.id == id)
+                    .copied()
+                    .collect();
                 let mut k = 0;
-                for n in md.roll.notes.iter_mut() {
-                    let on = if sel { n.sel } else { n.id == id };
-                    let end = n.end();
-                    if !on || q <= n.qn0 + 1e-6 || q >= end - 1e-6 {
+                for p in heard {
+                    if (sel && !p.sel) || q <= p.qn0 + 1e-6 || q >= p.end() - 1e-6 {
                         continue;
                     }
+                    let Some(n) = md.roll.get_mut(p.id) else {
+                        continue;
+                    };
                     if left {
                         n.qn0 = q;
-                        n.len = end - q;
+                        n.len = (p.end() - q) / gate;
                     } else {
-                        n.len = q - n.qn0;
+                        n.len = (q - p.qn0) / gate;
                     }
                     k += 1;
                 }
@@ -1052,7 +1120,8 @@ impl Ed {
                 Drag::Vel { .. } => return P::NoteVel,
                 Drag::Range { .. } => return P::TimeSelEdge,
                 Drag::CellLen { .. } => return P::TrimRight,
-                Drag::CellLoop { .. } => return P::TrimLeft,
+                Drag::CellLoop { what, .. } => return loop_pointer(*what),
+                Drag::Pan(d) => return self.pan_pointer(d.target()),
                 Drag::Chance { .. } => return P::NoteVel,
                 Drag::HScroll { .. } | Drag::VScroll { .. } => return P::Arrow,
                 Drag::Audio { what, .. } => return self.audio_pointer(*what),
@@ -1084,7 +1153,9 @@ impl Ed {
                 (false, true, false) => P::NoteCopy,
                 _ => P::NoteDraw,
             },
-            Hit::FadeIn | Hit::FadeOut | Hit::CellLoop if m.alt => P::NoteErase,
+            Hit::Pan(b) => self.pan_pointer(b),
+            Hit::FadeIn | Hit::FadeOut if m.alt => P::NoteErase,
+            Hit::CellLoop | Hit::CellLoopEnd if m.alt => P::NoteErase,
             Hit::Vel(_) | Hit::VelLane => P::NoteVel,
             Hit::BendPeak(_) if m.alt => P::NoteErase,
             Hit::BendFoot(_) if m.alt => P::NoteErase,
@@ -1094,7 +1165,7 @@ impl Ed {
                 self.dock.pointer(l.w, l.h, self.scale, x, y)
             }
             Hit::CellEnd => P::TrimRight,
-            Hit::CellLoop => P::TrimLeft,
+            h @ (Hit::CellLoop | Hit::CellLoopEnd | Hit::CellLoopBody) => loop_pointer(h),
             Hit::BendFoot(_) => P::NoteMoveH,
             h @ (Hit::Wave | Hit::EdgeL | Hit::EdgeR | Hit::FadeIn | Hit::FadeOut | Hit::Gain) => {
                 self.audio_pointer(h)
@@ -1226,9 +1297,18 @@ impl Ed {
 
     /// Ouvre un item MIDI. `fresh` : un autre item que celui d'avant (la vue
     /// se recadre ; sinon elle reste ou elle est).
-    pub fn open_midi(&mut self, m: Midi, fresh: bool) {
+    pub fn open_midi(&mut self, mut m: Midi, fresh: bool) {
         if let Some(n) = m.roll.notes.first() {
             self.last_chan = n.chan;
+        }
+        self.leave_clip(fresh);
+        if !m.roll.has_clip() {
+            m.roll.give_clip(self.carry.notes.clone());
+        }
+        if fresh && m.cell && !self.edit_cursor.is_some_and(|q| q >= m.qn0 && q < m.qn1) {
+            // Une case a son propre temps : le curseur d'un autre clip n'y
+            // veut rien dire.
+            self.edit_cursor = Some(m.qn0);
         }
         self.clip = Clip::Midi(m);
         if fresh {
@@ -1239,8 +1319,66 @@ impl Ed {
             // aucune note n'est a l'ecran.
             self.want_reveal = true;
         }
+    }
+
+    /// Le clip montre s'en va (`fresh` : pour un autre). Ce qu'on y a copie
+    /// se collera dans le suivant.
+    fn leave_clip(&mut self, fresh: bool) {
         self.drag = None;
-        self.dirty = true;
+        self.mark();
+        self.pan.hov = None;
+        if fresh {
+            self.pan.wheel = None;
+            self.pan.kept = None;
+        }
+        let Clip::Midi(m) = &mut self.clip else {
+            return;
+        };
+        let notes = m.roll.take_clip();
+        // (Un presse-papiers venu d'ailleurs, jamais remplace ici : il garde
+        // ce qu'il portait deja.)
+        if notes.first().is_none_or(|n| n.src == 0) {
+            return;
+        }
+        let with = notes.iter().map(|n| (m.prob(n), m.expr.own(n))).collect();
+        self.carry = Carry { notes, with };
+    }
+
+    /// Colle a `at` : les notes d'ici, ou celles d'un autre clip avec leur
+    /// chance (dans une case) ou leur expression (dans un item).
+    fn paste_at(&mut self, at: f64) -> usize {
+        let Clip::Midi(m) = &mut self.clip else {
+            return 0;
+        };
+        let ids = m.roll.paste_ids(at);
+        for (i, id) in ids.iter().enumerate() {
+            let Some(n) = m.roll.get(*id).copied().filter(|n| n.src == n.id) else {
+                break;
+            };
+            let Some((prob, evs)) = self.carry.with.get(i) else {
+                break;
+            };
+            if m.cell {
+                if *prob < 100 {
+                    m.probs.insert(n.id, *prob);
+                }
+            } else if !evs.is_empty() {
+                // Les evenements sont comptes depuis le debut de la copie.
+                m.expr.adopt(n.src, n.anchor - at, evs.clone());
+            }
+        }
+        ids.len()
+    }
+
+    /// Ou l'on colle : le curseur d'edition d'une case ; dans un item, la
+    /// tete de lecture (a l'arret, c'est le curseur de REAPER).
+    fn cursor(&self) -> f64 {
+        let c = if self.is_cell() {
+            self.edit_cursor.or(self.playhead)
+        } else {
+            self.playhead.or(self.edit_cursor)
+        };
+        c.unwrap_or(0.0)
     }
 
     /// La prise MIDI qui court sur la case ouverte (rien : aucune).
@@ -1255,39 +1393,98 @@ impl Ed {
         self.dirty = true;
     }
 
-    /// Une case MIDI : sa longueur (noires), choisie hors de la vue (le
-    /// menu de la puce).
+    /// Une case : sa longueur (noires), choisie dans la vue ou hors d'elle
+    /// (le menu de la puce). Ses notes ne bougent pas ; celles au-dela de la
+    /// fin se taisent.
     pub fn set_cell_len(&mut self, len: f64) -> Vec<Act> {
-        let Some(m) = self.midi_mut().filter(|m| m.cell) else {
-            return Vec::new();
-        };
-        let len = len.clamp(0.25, 32.0 * 16.0);
-        m.qn1 = m.qn0 + len;
         self.dirty = true;
-        vec![Act::CellLen(len)]
+        let len = len.clamp(0.25, 32.0 * 16.0);
+        match &mut self.clip {
+            Clip::Midi(m) if m.cell => {
+                m.set_len(len);
+                vec![Act::CellCommit("Length")]
+            }
+            Clip::Audio(a) if a.cell.is_some() => {
+                let src = a.cell.as_ref().map_or(a.qn1, |c| c.src_qn);
+                a.qn1 = (a.qn0 + len).min(src.max(a.qn0 + MIN_LEN));
+                vec![Act::AudioLive, Act::AudioCommit("Length")]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// x2 : la suite recoit une copie des notes si elle est vide.
+    /// /2 : la moitie, les notes restent ecrites.
+    fn half_double(&mut self, double: bool) -> Vec<Act> {
+        self.dirty = true;
+        let len = self.clip_len();
+        let new = if double { len * 2.0 } else { len * 0.5 };
+        let Some(m) = self.midi_mut().filter(|m| m.cell) else {
+            return self.set_cell_len(new);
+        };
+        let new = new.clamp(0.25, 32.0 * 16.0);
+        if (new - len).abs() < 1e-9 {
+            return Vec::new();
+        }
+        let q0 = m.qn0;
+        let born = if double && new >= 2.0 * len - 1e-9 {
+            m.roll.twice(q0, len)
+        } else {
+            Vec::new()
+        };
+        m.set_len(new);
+        self.inherit(&born);
+        vec![Act::CellCommit(if double {
+            "Double length"
+        } else {
+            "Half length"
+        })]
     }
 
     /// La lane du bas montre-t-elle la probabilite ?
     pub fn chance_lane(&self) -> bool {
-        self.lane_chance && self.midi().is_some_and(|m| m.cell)
+        // (La rampe de MAKE se tire sur les forces.)
+        self.lane_chance && self.midi().is_some_and(|m| m.cell) && !self.ramp_on()
     }
 
-    /// Le debut de la boucle d'une case tire a `q` (noires depuis son
-    /// debut) : cale sur les mesures (Maj : la grille), avant sa fin.
-    fn cell_loop_at(&self, q: f64, len: f64, fine: bool) -> f64 {
-        let bq = self.bar_qn().max(1e-6);
-        let step = if fine {
-            if self.grid > 0.0 {
-                self.grid
-            } else {
-                4.0 / self.sig.1.max(1) as f64
-            }
+    /// La rampe de MAKE se montre dans la lane du bas.
+    pub(crate) fn ramp_on(&self) -> bool {
+        self.pan.make.tool == cp_roll::make::Tool::Ramp && self.make_on()
+    }
+
+    /// Le pas d'une longueur tiree sur la regle : les mesures ; Maj : la
+    /// grille.
+    fn rule_step(&self, fine: bool) -> f64 {
+        if !fine {
+            self.bar_qn().max(1e-6)
+        } else if self.grid > 0.0 {
+            self.grid
         } else {
-            bq
+            4.0 / self.sig.1.max(1) as f64
+        }
+    }
+
+    /// La boucle d'une case pendant qu'on la tire : `what` (son debut, sa
+    /// fin, elle entiere) va vers `q` (noires depuis le debut du clip).
+    fn loop_drag(&mut self, what: Hit, q: f64, from: (f64, f64), fine: bool) {
+        let step = self.rule_step(fine);
+        let Some(m) = self.midi_mut() else { return };
+        let len = m.qn1 - m.qn0;
+        let (a, b) = from;
+        let v = (q / step).round() * step;
+        let (a, b) = match what {
+            Hit::CellLoop => {
+                // Au moins un pas de boucle.
+                let max = ((b - step) / step + 1e-6).floor() * step;
+                (v.clamp(0.0, max.max(0.0)), b)
+            }
+            Hit::CellLoopEnd => (a, v.max(a + step.min(len - a)).min(len)),
+            _ => {
+                let a = v.clamp(0.0, (len - (b - a)).max(0.0));
+                (a, a + from.1 - from.0)
+            }
         };
-        let a = (q / step).round() * step;
-        let max = ((len - step) / step).floor() * step;
-        a.clamp(0.0, max.max(0.0))
+        m.set_loop(a, b);
     }
 
     /// La probabilite sous la souris, posee sur les notes choisies (les
@@ -1362,43 +1559,40 @@ impl Ed {
     /// La longueur d'une case MIDI tiree a `q` (sa fin) : calee sur les
     /// mesures, ou sur la grille avec Maj (au moins un pas).
     fn cell_len_at(&self, q0: f64, q: f64, fine: bool) -> f64 {
-        let bq = self.bar_qn().max(1e-6);
-        let len = q - q0;
-        if fine {
-            let g = if self.grid > 0.0 {
-                self.grid
-            } else {
-                4.0 / self.sig.1.max(1) as f64
-            };
-            ((len / g).round() * g).max(g.max(0.25))
-        } else {
-            ((len / bq).round() * bq).max(bq)
-        }
-        .min(32.0 * 16.0)
+        let g = self.rule_step(fine);
+        (((q - q0) / g).round() * g)
+            .max(g.max(0.25))
+            .min(32.0 * 16.0)
     }
 
     pub fn open_audio(&mut self, a: Audio, fresh: bool) {
+        self.leave_clip(fresh);
         self.clip = Clip::Audio(a);
         if fresh {
             self.fit();
         }
-        self.drag = None;
-        self.dirty = true;
     }
 
     pub fn close(&mut self) {
+        self.leave_clip(true);
         self.clip = Clip::None;
-        self.drag = None;
-        self.dirty = true;
     }
 
-    /// Un geste est-il en cours (le module ne recharge pas l'item pendant).
+    /// Un geste est-il en cours (le module ne recharge pas l'item pendant) :
+    /// un reglage tourne a la molette compte jusqu'a ce qu'il s'ecrive.
     pub fn busy(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.pan.wheel.is_some()
     }
 
+    /// Le battement a quelque chose a faire ([`Ed::tick`]).
     pub fn dragging(&self) -> bool {
-        self.drag.is_some()
+        self.drag.is_some() || self.pan_waits()
+    }
+
+    /// Les rangs et la camera ne bougent pas : un geste sur les notes. (Un
+    /// geste du panneau, lui, change ce qu'on voit.)
+    pub(crate) fn frozen(&self) -> bool {
+        self.drag.is_some() && !matches!(self.drag, Some(Drag::Pan(_)))
     }
 
     pub fn hovered(&self) -> Hit {
@@ -1475,7 +1669,8 @@ impl Ed {
                 .roll
                 .notes
                 .iter()
-                .map(|n| n.pitch)
+                .map(|n| self.played(n).pitch)
+                .chain(self.previewed().map(|n| n.pitch))
                 .chain(self.live.iter().flatten().map(|n| n.pitch))
                 .chain(self.row_names.iter().map(|r| r.0))
                 .filter(|p| (0..=127).contains(p))
@@ -1502,10 +1697,15 @@ impl Ed {
     fn note_span(&self, sel_only: bool) -> Option<(i32, i32)> {
         let m = self.midi()?;
         let it = m.roll.notes.iter().filter(|n| !sel_only || n.sel);
-        let (lo, hi) = it.fold((i32::MAX, i32::MIN), |(a, b), n| {
-            (a.min(n.pitch), b.max(n.pitch))
-        });
+        let (lo, hi) = it
+            .map(|n| self.played(n).pitch)
+            .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p), b.max(p)));
         (lo <= hi).then_some((lo, hi))
+    }
+
+    /// Les notes de l'apercu du panneau.
+    fn previewed(&self) -> impl Iterator<Item = &Note> {
+        self.heard.prev.iter().flat_map(|p| &p.out)
     }
 
     /// Le cadrage vertical, la hauteur de la vue etant connue : les rangs de
@@ -1558,10 +1758,23 @@ impl Ed {
                 }
             }
         }
+        if let Some((lo, hi)) = self.want_span.take() {
+            // Ce qu'on entend a change de hauteur : on defile juste ce qu'il
+            // faut, si tout peut tenir.
+            if let (Some(a), Some(b)) = (self.row_of(hi), self.row_of(lo)) {
+                let rh = self.lay.rh.max(1.0);
+                let (ya, yb) = (a.min(b) as f32 * rh, (a.max(b) + 1) as f32 * rh);
+                if yb - ya <= self.lay.gh {
+                    let v = self.vscroll.min(ya).max(yb - self.lay.gh);
+                    self.vscroll = v.clamp(0.0, self.max_vscroll());
+                }
+            }
+            self.want_reveal = true;
+        }
         if std::mem::take(&mut self.want_reveal) {
             let Some(m) = self.midi() else { return };
             let any = m.roll.notes.iter().any(|n| {
-                self.row_of(n.pitch).is_some_and(|i| {
+                self.row_of(self.played(n).pitch).is_some_and(|i| {
                     let y = self.row_y(i);
                     y + self.lay.rh > self.lay.gy && y < self.lay.gy + self.lay.gh
                 })
@@ -1690,6 +1903,9 @@ impl Ed {
             // Un trait par-dessus la scene : il ne la salit que si la fin du
             // contenu (la barre horizontale) bouge.
             let end = self.end_qn();
+            if playing != self.playing {
+                self.damage.extend(self.rect_of(Hit::Play).map(irect));
+            }
             self.playhead = qn;
             self.playing = playing;
             if (self.end_qn() - end).abs() > 1e-9 {
@@ -1721,7 +1937,7 @@ impl Ed {
         }
         if let Hit::Note { id, .. } = h {
             let n = self.midi()?.roll.get(id)?;
-            return self.note_rect(n);
+            return self.note_rect(&self.played(n));
         }
         None
     }
@@ -1730,7 +1946,7 @@ impl Ed {
     fn note_at(&self, x: f32, y: f32) -> Option<(u64, Part)> {
         let m = self.midi()?;
         for n in m.roll.notes.iter().rev() {
-            let Some((nx, ny, nw, nh)) = self.note_rect(n) else {
+            let Some((nx, ny, nw, nh)) = self.note_rect(&self.played(n)) else {
                 continue;
             };
             if x >= nx && x < nx + nw && y >= ny && y < ny + nh {
@@ -1757,7 +1973,7 @@ impl Ed {
         m.roll
             .notes
             .iter()
-            .map(|n| (n, (self.x_of(n.qn0) - x).abs()))
+            .map(|n| (n, (self.x_of(self.played(n).qn0) - x).abs()))
             .filter(|(_, d)| *d <= tol)
             .min_by(|a, b| (!a.0.sel).cmp(&!b.0.sel).then(a.1.total_cmp(&b.1)))
             .map(|(n, _)| n.id)
@@ -1787,17 +2003,28 @@ impl Ed {
                 return Hit::None;
             }
             if let Some(m) = self.midi().filter(|m| m.cell) {
+                // En haut : la fin du clip. En bas : les deux bords de la
+                // boucle, et sa bande, qui la glisse entiere.
+                let (near, far) = (4.0 * self.scale, 9.0 * self.scale);
                 let xb = self.x_of(m.qn1);
-                if x >= xb - 9.0 * self.scale && x <= xb + 5.0 * self.scale {
-                    return Hit::CellEnd;
+                if y < l.top + l.ruler_h * 0.5 {
+                    if x >= xb - far && x <= xb + near {
+                        return Hit::CellEnd;
+                    }
+                    return Hit::Ruler;
                 }
-                // Le debut de la boucle : une poignee dans le bas de la regle.
-                let xa = self.x_of(m.qn0 + m.loop_span().0);
-                if y >= l.top + l.ruler_h * 0.5
-                    && x >= xa - 4.0 * self.scale
-                    && x <= xa + 9.0 * self.scale
-                {
+                let span = m.loop_span();
+                let (la, lb) = (self.x_of(m.qn0 + span.0), self.x_of(m.qn0 + span.1));
+                if x >= lb - far && x <= lb + near {
+                    return Hit::CellLoopEnd;
+                }
+                if x >= la - near && x <= la + far {
                     return Hit::CellLoop;
+                }
+                let whole = span == (0.0, m.qn1 - m.qn0);
+                let foot = l.top + l.ruler_h - 8.0 * self.scale;
+                if !whole && y >= foot && x > la && x < lb {
+                    return Hit::CellLoopBody;
                 }
             }
             return Hit::Ruler;
@@ -1843,13 +2070,17 @@ impl Ed {
                 }
                 let (xa, xb) = (self.x_of(a.qn0), self.x_of(a.qn1));
                 let hs = 7.0 * self.scale;
-                let fi = self.x_of(a.qn0 + a.fade_in);
-                let fo = self.x_of(a.qn1 - a.fade_out);
-                if a.cell.is_none() && y < l.gy + 16.0 * self.scale {
-                    if (x - fi).abs() <= hs {
+                let (fi, fo) = self.fade_xs(a);
+                let fy = self.fade_y();
+                if y >= fy - 3.0 * self.scale && y < fy + 12.0 * self.scale {
+                    // (Les carres sont vers l'interieur de la region.)
+                    let far = 11.0 * self.scale;
+                    let k = if self.mirrored() { -1.0 } else { 1.0 };
+                    let near = |d: f32| d >= -hs * 0.5 && d <= far;
+                    if near((x - fi) * k) {
                         return Hit::FadeIn;
                     }
-                    if (x - fo).abs() <= hs {
+                    if near((fo - x) * k) {
                         return Hit::FadeOut;
                     }
                 }
@@ -1885,6 +2116,35 @@ impl Ed {
             ((db + 60.0) / 72.0).clamp(0.0, 1.0).powf(1.0 / 0.75)
         };
         l.gy + l.gh * (1.0 - pos)
+    }
+
+    /// Le haut des poignees des fondus : en haut de l'onde ; en bas quand
+    /// l'enveloppe y pose les siennes.
+    pub(crate) fn fade_y(&self) -> f32 {
+        let (l, s) = (self.lay, self.scale);
+        if self.env_shown() {
+            l.gy + l.gh - 13.0 * s
+        } else {
+            l.gy + 4.0 * s
+        }
+    }
+
+    /// Ou finit le fondu d'entree, ou commence celui de sortie (px). Une case
+    /// a l'envers se lit de droite a gauche.
+    pub(crate) fn fade_xs(&self, a: &Audio) -> (f32, f32) {
+        if self.mirrored() {
+            (self.x_of(a.qn1 - a.fade_in), self.x_of(a.qn0 + a.fade_out))
+        } else {
+            (self.x_of(a.qn0 + a.fade_in), self.x_of(a.qn1 - a.fade_out))
+        }
+    }
+
+    /// L'enveloppe se montre sur l'onde.
+    pub(crate) fn env_shown(&self) -> bool {
+        self.pan.env
+            && self
+                .audio()
+                .is_some_and(|a| a.cell.is_some() && a.env.is_some())
     }
 
     fn gain_of_y(&self, y: f32) -> f32 {
@@ -1929,6 +2189,17 @@ impl Ed {
     // -----------------------------------------------------------------------
 
     pub fn event(&mut self, ev: &Ev) -> Vec<Act> {
+        // Un reglage tourne a la molette s'ecrit avant tout autre geste, ou
+        // quand la souris s'en va.
+        let mut out = match ev {
+            Ev::Down { .. } | Ev::Key { .. } | Ev::Leave => self.pan_flush(),
+            _ => Vec::new(),
+        };
+        out.extend(self.event_on(ev));
+        out
+    }
+
+    fn event_on(&mut self, ev: &Ev) -> Vec<Act> {
         match *ev {
             Ev::Move { x, y, mods } => self.on_move(x, y, mods),
             Ev::Leave => {
@@ -1987,11 +2258,20 @@ impl Ed {
                 _ => {}
             }
         }
-        if dy != 0.0 && self.hit(x, y) == Hit::LenChip && self.midi().is_some_and(|m| m.cell) {
-            let bq = self.bar_qn().max(1e-6);
-            let len = self.midi().map_or(bq, |m| m.qn1 - m.qn0);
-            let bars = (len / bq).round().max(1.0) + if dy > 0.0 { 1.0 } else { -1.0 };
-            return self.set_cell_len(bars.max(1.0) * bq);
+        match self.hit(x, y) {
+            Hit::Help => return Vec::new(),
+            Hit::Pan(b @ (Pb::Wave(_) | Pb::Ramp(_))) => {
+                let _ = b;
+            }
+            Hit::Pan(b) => return self.pan_wheel(b, x, y, dy, mods),
+            Hit::LenChip if dy != 0.0 => {
+                let bq = self.bar_qn().max(1e-6);
+                let bars = (self.clip_len() / bq).round() + if dy > 0.0 { 1.0 } else { -1.0 };
+                return self.set_cell_len(bars.max(1.0) * bq);
+            }
+            // Le reste du panneau.
+            _ if x < self.pan.right => return self.pan_wheel(Pb::Back, x, y, dy, mods),
+            _ => {}
         }
         let l = self.lay;
         let _ = y;
@@ -2035,6 +2315,25 @@ impl Ed {
 
     fn on_down(&mut self, x: f32, y: f32, b: Button, dbl: bool, m: Mods) -> Vec<Act> {
         let h = self.hit(x, y);
+        if h == Hit::Help {
+            self.pan.help = false;
+            self.mark();
+            return Vec::new();
+        }
+        if let (Hit::Pan(p), None) = (h, &self.palette) {
+            return match b {
+                Button::Left => self.pan_down(p, x, y, dbl, m),
+                // Une liste s'ouvre aussi du bouton droit ; ailleurs, la
+                // place de la fenetre.
+                Button::Right if matches!(p, Pb::Chord | Pb::Sig | Pb::Color) => {
+                    self.pan_down(p, x, y, false, m)
+                }
+                Button::Right if matches!(p, Pb::Rail(_) | Pb::Back) => {
+                    vec![Act::ViewMenu { x, y }]
+                }
+                _ => Vec::new(),
+            };
+        }
         self.dirty = true;
         // La palette ouverte : ses clics ; ailleurs, elle se ferme (un clic
         // droit ailleurs la rouvre la).
@@ -2097,6 +2396,9 @@ impl Ed {
                 }
                 Hit::Key(p) => self.audition(p, false),
                 Hit::DockHandle => vec![Act::ViewMenu { x, y }],
+                Hit::LenChip | Hit::GridMenu | Hit::ScaleMenu | Hit::Eye => {
+                    self.on_down(x, y, Button::Left, false, m)
+                }
                 _ if y < self.lay.bar_h => vec![Act::ViewMenu { x, y }],
                 _ => Vec::new(),
             };
@@ -2108,9 +2410,8 @@ impl Ed {
             Hit::Note { id, part } => self.down_note(x, y, id, part, m),
             Hit::Grid => self.down_grid(x, y, m),
             Hit::Key(p) => {
-                if let Some(md) = self.midi_mut() {
-                    md.roll.select_row(p, m.ctrl);
-                }
+                // Les notes qu'on entend sur ce rang.
+                self.select_where(m.ctrl, |n| n.pitch == p);
                 self.audition(p, true)
             }
             Hit::Vel(id) if dbl || m.alt => self.lane_reset(id),
@@ -2158,22 +2459,32 @@ impl Ed {
                 self.dirty = true;
                 Vec::new()
             }
-            Hit::CellLoop => {
-                let Some(md) = self.midi() else {
+            Hit::CellLoop | Hit::CellLoopEnd | Hit::CellLoopBody => {
+                let q = self.qn_of(x);
+                let Some(md) = self.midi_mut() else {
                     return Vec::new();
                 };
-                let v0 = md.qn0 + md.loop_span().0;
+                let from = md.loop_span();
                 if dbl || m.alt {
-                    // Double-clic, Alt + clic : plus de boucle a part, tout
-                    // le clip.
-                    if let Some(m) = self.midi_mut() {
-                        m.loop_a = 0.0;
-                        m.loop_b = 0.0;
-                    }
-                    return vec![Act::CellLoop(0.0)];
+                    // Double-clic, Alt + clic : tout le clip boucle.
+                    md.set_loop(0.0, md.qn1 - md.qn0);
+                    return if from == md.loop_span() {
+                        Vec::new()
+                    } else {
+                        vec![Act::CellCommit("Loop")]
+                    };
                 }
-                let off = v0 - self.qn_of(x);
-                self.drag = Some(Drag::CellLoop { off, v0 });
+                let edge = if h == Hit::CellLoopEnd {
+                    from.1
+                } else {
+                    from.0
+                };
+                self.drag = Some(Drag::CellLoop {
+                    what: h,
+                    off: md.qn0 + edge - q,
+                    from,
+                    moved: false,
+                });
                 Vec::new()
             }
             Hit::Ruler => {
@@ -2220,53 +2531,34 @@ impl Ed {
                 self.snap = !self.snap;
                 Vec::new()
             }
-            Hit::GridMenu => vec![Act::GridMenu { x, y }],
-            Hit::ScaleMenu => vec![Act::ScaleMenu { x, y }],
-            Hit::Transform => {
-                // La palette, sous le bouton.
-                let (px, py) = self.rect_of(Hit::Transform).map_or((x, y), |r| {
-                    (r.0 - 4.0 * self.scale, r.1 + r.3 - 6.0 * self.scale)
-                });
-                self.open_palette(px, py);
-                Vec::new()
+            Hit::GridMenu | Hit::ScaleMenu | Hit::Eye | Hit::LenChip => {
+                let (x, y) = self.under(h, x, y);
+                vec![match h {
+                    Hit::GridMenu => Act::GridMenu { x, y },
+                    Hit::ScaleMenu => Act::ScaleMenu { x, y },
+                    Hit::LenChip => Act::LenMenu { x, y },
+                    _ => Act::Pick {
+                        what: Pick::Eye,
+                        x,
+                        y,
+                    },
+                }]
             }
-            Hit::Color => {
-                self.colors = self.colors.next();
-                Vec::new()
-            }
-            Hit::Rows => {
-                self.rows_mode = match self.rows_mode {
-                    Rows::Fit => Rows::Notes,
-                    Rows::Notes => Rows::Fit,
-                };
-                self.rows_pref = self.rows_mode;
-                // Un changement de vue demande : on recadre.
-                self.want_fit = true;
-                Vec::new()
-            }
-            Hit::Hear => {
-                self.hear = !self.hear;
-                if self.hear {
-                    Vec::new()
-                } else {
-                    vec![Act::AuditionOff]
+            Hit::Play => vec![Act::Play],
+            Hit::ClipName => {
+                if self.shown(Sec::Clip) {
+                    return Vec::new();
                 }
-            }
-            Hit::Quantize => self.quantize(),
-            Hit::VelToggle => {
-                self.vel_lane = !self.vel_lane;
-                Vec::new()
+                self.pick_sec(Sec::Clip);
+                self.mark();
+                vec![Act::PanelKeep]
             }
             Hit::Follow => {
                 self.follow = !self.follow;
                 Vec::new()
             }
-            Hit::Isolate => {
-                self.isolate = !self.isolate;
-                self.fit();
-                Vec::new()
-            }
             Hit::Help
+            | Hit::Pan(_)
             | Hit::None
             | Hit::VelLane
             | Hit::PalCat(_)
@@ -2290,37 +2582,20 @@ impl Ed {
                 }
                 vec![Act::Seek(self.snap_q(self.qn_of(x), !m.shift))]
             }
-            Hit::LoopToggle => {
-                if let Some(c) = self.audio_mut().and_then(|a| a.cell.as_mut()) {
-                    c.looped = !c.looped;
+            Hit::LoopToggle => match (&mut self.clip, &mut self.info) {
+                (Clip::Audio(a), _) => {
+                    if let Some(c) = &mut a.cell {
+                        c.looped = !c.looped;
+                    }
+                    vec![Act::AudioLive, Act::AudioCommit("CP Editor: loop")]
                 }
-                vec![Act::AudioLive, Act::AudioCommit("CP Editor: loop")]
-            }
-            // Une case MIDI : sa longueur (×2 double, ÷2 coupe en deux ;
-            // ses notes restent, celles au-dela de la fin se taisent).
-            Hit::LenHalf | Hit::LenDouble if self.midi().is_some_and(|m| m.cell) => {
-                let Some(m) = self.midi_mut() else {
-                    return Vec::new();
-                };
-                let len = m.qn1 - m.qn0;
-                let new = if h == Hit::LenHalf {
-                    (len * 0.5).max(0.25)
-                } else {
-                    (len * 2.0).min(32.0 * 16.0)
-                };
-                m.qn1 = m.qn0 + new;
-                self.dirty = true;
-                vec![Act::CellLen(new)]
-            }
-            Hit::LenChip if self.midi().is_some_and(|m| m.cell) => {
-                let (bx, by) = self
-                    .boxes
-                    .iter()
-                    .find(|b| b.4 == Hit::LenChip)
-                    .map_or((x, y), |b| (b.0, b.1 + b.3));
-                vec![Act::LenMenu { x: bx, y: by }]
-            }
-            Hit::LenChip if self.midi().is_some() => Vec::new(),
+                (Clip::Midi(_), Some(i)) => {
+                    i.once = !i.once;
+                    vec![Act::CellCommit("Loop")]
+                }
+                _ => Vec::new(),
+            },
+            Hit::LenHalf | Hit::LenDouble => self.half_double(h == Hit::LenDouble),
             Hit::CellEnd => {
                 let Some(m) = self.midi() else {
                     return Vec::new();
@@ -2328,26 +2603,6 @@ impl Ed {
                 let off = m.qn1 - self.qn_of(x);
                 self.drag = Some(Drag::CellLen { off, v0: m.qn1 });
                 Vec::new()
-            }
-            Hit::LenChip | Hit::LenHalf | Hit::LenDouble => {
-                let Some(a) = self.audio_mut() else {
-                    return Vec::new();
-                };
-                let Some(src) = a.cell.as_ref().map(|c| c.src_qn.max(a.qn1)) else {
-                    return Vec::new();
-                };
-                let len = a.qn1 - a.qn0;
-                match h {
-                    Hit::LenHalf => a.qn1 = a.qn0 + (len * 0.5).max(MIN_LEN),
-                    Hit::LenDouble => a.qn1 = (a.qn0 + len * 2.0).min(src),
-                    // Double-clic sur la longueur : le fichier entier.
-                    _ if dbl => {
-                        a.qn0 = 0.0;
-                        a.qn1 = src;
-                    }
-                    _ => return Vec::new(),
-                }
-                vec![Act::AudioLive, Act::AudioCommit("CP Editor: length")]
             }
             Hit::EdgeL | Hit::EdgeR | Hit::FadeIn | Hit::FadeOut | Hit::Gain => {
                 let Some(a) = self.audio() else {
@@ -2378,33 +2633,16 @@ impl Ed {
                 });
                 Vec::new()
             }
-            Hit::GainChip | Hit::PitchChip | Hit::RateChip => {
+            Hit::Reverse => {
                 let Some(a) = self.audio_mut() else {
                     return Vec::new();
                 };
-                if dbl {
-                    match h {
-                        Hit::GainChip => a.gain_db = 0.0,
-                        Hit::PitchChip => a.pitch = 0.0,
-                        _ => a.rate = 1.0,
-                    }
-                    return vec![Act::AudioLive, Act::AudioCommit("CP Editor: reset")];
+                a.reverse = !a.reverse;
+                if a.cell.is_some() {
+                    vec![Act::AudioLive, Act::AudioCommit("Reverse")]
+                } else {
+                    vec![Act::AudioReverse]
                 }
-                let v0 = audio_value(a, h);
-                self.drag = Some(Drag::Audio {
-                    what: h,
-                    x0: x,
-                    y0: y,
-                    v0,
-                    fine: m.shift,
-                });
-                Vec::new()
-            }
-            Hit::Reverse => {
-                if let Some(a) = self.audio_mut() {
-                    a.reverse = !a.reverse;
-                }
-                vec![Act::AudioReverse]
             }
             Hit::Normalize => vec![Act::AudioNormalize],
         }
@@ -2416,7 +2654,10 @@ impl Ed {
         }
         let (chan, vel) = self
             .midi()
-            .and_then(|m| m.roll.notes.iter().find(|n| n.pitch == pitch))
+            .and_then(|m| {
+                let mut it = m.roll.notes.iter().map(|n| self.played(n));
+                it.find(|n| n.pitch == pitch)
+            })
             .map_or((self.last_chan, self.last_vel), |n| (n.chan, n.vel));
         vec![Act::Audition {
             pitch,
@@ -2424,6 +2665,31 @@ impl Ed {
             vel,
             hold,
         }]
+    }
+
+    /// Choisit les notes dont ce qu'on entend repond a `f`.
+    fn select_where(&mut self, add: bool, f: impl Fn(&Note) -> bool) {
+        let Some(m) = self.midi() else { return };
+        let on: Vec<bool> = m.roll.notes.iter().map(|n| f(&self.played(n))).collect();
+        if let Some(m) = self.midi_mut() {
+            for (n, on) in m.roll.notes.iter_mut().zip(on) {
+                n.sel = on || (add && n.sel);
+            }
+        }
+    }
+
+    /// La hauteur a ecrire pour entendre `p`, et ce que Gate fait d'une
+    /// duree.
+    fn written(&self, p: i32) -> i32 {
+        self.midi()
+            .filter(|m| m.cell)
+            .map_or(p, |m| m.feel.written(p))
+    }
+
+    fn gate(&self) -> f64 {
+        self.midi()
+            .filter(|m| m.cell)
+            .map_or(1.0, |m| m.feel.gate / 100.0)
     }
 
     fn down_note(&mut self, x: f32, y: f32, id: u64, part: Part, m: Mods) -> Vec<Act> {
@@ -2474,7 +2740,7 @@ impl Ed {
             mods: m,
             right: false,
         });
-        self.audition(n.pitch, true)
+        self.audition(self.played(&n).pitch, true)
     }
 
     fn down_grid(&mut self, x: f32, y: f32, m: Mods) -> Vec<Act> {
@@ -2533,6 +2799,7 @@ impl Ed {
             self.last_len
         };
         let (chan, vel) = (self.last_chan, self.last_vel);
+        let p = self.written(p);
         let md = self.midi_mut()?;
         let id = md.roll.insert(q0, len, p, chan, vel);
         md.roll.select_only(id);
@@ -2581,6 +2848,7 @@ impl Ed {
             md.roll.stamp_sel();
         }
         let base = md.roll.notes.clone();
+        let heard = self.played(&n).pitch;
         self.drag = Some(Drag::Move {
             x0,
             y0,
@@ -2588,14 +2856,14 @@ impl Ed {
             base,
             id,
             anchor_q: n.qn0,
-            anchor_p: n.pitch,
-            pitch0: n.pitch,
+            anchor_p: heard,
+            pitch0: heard,
             snap,
             axis,
             copy,
             free,
             arp,
-            heard: n.pitch,
+            heard,
         });
         self.on_move(x, y, mods)
     }
@@ -2649,6 +2917,7 @@ impl Ed {
         };
         md.roll.stamp_sel();
         let base = md.roll.notes.clone();
+        let heard = self.played(&f).pitch;
         self.drag = Some(Drag::Move {
             x0,
             y0,
@@ -2657,13 +2926,13 @@ impl Ed {
             id: f.id,
             anchor_q: f.qn0,
             anchor_p: p_at,
-            pitch0: f.pitch,
+            pitch0: heard,
             snap: !s,
             axis: 0,
             copy: true,
             free: false,
             arp: false,
-            heard: f.pitch,
+            heard,
         });
         self.on_move(x, y, mods)
     }
@@ -2739,8 +3008,12 @@ impl Ed {
             self.track_bend_note(h, x, y);
             return Vec::new();
         };
+        if matches!(d, Drag::Pan(_)) {
+            return self.pan_move(x, y, mods);
+        }
         self.dirty = true;
         match d {
+            Drag::Pan(_) => Vec::new(),
             Drag::Handle { x0, y0 } => {
                 let far = cp_ui::handle::HANDLE_DRAG_PX * self.scale;
                 if (x - x0).abs() > far || (y - y0).abs() > far {
@@ -2872,7 +3145,10 @@ impl Ed {
                 solo,
                 stretch,
             } => {
-                let dq_raw = self.qn_of(x) - qp;
+                // La souris suit ce qu'on entend ; ce qui s'ecrit tient
+                // compte de Gate.
+                let k = if left { 1.0 } else { self.gate() };
+                let dq_raw = (self.qn_of(x) - qp) / k;
                 let Some(n) = base.iter().find(|n| n.id == id).copied() else {
                     return Vec::new();
                 };
@@ -2925,12 +3201,13 @@ impl Ed {
                 };
                 let p = self.pitch_at(y);
                 let keep = self.last_len;
+                let to = self.written(p);
                 let Some(md) = self.midi_mut() else {
                     return Vec::new();
                 };
                 if let Some(n) = md.roll.get_mut(id) {
                     n.len = (end - q0).max(MIN_LEN);
-                    n.pitch = p;
+                    n.pitch = to;
                 }
                 md.roll.sort();
                 let len = md.roll.get(id).map_or(keep, |n| n.len);
@@ -2979,15 +3256,13 @@ impl Ed {
                 self.chance_drag(y, mods.shift);
                 Vec::new()
             }
-            Drag::CellLoop { off, .. } => {
-                let q = self.qn_of(x) + off;
-                let Some((q0, len)) = self.midi().map(|m| (m.qn0, m.qn1 - m.qn0)) else {
-                    return Vec::new();
-                };
-                let a = self.cell_loop_at(q - q0, len, mods.shift);
-                if let Some(m) = self.midi_mut() {
-                    m.loop_a = a;
-                    m.loop_b = if a > 1e-9 { len } else { 0.0 };
+            Drag::CellLoop {
+                what, off, from, ..
+            } => {
+                let q0 = self.midi().map_or(0.0, |m| m.qn0);
+                self.loop_drag(what, self.qn_of(x) + off - q0, from, mods.shift);
+                if let Some(Drag::CellLoop { moved, .. }) = &mut self.drag {
+                    *moved = true;
                 }
                 Vec::new()
             }
@@ -3003,7 +3278,7 @@ impl Ed {
                 };
                 let len = self.cell_len_at(q0, q, mods.shift);
                 if let Some(m) = self.midi_mut() {
-                    m.qn1 = m.qn0 + len;
+                    m.set_len(len);
                 }
                 Vec::new()
             }
@@ -3060,10 +3335,7 @@ impl Ed {
             } => {
                 // Maj appuye ou relache en plein geste : un reglage repart
                 // d'ici, sans saut (un bord, lui, suit la souris).
-                let knob = matches!(
-                    what,
-                    Hit::Gain | Hit::GainChip | Hit::PitchChip | Hit::RateChip
-                );
+                let knob = what == Hit::Gain;
                 let from = match self.audio() {
                     Some(a) if knob && mods.shift != fine => (x, y, audio_value(a, what)),
                     _ => (x0, y0, v0),
@@ -3083,7 +3355,16 @@ impl Ed {
     /// Le battement : pendant un geste, la souris hors de la grille fait
     /// defiler la vue (comme REAPER), et le geste suit. Rien d'autre ne
     /// bouge la camera pendant un geste.
+    ///
+    /// Le panneau y ecrit aussi ce que la molette a tourne, une fois au
+    /// repos : a appeler tant que [`Ed::dragging`].
     pub fn tick(&mut self) -> Vec<Act> {
+        let mut out = self.pan_tick(std::time::Instant::now());
+        out.extend(self.edge_scroll());
+        out
+    }
+
+    fn edge_scroll(&mut self) -> Vec<Act> {
         let vertical = matches!(
             self.drag,
             Some(
@@ -3098,7 +3379,12 @@ impl Ed {
         let horizontal = vertical
             || matches!(
                 self.drag,
-                Some(Drag::Edge { .. } | Drag::Range { .. } | Drag::CellLen { .. })
+                Some(
+                    Drag::Edge { .. }
+                        | Drag::Range { .. }
+                        | Drag::CellLen { .. }
+                        | Drag::CellLoop { .. }
+                )
             );
         if !horizontal || self.midi().is_none() {
             return Vec::new();
@@ -3150,16 +3436,21 @@ impl Ed {
         let Some(Drag::Vel { base, id, fine }) = self.drag.clone() else {
             return;
         };
-        let cur = self.midi().and_then(|m| Some(m.roll.get(id)?.vel));
+        let cur = self
+            .midi()
+            .and_then(|m| Some(self.played(m.roll.get(id)?).vel));
         let fine = shift.then(|| fine.unwrap_or((y, cur.unwrap_or(VEL_DEFAULT) as f64)));
         let v = self.lane_value(y, 127.0, fine).round().clamp(1.0, 127.0) as i32;
         if let Some(Drag::Vel { fine: f, .. }) = &mut self.drag {
             *f = fine;
         }
-        let Some(md) = self.midi_mut() else { return };
-        let Some(b) = base.iter().find(|n| n.id == id) else {
+        let Some(b) = base.iter().find(|n| n.id == id).copied() else {
             return;
         };
+        // La barre suit la souris : l'ecart se compte sur ce qu'on entend.
+        let off = self.midi().filter(|m| m.cell).map_or(0, |m| m.feel.vel);
+        let v = (v - off).clamp(1, 127);
+        let Some(md) = self.midi_mut() else { return };
         let d = v - b.vel;
         md.roll.notes = base.clone();
         for n in md.roll.notes.iter_mut().filter(|n| n.sel) {
@@ -3169,6 +3460,7 @@ impl Ed {
     }
 
     fn audio_drag(&mut self, what: Hit, dx: f32, y: f32, y0: f32, v0: f64, m: Mods) -> Vec<Act> {
+        self.pan_touch = true;
         let dq = (dx / self.lay.ppq.max(1e-3)) as f64;
         let snap = !m.shift;
         let k = if m.shift { 0.1 } else { 1.0 };
@@ -3178,8 +3470,8 @@ impl Ed {
         } else {
             self.gain_of_y(y)
         };
-        let ppq = self.lay.ppq;
         let sq_l = self.snap_q(v0 + dq, snap);
+        let dir = if self.mirrored() { -1.0 } else { 1.0 };
         let Some(a) = self.audio_mut() else {
             return Vec::new();
         };
@@ -3200,31 +3492,12 @@ impl Ed {
                     a.qn1 = a.qn0 + len;
                 }
             }
-            Hit::FadeIn => a.fade_in = (v0 + dq).clamp(0.0, a.qn1 - a.qn0),
-            Hit::FadeOut => a.fade_out = (v0 - dq).clamp(0.0, a.qn1 - a.qn0),
+            // (A l'envers, un fondu se tire dans l'autre sens.)
+            Hit::FadeIn => a.fade_in = (v0 + dq * dir).clamp(0.0, a.qn1 - a.qn0),
+            Hit::FadeOut => a.fade_out = (v0 - dq * dir).clamp(0.0, a.qn1 - a.qn0),
             Hit::Gain => a.gain_db = gain,
-            Hit::GainChip => {
-                a.gain_db = ((v0 as f32 + (dx - (y - y0)) * 0.1 * k) * 10.0).round() / 10.0;
-                a.gain_db = a.gain_db.clamp(-60.0, 24.0);
-            }
-            // Par demi-tons ; Maj : au centieme.
-            Hit::PitchChip => {
-                let d = if m.shift {
-                    dx.round() * 0.01
-                } else {
-                    (dx / 10.0).round()
-                };
-                a.pitch = ((v0 + d as f64) * 100.0).round() / 100.0;
-                a.pitch = a.pitch.clamp(-48.0, 48.0);
-            }
-            Hit::RateChip => {
-                let q = 100.0 / k as f64;
-                a.rate = ((v0 + (dx * 0.005 * k) as f64) * q).round() / q;
-                a.rate = a.rate.clamp(0.1, 4.0);
-            }
             _ => {}
         }
-        let _ = ppq;
         vec![Act::AudioLive]
     }
 
@@ -3245,10 +3518,13 @@ impl Ed {
         let Some(d) = self.drag.take() else {
             return Vec::new();
         };
-        self.dirty = true;
+        if !matches!(d, Drag::Pan(_)) {
+            self.dirty = true;
+        }
         let _ = b;
         match d {
             Drag::Handle { .. } => Vec::new(),
+            Drag::Pan(d) => self.pan_up(d),
             Drag::Bend { moved, .. } => {
                 if moved {
                     return vec![Act::Commit("CP Editor: bend")];
@@ -3382,9 +3658,11 @@ impl Ed {
                 let qb = self.qn_of(x);
                 let pa = self.pitch_at(self.lay.gy + cy0 - self.vscroll);
                 let pb = self.pitch_at(y);
-                if let Some(md) = self.midi_mut() {
-                    md.roll.select_box(q0, qb, pa, pb, add);
-                }
+                let (qa, qb) = (q0.min(qb), q0.max(qb));
+                let (lo, hi) = (pa.min(pb), pa.max(pb));
+                self.select_where(add, |n| {
+                    n.qn0 < qb && n.end() > qa && n.pitch >= lo && n.pitch <= hi
+                });
                 Vec::new()
             }
             Drag::Paint { q0, p0, q1, p1 } => {
@@ -3396,6 +3674,7 @@ impl Ed {
                     (q1, q0, p1, p0)
                 };
                 let steps = ((b - a) / g).round() as i64;
+                let (pa, pb) = (self.written(pa), self.written(pb));
                 let Some(md) = self.midi_mut() else {
                     return Vec::new();
                 };
@@ -3415,6 +3694,7 @@ impl Ed {
             Drag::Chords { cells, .. } => {
                 let g = if self.grid > 0.0 { self.grid } else { 0.25 };
                 let (chan, vel) = (self.last_chan, self.last_vel);
+                let feel = self.midi().filter(|m| m.cell).map(|m| m.feel);
                 let Some(md) = self.midi_mut() else {
                     return Vec::new();
                 };
@@ -3423,6 +3703,7 @@ impl Ed {
                 }
                 md.roll.clear_sel();
                 for (q, p) in cells {
+                    let p = feel.map_or(p, |f| f.written(p));
                     let id = md.roll.insert(q, g, p, chan, vel);
                     md.roll.add_sel(id);
                 }
@@ -3442,22 +3723,26 @@ impl Ed {
                 Vec::new()
             }
             Drag::Chance { .. } => vec![Act::Commit("CP Editor: chance")],
-            Drag::CellLoop { v0, .. } => match self.midi() {
-                Some(m) if (m.qn0 + m.loop_span().0 - v0).abs() > 1e-9 => {
-                    vec![Act::CellLoop(m.loop_span().0)]
-                }
+            Drag::CellLoop {
+                what: Hit::CellLoopBody,
+                moved: false,
+                ..
+            } => {
+                // Un clic sur la bande : la regle, comme ailleurs.
+                vec![Act::Seek(self.snap_near(self.qn_of(x), true).max(0.0))]
+            }
+            Drag::CellLoop { from, .. } => match self.midi() {
+                Some(m) if m.loop_span() != from => vec![Act::CellCommit("Loop")],
                 _ => Vec::new(),
             },
             Drag::CellLen { v0, .. } => match self.midi() {
-                Some(m) if (m.qn1 - v0).abs() > 1e-9 => vec![Act::CellLen(m.qn1 - m.qn0)],
+                Some(m) if (m.qn1 - v0).abs() > 1e-9 => vec![Act::CellCommit("Length")],
                 _ => Vec::new(),
             },
             Drag::Audio { what, .. } => vec![Act::AudioCommit(match what {
                 Hit::EdgeL | Hit::EdgeR => "CP Editor: trim",
                 Hit::Wave => "CP Editor: move loop",
                 Hit::FadeIn | Hit::FadeOut => "CP Editor: fade",
-                Hit::PitchChip => "CP Editor: pitch",
-                Hit::RateChip => "CP Editor: rate",
                 _ => "CP Editor: gain",
             })],
             Drag::Hand { .. } | Drag::HScroll { .. } | Drag::VScroll { .. } => Vec::new(),
@@ -3476,14 +3761,13 @@ impl Ed {
         }
     }
 
+    /// Cale les notes sur la grille (Q, la palette, le bouton de Time : le
+    /// meme geste).
     pub fn quantize(&mut self) -> Vec<Act> {
-        let (g, s, w) = (self.grid, self.strength, self.swing);
-        let o = self.origin();
-        let Some(md) = self.midi_mut() else {
+        if self.grid <= 0.0 {
             return Vec::new();
-        };
-        let k = md.roll.quantize_from(o, g, s, w);
-        self.commit_if(k, "CP Editor: quantize")
+        }
+        self.apply_time(TimeOp::Quantize)
     }
 
     pub fn transform(&mut self, id: u32) -> Vec<Act> {
@@ -3776,6 +4060,7 @@ impl Ed {
                 None => (self.edit_cursor.unwrap_or(0.0).max(0.0), len),
             };
             let chan = self.last_chan;
+            let p = self.written(p);
             let Some(md) = self.midi_mut() else {
                 return Vec::new();
             };
@@ -3825,11 +4110,13 @@ impl Ed {
         self.dirty = true;
     }
 
+    /// La gamme du clip. Une case la garde (FEEL et MAKE la suivent) :
+    /// l'appelant l'ecrit ensuite.
     pub fn set_scale(&mut self, s: Option<Scale>) {
-        if let Some(md) = self.midi_mut() {
-            md.roll.scale = s;
-        }
         self.dirty = true;
+        if let Some(m) = self.midi_mut() {
+            m.roll.scale = s;
+        }
     }
 
     pub fn scale_of(&self) -> Option<Scale> {
@@ -3896,8 +4183,18 @@ impl Ed {
 
     fn key(&mut self, k: u32, m: Mods) -> Vec<Act> {
         self.dirty = true;
+        if k == vk::ESCAPE && self.pan.help {
+            self.pan.help = false;
+            self.mark();
+            return Vec::new();
+        }
         if k == vk::ESCAPE && self.palette.is_some() {
             self.close_palette();
+            return Vec::new();
+        }
+        if k == vk::ESCAPE && self.pan.armed && self.make_on() {
+            // L'apercu s'en va, rien n'est ecrit.
+            self.pan.armed = false;
             return Vec::new();
         }
         match k {
@@ -3922,7 +4219,10 @@ impl Ed {
             return self.walk(k, m.shift);
         }
         let (g, bar) = (self.grid, self.bar_qn());
-        let cursor = self.playhead.unwrap_or(0.0);
+        if k == 0x56 && m.ctrl {
+            let n = self.paste_at(self.cursor());
+            return self.commit_if(n, "CP Editor: paste");
+        }
         let Some(md) = self.midi_mut() else {
             return Vec::new();
         };
@@ -3943,7 +4243,6 @@ impl Ed {
                 return Vec::new();
             }
             0x58 if m.ctrl => (r.cut(), "CP Editor: cut"),
-            0x56 if m.ctrl => (r.paste(cursor), "CP Editor: paste"),
             0x44 if m.ctrl => {
                 let d = r.dup_offset(bar, g);
                 (r.duplicate(d, 0), "CP Editor: duplicate")
@@ -3979,6 +4278,7 @@ impl Ed {
         let midi = self.midi().is_some();
         match k {
             vk::SPACE | vk::HOME => true,
+            vk::ESCAPE if self.pan.help => true,
             0x5A | 0x59 if m.ctrl => true,
             0x46 if !m.ctrl => true,
             vk::ESCAPE | vk::DELETE | vk::BACK => midi,
@@ -4129,6 +4429,11 @@ impl Ed {
                 Vec::new()
             });
         }
+        if matches!(cmd, 40011 | 40429 | 40889 | 40890) {
+            let n = self.paste_at(self.cursor());
+            return Some(self.commit_if(n, "CP Editor: paste"));
+        }
+        let mouse_p = self.written(mouse_p);
         let (strength, swing) = (self.strength, self.swing);
         let last = (self.last_chan, self.last_vel, self.last_len);
         let range = self.range;
@@ -4164,7 +4469,6 @@ impl Ed {
                 (0, "")
             }
             40012 | 40734 | 40732 => (r.cut(), "CP Editor: cut"),
-            40011 | 40429 | 40889 | 40890 => (r.paste(cursor), "CP Editor: paste"),
             40882 | 40883 | 40886 | 40887 | 40888 => {
                 let d = r.dup_offset(bar, g);
                 (r.duplicate(d, 0), "CP Editor: duplicate")
@@ -4310,8 +4614,12 @@ impl Ed {
             keys::Named::Split => {
                 // La note sous la souris, a la souris ; sinon les choisies au
                 // curseur.
-                let q = self.qn_of(mx);
+                let mut q = self.qn_of(mx);
                 let under = self.note_at(mx, my).map(|x| x.0);
+                if let Some(n) = under.and_then(|id| self.midi()?.roll.get(id)) {
+                    // La souris montre une place dans ce qu'on entend.
+                    q = n.qn0 + (q - self.played(n).qn0) / self.gate();
+                }
                 let cursor = self.playhead.unwrap_or(0.0);
                 let Some(md) = self.midi_mut() else {
                     return Vec::new();
@@ -4357,7 +4665,7 @@ impl Ed {
     pub fn label(&self, h: Hit) -> Option<String> {
         Some(match h {
             Hit::Note { id, .. } => {
-                let n = self.midi()?.roll.get(id)?;
+                let n = self.played(self.midi()?.roll.get(id)?);
                 format!(
                     "{} \u{00b7} channel {} \u{00b7} velocity {}",
                     self.row_name(n.pitch)
@@ -4386,7 +4694,7 @@ impl Ed {
                 format!("Chance {} %", m.prob(n))
             }
             Hit::Vel(id) => {
-                let n = self.midi()?.roll.get(id)?;
+                let n = self.played(self.midi()?.roll.get(id)?);
                 format!("Velocity {}", n.vel)
             }
             Hit::LaneMode => if self.chance_lane() {
@@ -4395,42 +4703,27 @@ impl Ed {
                 "Velocity (click: chance, how often each note plays)"
             }
             .into(),
+            Hit::Pan(b) => return self.pan_label(b),
+            Hit::ClipName => "The clip: its name, length, loop".into(),
+            Hit::Play => if self.playing { "Stop (Space)" } else { "Play (Space)" }.into(),
+            Hit::Eye => "What you see: colours, rows, lane, help".into(),
+            Hit::CellLoopEnd => "Loop end \u{00b7} drag (Shift: on the grid) \u{00b7} double-click: the whole clip".into(),
+            Hit::CellLoopBody => "Drag: move the loop (Shift: on the grid)".into(),
             Hit::CellLoop => "Loop start \u{00b7} drag: the first pass plays the whole clip, then the loop repeats from here (Shift: on the grid) \u{00b7} double-click: the whole clip".into(),
-            Hit::Hear => format!("Hear the notes ({})", if self.hear { "on" } else { "off" }),
-            Hit::Snap => format!("Snap to grid ({})", if self.snap { "on" } else { "off" }),
+            Hit::Snap => format!(
+                "Snap to grid ({}) \u{00b7} Shift while dragging: without",
+                if self.snap { "on" } else { "off" }
+            ),
             Hit::GridMenu => "Grid".into(),
             Hit::ScaleMenu => "Key and scale (out-of-scale rows are tinted)".into(),
-            Hit::Color => format!(
-                "Colour: {} (click: {})",
-                self.colors.name(),
-                self.colors.next().name()
-            ),
-            Hit::Rows => match self.rows_mode {
-                Rows::Fit => "All the rows (click: only the rows that play)".into(),
-                Rows::Notes => "Only the rows that play (click: all the rows)".into(),
-            },
-            Hit::Quantize => format!(
-                "Quantize (Q) \u{00b7} {} % \u{00b7} swing {} %",
-                (self.strength * 100.0).round(),
-                (self.swing * 100.0).round()
-            ),
-            Hit::Transform => "The palette (also: right-click the notes)".into(),
-            Hit::PalCat(k) => Cat::EDITOR.get(k as usize)?.label().into(),
+            Hit::PalCat(k) => self.palette.as_ref()?.cat_at(k)?.label().into(),
             Hit::PalOp(id) => self.palette_ops().into_iter().find(|o| o.id == id)?.label,
             Hit::BendPeak(_) => {
                 "Drag: how far and how fast it bends (Shift: free) \u{00b7} Alt+click: remove".into()
             }
             Hit::BendFoot(_) => "Drag: when the bend starts \u{00b7} Alt+click: remove".into(),
             Hit::DockHandle => cp_ui::handle::HANDLE_TIP.into(),
-            Hit::VelToggle => "Velocity lane".into(),
             Hit::Follow => "Follow playback (F)".into(),
-            Hit::Isolate => if self.isolate {
-                "Item timeline: bars from the item start, the view stays on the item (on)"
-            } else {
-                "Item timeline: bars from the item start, the view stays on the item (off)"
-            }
-            .into(),
-            Hit::Help => HELP.into(),
             Hit::Ruler => "Click: edit cursor \u{00b7} drag: time selection\nShift+click: select the notes in it \u{00b7} Alt+click: clear".into(),
             Hit::Grid => "Click: new note \u{00b7} drag: its length".into(),
             Hit::EdgeL | Hit::EdgeR => "Trim (Shift: no snap)".into(),
@@ -4440,22 +4733,25 @@ impl Ed {
                 let a = self.audio()?;
                 format!("Gain {:+.1} dB (Shift: fine) \u{00b7} double-click: 0 dB", a.gain_db)
             }
-            Hit::GainChip => "Gain \u{00b7} drag (Shift: fine) \u{00b7} double-click: 0 dB".into(),
-            Hit::PitchChip => "Pitch (semitones) \u{00b7} drag (Shift: cents) \u{00b7} double-click: 0".into(),
-            Hit::RateChip => "Rate \u{00b7} drag (Shift: fine) \u{00b7} double-click: 1.0".into(),
-            Hit::Reverse => "Reverse".into(),
-            Hit::Normalize => "Normalize".into(),
+            Hit::Reverse => "Play it backwards".into(),
+            Hit::Normalize => "As loud as it can be: peaks at 0 dB".into(),
             Hit::Wave if self.audio().is_some_and(|a| a.cell.is_some()) => {
                 "Drag: move the loop (Shift: no snap)".into()
             }
-            Hit::LoopToggle => "Loop \u{00b7} off: once per pass".into(),
-            Hit::LenChip if self.midi().is_some() => {
-                "Clip length \u{00b7} click: choose \u{00b7} wheel: a bar more or less".into()
+            Hit::LoopToggle => {
+                let on = match &self.clip {
+                    Clip::Audio(a) => a.cell.as_ref().is_some_and(|c| c.looped),
+                    _ => !self.info.as_ref().is_some_and(|i| i.once),
+                };
+                if on { "Loops (click: play once)" } else { "Plays once (click: loop)" }.into()
             }
+            Hit::LenChip => "Clip length \u{00b7} wheel: a bar more or less".into(),
             Hit::CellEnd => "Clip end \u{00b7} drag: its length in bars (Shift: on the grid)".into(),
-            Hit::LenChip => "Loop length \u{00b7} double-click: the whole file".into(),
             Hit::LenHalf => "Half the length".into(),
-            Hit::LenDouble => "Double the length".into(),
+            Hit::LenDouble if self.midi().is_some() => {
+                "Twice the length, the notes copied if the rest is empty".into()
+            }
+            Hit::LenDouble => "Twice the length".into(),
             _ => return None,
         })
     }
@@ -4498,6 +4794,25 @@ impl Ed {
     }
 }
 
+/// Les pixels que touche un rectangle.
+fn irect(r: (f32, f32, f32, f32)) -> cp_gfx::IRect {
+    cp_gfx::IRect::new(
+        r.0.floor() as i32,
+        r.1.floor() as i32,
+        r.2.ceil() as i32 + 1,
+        r.3.ceil() as i32 + 1,
+    )
+}
+
+/// Le curseur de souris d'un bord de la boucle, sur la regle.
+fn loop_pointer(h: Hit) -> cp_ui::Pointer {
+    match h {
+        Hit::CellLoop => cp_ui::Pointer::TrimLeft,
+        Hit::CellLoopEnd => cp_ui::Pointer::TrimRight,
+        _ => cp_ui::Pointer::ItemMove,
+    }
+}
+
 /// Ce que regle une poignee du clip audio.
 fn audio_value(a: &Audio, h: Hit) -> f64 {
     match h {
@@ -4505,8 +4820,6 @@ fn audio_value(a: &Audio, h: Hit) -> f64 {
         Hit::EdgeR => a.qn1,
         Hit::FadeIn => a.fade_in,
         Hit::FadeOut => a.fade_out,
-        Hit::PitchChip => a.pitch,
-        Hit::RateChip => a.rate,
         _ => a.gain_db as f64,
     }
 }
