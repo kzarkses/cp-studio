@@ -352,8 +352,11 @@ impl Engine for Eng<'_> {
 }
 
 fn lane_notes(c: &LaneClip) -> Vec<LaneNote> {
+    // Zero n'a pas de place dans l'octet du chargeur (il y vaut « toujours »,
+    // pour les vieux modules) : une note qui ne joue jamais ne part pas.
     c.notes
         .iter()
+        .filter(|n| n.5 > 0)
         .map(|&(start, len, chan, pitch, vel, prob)| LaneNote {
             start,
             len,

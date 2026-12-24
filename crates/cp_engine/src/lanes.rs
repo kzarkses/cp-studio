@@ -30,7 +30,8 @@ pub struct MNote {
     pub chan: u8,
     pub pitch: u8,
     pub vel: u8,
-    /// La probabilite, en % (100 : toujours). Tiree a chaque passe.
+    /// La probabilite, en % (100 : toujours, 0 : jamais). Tiree a chaque
+    /// passe.
     pub prob: u8,
 }
 
@@ -55,9 +56,9 @@ impl MidiClip {
     /// l'etre. A appeler avant d'envoyer un clip.
     pub fn normalized(mut self) -> MidiClip {
         self.notes
-            .retain(|n| n.start.is_finite() && n.len.is_finite() && n.len > 0.0);
+            .retain(|n| n.start.is_finite() && n.len.is_finite() && n.len > 0.0 && n.prob > 0);
         for n in &mut self.notes {
-            n.prob = if n.prob == 0 { 100 } else { n.prob.min(100) };
+            n.prob = n.prob.min(100);
             n.chan &= 0x0F;
             n.pitch &= 0x7F;
             n.vel = n.vel.clamp(1, 127);
@@ -178,6 +179,9 @@ pub trait MidiSink {
 /// Les messages qu'un bloc n'a pas pu garder (plus de `MAX_EVENTS`).
 static LOST: AtomicU32 = AtomicU32::new(0);
 
+/// Le deplacement (noires) sous lequel une note tenue reste la meme apres une
+/// edition : plus loin, c'est une autre note.
+const SHIFT_MAX: f64 = 0.5;
 /// Notes tenues au plus par lane.
 const MAX_ACTIVE: usize = 128;
 /// Commandes datees en attente par lane.
@@ -194,6 +198,10 @@ struct Active {
     /// Le debut de la note dans le clip (pour la reconnaitre apres une
     /// edition).
     start: f64,
+    /// La position `start`, en noires depuis le lancement ; et la fin de la
+    /// passe ou elle joue (une note ne la depasse pas).
+    u_on: f64,
+    u_end: f64,
 }
 
 struct Pending {
@@ -245,6 +253,8 @@ impl Lane {
                 pitch: 0,
                 u_off: 0.0,
                 start: 0.0,
+                u_on: 0.0,
+                u_end: 0.0,
             }; MAX_ACTIVE],
             nactive: 0,
             // Reserves une fois, ici, sur le fil principal.
@@ -285,20 +295,52 @@ impl Lane {
         true
     }
 
-    /// Les notes d'un clip qui joue, remplacees sans relance (une edition).
-    /// Une note tenue qui n'existe plus est relachee au debut du bloc.
-    pub(crate) fn update(&mut self, clip: Arc<MidiClip>) {
+    /// Les notes d'un clip qui joue, remplacees sans relance (une edition),
+    /// au debut du bloc `f0`. Une note tenue qui n'existe plus, ou qui a
+    /// change de hauteur, est relachee ; une note tenue que le swing ou la
+    /// duree a deplacee continue, avec sa nouvelle fin.
+    pub(crate) fn update(&mut self, clip: Arc<MidiClip>, f0: Frame) {
         let Some(cur) = &self.clip else { return };
         if cur.id != clip.id {
             return;
         }
+        // Une autre boucle : les passes ne tombent plus aux memes places, la
+        // note tenue garde la fin qu'elle avait.
+        let same_loop = cur.span() == clip.span()
+            && cur.looped == clip.looped
+            && (cur.len - clip.len).abs() < 1e-9;
+        let u_now = self.u_at(f0);
         let mut k = 0;
         while k < self.nactive {
             let a = self.active[k];
-            let kept = clip.notes.iter().any(|n| {
-                n.chan == a.chan && n.pitch == a.pitch && (n.start - a.start).abs() < 1e-6
+            let near = clip
+                .notes
+                .iter()
+                .filter(|n| n.chan == a.chan && n.pitch == a.pitch)
+                .min_by(|x, y| {
+                    (x.start - a.start)
+                        .abs()
+                        .total_cmp(&(y.start - a.start).abs())
+                });
+            let kept = near.and_then(|n| {
+                let d = n.start - a.start;
+                if d.abs() < 1e-6 && !same_loop {
+                    return Some(a);
+                }
+                if !same_loop || d.abs() > SHIFT_MAX {
+                    return None;
+                }
+                let u_on = a.u_on + d;
+                let u_off = (u_on + n.len).min(a.u_end).max(u_on + 1e-6);
+                (u_off > u_now).then_some(Active {
+                    u_off,
+                    start: n.start,
+                    u_on,
+                    ..a
+                })
             });
-            if kept {
+            if let Some(n) = kept {
+                self.active[k] = n;
                 k += 1;
             } else {
                 push_ev(&mut self.evs, 0, 0, 3, [0x80 | a.chan, a.pitch, 0]);
@@ -547,6 +589,14 @@ impl Lane {
                     if nt.start < seg_p - 1e-9 {
                         continue;
                     }
+                    let u_on = seg_u + (nt.start - seg_p);
+                    // Deja tenue : le swing l'a repoussee devant la tete
+                    // pendant qu'elle sonnait. Elle ne joue pas deux fois.
+                    if self.active[..self.nactive].iter().any(|a| {
+                        a.chan == nt.chan && a.pitch == nt.pitch && (a.u_on - u_on).abs() < 1e-6
+                    }) {
+                        continue;
+                    }
                     // Une note probable : tiree a chaque passage.
                     if nt.prob < 100 {
                         let mut x = self.rng;
@@ -558,7 +608,6 @@ impl Lane {
                             continue;
                         }
                     }
-                    let u_on = seg_u + (nt.start - seg_p);
                     let end = (nt.start + nt.len).min(seg_end);
                     let u_off = u_on + (end - nt.start).max(1e-6);
                     let off = frame_of(u_on);
@@ -579,6 +628,8 @@ impl Lane {
                         pitch: nt.pitch,
                         u_off,
                         start: nt.start,
+                        u_on,
+                        u_end: seg_u + (seg_end - seg_p),
                     };
                     self.nactive += 1;
                     // Une note plus courte que le bloc finit dans le bloc.
@@ -885,7 +936,7 @@ mod tests {
         l.render(0, 64, Some(&mut r), &p);
         let mut m = (*c).clone();
         m.notes.retain(|n| n.pitch != 64);
-        l.update(Arc::new(m));
+        l.update(Arc::new(m), 64);
         r.0.clear();
         r.1 = 64;
         l.render(64, 64, Some(&mut r), &p);
@@ -1037,5 +1088,88 @@ mod tests {
         );
         let ev = run(&mut l, 0, 2, 64);
         assert_eq!(ev, vec![(70, vec![0xB0, 64, 127])]);
+    }
+
+    /// Les messages d'une lane qui joue, avec un clip remplace a `at`.
+    fn edited(before: &Arc<MidiClip>, after: Arc<MidiClip>, at: Frame) -> Vec<(Frame, u8, u8)> {
+        let mut l = Lane::new();
+        l.post(
+            0,
+            LaneOp::Play {
+                clip: before.clone(),
+                from: 0.0,
+                fpb: 1000.0,
+            },
+        );
+        let mut ev = run(&mut l, 0, at as usize / 50, 50);
+        l.update(after, at);
+        ev.extend(run(&mut l, at, (4000 - at as usize) / 50, 50));
+        ev.iter().map(|e| (e.0, e.1[0], e.1[1])).collect()
+    }
+
+    #[test]
+    fn une_note_tenue_qui_change_de_hauteur_est_relachee() {
+        let a = clip(&[(0.0, 3.0, 60), (3.5, 0.25, 60)], 4.0);
+        let b = clip(&[(0.0, 3.0, 65), (3.5, 0.25, 65)], 4.0);
+        assert_eq!(
+            edited(&a, b, 1000),
+            vec![
+                (0, 0x90, 60),
+                (1000, 0x80, 60),
+                (3500, 0x90, 65),
+                (3750, 0x80, 65)
+            ]
+        );
+    }
+
+    #[test]
+    fn un_swing_glisse_ne_coupe_ni_ne_double_la_note_tenue() {
+        let a = clip(&[(0.0, 0.25, 60), (0.5, 0.5, 60)], 4.0);
+        // Le swing repousse la note qui sonne : devant la tete (0,62) ou
+        // derriere (0,52), elle continue jusqu'a sa nouvelle fin.
+        for (start, end) in [(0.62, 1120), (0.52, 1020)] {
+            let b = clip(&[(0.0, 0.25, 60), (start, 0.5, 60)], 4.0);
+            assert_eq!(
+                edited(&a, b, 600),
+                vec![
+                    (0, 0x90, 60),
+                    (250, 0x80, 60),
+                    (500, 0x90, 60),
+                    (end, 0x80, 60)
+                ],
+                "{start}"
+            );
+        }
+    }
+
+    #[test]
+    fn une_duree_raccourcie_coupe_la_note_tenue_a_sa_fin() {
+        let a = clip(&[(0.0, 3.0, 60)], 4.0);
+        let court = clip(&[(0.0, 1.5, 60)], 4.0);
+        assert_eq!(
+            edited(&a, court, 1000),
+            vec![(0, 0x90, 60), (1500, 0x80, 60)]
+        );
+        // Deja passee : tout de suite.
+        let tres = clip(&[(0.0, 0.5, 60)], 4.0);
+        assert_eq!(
+            edited(&a, tres, 1000),
+            vec![(0, 0x90, 60), (1000, 0x80, 60)]
+        );
+        // Plus longue : elle tient jusqu'a sa nouvelle fin.
+        let long = clip(&[(0.0, 3.5, 60)], 4.0);
+        assert_eq!(
+            edited(&a, long, 1000),
+            vec![(0, 0x90, 60), (3500, 0x80, 60)]
+        );
+    }
+
+    #[test]
+    fn une_note_a_zero_pour_cent_ne_joue_jamais() {
+        let mut m = (*clip(&[(0.0, 0.5, 60), (1.0, 0.5, 62)], 4.0)).clone();
+        m.notes[0].prob = 0;
+        let m = m.normalized();
+        assert_eq!(m.notes.len(), 1);
+        assert_eq!(m.notes[0].pitch, 62);
     }
 }

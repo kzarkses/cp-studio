@@ -684,7 +684,7 @@ fn drain(a: &mut PortAudio, ps: &PortSlot, block_start: Frame, srate: f64) {
                     ps.lane_pub.dropped.fetch_add(1, Relaxed);
                 }
             }
-            Cmd::LaneUpdate(clip) => a.lane.update(clip),
+            Cmd::LaneUpdate(clip) => a.lane.update(clip, block_start),
             c => apply(a, ps, c, block_start, srate),
         }
         guard -= 1;
@@ -795,6 +795,7 @@ fn apply(a: &mut PortAudio, ps: &PortSlot, c: Cmd, block_start: Frame, srate: f6
                     v.gain_target = gain as f32;
                     v.pos = v.loop_start as f64;
                     v.sh_fresh = true;
+                    v.calm();
                     v.start_at = at_f;
                     v.stop_at = Frame::MAX;
                     v.ended_at = -1;
@@ -820,6 +821,9 @@ fn apply(a: &mut PortAudio, ps: &PortSlot, c: Cmd, block_start: Frame, srate: f6
                             v.clip = None;
                             return;
                         }
+                        if v.soft && soft_stop(v, at_f, fade, block_start, xf) {
+                            return;
+                        }
                         v.stop_at = at_f;
                         v.fade_out_len = fade;
                     }
@@ -829,6 +833,7 @@ fn apply(a: &mut PortAudio, ps: &PortSlot, c: Cmd, block_start: Frame, srate: f6
                 // qu'il remplace n'est jamais lache ici le dernier : le vivier
                 // du fil principal le tient.)
                 VoiceOp::Shifter(s) => {
+                    v.haunt(xf);
                     v.shifter = s;
                     v.sh_fresh = true;
                 }
@@ -843,8 +848,66 @@ fn apply(a: &mut PortAudio, ps: &PortSlot, c: Cmd, block_start: Frame, srate: f6
     }
 }
 
-fn set_param(v: &mut Voice, param: Param, x: f64, srate: f64, xf: i32) {
+/// Un arret date sur une voix qui SONNE, quand son fondu n'a plus la place
+/// d'etre entier : il se raccourcit (jamais sous 5 ms, quitte a finir un rien
+/// plus tard) au lieu de commencer a mi-hauteur. Rend vrai s'il s'en est
+/// occupe.
+fn soft_stop(v: &mut Voice, at: Frame, fade: i32, block_start: Frame, xf: i32) -> bool {
+    let left = (at - block_start).max(xf as Frame);
+    match v.state {
+        state::PLAYING if (at - block_start) < fade.max(xf) as Frame => {
+            v.fade_out_len = left as i32;
+            v.fade_out_pos = 0;
+            v.stop_at = block_start + left;
+            true
+        }
+        // Deja en fondu : le premier des deux arrets gagne, sans marche.
+        state::STOPPING => {
+            let (fol, fop) = (v.fade_out_len.max(1), v.fade_out_pos);
+            if (fol - fop) as Frame > left {
+                let k = 1.0 - fop as f64 / fol as f64;
+                let len = (left as f64 / k.max(1e-3)) as i32;
+                v.fade_out_len = len;
+                v.fade_out_pos = len - left as i32;
+                v.stop_at = block_start + left;
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Ce qui saute quand on le change en jouant. Une region qui bouge laisse
+/// aussi sa marque : l'etireur doit savoir que sa tete est peut-etre dehors.
+fn jumps(v: &Voice, param: Param, x: f64) -> bool {
+    let f = |a: f32| (a as f64 - x).abs() > 1e-6;
     match param {
+        Param::Gain => f(v.gain_target),
+        Param::Pan => f(v.pan),
+        Param::LoopStart => v.loop_start != x as Frame,
+        Param::LoopEnd => v.loop_end != x as Frame,
+        Param::Loop => (v.mode == PlayMode::Loop) != (x != 0.0),
+        Param::LoopXfade => (v.loop_xf - x).abs() > 1e-9,
+        Param::Reverse => v.reverse != (x != 0.0),
+        Param::Env => v.env_on != (x != 0.0) || v.envp_on,
+        Param::EnvPts => true,
+        Param::Pos => true,
+        Param::Attack => v.env_on && f(v.env_a),
+        Param::Decay => v.env_on && f(v.env_d),
+        Param::Sustain => v.env_on && f(v.env_s),
+        Param::Release => v.env_on && f(v.env_r),
+        Param::ACurve | Param::DCurve | Param::RCurve => v.env_on,
+        _ => false,
+    }
+}
+
+fn set_param(v: &mut Voice, param: Param, x: f64, srate: f64, xf: i32) {
+    if v.soft && jumps(v, param, x) {
+        v.haunt(xf);
+    }
+    let live = v.soft && (v.state == state::PLAYING || v.state == state::STOPPING);
+    match param {
+        Param::Soft => v.soft = x != 0.0,
         Param::Rate => {
             // Une vitesse infinie menait a une position NaN, puis a du NaN
             // dans la sortie de REAPER.
@@ -854,8 +917,14 @@ fn set_param(v: &mut Voice, param: Param, x: f64, srate: f64, xf: i32) {
         }
         Param::Gain => v.gain_target = x as f32,
         Param::Pan => v.pan = x as f32,
-        Param::LoopStart => v.loop_start = x as Frame,
-        Param::LoopEnd => v.loop_end = x as Frame,
+        Param::LoopStart => {
+            v.moved |= live && v.loop_start != x as Frame;
+            v.loop_start = x as Frame;
+        }
+        Param::LoopEnd => {
+            v.moved |= live && v.loop_end != x as Frame;
+            v.loop_end = x as Frame;
+        }
         Param::FadeIn => {
             v.fade_in_len = (x * srate) as i32;
             // Un fondu pose avant le depart vaut pour ce lancement-la aussi.
@@ -868,7 +937,8 @@ fn set_param(v: &mut Voice, param: Param, x: f64, srate: f64, xf: i32) {
         // croise avec la nouvelle pendant 5 ms.
         Param::Pos => {
             let np = if x > 0.0 { x } else { 0.0 };
-            if v.state == state::PLAYING || v.state == state::STOPPING {
+            // (Une voix douce a deja garde sa tete dans son fantome.)
+            if !v.soft && (v.state == state::PLAYING || v.state == state::STOPPING) {
                 v.tail_pos = v.pos;
                 v.tail_len = xf;
                 v.tail_i = 0;
@@ -884,6 +954,13 @@ fn set_param(v: &mut Voice, param: Param, x: f64, srate: f64, xf: i32) {
             }
         }
         Param::Env => {
+            // Allumee pendant que la voix sonne : au niveau tenu, pas une
+            // attaque de plus au milieu du son.
+            if live && !v.env_on && x != 0.0 {
+                v.env_st = 2;
+                v.env_x = 0.0;
+                v.env_lv = v.env_s;
+            }
             v.env_on = x != 0.0;
             v.envp_on = false;
         }
@@ -910,7 +987,14 @@ fn set_param(v: &mut Voice, param: Param, x: f64, srate: f64, xf: i32) {
         }
         Param::Attack => v.env_a = (if x > 0.0 { x } else { 0.0 }) as f32,
         Param::Decay => v.env_d = (if x > 0.0 { x } else { 0.0 }) as f32,
-        Param::Sustain => v.env_s = x.clamp(0.0, 1.0) as f32,
+        Param::Sustain => {
+            v.env_s = x.clamp(0.0, 1.0) as f32;
+            // Le niveau TENU suit son bouton (l'ancien moteur gardait celui
+            // du debut de la tenue).
+            if live && v.env_st == 2 {
+                v.env_lv = v.env_s;
+            }
+        }
         Param::Release => v.env_r = (if x > 0.0 { x } else { 0.0 }) as f32,
         Param::ACurve => v.env_ka = 8f64.powf(-clamp1(x)) as f32,
         Param::DCurve => v.env_kd = 8f64.powf(clamp1(x)) as f32,

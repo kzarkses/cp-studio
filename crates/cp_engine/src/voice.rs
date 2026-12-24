@@ -65,6 +65,37 @@ impl VoicePub {
     }
 }
 
+/// L'ancienne lecture d'une voix dont un reglage change EN JOUANT : elle finit
+/// en 5 ms pendant que la nouvelle entre. Un seul mecanisme pour la region, le
+/// sens, la boucle, la balance et l'enveloppe : aucun ne saute.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Ghost {
+    /// Frames deja fondues, et leur nombre (0 : pas de fantome).
+    pub i: i32,
+    pub len: i32,
+    /// Lu dans la matiere ; sinon la voix sort de l'etireur, et le fantome
+    /// est la meme sortie a l'ancien gain.
+    pub direct: bool,
+    pub pos: f64,
+    start: Frame,
+    end: Frame,
+    xf: Frame,
+    looping: bool,
+    rev: bool,
+    /// Le gain tenu, gauche et droite.
+    g: [f32; 2],
+}
+
+/// Une region de lecture, bornee par la matiere.
+#[derive(Clone, Copy)]
+struct Region {
+    start: Frame,
+    end: Frame,
+    /// Le fondu au point de boucle, en frames source.
+    xf: Frame,
+    looping: bool,
+}
+
 pub(crate) struct Voice {
     // --- identite
     pub state: i32,
@@ -142,6 +173,21 @@ pub(crate) struct Voice {
     /// L'etireur a fait entendre quelque chose au bloc d'avant : un nouveau
     /// depart croise depuis sa reserve (sinon il claque).
     pub sh_live: bool,
+    // --- changements en jouant
+    /// Un reglage change en jouant se fond au lieu de sauter. Eteint par
+    /// defaut : l'ancien moteur sautait, et l'oracle compare bit pour bit.
+    pub soft: bool,
+    pub ghost: Ghost,
+    /// La region a bouge : une voix etiree repart si sa tete est dehors.
+    pub moved: bool,
+    /// Le dernier gain applique (sans le fondu d'arret) et la derniere sortie.
+    last_g: [f32; 2],
+    last_o: [f32; 2],
+    /// Un changement tombe PENDANT un fantome : l'ecart se resorbe.
+    fix: [f32; 2],
+    fix_i: i32,
+    fix_len: i32,
+    fix_arm: bool,
 }
 
 impl Voice {
@@ -202,6 +248,15 @@ impl Voice {
             sh_fresh: true,
             sh_live: false,
             loop_xf: 0.0,
+            soft: false,
+            ghost: Ghost::default(),
+            moved: false,
+            last_g: [0.0; 2],
+            last_o: [0.0; 2],
+            fix: [0.0; 2],
+            fix_i: 0,
+            fix_len: 0,
+            fix_arm: false,
         };
         v.reset();
         v
@@ -219,6 +274,9 @@ impl Voice {
         self.sh_fresh = true;
         self.sh_live = false;
         self.loop_xf = 0.0;
+        self.soft = false;
+        self.moved = false;
+        self.calm();
         self.state = state::IDLE;
         self.port = -1;
         self.clip = None;
@@ -263,6 +321,79 @@ impl Voice {
         self.started_at = -1;
         self.ended_at = -1;
         self.free_pending = false;
+    }
+
+    /// Oublie les fondus en cours : un nouveau depart n'a rien a finir.
+    pub fn calm(&mut self) {
+        self.ghost = Ghost::default();
+        self.last_g = [0.0; 2];
+        self.last_o = [0.0; 2];
+        self.fix_len = 0;
+        self.fix_arm = false;
+    }
+
+    /// Un reglage va changer sur une voix qui sonne : garde la lecture et le
+    /// gain d'AVANT, pour les finir en `len` frames. Plusieurs reglages au
+    /// meme battement partagent le meme fantome (le premier a la bonne
+    /// photo).
+    pub fn haunt(&mut self, len: i32) {
+        if !self.soft || !(self.state == state::PLAYING || self.state == state::STOPPING) {
+            return;
+        }
+        if self.ghost.len > 0 {
+            if self.ghost.i == 0 {
+                return;
+            }
+            // Deja en train de fondre : le nouveau fantome part de l'etat
+            // actuel, et l'ecart avec ce qui sonnait se resorbe a part.
+            self.fix_arm = true;
+        }
+        let Some(c) = &self.clip else { return };
+        let r = self.region(c.frames(), c.srate());
+        self.ghost = Ghost {
+            i: 0,
+            len: len.max(1),
+            direct: self.shifter.is_none(),
+            pos: self.pos,
+            start: r.start,
+            end: r.end,
+            xf: r.xf,
+            looping: r.looping,
+            rev: self.reverse,
+            g: self.last_g,
+        };
+    }
+
+    /// La region de lecture, bornee par la matiere.
+    fn region(&self, cf: Frame, csr: f64) -> Region {
+        let end: Frame = if self.loop_end > 0 && self.loop_end <= cf {
+            self.loop_end
+        } else {
+            cf
+        };
+        let start: Frame = if self.loop_start >= 0 && self.loop_start < end {
+            self.loop_start
+        } else {
+            0
+        };
+        let span = end - start;
+        let looping = self.mode == PlayMode::Loop && span > 0;
+        // Le fondu enchaine au point de boucle : borne par la matiere avant
+        // la boucle et par sa moitie.
+        let xf = if looping && self.loop_xf > 0.0 {
+            ((self.loop_xf * csr.max(1.0)) as Frame)
+                .min(start)
+                .min(span / 2)
+                .max(0)
+        } else {
+            0
+        };
+        Region {
+            start,
+            end,
+            xf,
+            looping,
+        }
     }
 
     pub fn publish(&self, p: &VoicePub) {
@@ -397,16 +528,12 @@ impl Voice {
         }
 
         let cf = c.frames();
-        let src_end: Frame = if self.loop_end > 0 && self.loop_end <= cf {
-            self.loop_end
-        } else {
-            cf
-        };
-        let src_start: Frame = if self.loop_start >= 0 && self.loop_start < src_end {
-            self.loop_start
-        } else {
-            0
-        };
+        let Region {
+            start: src_start,
+            end: src_end,
+            xf,
+            looping,
+        } = self.region(cf, c.srate());
         let span = src_end - src_start;
         let cnch = c.nch();
         let data = c.samples();
@@ -440,7 +567,6 @@ impl Voice {
         };
         let step = self.rate * sr_ratio;
         let unity = step > 0.99999999 && step < 1.00000001;
-        let looping = self.mode == PlayMode::Loop && span > 0;
 
         // --- l'etat mutable descend en local
         let mut p = self.pos;
@@ -476,16 +602,6 @@ impl Voice {
                 return (0.0, 0.0);
             }
             fetch(m as usize * cnch)
-        };
-        // Le fondu enchaine au point de boucle : sa longueur en frames
-        // source (bornee par la matiere avant la boucle et par sa moitie).
-        let xf = if looping && self.loop_xf > 0.0 {
-            ((self.loop_xf * c.srate().max(1.0)) as Frame)
-                .min(src_start)
-                .min(span / 2)
-                .max(0)
-        } else {
-            0
         };
         // La matiere hors de la region (le partenaire du fondu, avant le
         // debut de la boucle), lue sur tout le clip.
@@ -563,12 +679,62 @@ impl Voice {
             let (pl, pr) = read_free(q - span as f64);
             (l * a + pl * b, r * a + pr * b)
         };
+        // L'ancienne lecture (le fantome) : la meme matiere, par sa region a
+        // elle.
+        let read_old = |g: &Ghost, q: f64| -> (f32, f32) {
+            let span = g.end - g.start;
+            if q < g.start as f64 || q >= g.end as f64 {
+                return (0.0, 0.0);
+            }
+            let at = |m: Frame| -> (f32, f32) {
+                if g.xf > 0 {
+                    tap_all(m)
+                } else if g.looping && span > 0 {
+                    tap_all(g.start + (m - g.start).rem_euclid(span))
+                } else {
+                    tap_all(m.clamp(g.start, g.end - 1))
+                }
+            };
+            let one = |q: f64| -> (f32, f32) {
+                let i0 = q.floor() as Frame;
+                match hq {
+                    Some(k) => k.read(q, step, at),
+                    None if unity => at(i0),
+                    None => {
+                        let ft = (q - i0 as f64) as f32;
+                        let (a0, a1, a2, a3) = (at(i0 - 1), at(i0), at(i0 + 1), at(i0 + 2));
+                        (
+                            hermite(a0.0, a1.0, a2.0, a3.0, ft),
+                            hermite(a0.1, a1.1, a2.1, a3.1, ft),
+                        )
+                    }
+                }
+            };
+            let (l, r) = one(q);
+            if g.xf <= 0 || q < (g.end - g.xf) as f64 {
+                return (l, r);
+            }
+            let t = ((q - (g.end - g.xf) as f64) / g.xf as f64) as f32;
+            let a = (t * std::f32::consts::FRAC_PI_2).cos();
+            let b = (t * std::f32::consts::FRAC_PI_2).sin();
+            let (pl, pr) = one(q - span as f64);
+            (l * a + pl * b, r * a + pr * b)
+        };
         // --- l'etirement : le bloc entier sort d'abord de l'etireur, nourri
         // de matiere lue a la tete (meme boucle, meme sens, memes bornes).
         // Une voix qui tient un etireur passe par lui jusqu'au bout, meme
         // revenue a tempo 1 : quitter l'etireur en jouant sautait de sa
         // latence et de sa reserve, et y revenir rejouait une reserve perimee.
         let stretching = self.shifter.is_some();
+        // Une region deplacee qui laisse la tete dehors : l'etireur repart
+        // (en croisant depuis sa reserve) au lieu d'avaler un saut.
+        if std::mem::take(&mut self.moved)
+            && stretching
+            && looping
+            && (p < src_start as f64 || p >= src_end as f64)
+        {
+            self.sh_fresh = true;
+        }
         let mut sbuf = [0f32; MAX_SH * 2];
         let mut s_frames = 0usize;
         let mut s_ended = false;
@@ -701,15 +867,26 @@ impl Voice {
         };
 
         let mut ended_here: Frame = -1;
+        let soft = self.soft;
+
+        let mut gh = self.ghost;
+        // Le fondu d'arret et l'enveloppe a points de la derniere frame.
+        let mut stopk: f32 = 1.0;
+        let mut ge_last: f32 = 1.0;
+        let mut gg_last: f32 = 0.0;
+        let mut rendered = false;
 
         let mut i = off;
         while i < n {
+            // La matiere est finie mais un fantome sonne encore : il finit
+            // seul, la voix se tait apres lui.
+            let mut dry = false;
             // --- la voix etiree : le bloc deja rendu par l'etireur
             let (mut l, mut r);
             if stretching {
                 let k = (i - off) as usize;
                 if k >= s_frames {
-                    if s_ended {
+                    if s_ended && gh.i >= gh.len {
                         st = state::IDLE;
                         ended_here = block_start + i as Frame;
                         break;
@@ -729,6 +906,8 @@ impl Voice {
                             let d = p - src_start as f64;
                             p = src_start as f64 + (d - (d / span as f64).floor() * span as f64);
                         }
+                    } else if gh.i < gh.len {
+                        dry = true;
                     } else {
                         st = state::IDLE;
                         ended_here = block_start + i as Frame;
@@ -750,6 +929,8 @@ impl Voice {
                                 break;
                             }
                         }
+                    } else if gh.i < gh.len {
+                        dry = true;
                     } else {
                         st = state::IDLE;
                         ended_here = block_start + i as Frame;
@@ -758,12 +939,14 @@ impl Voice {
                 }
 
                 // --- lecture interpolee
-                (l, r) = read(p);
+                (l, r) = if dry { (0.0, 0.0) } else { read(p) };
             }
+            let raw = (l, r);
             if pon {
                 let ge = envp_eval(ept, (p * inv_csr) as f32, &mut epi);
                 l *= ge;
                 r *= ge;
+                ge_last = ge;
             }
 
             // --- croisement avec l'ancienne tete
@@ -799,7 +982,8 @@ impl Voice {
             }
             if st == state::STOPPING {
                 if fol > 0 && fop < fol {
-                    env *= 1.0 - fop as f32 / fol as f32;
+                    stopk = 1.0 - fop as f32 / fol as f32;
+                    env *= stopk;
                     fop += 1;
                 } else {
                     st = state::IDLE;
@@ -859,18 +1043,71 @@ impl Voice {
             }
 
             let o = i as usize * nch;
-            out[o] += l * gg * gl;
-            if nch > 1 {
-                out[o + 1] += r * gg * gr;
+            if soft {
+                let mut v = [l * gg * gl, r * gg * gr];
+                if gh.i < gh.len {
+                    let (lo, ro) = if gh.direct {
+                        if gh.looping {
+                            let sp = (gh.end - gh.start) as f64;
+                            if gh.pos >= gh.end as f64 {
+                                gh.pos -= sp;
+                            } else if gh.pos < gh.start as f64 {
+                                gh.pos += sp;
+                            }
+                        }
+                        let s = read_old(&gh, gh.pos);
+                        gh.pos += if gh.rev { -step } else { step };
+                        s
+                    } else {
+                        raw
+                    };
+                    let w = gh.i as f32 / gh.len as f32;
+                    v[0] = v[0] * w + lo * gh.g[0] * stopk * (1.0 - w);
+                    v[1] = v[1] * w + ro * gh.g[1] * stopk * (1.0 - w);
+                    gh.i += 1;
+                }
+                if self.fix_arm {
+                    self.fix_arm = false;
+                    self.fix = [self.last_o[0] - v[0], self.last_o[1] - v[1]];
+                    self.fix_i = 0;
+                    self.fix_len = gh.len.max(1);
+                }
+                if self.fix_i < self.fix_len {
+                    // Une pente nulle aux deux bouts : ni saut, ni cassure.
+                    let t = self.fix_i as f32 / self.fix_len as f32;
+                    let k = 0.5 + 0.5 * (t * std::f32::consts::PI).cos();
+                    v[0] += self.fix[0] * k;
+                    v[1] += self.fix[1] * k;
+                    self.fix_i += 1;
+                }
+                out[o] += v[0];
+                if nch > 1 {
+                    out[o + 1] += v[1];
+                }
+                self.last_o = v;
+                gg_last = gg;
+                rendered = true;
+            } else {
+                out[o] += l * gg * gl;
+                if nch > 1 {
+                    out[o + 1] += r * gg * gr;
+                }
             }
 
-            if !stretching {
+            if !stretching && !dry {
                 p += dir;
             }
             i += 1;
         }
 
         // --- l'etat remonte, une seule fois
+        if rendered {
+            // Le fondu d'arret reste a part : il continue, lui, pendant un
+            // fantome.
+            let g = if stopk > 1e-6 { gg_last / stopk } else { 0.0 } * ge_last;
+            self.last_g = [g * gl, g * gr];
+            self.ghost = if gh.i >= gh.len { Ghost::default() } else { gh };
+        }
         self.pos = p;
         // Le flux suit la tete d'une voix qui joue ; une voix qui s'eteint
         // (un saut relance une voix neuve ailleurs) ne la ramene pas en
