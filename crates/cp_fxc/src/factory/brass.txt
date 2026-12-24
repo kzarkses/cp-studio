@@ -1,0 +1,31 @@
+#@ keys
+# Une section de cuivres au synthe : le filtre s'ouvre un peu apres la note.
+src Shape=0.667; Voices=0.3333; Detune=0.24; A Spread=0.8; A Level=0.80
+src B On=1; B Shape=0.667; B Voices=0.1667; B Detune=0.20; B Fine=0.47; B Spread=0.6; B Level=0.60
+src C On=1; C Shape=0.72; C Pitch=0.25; C Level=0.30
+src Phase=Free; Attack=0.22; Decay=0.56; Sustain=0.72; Release=0.34; Drive=0.18
+src Filter Type=LP24; Cutoff=0.44; Reso=0.16; Env=0.62; Key Track=0.4; Vel Amp=0.45; Vel Cutoff=0.9; Level=0.6
+fx EQ3; Low=-2; Mid=2; High=2.5; Low Freq=160; High Freq=3800
+fx Ensemble; Rate=0.5; Detune=30; Delay=12; Stereo=100; Mix=28
+fx Compressor; Threshold=-20; Ratio=2.5; Attack=20; Release=160; Makeup=2
+fx Reverb; Size=58; Decay=2; Damping=6000; Pre-delay=20; Mix=18
+shape 1 Scoop; mode oneshot; sync off; ms 110; pol uni; p 0 1 0 -3; p 1 0 0 0
+shape 2 Lip; mode trigger; hz 5; sync off; pol bi; p 0 0.5 2 -1; p 0.25 1 2 1; p 0.5 0.5 2 -1; p 0.75 0 2 1; p 1 0.5 0 0
+link src.Pitch < S1:-0.012
+link src.B Pitch < S1:-0.016
+pad src.Cutoff < x 0.36
+pad src.Attack < y 0.24
+pad src.Release < y 0.28
+pad Ensemble.Mix < y 0.50
+macro 1 Blast 0
+link src.Env < M1:0.28
+link src.Drive < M1:0.35
+macro 2 Vibrato 0
+link src.A Fine < S2:0.0[M2:0.24]
+link src.B Fine < S2:0.0[M2:0.24]
+link src.C Fine < S2:0.0[M2:0.24]
+macro 3 Low 0
+link src.C Level < M3:0.45
+macro 4 Hall 0
+link Reverb.Mix < M4:0.32
+link Reverb.Decay < M4:0.26

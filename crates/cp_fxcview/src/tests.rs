@@ -20,6 +20,7 @@ use cp_ui::Icon;
 mod amp;
 mod ampsrc;
 mod axis;
+mod bank;
 mod big;
 mod chord;
 mod chordpad;

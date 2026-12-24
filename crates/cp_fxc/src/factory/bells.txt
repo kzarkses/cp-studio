@@ -1,0 +1,30 @@
+#@ pluck
+# Deux porteuses, un rapport qui ne tombe pas juste : le bronze.
+src Shape=0; A Level=0.80; A FM From=C; A FM Type=Phase; A FM=0.10
+src B On=1; B Shape=0; B Pitch=0.75; B Fine=0.53; B Level=0.30; B FM From=C; B FM=0.06
+src C On=0; C Shape=0; C Pitch=0.9583; C Fine=0.345
+src Phase=Reset; Attack=0.05; Decay=0.80; Sustain=0; Release=0.74
+src Filter Type=LP; Cutoff=0.92; Reso=0; Env=0.04; Vel Amp=0.6; Vel Cutoff=0.7; Level=0.42
+fx EQ3; Low=-4; Mid=0; High=1; Low Freq=220; High Freq=5000
+fx Pitch; Pitch=12; Window=70; Mix=0
+fx Delay; Sync=8; Feedback=36; Tone=5000; Low Cut=300; Ping-Pong=100; Mix=14
+fx Reverb; Size=82; Decay=4.6; Damping=8000; Pre-delay=16; Mix=28
+shape 1 Strike; mode oneshot; sync off; ms 2600; pol uni; p 0 1 0 -5; p 1 0 0 0
+shape 2 Beat; mode loop; hz 0.4; sync off; pol bi; p 0 0.5 2 -1; p 0.25 1 2 1; p 0.5 0.5 2 -1; p 0.75 0 2 1; p 1 0.5 0 0
+link src.A FM < S1:0.30 VEL:0.16:bi
+link src.B FM < S1:0.24
+link src.B Pan < S2:0.40
+pad src.Cutoff < x 0.30
+pad src.Decay < y 0.36
+pad src.Release < y 0.36
+macro 1 Strike 0
+link src.Click < M1:0.45
+link S1.Time < M1:0.22
+macro 2 Shimmer 0
+link Pitch.Mix < M2:0.40
+macro 3 Echo 0
+link Delay.Mix < M3:0.28
+link Delay.Feedback < M3:0.28
+macro 4 Space 0
+link Reverb.Mix < M4:0.18
+link Reverb.Decay < M4:0.14

@@ -1,0 +1,31 @@
+#@ lead
+# Une seule voix qui chante : deux scies, une quinte cachee, le filtre qui mord.
+src Shape=0.667; Voices=0.1667; Detune=0.22; A Spread=0.4; A Level=0.85
+src B On=1; B Shape=0.86; B Pitch=0.5; B Fine=0.54; B Level=0.55
+src C On=1; C Shape=0.50; C Pitch=0.25; C Level=0.38
+src Poly=0; Glide=0.12; Glide Mode=Always; Phase=Free; Attack=0.10; Decay=0.56; Sustain=0.80; Release=0.32; Drive=0.34
+src Filter Type=LP24; Cutoff=0.62; Reso=0.34; Env=0.24; Key Track=0.5; Vel Amp=0.35; Vel Cutoff=0.75; Level=0.47
+fx Distortion; Shape=0.6; Drive=6; Tone=9000; Mix=35; Output=-2
+fx EQ3; Low=-3; Mid=1.5; High=2; Low Freq=180; High Freq=4500
+fx Delay; Sync=5; Feedback=34; Tone=4200; Low Cut=350; Ping-Pong=70; Mix=16
+fx Reverb; Size=52; Decay=1.9; Damping=6500; Pre-delay=18; Mix=14
+shape 1 Vibrato; mode trigger; hz 5.6; sync off; pol bi; p 0 0.5 2 -1; p 0.25 1 2 1; p 0.5 0.5 2 -1; p 0.75 0 2 1; p 1 0.5 0 0
+shape 2 Bite; mode oneshot; sync off; ms 420; pol uni; p 0 1 0 -4; p 1 0 0 0
+link src.Reso < S2:0.20
+pad src.Cutoff < x 0.36
+pad src.Drive < y 0.50
+pad src.Detune < y 0.40
+pad src.B Level < y 0.60
+macro 1 Vibrato 0
+link src.A Fine < S1:0.0[M1:0.30]
+link src.B Fine < S1:0.0[M1:0.30]
+link src.C Fine < S1:0.0[M1:0.30]
+macro 2 Slide 0
+link src.Glide < M2:0.36
+macro 3 Scream 0
+link Distortion.Drive < M3:0.55
+link Distortion.Mix < M3:0.45
+link Distortion.Output < M3:-0.34
+macro 4 Echo 0
+link Delay.Mix < M4:0.28
+link Delay.Feedback < M4:0.28

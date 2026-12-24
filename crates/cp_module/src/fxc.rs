@@ -217,6 +217,8 @@ pub(crate) struct CPart {
     /// Les questions (menus, noms, confirmations en popover) : le geste a
     /// rejouer quand la reponse arrive.
     pub(crate) ask: crate::ask::Asker<cp_fxcview::Act>,
+    /// La categorie ouverte dans la liste des presets.
+    pub(crate) bank_cat: Option<usize>,
     /// FX Constellation suit la maitre quand elle seule est choisie
     /// (reglage, eteint par defaut : un clic sur sa tranche y posait tout
     /// sans qu'on le voie, le 2026-11-25).
@@ -388,6 +390,7 @@ impl CPart {
             hide_words: hide_words(&hide_src),
             hide_list: hide_list(&hide_src),
             ask: Default::default(),
+            bank_cat: None,
             follow_master: r.ext_get(SECTION, "fxc_follow_master").as_deref() == Some("1"),
             settings_section: crate::fxc_settings::SECTION_PARAMS,
             show_hidden: r.ext_get(SECTION, "fxc_show_hidden").as_deref() == Some("1"),

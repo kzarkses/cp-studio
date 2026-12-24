@@ -1,0 +1,29 @@
+#@ pluck
+# Une lame pincee du pouce : un sinus, un partiel qui meurt vite, un peu de bois.
+src Shape=0.04; A Level=0.92; A FM From=C; A FM Type=Phase; A FM=0.04
+src B On=1; B Shape=0; B Pitch=1; B Fine=0.62; B Level=0
+src C On=0; C Shape=0; C Pitch=0.8958
+src Phase=Reset; Attack=0.05; Decay=0.60; Sustain=0; Release=0.52; Drive=0.12; Click=0.26
+src Filter Type=LP; Cutoff=0.82; Reso=0.04; Env=0.14; Key Track=0.4; Vel Amp=0.65; Vel Cutoff=0.8; Level=0.62
+fx Resonator; Note=57; Chord=0; Decay=22; Damping=55; Stereo=70; Mix=10
+fx EQ3; Low=-1; Mid=0; High=2; Low Freq=200; High Freq=4000
+fx Delay; Sync=5; Feedback=32; Tone=4200; Low Cut=300; Ping-Pong=100; Mix=14
+fx Reverb; Size=48; Decay=1.7; Damping=6500; Pre-delay=8; Mix=18
+shape 1 Nail; mode oneshot; sync off; ms 260; pol uni; p 0 1 0 -4; p 1 0 0 0
+link src.A FM < S1:0.42
+link src.B Level < S1:0.34
+link src.A Pan < RAND:0.36:bi
+pad src.Cutoff < x 0.36
+pad src.Decay < y 0.36
+pad src.Release < y 0.30
+macro 1 Nail 0
+link src.Click < M1:0.50
+link S1.Time < M1:0.20
+macro 2 Wood 0
+link Resonator.Mix < M2:0.40
+macro 3 Echo 0
+link Delay.Mix < M3:0.28
+link Delay.Feedback < M3:0.30
+macro 4 Room 0
+link Reverb.Mix < M4:0.34
+link Reverb.Decay < M4:0.26

@@ -1,0 +1,28 @@
+#@ pad
+# Des voix qui n'existent pas : un souffle, une voyelle qui change, une nef.
+src Shape=0.60; Voices=0.6667; Detune=0.26; A Spread=1; A Level=0.62; A Noise=0.05; A Color=0.7
+src B On=1; B Mode=Wavetable; B Position=0.30; B Pitch=0.75; B Voices=0.3333; B Detune=0.22; B Spread=1; B Level=0.26
+src C On=1; C Shape=0.45; C Pitch=0.25; C Voices=0.1667; C Detune=0.14; C Level=0.26
+src Phase=Random; Attack=0.46; Decay=0.7; Sustain=0.92; Release=0.60
+src Filter Type=LP; Cutoff=0.78; Reso=0.08; Env=0.05; Key Track=0.3; Vel Amp=0.4; Vel Cutoff=0.6; Level=0.55
+fx Vowel; Vowel=0.6; Shift=0; Resonance=42; Mix=78
+fx EQ3; Low=-4; Mid=0; High=4; Low Freq=180; High Freq=5000
+fx Ensemble; Rate=0.36; Detune=44; Delay=16; Stereo=100; Mix=48
+fx Reverb; Size=90; Decay=6; Damping=6500; Pre-delay=30; Mix=36
+shape 1 Mouth; mode loop; hz 0.10; sync off; pol bi; p 0 0.5 2 0; p 0.3 1 2 0; p 0.7 0 2 0; p 1 0.5 0 0
+shape 2 Vibrato; mode loop; hz 4.6; sync off; pol bi; rnd 0.3; p 0 0.5 2 -1; p 0.25 1 2 1; p 0.5 0.5 2 -1; p 0.75 0 2 1; p 1 0.5 0 0
+link Vowel.Resonance < S1:0.20
+link src.A Fine < S2:0.05
+link src.B Fine < S2:0.06
+pad src.Cutoff < x 0.36
+pad Vowel.Vowel < y 0.24
+pad Vowel.Shift < y 0.20
+macro 1 Breath 0
+link src.A Noise < M1:0.34
+macro 2 High 0
+link src.B Level < M2:0.24
+macro 3 Low 0
+link src.C Level < M3:0.45
+macro 4 Nave 0
+link Reverb.Mix < M4:0.20
+link Reverb.Decay < M4:0.20

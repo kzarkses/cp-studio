@@ -333,12 +333,27 @@ impl App {
             miss(now(self) == before, "undo".into());
         }
         let ms = t0.elapsed().as_millis();
+        // La liste : un nom charge et elle reste ouverte ; Echap la ferme.
+        self.fxc_act(Act::Menu(Ctl::PresetField, 40.0, 40.0));
+        let shown = |a: &App| a.fxc.view.pop.as_ref().map_or(0, |p| p.bank_shown().len());
+        let n = shown(self);
+        self.fxc_bank_out(cp_ui::pop::BankOut::Load {
+            name: "Bells".into(),
+            close: false,
+        });
+        let list = n >= cp_fxc::factory::names().count()
+            && shown(self) == n
+            && self.fxc.t.preset == "Bells";
+        self.fxc.view.pop = None;
+        self.fxc.ask.cancel();
+        undo(self);
         undo(self);
         let back = r.xc_fx_count(t) == start;
         format!(
-            "factory n={} back={} ms={ms} bad={}",
+            "factory n={} back={} list={} ms={ms} bad={}",
             cp_fxc::factory::names().count(),
             back as u8,
+            list as u8,
             if bad.is_empty() {
                 "-".to_string()
             } else {

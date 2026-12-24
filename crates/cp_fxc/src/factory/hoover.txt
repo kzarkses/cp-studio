@@ -1,0 +1,32 @@
+#@ lead
+# Le cri des raves : des carres dont la largeur respire, empiles, qui montent a la frappe.
+src Shape=0.90; Voices=0.5; Detune=0.34; A Spread=1; A Level=0.70
+src B On=1; B Shape=0.667; B Pitch=0.25; B Voices=0.3333; B Detune=0.30; B Spread=0.9; B Level=0.62
+src C On=1; C Shape=0.667; C Pitch=0.75; C Voices=0.3333; C Detune=0.26; C Spread=1; C Level=0.30
+src Poly=0; Glide=0.16; Phase=Random; Attack=0.12; Decay=0.6; Sustain=0.85; Release=0.36; Drive=0.24
+src Filter Type=LP; Cutoff=0.80; Reso=0.16; Env=0.04; Key Track=0.3; Vel Amp=0.3; Vel Cutoff=0.6; Level=0.44
+fx Ensemble; Rate=0.9; Detune=55; Delay=12; Stereo=100; Mix=50
+fx Distortion; Shape=0.5; Drive=6; Tone=9500; Mix=35; Output=-1
+fx EQ3; Low=-4; Mid=2; High=1.5; Low Freq=140; High Freq=4000
+fx Reverb; Size=60; Decay=2.2; Damping=6500; Pre-delay=10; Mix=18
+shape 1 Rise; mode oneshot; sync off; ms 340; pol uni; p 0 1 0 -3; p 1 0 0 0
+shape 2 Width; mode loop; hz 0.8; sync off; pol bi; p 0 0.5 2 -1; p 0.25 1 2 1; p 0.5 0.5 2 -1; p 0.75 0 2 1; p 1 0.5 0 0
+link src.Pitch < S1:-0.073
+link src.B Pitch < S1:-0.073
+link src.C Pitch < S1:-0.073
+link src.Shape < S2:0.18
+pad src.Cutoff < x 0.40
+pad src.Detune < y 0.50
+pad src.B Detune < y 0.44
+pad Ensemble.Detune < y 0.40
+macro 1 Dive 0
+link S1.Time < M1:0.26
+macro 2 Low 0
+link src.B Level < M2:0.36
+macro 3 Grit 0
+link Distortion.Drive < M3:0.45
+link Distortion.Mix < M3:0.40
+link Distortion.Output < M3:-0.30
+macro 4 Hall 0
+link Reverb.Mix < M4:0.28
+link Reverb.Decay < M4:0.28

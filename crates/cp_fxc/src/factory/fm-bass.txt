@@ -1,0 +1,27 @@
+#@ acid
+# Deux operateurs et un sinus dessous : une frappe metallique, un corps rond.
+src Shape=0; A Level=0.90; A FM From=B; A FM Type=Phase; A FM=0.20
+src B On=0; B Shape=0; B Pitch=0.75; B FM From=B; B FM=0.26
+src C On=1; C Shape=0.10; C Pitch=0.5; C Level=0.22
+src Poly=0; Glide=0.12; Phase=Reset; Attack=0.07; Decay=0.46; Sustain=0.30; Release=0.24; Drive=0.18; Click=0.12
+src Filter Type=LP; Cutoff=0.80; Reso=0.05; Env=0.10; Key Track=0.3; Vel Amp=0.5; Vel Cutoff=0.7; Level=0.7
+fx Distortion; Shape=0.3; Drive=6; Tone=9000; Mix=40; Output=-1
+fx Compressor; Threshold=-20; Ratio=3; Attack=12; Release=120; Makeup=2
+fx Chorus; Rate=0.7; Depth=30; Delay=8; Stereo=80; Mix=0
+fx Stereo; Width=100; Mono Bass=140
+shape 1 Strike; mode oneshot; sync off; ms 420; pol uni; p 0 1 0 -4; p 1 0 0 0
+pad src.Cutoff < x 0.40
+pad src.Decay < y 0.34
+pad src.B FM < y 0.50
+macro 1 Knock 0
+link src.Click < M1:0.55
+link src.Drive < M1:0.25
+macro 2 Metal 0
+link src.A FM < S1:0.62 VEL:0.16:bi M2:0.14
+link src.B Pitch < M2:0.1458
+link S1.Time < M2:0.24
+macro 3 Sub 0
+link src.C Level < M3:0.78
+macro 4 Wide 0
+link Chorus.Mix < M4:0.34
+link src.Level < M4:0.30

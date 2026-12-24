@@ -25,9 +25,11 @@ pub const SUB_DELAY: Duration = Duration::from_millis(200);
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color};
 
+mod bank;
 mod key;
 mod quick;
 mod shelf;
+pub use bank::{BankAct, BankData, BankItem, BankOut};
 pub use key::{KEY_BANDS, KeyData, KeyKnob, KeyOut, KeyPlot, KeyRecipe, plain_track};
 pub use quick::batch::{BATCH_MAX, QuickBatch, QuickTile, at_text};
 pub use quick::{
@@ -291,6 +293,8 @@ pub enum Out {
     /// Les lots du menu rapide (il reste ouvert ; l'appelant pose les
     /// effets, puis [`Pop::set_batch`]).
     Batch(BatchOut),
+    /// La liste des presets ([`Pop::bank`]) : charger sans fermer.
+    Bank(BankOut),
 }
 
 /// Un geste des lots d'effets. Un effet du catalogue : son numero de ligne ;
@@ -319,7 +323,14 @@ pub enum BatchOut {
 impl Out {
     /// Le popover se ferme apres ce resultat.
     pub fn closes(&self) -> bool {
-        matches!(self, Out::Pick(_) | Out::Text(_) | Out::Yes | Out::Closed)
+        matches!(
+            self,
+            Out::Pick(_)
+                | Out::Text(_)
+                | Out::Yes
+                | Out::Closed
+                | Out::Bank(BankOut::Load { close: true, .. })
+        )
     }
 }
 
@@ -401,6 +412,8 @@ enum Kind {
     Key(Box<key::KeyPan>),
     /// Le menu d'ajout de la Session ([`Pop::shelf`]).
     Shelf(Box<shelf::Shelf>),
+    /// La liste des presets ([`Pop::bank`]).
+    Bank(Box<bank::Bank>),
     /// Des pastilles de couleur, en grille : un clic choisit (`Pick` de son
     /// rang + 1), « Default » rend [`SWATCH_DEFAULT`].
     Swatches {
@@ -593,6 +606,27 @@ impl Pop {
     /// tiers) sous (x, y).
     pub fn shelf(ctx: u32, data: QuickData, x: f32, y: f32) -> Pop {
         Pop::new(ctx, Kind::Shelf(Box::new(shelf::Shelf::new(data))), x, y)
+    }
+
+    /// La liste des presets, rangee par categorie, sous (x, y).
+    pub fn bank(ctx: u32, data: BankData, x: f32, y: f32) -> Pop {
+        Pop::new(ctx, Kind::Bank(Box::new(bank::Bank::new(data))), x, y)
+    }
+
+    /// Le preset charge a change pendant que la liste est ouverte.
+    pub fn set_bank_cur(&mut self, name: &str) {
+        if let Kind::Bank(b) = &mut self.kind {
+            b.set_cur(name);
+            self.stamp += 1;
+        }
+    }
+
+    /// Les presets que la liste montre, dans l'ordre.
+    pub fn bank_shown(&self) -> Vec<String> {
+        match &self.kind {
+            Kind::Bank(b) => b.shown(),
+            _ => Vec::new(),
+        }
     }
 
     /// Les noms que ce menu montre en clair (ce qui repond).
@@ -814,7 +848,11 @@ impl Pop {
     /// popover, pas a REAPER).
     pub fn wants_text(&self) -> bool {
         match &self.kind {
-            Kind::Ask { .. } | Kind::Finder { .. } | Kind::Quick(_) | Kind::Shelf(_) => true,
+            Kind::Ask { .. }
+            | Kind::Finder { .. }
+            | Kind::Quick(_)
+            | Kind::Shelf(_)
+            | Kind::Bank(_) => true,
             Kind::Panel(st) => st.focus.is_some(),
             _ => false,
         }
@@ -848,6 +886,7 @@ impl Pop {
             match &mut self.kind {
                 Kind::Quick(q) => q.pasted(),
                 Kind::Shelf(s) => s.pasted(),
+                Kind::Bank(b) => b.pasted(),
                 _ => {}
             }
         }
@@ -859,6 +898,7 @@ impl Pop {
             Kind::Ask { field, .. } => field.selected().to_string(),
             Kind::Quick(q) => q.field.selected().to_string(),
             Kind::Shelf(s) => s.field.selected().to_string(),
+            Kind::Bank(b) => b.field.selected().to_string(),
             Kind::Panel(st) => st
                 .focus
                 .and_then(|id| st.adds.get(&id))
@@ -873,6 +913,7 @@ impl Pop {
             Kind::Ask { field, .. } | Kind::Finder { field, .. } => Some(field),
             Kind::Quick(q) => Some(&mut q.field),
             Kind::Shelf(s) => Some(&mut s.field),
+            Kind::Bank(b) => Some(&mut b.field),
             Kind::Panel(st) => {
                 let id = st.focus?;
                 Some(st.adds.entry(id).or_default())
@@ -1004,6 +1045,10 @@ impl Pop {
             Kind::Shelf(s) => {
                 s.layout(th, text, w, h, self.at);
                 self.bodies.push(s.card);
+            }
+            Kind::Bank(b) => {
+                b.layout(th, text, w, h, self.at);
+                self.bodies.push(b.card);
             }
             Kind::Swatches { colors, cols, .. } => {
                 let (cell, gap, pad, head) = (th.s(22.0), th.s(4.0), th.s(10.0), th.s(24.0));
@@ -1228,7 +1273,7 @@ impl Pop {
             }
             return out;
         }
-        if let Kind::Key(_) | Kind::Shelf(_) = &self.kind {
+        if let Kind::Key(_) | Kind::Shelf(_) | Kind::Bank(_) = &self.kind {
             let mouse = !matches!(ev, Ev::Key { .. } | Ev::Char(_));
             if mouse && !self.laid {
                 return None;
@@ -1236,6 +1281,7 @@ impl Pop {
             let (out, changed) = match &mut self.kind {
                 Kind::Key(k) => k.event(ev),
                 Kind::Shelf(s) => s.event(ev),
+                Kind::Bank(b) => b.event(ev),
                 _ => (None, false),
             };
             if changed {
@@ -1486,7 +1532,8 @@ impl Pop {
             | Kind::Finder { .. }
             | Kind::Quick(_)
             | Kind::Key(_)
-            | Kind::Shelf(_) => None,
+            | Kind::Shelf(_)
+            | Kind::Bank(_) => None,
         }
     }
 
@@ -1577,7 +1624,11 @@ impl Pop {
                 None
             }
             Kind::Confirm { .. } => (k == vk::RETURN).then_some(Out::Yes),
-            Kind::Swatches { .. } | Kind::Quick(_) | Kind::Key(_) | Kind::Shelf(_) => None,
+            Kind::Swatches { .. }
+            | Kind::Quick(_)
+            | Kind::Key(_)
+            | Kind::Shelf(_)
+            | Kind::Bank(_) => None,
             Kind::Finder { field, items, hot } => {
                 let n = find_shown(items, &field.text).len();
                 match k {
@@ -1642,6 +1693,10 @@ impl Pop {
         }
         if let Kind::Shelf(s) = &self.kind {
             s.draw(cv, &p, th, text, icons);
+            return;
+        }
+        if let Kind::Bank(b) = &self.kind {
+            b.draw(cv, &p, text, icons);
             return;
         }
         for b in &self.bodies {
@@ -1718,7 +1773,7 @@ impl Pop {
                 self.buttons(cv, text, &p, ok, *danger);
             }
             Kind::Panel(st) => self.draw_panel(cv, text, icons, &p, st),
-            Kind::Quick(_) | Kind::Key(_) | Kind::Shelf(_) => {}
+            Kind::Quick(_) | Kind::Key(_) | Kind::Shelf(_) | Kind::Bank(_) => {}
             Kind::Finder { field, items, hot } => {
                 let r = self.bodies[0];
                 body(cv, &p, r);

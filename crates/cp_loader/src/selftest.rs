@@ -2316,8 +2316,10 @@ impl SelfTest {
                 act("factory");
                 let st = out();
                 self.say(
-                    field(&st, "bad") == "-" && field(&st, "back") == "1",
-                    format!("Sons d'usine : chacun rend sa chaine, ses liens, ses formes nommees, garde la melodie de la piste ; un seul Ctrl+Z revient ({st})"),
+                    field(&st, "bad") == "-"
+                        && field(&st, "back") == "1"
+                        && field(&st, "list") == "1",
+                    format!("Sons d'usine : chacun rend sa chaine, ses liens, ses formes nommees, garde la melodie de la piste ; un seul Ctrl+Z revient ; la liste des presets reste ouverte quand on charge ({st})"),
                 );
                 self.keys_step = 38;
                 self.ui_at = Some(Instant::now());

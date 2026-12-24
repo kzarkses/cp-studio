@@ -1,0 +1,31 @@
+#@ bass
+# Une basse qui parle : la forme ouvre et ferme la bouche, le grave reste droit.
+src Mode=Wavetable; Position=0.62; Warp=0.22; Voices=0.3333; Detune=0.16; A Spread=0.6; A Level=0.80
+src B On=1; B Shape=0.78; B FM From=C; B FM=0.18; B Level=0.42
+src C On=1; C Shape=0.05; C Pitch=0.5; C Level=0.62
+src Poly=0; Glide=0.18; Phase=Reset; Attack=0.08; Decay=0.6; Sustain=0.95; Release=0.26; Drive=0.40
+src Filter Type=LP24; Cutoff=0.74; Reso=0.18; Env=0; Key Track=0.2; Vel Amp=0.3; Vel Cutoff=0.6; Level=0.6
+fx Distortion; Shape=1.4; Drive=12; Tone=8000; Mix=55; Output=-5
+fx Vowel; Vowel=1; Shift=-2; Resonance=45; Mix=48
+fx Filter; Cutoff=2600; Resonance=28; Type=0; Drive=3
+fx Compressor; Threshold=-18; Ratio=3.5; Attack=8; Release=90; Makeup=2
+fx Stereo; Width=115; Mono Bass=150
+shape 1 Wub; mode loop; sync 1/8; pol bi; p 0 1 2 0; p 0.5 0 2 0; p 1 1 0 0
+shape 2 Phrase; mode loop; sync 2 bars; pol bi; p 0 0.2 2 0; p 0.5 0.9 2 0; p 1 0.2 0 0
+link Filter.Cutoff < S1:0.42
+link Vowel.Vowel < S1:0.34 S2:0.30
+link src.Position < S2:0.30
+pad src.Cutoff < x 0.40
+pad S1.Amount < y 0.80
+pad Distortion.Mix < y 0.50
+macro 1 Growl 0
+link src.B FM < M1:0.70
+link src.Warp < M1:0.45
+macro 2 Talk 0
+link Vowel.Mix < M2:0.45
+link Vowel.Resonance < M2:0.30
+macro 3 Dirt 0
+link Distortion.Drive < M3:0.40
+link Distortion.Output < M3:-0.12
+macro 4 Sub 0
+link src.C Level < M4:0.38

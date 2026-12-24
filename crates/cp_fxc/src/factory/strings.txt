@@ -1,0 +1,27 @@
+#@ pad
+# L'orchestre de poche : des scies fines passees dans trois choeurs.
+src Shape=0.667; Voices=0.5; Detune=0.20; A Spread=1; A Level=0.70
+src B On=1; B Shape=0.667; B Pitch=0.75; B Voices=0.3333; B Detune=0.16; B Spread=1; B Level=0.34
+src C On=1; C Shape=0.667; C Pitch=0.25; C Voices=0.1667; C Detune=0.12; C Level=0.20
+src Phase=Free; Attack=0.40; Decay=0.7; Sustain=0.92; Release=0.52
+src Filter Type=LP; Cutoff=0.82; Reso=0.06; Env=0.04; Key Track=0.3; Vel Amp=0.4; Vel Cutoff=0.6; Level=0.46
+fx EQ3; Low=-7; Mid=1; High=3; Low Freq=220; High Freq=5000
+fx Ensemble; Rate=0.62; Detune=62; Delay=11; Stereo=100; Mix=62
+fx Chorus; Rate=5.6; Depth=14; Delay=6; Stereo=100; Mix=28
+fx Phaser; Rate=0.12; Depth=60; Center=1200; Feedback=22; Stages=4; Stereo=60; Mix=0
+fx Reverb; Size=74; Decay=3.4; Damping=7000; Pre-delay=20; Mix=26
+shape 1 Bow; mode loop; hz 0.13; sync off; pol bi; p 0 0.5 2 -1; p 0.25 1 2 1; p 0.5 0.5 2 -1; p 0.75 0 2 1; p 1 0.5 0 0
+shape 2 Breath; mode loop; hz 0.21; sync off; pol bi; rnd 0.6; p 0 0.5 2 0; p 0.4 1 2 0; p 0.8 0 2 0; p 1 0.5 0 0
+link src.Reso < S2:0.10
+pad src.Cutoff < x 0.40
+pad src.Attack < y 0.42
+pad src.Release < y 0.30
+macro 1 Phase 0
+link Phaser.Mix < M1:0.55
+macro 2 High 0
+link src.B Level < S1:0.12 M2:0.26
+macro 3 Low 0
+link src.C Level < M3:0.45
+macro 4 Hall 0
+link Reverb.Mix < M4:0.20
+link Reverb.Decay < M4:0.28

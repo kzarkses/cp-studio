@@ -17,7 +17,7 @@ use cp_fxcview::{Act, Ctl, PadF, Pin, View};
 use cp_sys::fxc::Tk;
 use cp_sys::reaper::Reaper;
 use cp_sys::ui::{self, MenuEntry};
-use cp_ui::pop::{Out, Pop};
+use cp_ui::pop::{BankAct, BankData, BankItem, BankOut, Out, Pop};
 
 use crate::ask::Ask;
 use crate::fxc_settings::{POP_ASK, POP_HELP, POP_SETTINGS, SECTION_PARAMS};
@@ -474,6 +474,40 @@ impl App {
         }
     }
 
+    /// La liste des presets, en popover : ses boutons se rejouent comme un
+    /// menu, un nom se charge sans la fermer ([`App::fxc_bank_out`]).
+    fn fxc_bank(&mut self, x: f32, y: f32, d: BankData) -> u32 {
+        let entries: Vec<MenuEntry> = d
+            .acts
+            .iter()
+            .map(|a| MenuEntry::item(a.id, a.text.clone()))
+            .collect();
+        match self.fxc.ask.pick(&entries) {
+            Ask::Ready(id) => id,
+            Ask::Open => {
+                self.fxc.view.open_pop(Pop::bank(POP_ASK, d, x, y));
+                self.fxc_kick();
+                0
+            }
+            Ask::Skip => 0,
+        }
+    }
+
+    /// Un preset choisi dans la liste, qui reste ouverte.
+    pub(crate) fn fxc_bank_out(&mut self, out: BankOut) {
+        match out {
+            BankOut::Cat(c) => self.fxc.bank_cat = c,
+            BankOut::Load { name, close } => {
+                self.fxc_load_preset(&name);
+                if close {
+                    self.fxc.ask.cancel();
+                } else if let Some(p) = &mut self.fxc.view.pop {
+                    p.set_bank_cur(&name);
+                }
+            }
+        }
+    }
+
     /// Ce qu'un popover rend : un reglage du panneau, ou la reponse a une
     /// question (le geste qui l'a posee se rejoue).
     fn fxc_pop_out(&mut self, ctx: u32, out: Out) {
@@ -488,6 +522,10 @@ impl App {
         }
         if let Out::Batch(b) = out {
             self.fxc_batch_out(b);
+            return;
+        }
+        if let Out::Bank(b) = out {
+            self.fxc_bank_out(b);
             return;
         }
         if out == Out::Closed {
@@ -4129,70 +4167,52 @@ impl App {
         self.fxc_changed();
     }
 
+    /// La liste des presets ([`cp_ui::pop::Pop::bank`]) : les siens, puis
+    /// ceux d'usine par categorie ; ses gestes en boutons.
     fn fxc_preset_menu(&mut self, x: f32, y: f32) {
         let (list, users) = presets(&self.r);
         let cur = self.fxc.t.preset.clone();
-        // Les siens (dans un sous-menu s'ils sont nombreux), puis ceux
-        // d'usine sous leur titre.
-        let mut items: Vec<MenuEntry> = list
-            .iter()
-            .enumerate()
-            .map(|(i, n)| MenuEntry::check(100 + i as u32, n.clone(), *n == cur))
-            .collect();
-        let factory = items.split_off(users);
-        let mut loads = match items.len() {
-            0..=14 => items,
-            _ => vec![MenuEntry::Sub("Load".into(), items)],
-        };
-        if !factory.is_empty() {
-            if !loads.is_empty() {
-                loads.push(MenuEntry::Sep);
-            }
-            loads.push(MenuEntry::off("Factory".to_string()));
-            loads.extend(factory);
-        }
-        if self.fxc_blank() {
-            // Une piste sans WorkStation : charger, rien d'autre.
-            let e = loads;
-            let id = self.fxc_popup(x, y, &e);
-            if let Some(n) = id.checked_sub(100).and_then(|i| list.get(i as usize)) {
-                self.fxc_load_preset(n);
-            }
-            return;
-        }
-        // Un son d'usine ne se renomme ni ne se supprime.
+        // Une piste sans WorkStation : charger, rien d'autre. Un son d'usine
+        // ne se renomme ni ne se supprime.
         let own = list[..users].contains(&cur);
-        let mut e = vec![
-            MenuEntry::off(if cur.is_empty() {
-                "no preset".to_string()
-            } else {
-                cur.clone()
-            }),
-            MenuEntry::item(1, "Init — start this track fresh…"),
-            MenuEntry::item(6, "Move everything to a new track"),
-            MenuEntry::Sep,
-            MenuEntry::item(
-                2,
-                if cur.is_empty() {
-                    "Save…".to_string()
-                } else {
-                    format!("Save '{cur}'")
-                },
-            ),
-            MenuEntry::item(3, "Save as…"),
-            MenuEntry::Sep,
-        ];
-        e.extend(loads);
-        e.push(MenuEntry::Sep);
-        for (id, text) in [(4, "Rename…"), (5, "Delete…")] {
-            e.push(MenuEntry::Item {
+        let acts = if self.fxc_blank() {
+            Vec::new()
+        } else {
+            [
+                (2, "Save", true, true),
+                (3, "Save as…", true, true),
+                (1, "Init…", true, false),
+                (6, "To a new track", true, false),
+                (4, "Rename…", own, false),
+                (5, "Delete…", own, false),
+            ]
+            .map(|(id, text, on, head)| BankAct {
                 id,
                 text: text.into(),
-                checked: false,
-                enabled: own,
-            });
-        }
-        match self.fxc_popup(x, y, &e) {
+                on,
+                head,
+            })
+            .to_vec()
+        };
+        let cats = std::iter::once("Mine")
+            .chain(cp_fxc::factory::CATS)
+            .map(String::from)
+            .collect();
+        let item = |(i, n): (usize, &String)| BankItem {
+            name: n.clone(),
+            cat: match i < users {
+                true => 0,
+                false => cp_fxc::factory::cat(n).map_or(0, |c| c + 1),
+            },
+        };
+        let d = BankData {
+            cats,
+            items: list.iter().enumerate().map(item).collect(),
+            cur: list.iter().position(|n| *n == cur),
+            acts,
+            cat: self.fxc.bank_cat,
+        };
+        match self.fxc_bank(x, y, d) {
             1 => self.fxc_init(),
             6 => self.fxc_move_to_new_track(),
             2 => {
@@ -4230,11 +4250,6 @@ impl App {
                     self.fxc.t.preset.clear();
                     self.fxc.preset = None;
                     self.fxc_changed();
-                }
-            }
-            i if i >= 100 => {
-                if let Some(n) = list.get((i - 100) as usize).cloned() {
-                    self.fxc_load_preset(&n);
                 }
             }
             _ => {}

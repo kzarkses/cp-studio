@@ -12,33 +12,62 @@
 //!   REAPER a part puis capturee (`cp_module::fxc_usine`). Changer un son,
 //!   c'est changer sa recette et refaire son `.fxc`.
 
-/// (Le nom montre, le preset), dans l'ordre du menu : les basses, les voix
-/// de tete, les claviers, les nappes, les matieres.
-const SOUNDS: [(&str, &str); 10] = [
-    ("808", include_str!("factory/808.fxc")),
-    ("Reese", include_str!("factory/reese.fxc")),
-    ("Acid", include_str!("factory/acid.fxc")),
-    ("Supersaw", include_str!("factory/supersaw.fxc")),
-    ("Pluck", include_str!("factory/pluck.fxc")),
-    ("E-Piano", include_str!("factory/e-piano.fxc")),
-    ("Warm Pad", include_str!("factory/warm-pad.fxc")),
-    ("Drift Pad", include_str!("factory/drift-pad.fxc")),
-    ("Drone", include_str!("factory/drone.fxc")),
-    ("Dust", include_str!("factory/dust.fxc")),
+/// Leurs categories, dans l'ordre de la liste.
+pub const CATS: [&str; 7] = [
+    "Bass", "Lead", "Keys", "Pluck", "Ensemble", "Pad", "Texture",
+];
+
+/// (Sa categorie, le nom montre, le preset), ranges par categorie.
+static SOUNDS: [(usize, &str, &str); 20] = [
+    // Bass
+    (0, "808", include_str!("factory/808.fxc")),
+    (0, "Reese", include_str!("factory/reese.fxc")),
+    (0, "Acid", include_str!("factory/acid.fxc")),
+    (0, "FM Bass", include_str!("factory/fm-bass.fxc")),
+    (0, "Wobble", include_str!("factory/wobble.fxc")),
+    // Lead
+    (1, "Supersaw", include_str!("factory/supersaw.fxc")),
+    (1, "Mono Lead", include_str!("factory/mono-lead.fxc")),
+    (1, "Hoover", include_str!("factory/hoover.fxc")),
+    // Keys
+    (2, "E-Piano", include_str!("factory/e-piano.fxc")),
+    (2, "Organ", include_str!("factory/organ.fxc")),
+    // Pluck
+    (3, "Pluck", include_str!("factory/pluck.fxc")),
+    (3, "Bells", include_str!("factory/bells.fxc")),
+    (3, "Kalimba", include_str!("factory/kalimba.fxc")),
+    // Ensemble
+    (4, "Strings", include_str!("factory/strings.fxc")),
+    (4, "Brass", include_str!("factory/brass.fxc")),
+    (4, "Choir", include_str!("factory/choir.fxc")),
+    // Pad
+    (5, "Warm Pad", include_str!("factory/warm-pad.fxc")),
+    (5, "Drift Pad", include_str!("factory/drift-pad.fxc")),
+    // Texture
+    (6, "Drone", include_str!("factory/drone.fxc")),
+    (6, "Dust", include_str!("factory/dust.fxc")),
 ];
 
 /// Leurs noms, dans l'ordre du menu.
 pub fn names() -> impl Iterator<Item = &'static str> {
-    SOUNDS.iter().map(|s| s.0)
+    SOUNDS.iter().map(|s| s.1)
+}
+
+/// Le rang dans [`CATS`] de la categorie de ce son.
+pub fn cat(name: &str) -> Option<usize> {
+    find(name).map(|s| s.0)
 }
 
 /// Le preset d'usine de ce nom (la casse ne compte pas : Windows non plus,
 /// pour les fichiers de l'utilisateur).
 pub fn text(name: &str) -> Option<&'static str> {
+    find(name).map(|s| s.2)
+}
+
+fn find(name: &str) -> Option<&'static (usize, &'static str, &'static str)> {
     SOUNDS
         .iter()
-        .find(|s| s.0.eq_ignore_ascii_case(name.trim()))
-        .map(|s| s.1)
+        .find(|s| s.1.eq_ignore_ascii_case(name.trim()))
 }
 
 #[cfg(test)]
@@ -53,7 +82,7 @@ mod tests {
     /// de sa chaine.
     #[test]
     fn every_factory_sound_is_a_playable_instrument() {
-        for (name, text) in SOUNDS {
+        for (_, name, text) in SOUNDS {
             let p = crate::preset::decode(text).unwrap_or_else(|| panic!("{name}"));
             let chain = p.chain.clone().unwrap_or_default();
             assert!(chain.iter().any(|l| l.contains("CP Source")), "{name}");
@@ -91,7 +120,7 @@ mod tests {
     /// faites : ni chemin, ni fichier.
     #[test]
     fn every_factory_sound_carries_its_shapes_and_nothing_private() {
-        for (name, text) in SOUNDS {
+        for (_, name, text) in SOUNDS {
             let p = crate::preset::decode(text).expect(name);
             let own = p.exts.get(crate::mods::TRACK_KEY).expect(name);
             let own = crate::mods::TrackMods::from_text(own);

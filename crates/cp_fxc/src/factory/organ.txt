@@ -1,0 +1,32 @@
+#@ keys
+# Trois tirettes, un claquement de touche, un haut-parleur qui tourne.
+src Shape=0.10; A Pitch Mod=0.5; A Level=0.78
+src B On=1; B Shape=0.16; B Pitch=0.25; B Level=0.55
+src C On=1; C Shape=0.06; C Pitch=0.75; C Level=0.34
+src Phase=Free; Attack=0.07; Decay=0.6; Sustain=1; Release=0.13; Drive=0.22; Click=0.30
+src Filter Type=LP; Cutoff=0.84; Reso=0; Env=0; Vel Amp=0.1; Vel Cutoff=0.5; Level=0.36
+fx Distortion; Shape=0.6; Drive=7; Tone=6000; Mix=45; Output=-3
+fx Chorus; Rate=6.4; Depth=22; Delay=5; Stereo=100; Mix=42
+fx Tremolo; Rate=6.4; Depth=22; Shape=0; Stereo=70
+fx EQ3; Low=-1; Mid=1; High=1; Low Freq=140; High Freq=3500
+fx Reverb; Size=44; Decay=1.4; Damping=5500; Pre-delay=8; Mix=14
+shape 1 Perc; mode oneshot; sync off; ms 380; pol uni; p 0 1 0 -4; p 1 0 0 0
+shape 2 Rotor; mode loop; hz 0.9; sync off; pol bi; p 0 0.5 2 -1; p 0.25 1 2 1; p 0.5 0.5 2 -1; p 0.75 0 2 1; p 1 0.5 0 0
+link src.C Level < S1:0.0[M1:0.60]
+link src.A Pan < S2:0.24
+link src.C Pan < S2:-0.40
+pad src.Cutoff < x 0.34
+pad Chorus.Rate < y 0.40
+pad Tremolo.Rate < y 0.40
+pad src.B Level < y 0.60
+macro 1 Perc 0
+macro 2 Drive 0
+link Distortion.Drive < M2:0.45
+link Distortion.Mix < M2:0.45
+link Distortion.Output < M2:-0.16
+macro 3 Leslie 0
+link Tremolo.Depth < M3:0.45
+link Chorus.Mix < M3:0.36
+macro 4 Church 0
+link Reverb.Mix < M4:0.30
+link Reverb.Decay < M4:0.36
