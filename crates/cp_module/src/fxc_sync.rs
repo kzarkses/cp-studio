@@ -411,6 +411,7 @@ impl App {
                 house,
                 format: fx_format(&f.name),
                 meters,
+                spec: None,
                 tile: None,
                 marks: cp_fxc::house::Kind::of_name(&f.name)
                     .filter(|_| house)
@@ -450,6 +451,7 @@ impl App {
                 house: false,
                 format: String::new(),
                 meters: Vec::new(),
+                spec: None,
                 tile: None,
                 marks: None,
             });
@@ -936,6 +938,7 @@ impl App {
     /// sources bougent a la cadence de l'ecran, comme pendant un geste.
     pub(crate) fn fxc_frame_sources(&mut self) {
         let Some(t) = self.fxc_tk() else { return };
+        self.fxc_eq_spec();
         self.fxc_read_shapes(false);
         if let Some(fx) = self.fxc.chain.find(FxKind::SoundGen) {
             let prev = self.fxc.sg.take();
@@ -999,12 +1002,44 @@ impl App {
         }
     }
 
+    /// Ce qui entre dans l'EQ 3 montre (le premier), derriere sa courbe.
+    pub(crate) fn fxc_eq_spec(&mut self) {
+        let eq = |f: &&cp_fxcview::FxRow| {
+            cp_fxc::house::Kind::of_name(&f.name) == Some(cp_fxc::house::Kind::Eq3)
+        };
+        self.fxc.eq_live = false;
+        if !self.fxc.rows.iter().any(|f| eq(&f)) {
+            return;
+        }
+        let shown = |g: &str| {
+            self.fxc.view.items().iter().any(|i| {
+                matches!(&i.ctl, cp_fxcview::Ctl::DevBand(d) if d == g)
+                    && matches!(i.look, cp_fxcview::Look::Device { small: false, .. })
+            })
+        };
+        let mut rows = self.fxc.rows.iter().filter(eq);
+        let first = rows.find(|f| shown(&f.guid)).map(|f| f.guid.clone());
+        let mut spec = None;
+        if let Some(g) = &first {
+            let track = self.fxc.guid.clone();
+            (spec, self.fxc.eq_live) = self.mini_eq(&track, g);
+        }
+        for f in &mut self.fxc.rows {
+            let s = spec.as_ref().filter(|_| first.as_ref() == Some(&f.guid));
+            if f.spec.as_ref().map(std::sync::Arc::as_ptr) != s.map(std::sync::Arc::as_ptr) {
+                f.spec = s.cloned();
+                self.fxc.view.mark();
+            }
+        }
+    }
+
     /// Quelque chose de la fenetre peut-il bouger seul (une source posee, le
     /// pad qui marche) ? Les images tournent alors sans arret.
     pub(crate) fn fxc_moving(&self) -> bool {
         let c = &self.fxc.chain;
         // PATCH : le vu-metre de OUT bouge tant que la piste sonne.
         (self.fxc.view.patch_on() && self.fxc.peak > 1e-4)
+            || self.fxc.eq_live
             || self.fxc_animating()
             || !self.fxc.heads.is_empty()
             || c.find(FxKind::SoundGen).is_some()

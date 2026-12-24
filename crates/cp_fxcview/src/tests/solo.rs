@@ -221,3 +221,37 @@ fn the_page_of_a_few_effects() {
         b.shot(&mut View::solo(), &d, &format!("solo_{name}"));
     }
 }
+
+/// EQ 3 : ce qui entre en gris, ce qui sort par-dessus, derriere la courbe.
+/// Une image de spectre ne change que l'affichage.
+#[test]
+fn the_sound_behind_the_curve_of_eq3() {
+    let mut w = one(Kind::Eq3, &[(0, 8.0), (1, -9.0), (2, 5.0)]);
+    let pre = |t: f32| -> Option<std::sync::Arc<Vec<f32>>> {
+        let n = crate::SPEC_N;
+        let db = |k: usize| {
+            let x = k as f32 / n as f32;
+            let peaks = ((x * 60.0 + t).sin() * 7.0) + ((x * 23.0).sin() * 5.0);
+            -22.0 - 30.0 * (x - 0.3).max(0.0) - 60.0 * (0.12 - x).max(0.0) * 4.0 + peaks
+        };
+        Some(std::sync::Arc::new((0..n).map(db).collect()))
+    };
+    let th = his_theme();
+    let p = plan0(&w);
+    let (ww, wh) = solo_size(&solo_data(&w, &p), &w.fx[0], &th);
+    let mut b = Bench::new(ww as i32, wh as i32);
+    b.th = th;
+    let mut v = View::solo();
+    w.fx[0].spec = pre(0.0);
+    b.shot(&mut v, &solo_data(&w, &p), "solo_eq3_sound");
+    // L'image suivante : le spectre a bouge, rien d'autre.
+    let before = v.items().to_vec();
+    w.fx[0].spec = pre(1.0);
+    v.layout(&solo_data(&w, &p), &b.th, ww, wh);
+    assert_eq!(before.len(), v.items().len());
+    let moved: Vec<&Ctl> = (before.iter().zip(v.items()))
+        .filter(|(a, b)| a != b)
+        .map(|(_, b)| &b.ctl)
+        .collect();
+    assert!(matches!(moved[..], [Ctl::DevBand(_)]), "{moved:?}");
+}

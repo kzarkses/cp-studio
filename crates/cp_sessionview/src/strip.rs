@@ -236,7 +236,16 @@ impl View {
         }
         if let Some(p) = d.plus {
             v.push((Part::FxEmpty, y + p, row));
-            let rest = fx_px - p - row;
+            let mut rest = fx_px - p - row;
+            // Le son du master, en petit : dans ce que ses effets laissent
+            // (les lignes des autres tranches ne bougent pas).
+            if master && self.scope.is_some() {
+                let g = (self.inner(l) - px(6.0)).min(rest - px(4.0));
+                if g >= px(36.0) {
+                    v.push((Part::Scope(0), y + fx_px - g, g));
+                    rest -= g + px(2.0);
+                }
+            }
             if rest > 0.0 {
                 v.push((Part::FxRest, y + p + row, rest));
             }
@@ -251,6 +260,9 @@ impl View {
         let shown = nsends.min(rows.saturating_sub(1));
         for k in 0..shown {
             v.push((Part::Send(k), y + k as f32 * pitch, row));
+        }
+        if master && self.scope.is_some() && snd_px >= px(12.0) {
+            v.push((Part::Scope(1), y, snd_px));
         }
         // (Le master n'envoie rien.)
         if rows > 0 && !master {
@@ -613,6 +625,7 @@ impl StripDraw<'_> {
                     self.put(cv, text, Role::Small, (px, y, w, h), &t, c, Align::Center);
                 }
                 Part::FxEmpty => self.draw_plus(cv, text, px, y, w, h, loops),
+                Part::Scope(k) => self.draw_scope(cv, text, k, px, y, w, h),
                 Part::Send(k) => self.draw_send(cv, text, icons, k, px, y, w, h),
                 Part::SendEmpty => {
                     let src = self.cable.is_some_and(|(c, _)| c == self.col);
@@ -662,6 +675,65 @@ impl StripDraw<'_> {
                 cv.stroke_rect(x, y, w, h, self.s(2.0), tk.c.accent);
             }
         }
+    }
+
+    /// Le son du master, en petit : son image stereo, ou son spectre et sa
+    /// sonie dessous.
+    fn draw_scope(
+        &self,
+        cv: &mut Canvas<'_>,
+        text: &mut TextCache,
+        k: u8,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    ) {
+        let Some(sc) = &self.v.scope else { return };
+        let tk = self.tk;
+        let hot = self.hot(Part::Scope(0)) || self.hot(Part::Scope(1));
+        let well = |cv: &mut Canvas<'_>, r: cp_ui::pop::R| {
+            rrect(cv, r.x, r.y, r.w, r.h, tk.r.chip, tk.c.field);
+            if hot {
+                rline(cv, r.x, r.y, r.w, r.h, tk.r.chip, 1.0, tk.c.seam);
+            }
+        };
+        if k == 0 {
+            let r = cp_ui::pop::R::new(x + ((w - h) * 0.5).round(), y, h, h);
+            well(cv, r);
+            sc.mini.gonio(cv, tk, r, tk.c.accent);
+            return;
+        }
+        // La sonie d'abord : c'est elle qui reste quand la place manque.
+        let th = self.s(13.0);
+        let bars = h - th - self.s(1.0);
+        if bars >= self.s(10.0) {
+            let r = cp_ui::pop::R::new(x + self.s(3.0), y, w - self.s(6.0), bars);
+            well(cv, r);
+            sc.mini.bars(cv, tk, r, None);
+        }
+        let t = sc.lufs.map_or("-".into(), |v| format!("{v:.1}"));
+        let c = if hot { tk.c.bright } else { tk.c.text };
+        // Le nombre et son unite, centres ensemble.
+        let (fv, fu) = (tk.font(Role::LabelSemi), tk.font(Role::Small));
+        let (a, b) = (
+            text.measure_t(fv.font, &t, fv.track),
+            text.measure_t(fu.font, "LUFS", fu.track),
+        );
+        let gap = self.s(4.0);
+        let x0 = x + ((w - a - gap - b) * 0.5).round();
+        let ty = y + h - th;
+        self.put(
+            cv,
+            text,
+            Role::LabelSemi,
+            (x0, ty, a + 2.0, th),
+            &t,
+            c,
+            Align::Left,
+        );
+        let r = (x0 + a + gap, ty, b + 2.0, th);
+        self.put(cv, text, Role::Small, r, "LUFS", tk.c.dim, Align::Left);
     }
 
     /// L'entree, et a droite la sortie MIDI : discretes.

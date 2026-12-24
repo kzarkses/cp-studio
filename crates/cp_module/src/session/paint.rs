@@ -170,12 +170,14 @@ impl App {
     pub(super) fn ses_master_menu(&mut self, x: f32, y: f32) {
         let e = [
             MenuEntry::item(1, "FX chain"),
+            MenuEntry::check(3, "Scope", self.ses.view.scope.is_some()),
             MenuEntry::Sep,
             MenuEntry::item(2, "Hide the Master"),
         ];
         match self.ses_tree(x, y, &e) {
             1 => self.ses_act(Act::OpenChain(self.ses.ses.cols.len())),
             2 => self.ses_master_show(false),
+            3 => self.mini_session_show(self.ses.view.scope.is_none()),
             _ => {}
         }
     }

@@ -11,6 +11,7 @@ cp_fxc = { path = "../cp_fxc" }
 cp_gfx = { path = "../cp_gfx" }
 cp_shape = { path = "../cp_shape" }
 cp_source = { path = "../cp_source" }
+cp_scope = { path = "../cp_scope" }
 cp_ui = { path = "../cp_ui" }
 
 [lints]

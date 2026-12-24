@@ -170,6 +170,8 @@ pub(crate) struct CPart {
     /// quand il a bouge : un DSP qui ne tourne plus (contourne, transport
     /// arrete) remet ses vu-metres au repos.
     pub(crate) alive: BTreeMap<String, (f64, Instant)>,
+    /// Du son traverse l'EQ 3 montre : son spectre bouge.
+    pub(crate) eq_live: bool,
     /// Les curseurs des JSFX de la chaine (par `fx_ident`), lus une fois : le
     /// defaut d'un de leurs boutons.
     pub(crate) js_sliders: BTreeMap<String, Vec<cp_fxc::jsfx::Slider>>,
@@ -372,6 +374,7 @@ impl CPart {
             eng_cache: Vec::new(),
             scan: BTreeMap::new(),
             alive: BTreeMap::new(),
+            eq_live: false,
             js_sliders: BTreeMap::new(),
             names: BTreeMap::new(),
             kb_note: None,
@@ -1179,6 +1182,9 @@ impl App {
         // Une source posee (LFO, sequenceur, enveloppe, macro menee) ou le
         // pad qui marche : les images tournent a la cadence de l'ecran, que
         // la souris touche la fenetre ou non.
+        if !self.fxc.win.as_ref().is_some_and(|w| w.frame.frames_on) {
+            self.fxc_eq_spec();
+        }
         if self.fxc_moving() {
             self.fxc_want_frames(true);
         }

@@ -911,9 +911,12 @@ impl View {
             }
             Look::ShapeArea(a) => crate::big::draw_area(cv, text, tk, r, a),
             Look::AmpWell(a) => crate::amp::draw_well(cv, text, tk, r, a),
-            Look::Device { look, off, small } => {
-                crate::devdisp::draw(cv, text, tk, r, look, *off, *small)
-            }
+            Look::Device {
+                look,
+                off,
+                small,
+                spec,
+            } => crate::devdisp::draw(cv, text, tk, r, look, *off, *small, spec.as_deref()),
             Look::Grip => {
                 // Six points (la maquette : 6 x 14, des traits ronds de 2).
                 let col = if hov { c.text } else { c.faint };

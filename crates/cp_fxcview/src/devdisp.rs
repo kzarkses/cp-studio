@@ -160,6 +160,50 @@ impl PartialEq for DevLook {
     }
 }
 
+/// Le son derriere la courbe d'un egaliseur : ce qui entre, ce qui sort
+/// (des y de volet, 0..1 vers le bas).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spec {
+    pre: Vec<f32>,
+    post: Vec<f32>,
+}
+
+impl Spec {
+    /// `pre` : des dB sur l'axe des frequences du volet ; la sortie est
+    /// l'entree plus la reponse exacte de l'effet.
+    pub(crate) fn eq3(pre: &[f32], v: &[f64; MAXP]) -> Spec {
+        // 0 dB au cinquieme haut du volet, -66 dB en bas : la courbe garde
+        // la place du haut pour elle.
+        let y = |db: f64| (0.2 - db / 66.0 * 0.8).clamp(0.0, 1.0) as f32;
+        let n = (pre.len().max(2) - 1) as f64;
+        let post = |(k, d): (usize, &f32)| {
+            let f = xf(k as f64 / n);
+            y(f64::from(*d) + eq3_db(v[0], v[1], v[2], v[3], v[4], f))
+        };
+        Spec {
+            pre: pre.iter().map(|d| y(f64::from(*d))).collect(),
+            post: pre.iter().enumerate().map(post).collect(),
+        }
+    }
+}
+
+/// Une courbe du spectre : son aire, son trait.
+fn spectrum(cv: &mut Canvas<'_>, r: R, ys: &[f32], fill: Color, line: Color, w: f32) {
+    if ys.len() < 2 || ys.iter().all(|y| *y >= 0.999) {
+        return;
+    }
+    let n = (ys.len() - 1) as f32;
+    let at = |(k, y): (usize, &f32)| (k as f32 / n, *y);
+    let mut pts: Vec<P> = ys.iter().enumerate().map(at).collect();
+    let top = path(r, &pts);
+    pts.push((1.0, 1.1));
+    pts.push((0.0, 1.1));
+    let mut a = path(r, &pts);
+    a.close();
+    cv.fill_path(&a, fill);
+    cv.stroke_path(&top, w, line);
+}
+
 /// Ce dont un affichage depend.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct In {
@@ -2462,6 +2506,7 @@ pub(crate) fn draw(
     look: &DevLook,
     off: bool,
     small: bool,
+    spec: Option<&Spec>,
 ) {
     let c = tk.c;
     let k = if off { 0.4 } else { 1.0 };
@@ -2494,6 +2539,13 @@ pub(crate) fn draw(
                     cv.fill_rect(x0, y0.round(), (x1 - x0).max(1.0), 1.0, c.bar);
                 }
             }
+        }
+        if let Some(sp) = spec {
+            // Derriere la courbe : ce qui entre en gris, ce qui sort par-dessus.
+            let g = c.label;
+            spectrum(cv, pr, &sp.pre, g.fade(0.10 * k), g.fade(0.30 * k), s);
+            let a = c.accent;
+            spectrum(cv, pr, &sp.post, a.fade(0.20 * k), a.fade(0.60 * k), s);
         }
         for q in &p.cells {
             fill(cv, q, c.raised.fade(k));

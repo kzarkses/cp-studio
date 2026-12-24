@@ -82,6 +82,9 @@ pub enum Part {
     SendEmpty,
     /// Le vide sous les envois (la souris y trouve `SendEmpty`).
     SendRest,
+    /// Le son du master, en petit : son image stereo (0), son spectre et sa
+    /// sonie (1). Un clic ouvre Scope.
+    Scope(u8),
     /// La sortie de la tranche (a droite du pan) : on la porte sur une piste
     /// (un envoi) ou sur un effet d'une autre tranche (un sidechain, ses
     /// canaux 3/4).
@@ -516,6 +519,8 @@ pub enum Act {
         x: f32,
         y: f32,
     },
+    /// Ouvrir Scope (un clic sur le son du master, en petit).
+    Scope,
     MasterMenu {
         x: f32,
         y: f32,
@@ -730,6 +735,16 @@ pub struct View {
     /// L'envoi dont le panneau est ouvert : un double-clic dessus (hors du
     /// panneau) le ferme et remet l'envoi a 0 dB.
     pub pop_from: Option<Hit>,
+    /// Les petites vues du master (le module les nourrit) ; `None` : pas
+    /// montrees.
+    pub scope: Option<ScopeSlot>,
+}
+
+/// Le son du master, en petit : ce qui se dessine, et sa sonie (LUFS).
+#[derive(Debug, Default)]
+pub struct ScopeSlot {
+    pub mini: cp_scope::mini::Mini,
+    pub lufs: Option<f32>,
 }
 
 /// Une charge d'une autre vue au-dessus de la Session : la souris, ce
@@ -822,6 +837,7 @@ impl View {
             gutter_w: geo::GUTTER,
             incoming: None,
             pop_from: None,
+            scope: None,
         }
     }
 
@@ -1254,6 +1270,7 @@ impl View {
             Hit::Seam => "Drag: mixer height · double-click: default".into(),
             Hit::Strip(c, p) => match p {
                 Part::Title => "Master · right-click: menu".into(),
+                Part::Scope(_) => "Scope".into(),
                 Part::Input => "Input".into(),
                 Part::MidiOut => "MIDI hardware output".into(),
                 Part::Body => return None,
@@ -1620,7 +1637,7 @@ impl View {
                     x,
                     y,
                 }),
-                Hit::Strip(_, Part::Title) => Some(Act::MasterMenu { x, y }),
+                Hit::Strip(_, Part::Title | Part::Scope(_)) => Some(Act::MasterMenu { x, y }),
                 Hit::Strip(col, Part::Body) if Some(col) == self.master_col() => {
                     Some(Act::MasterMenu { x, y })
                 }
@@ -1880,6 +1897,7 @@ impl View {
                         None
                     }
                     Part::FxEmpty | Part::FxRest => Some(Act::AddFx(col)),
+                    Part::Scope(_) => Some(Act::Scope),
                     Part::FxMore => Some(Act::OpenChain(col)),
                     // Un envoi : Alt+clic le retire, double-clic 0 dB ; un
                     // clic ouvre ses reglages, Ctrl+clic le coupe (au

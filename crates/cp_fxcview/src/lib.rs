@@ -176,12 +176,18 @@ pub struct FxRow {
     /// l'image quand il est montre ; un DSP qui ne tourne plus les remet au
     /// repos.
     pub meters: Vec<(usize, f64)>,
+    /// Ce qui entre dans un EQ 3 montre, lu a l'image : [`SPEC_N`] niveaux
+    /// en dB, de 20 Hz a 20 kHz sur un axe logarithmique.
+    pub spec: Option<std::sync::Arc<Vec<f32>>>,
     /// Une tuile du lot d'effets present (`cp_fxc::batch`) : son cadenas.
     pub tile: Option<bool>,
     /// Les caracteres de ROLL que ses marques lui donnent ; aucun : ceux de
     /// la table (`cp_fxc::rollfx`).
     pub marks: Option<u8>,
 }
+
+/// Les points du spectre derriere la courbe d'EQ 3.
+pub const SPEC_N: usize = 150;
 
 /// Les gestes de la barre des lots d'effets ([`Ctl::Batch`]).
 pub mod batch {

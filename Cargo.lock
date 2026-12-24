@@ -84,6 +84,7 @@ version = "0.1.0"
 dependencies = [
  "cp_fxc",
  "cp_gfx",
+ "cp_scope",
  "cp_session",
  "cp_sessionview",
  "cp_shape",
@@ -161,6 +162,7 @@ dependencies = [
  "cp_harmonyview",
  "cp_sampler",
  "cp_samplerview",
+ "cp_scope",
  "cp_session",
  "cp_sessionview",
  "cp_shape",
@@ -230,6 +232,7 @@ version = "0.1.0"
 dependencies = [
  "cp_fxc",
  "cp_gfx",
+ "cp_scope",
  "cp_session",
  "cp_sys",
  "cp_ui",
@@ -303,6 +306,7 @@ name = "cp_transport"
 version = "0.1.0"
 dependencies = [
  "cp_gfx",
+ "cp_scope",
  "cp_sys",
  "cp_theme",
  "cp_ui",

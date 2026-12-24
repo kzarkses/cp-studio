@@ -1137,6 +1137,9 @@ impl App {
         }
         // Ce qui joue, et des vumetres qui bougent : les images tournent a la
         // cadence de l'ecran (le battement de REAPER n'en donne que 30).
+        if !self.ses.win.as_ref().is_some_and(|w| w.frame.frames_on) {
+            self.mini_session();
+        }
         if self.ses_animating() || self.ses_meters_live() {
             self.ses_want_frames(true);
         } else {
@@ -1149,6 +1152,7 @@ impl App {
     /// MIDI retombe.
     fn ses_meters_live(&self) -> bool {
         self.r.play_state() & (play::PLAYING | play::RECORDING) != 0
+            || self.mini_session_live()
             || self.ses.strips.iter().any(|s| {
                 let keyed =
                     |f: &cp_sessionview::FxRow| f.key.as_ref().is_some_and(|k| k.level > 0.004);
@@ -1159,6 +1163,7 @@ impl App {
     /// Une image : ce qui bouge seul, relu -- les cretes, les boutons des
     /// effets, ou en est chaque ecoute (le reste des tranches au battement).
     fn ses_frame_meters(&mut self) {
+        self.mini_session();
         self.ses_midi_act();
         let peaks: HashMap<String, [f32; 2]> = self.r.session_peaks().into_iter().collect();
         let mut changed = false;
@@ -1380,6 +1385,7 @@ impl App {
             Act::Help { x, y } => self.ses_help(x, y),
             Act::MoreMenu { x, y } => self.ses_more_menu(x, y),
             Act::MasterMenu { x, y } => self.ses_master_menu(x, y),
+            Act::Scope => self.scp_show_master(),
             Act::Colors { what, x, y } => self.ses_color_menu(what, x, y),
             Act::NewTrack => {
                 self.ses_new_track(None);

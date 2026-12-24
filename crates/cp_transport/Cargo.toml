@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 cp_gfx = { path = "../cp_gfx" }
 cp_theme = { path = "../cp_theme" }
+cp_scope = { path = "../cp_scope" }
 cp_ui = { path = "../cp_ui" }
 
 [lints]

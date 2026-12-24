@@ -780,6 +780,10 @@ fn folded(
 /// compresseur, lus a son vu-metre).
 fn display(b: &mut B, dv: &Dev, r: R, look: &std::sync::Arc<devdisp::DevLook>, small: bool) {
     let sp = dv.kind.spec();
+    let spec = (dv.kind == Kind::Eq3 && !small)
+        .then_some(dv.f.spec.as_ref())
+        .flatten()
+        .map(|pre| std::sync::Arc::new(devdisp::Spec::eq3(pre, &dv.inp.v)));
     b.push(
         r,
         Ctl::DevBand(dv.f.guid.clone()),
@@ -787,6 +791,7 @@ fn display(b: &mut B, dv: &Dev, r: R, look: &std::sync::Arc<devdisp::DevLook>, s
             look: look.clone(),
             off: !dv.f.enabled,
             small,
+            spec,
         },
         &format!("{} \u{00b7} click: choose it", sp.title),
     );

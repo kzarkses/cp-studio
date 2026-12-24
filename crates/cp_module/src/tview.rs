@@ -92,6 +92,7 @@ const M_TUNER_OFF: u32 = 20;
 const M_TUNER_CLOCK: u32 = 21;
 const M_TUNER_SLOT: u32 = 22;
 const M_TUNER_A4: u32 = 23;
+const M_SCOPE: u32 = 24;
 /// La clock externe : aucune, ou l'entree MIDI (100 + son rang).
 const M_CLOCK_OFF: u32 = 99;
 const M_CLOCK_DEV: u32 = 100;
@@ -1066,7 +1067,12 @@ impl App {
         let playing = st.play & (play::PLAYING | play::RECORDING) != 0;
         self.tp.t.set_status(st);
         self.tuner_tick();
-        if playing || self.tp.t.dragging() || self.tuner_ease() {
+        // Du son sans transport (la Session, un clavier) : la barre vit.
+        let on = self.tp.view.as_ref().is_some_and(|v| v.frames_on);
+        if !on && self.mini_transport() {
+            self.transport_render_scope();
+        }
+        if playing || self.mini_transport_live() || self.tp.t.dragging() || self.tuner_ease() {
             self.transport_want_frames();
         } else if self.tp.t.take_dirty() {
             self.tp.t.mark();
@@ -1128,8 +1134,11 @@ impl App {
         let playing = st.play & (play::PLAYING | play::RECORDING) != 0;
         self.tp.t.set_status(st);
         let easing = self.tuner_ease();
-        self.transport_render(false);
-        if !playing && !self.tp.t.dragging() && !easing {
+        let sound = self.mini_transport();
+        if !self.transport_render(false) && sound {
+            self.transport_render_scope();
+        }
+        if !playing && !self.mini_transport_live() && !self.tp.t.dragging() && !easing {
             if let Some(v) = &mut self.tp.view {
                 if v.frames_on {
                     v.frames_on = false;
@@ -1139,29 +1148,47 @@ impl App {
         }
     }
 
-    pub(crate) fn transport_render(&mut self, force: bool) {
-        let Some(v) = self.tp.view.as_mut() else {
+    /// Le petit Scope seul : le reste de la barre n'a pas bouge.
+    fn transport_render_scope(&mut self) {
+        let (Some(v), Some((x, y, w, h))) = (self.tp.view.as_mut(), self.tp.t.scope_rect()) else {
             return;
         };
         if !win::is_window(v.hwnd) {
             return;
         }
+        let (x0, y0) = (x.floor() as i32, y.floor() as i32);
+        let (x1, y1) = ((x + w).ceil() as i32, (y + h).ceil() as i32);
+        let mut cv = Canvas::new(&mut v.surf, &mut self.scratch);
+        let sk = self.tp.skin.as_ref();
+        self.tp.t.draw_scope(&mut cv, &mut self.text, &v.theme, sk);
+        let (sw, sh) = (v.surf.w, v.surf.h);
+        let r = [(x0, y0, x1 - x0, y1 - y0)];
+        ui::present(v.hwnd, &v.surf.px, sw, sh, &r, &mut v.present);
+    }
+
+    /// Vrai : la barre s'est redessinee.
+    pub(crate) fn transport_render(&mut self, force: bool) -> bool {
+        let Some(v) = self.tp.view.as_mut() else {
+            return false;
+        };
+        if !win::is_window(v.hwnd) {
+            return false;
+        }
         let rc = ui::client_rect(v.hwnd);
         let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
         if w <= 0 || h <= 0 {
-            return;
+            return false;
         }
         let scale = ui::dpi(v.hwnd) as f32 / 96.0;
         if (scale - v.theme.scale).abs() > 0.01 {
             v.theme = Theme::dark(scale);
             self.transport_skin();
-            self.transport_render(true);
-            return;
+            return self.transport_render(true);
         }
         let resized = v.surf.resize(w, h);
         let dirty = self.tp.t.take_dirty();
         if !(dirty || force || resized) {
-            return;
+            return false;
         }
         {
             let mut cv = Canvas::new(&mut v.surf, &mut self.scratch);
@@ -1176,6 +1203,7 @@ impl App {
             );
         }
         ui::present(v.hwnd, &v.surf.px, w, h, &[(0, 0, w, h)], &mut v.present);
+        true
     }
 
     // -----------------------------------------------------------------------
@@ -1203,6 +1231,7 @@ impl App {
         let r = self.r;
         match a {
             Act::ColorPicker { sx, sy } => self.color_pick(sx, sy),
+            Act::Scope => self.scp_show_master(),
             Act::Start => r.main_on_command(cmd::GO_START),
             Act::Stop => r.main_on_command(cmd::STOP),
             Act::Play => r.main_on_command(cmd::PLAY),
@@ -1532,8 +1561,9 @@ impl App {
             MenuEntry::Sep,
             MenuEntry::Sub("Tuner".into(), tuner),
             MenuEntry::Sub("External MIDI clock".into(), clock),
+            MenuEntry::check(M_SCOPE, "Scope", self.tp.t.scope.is_some()),
             MenuEntry::Sep,
-            MenuEntry::item(M_CLOSE, "Close CP Transport (show REAPER's transport)"),
+            MenuEntry::item(M_CLOSE, "Close (show REAPER's transport)"),
         ];
         let k = self.transport_menu(x, y, &e);
         if (M_CLOCK_DELAY..M_CLOCK_DELAY + DELAYS.len() as u32).contains(&k) {
@@ -1558,6 +1588,7 @@ impl App {
             M_TUNER_CLOCK => self.tuner_set_mode(TunerMode::Clock),
             M_TUNER_SLOT => self.tuner_set_mode(TunerMode::Slot),
             M_TUNER_A4 => self.tuner_ask_a4(x, y),
+            M_SCOPE => self.mini_transport_show(self.tp.t.scope.is_none()),
             _ => {}
         }
     }
@@ -1778,7 +1809,9 @@ impl App {
         }
         match act {
             Some(a) => self.transport_act(a),
-            None => self.transport_render(false),
+            None => {
+                self.transport_render(false);
+            }
         }
         Some(0)
     }

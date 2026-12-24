@@ -76,6 +76,7 @@ mod modkey;
 mod native;
 mod popwatch;
 mod sampler;
+mod scopemini;
 mod screenpop;
 mod session;
 mod space;
@@ -533,6 +534,8 @@ pub(crate) struct App {
     fxc: fxc::CPart,
     /// Les fenetres d'effets maison (la Session les ouvre).
     fxw: fxwin::FxWins,
+    /// Le son en petit dans les autres fenetres.
+    minis: scopemini::Minis,
     /// Le navigateur d'effets : le catalogue, sa fenetre, la chaine montree.
     fxb: fxb::FPart,
     /// L'editeur : la fenetre, l'item ouvert.
@@ -1882,6 +1885,7 @@ impl Module for App {
             cmd_fxc_test,
             fxc: fxc::CPart::new(&r),
             fxw: Default::default(),
+            minis: Default::default(),
             cmd_smp,
             cmd_smp_test,
             smp: sampler::SmPart::new(&r),
@@ -1925,6 +1929,7 @@ impl Module for App {
             bph: Default::default(),
             pw: Default::default(),
         };
+        app.minis_load();
         // Les curseurs personnalises de REAPER (Cursors\<nom>.cur).
         if let Some(res) = app.r.resource_path() {
             ui::set_cursor_dir(&res);

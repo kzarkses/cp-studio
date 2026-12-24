@@ -74,6 +74,8 @@ struct Model {
     smooth: crate::fxc_smooth::Smooth,
     mods: Vec<ModRow>,
     alive: Option<(f64, Instant)>,
+    /// Du son traverse l'EQ 3 : son spectre bouge.
+    eq_live: bool,
     tempo: Tempo,
     /// Rien ici : ce que `Data` demande d'une WorkStation.
     heads: BTreeMap<i32, f64>,
@@ -253,6 +255,7 @@ impl Model {
             smooth: Default::default(),
             mods: Vec::new(),
             alive: None,
+            eq_live: false,
             tempo: Tempo::default(),
             heads: BTreeMap::new(),
             roll: RollSets::default(),
@@ -270,7 +273,9 @@ impl Model {
 
     /// Quelque chose bouge-t-il seul ?
     fn moves(&self) -> bool {
-        !self.slots.is_empty() || self.rows.first().is_some_and(|f| !f.meters.is_empty())
+        self.eq_live
+            || !self.slots.is_empty()
+            || self.rows.first().is_some_and(|f| !f.meters.is_empty())
     }
 
     /// Les sources vives, et ce qu'elles font jouer aux boutons ; vrai si
@@ -653,9 +658,9 @@ impl App {
                 steps: 0,
             })
             .collect();
-        let meters = match old {
-            Some(f) => f.meters,
-            None => m.kind.meters().map(|i| (i, 0.0)).collect(),
+        let (meters, spec) = match old {
+            Some(f) => (f.meters, f.spec),
+            None => (m.kind.meters().map(|i| (i, 0.0)).collect(), None),
         };
         m.rows = vec![FxRow {
             guid: m.fx.clone(),
@@ -668,6 +673,7 @@ impl App {
             house: true,
             format: "JS".into(),
             meters,
+            spec,
             tile: None,
             marks: None,
         }];
@@ -723,6 +729,26 @@ impl App {
             });
         }
         w.frame.show(hwnd, &damage, &[]);
+    }
+
+    /// EQ 3 : ce qui entre, derriere sa courbe.
+    fn fxw_eq(&mut self, i: usize) {
+        let m = &self.fxw.list[i].m;
+        if m.kind != Kind::Eq3 {
+            return;
+        }
+        let (track, fx) = (m.track.clone(), m.fx.clone());
+        let (spec, live) = self.mini_eq(&track, &fx);
+        let w = &mut self.fxw.list[i];
+        w.m.eq_live = live;
+        if let Some(f) = w.m.rows.first_mut() {
+            if f.spec.as_ref().map(std::sync::Arc::as_ptr)
+                != spec.as_ref().map(std::sync::Arc::as_ptr)
+            {
+                f.spec = spec;
+                w.view.mark();
+            }
+        }
     }
 
     fn fxw_frames(&mut self, i: usize, on: bool) {
@@ -835,7 +861,10 @@ impl App {
             if !ui::is_shown(w.hwnd) {
                 continue;
             }
-            let moves = w.m.moves();
+            if !w.frame.frames_on {
+                self.fxw_eq(i);
+            }
+            let moves = self.fxw.list[i].m.moves();
             self.fxw_tip(i);
             if moves {
                 self.fxw_frames(i, true);
@@ -1050,6 +1079,9 @@ impl App {
             WM_CP_FRAME => {
                 let r = self.r;
                 let shown = ui::is_shown(hwnd);
+                if shown {
+                    self.fxw_eq(i);
+                }
                 let w = &mut self.fxw.list[i];
                 let moving = shown && w.m.moves();
                 if moving && w.m.live(&r) {

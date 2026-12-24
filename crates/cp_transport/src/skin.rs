@@ -608,6 +608,8 @@ impl Transport {
             self.push(Hit::Add, x, sy, slot, slot);
             x += slot + gap;
         }
+        let strip_end = self.place_scope(th, x, strip_end, by, bh);
+        self.draw_scope(cv, text, th, Some(sk));
         if self.tuner_mode == crate::TunerMode::Slot {
             let tw = crate::slot_width(th.scale);
             if strip_end - x >= tw + th.s(16.0) {

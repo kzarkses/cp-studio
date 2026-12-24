@@ -218,6 +218,53 @@ fn sample_tools(img: impl Fn(&str) -> Option<cp_theme::Frames>) -> Vec<Tool> {
     ]
 }
 
+/// Le son du master : contre les modules, sans rien pousser ; redessine seul,
+/// la barre est la meme au bit pres ; un clic ouvre Scope.
+#[test]
+fn le_son_du_master_dans_la_barre() {
+    let sound = |t: &mut Transport| {
+        t.scope = Some(ScopeSlot {
+            lufs: Some(-13.8),
+            ..Default::default()
+        });
+    };
+    for w in [600, 900, 1200, 1600, 2560] {
+        let mut b = Bench::new(w, 36);
+        let mut t = sample();
+        b.draw(&mut t);
+        let before = t.boxes.clone();
+        sound(&mut t);
+        b.draw(&mut t);
+        for x in &before {
+            assert!(t.boxes.contains(x), "{w} : {:?} a bouge", x.hit);
+        }
+        let Some((x, y, bw, h)) = t.scope_rect() else {
+            assert!(w < 2560, "absent a {w}");
+            continue;
+        };
+        for o in &before {
+            let apart = o.x + o.w <= x + 0.01 || x + bw <= o.x + 0.01;
+            assert!(apart, "{w} : sur {:?}", o.hit);
+        }
+        let full = b.s.px.clone();
+        let mut cv = Canvas::new(&mut b.s, &mut b.k);
+        t.draw_scope(&mut cv, &mut b.t, &b.th, None);
+        assert!(b.s.px == full, "{w} : le dessin seul differe");
+        let (cx, cy) = (x + bw * 0.5, y + h * 0.5);
+        t.event(&down(cx, cy, Button::Left, false));
+        let up = Ev::Up {
+            x: cx,
+            y: cy,
+            b: Button::Left,
+            mods: Mods::default(),
+        };
+        assert_eq!(t.event(&up), Some(Act::Scope));
+        if w == 1600 {
+            b.shot(&mut t, "scope");
+        }
+    }
+}
+
 #[test]
 fn la_barre_se_dessine_et_chaque_cible_a_sa_place() {
     let mut b = Bench::new(2560, 36);

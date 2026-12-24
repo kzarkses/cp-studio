@@ -122,6 +122,7 @@ fn world() -> World {
             house: false,
             format: "VST3".into(),
             meters: Vec::new(),
+            spec: None,
             tile: None,
             marks: None,
         });

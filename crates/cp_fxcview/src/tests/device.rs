@@ -43,6 +43,7 @@ pub(super) fn house_row(g: &str, kind: Kind, set: &[(usize, f64)]) -> FxRow {
         house: true,
         format: "JS".into(),
         meters: kind.meters().map(|i| (i, 0.0)).collect(),
+        spec: None,
         tile: None,
         marks: None,
     }
@@ -76,6 +77,7 @@ pub(super) fn third_row(g: &str, name: &str, n: usize) -> FxRow {
         house: false,
         format: "VST3".into(),
         meters: Vec::new(),
+        spec: None,
         tile: None,
         marks: None,
     }

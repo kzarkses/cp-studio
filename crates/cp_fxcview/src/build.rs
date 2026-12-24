@@ -304,6 +304,8 @@ pub enum Look {
         look: std::sync::Arc<crate::devdisp::DevLook>,
         off: bool,
         small: bool,
+        /// Le son qui le traverse (EQ 3) : ce qui entre, ce qui sort.
+        spec: Option<std::sync::Arc<crate::devdisp::Spec>>,
     },
     /// La poignee d'un device (six points) : la tirer change sa place dans
     /// la chaine.

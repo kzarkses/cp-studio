@@ -10,6 +10,7 @@ publish.workspace = true
 cp_fxc = { path = "../cp_fxc" }
 cp_gfx = { path = "../cp_gfx" }
 cp_session = { path = "../cp_session" }
+cp_scope = { path = "../cp_scope" }
 cp_ui = { path = "../cp_ui" }
 
 [lints]

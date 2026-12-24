@@ -31,11 +31,13 @@ use cp_gfx::{Canvas, Color, Surface, hex};
 use cp_theme::Frames;
 use cp_ui::{Button, Ev, Icon, IconCache, Theme};
 
+mod scope;
 mod skin;
 #[cfg(test)]
 mod tests;
 pub mod tuner;
 
+pub use scope::ScopeSlot;
 pub use skin::{Skin, face_color};
 pub use tuner::{TunerInk, TunerMode, TunerView, draw_tuner, slot_width};
 
@@ -249,6 +251,8 @@ pub enum Hit {
     View(usize),
     /// L'accordeur, dans son emplacement.
     Tuner,
+    /// Le son du master, en petit.
+    Scope,
 }
 
 /// Ce que le module doit faire.
@@ -316,6 +320,8 @@ pub enum Act {
         y: f32,
     },
     View(usize),
+    /// Ouvrir Scope (un clic sur le son du master).
+    Scope,
     ViewMenu {
         i: usize,
         x: f32,
@@ -334,7 +340,7 @@ struct Drag {
     fine: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Box_ {
     hit: Hit,
     x: f32,
@@ -408,6 +414,9 @@ pub struct Transport {
     /// Ce que l'accordeur entend (aucune note : `None`).
     pub tuner: Option<TunerView>,
     pub tuner_mode: TunerMode,
+    /// Le son du master, en petit (le module le nourrit) ; `None` : cache.
+    pub scope: Option<ScopeSlot>,
+    scope_at: Option<scope::Slots>,
     boxes: Vec<Box_>,
     hover: Hit,
     pressed: Hit,
@@ -559,6 +568,8 @@ impl Transport {
             views: Vec::new(),
             tuner: None,
             tuner_mode: TunerMode::Clock,
+            scope: None,
+            scope_at: None,
             boxes: Vec::new(),
             hover: Hit::None,
             pressed: Hit::None,
@@ -645,7 +656,8 @@ impl Transport {
                 self.st.grid.as_deref().unwrap_or("?")
             ),
             Hit::Rate => "Play rate: drag or wheel (Shift: fine), double-click for 1.00".into(),
-            Hit::Add => "Add an action to CP Transport".into(),
+            Hit::Add => "Add an action".into(),
+            Hit::Scope => "Scope".into(),
             Hit::Tuner => {
                 "Tuner: listens to the armed track's input (right-click: where it lives)".into()
             }
@@ -807,6 +819,7 @@ impl Transport {
                     Hit::Add => Some(Act::AddItem),
                     Hit::View(i) => Some(Act::View(i)),
                     Hit::Sig => Some(Act::EditSig),
+                    Hit::Scope => Some(Act::Scope),
                     _ => None,
                 }
             }
@@ -1244,6 +1257,8 @@ impl Transport {
             self.push(Hit::Add, x, by, bw, bh);
             x += bw + th.s(2.0);
         }
+        let strip_end = self.place_scope(th, x, strip_end, by, bh);
+        self.draw_scope(cv, text, th, None);
         if self.tuner_mode == TunerMode::Slot {
             let tw = slot_width(th.scale);
             if strip_end - x >= tw + th.s(16.0) {

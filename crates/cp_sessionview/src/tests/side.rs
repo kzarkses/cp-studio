@@ -324,3 +324,57 @@ fn une_couleur_en_un_geste() {
     let ctrl = Mods { ctrl: true, ..m };
     assert_eq!(v.key(&ses, &th, 0x43, ctrl), Some(Act::Copy));
 }
+
+/// Le son du master, en petit : sous ses effets et a la place des envois
+/// qu'il n'a pas. Les lignes des tranches restent alignees, un clic ouvre
+/// Scope, et rien ne chevauche rien, a toutes les hauteurs.
+#[test]
+fn le_son_du_master_en_petit() {
+    let (_, ses, st) = with_master();
+    let mut b = bench(396, 1313);
+    let mut v = View::new();
+    b.draw(&mut v, &ses, &st, 48_000);
+    let th = b.th.clone();
+    let l = v.layout(&th, 396.0, 1313.0);
+    let split = |v: &View, c: usize| -> Vec<(Part, f32, f32)> {
+        v.strip_rows(&l, c)
+            .into_iter()
+            .filter(|r| matches!(r.0, Part::SplitFx | Part::SplitSends | Part::Fader))
+            .collect()
+    };
+    let before = split(&v, 4);
+    v.scope = Some(crate::ScopeSlot {
+        lufs: Some(-13.6),
+        ..Default::default()
+    });
+    assert_eq!(split(&v, 4), before);
+    assert_eq!(split(&v, 0), before);
+    for fx_h in [0.0, 40.0, 100.0, 198.0, 300.0] {
+        for sends_h in [0.0, 13.0, 39.0, 80.0] {
+            (v.fx_h, v.sends_h) = (fx_h, sends_h);
+            let mut rows = v.strip_rows(&l, 4);
+            rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+            for w in rows.windows(2) {
+                assert!(
+                    w[0].1 + w[0].2 <= w[1].1 + 0.01,
+                    "{fx_h} {sends_h} : {:?} sur {:?}",
+                    w[0],
+                    w[1]
+                );
+            }
+        }
+    }
+    (v.fx_h, v.sends_h) = (crate::geo::FX_H, crate::geo::SENDS_H);
+    b.shot(&mut v, &ses, &st, 48_000, "cote_6_scope");
+    for k in [0, 1] {
+        let (x, y) = center(&v, &ses, &th, Hit::Strip(4, Part::Scope(k)));
+        let ev = Ev::Down {
+            x,
+            y,
+            b: Button::Left,
+            dbl: false,
+            mods: Mods::default(),
+        };
+        assert_eq!(v.event(&ses, &st, &th, &ev), Some(Act::Scope));
+    }
+}
