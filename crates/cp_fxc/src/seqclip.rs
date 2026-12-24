@@ -37,7 +37,7 @@
 //!   (l'arpege suit des notes tenues) ; les notes entrantes ne transposent
 //!   rien.
 
-use crate::chords::{FORCE, Hands, How, Key, Prog};
+use crate::chords::{FORCE, Hands, How, Key, Prog, Rhythm};
 
 /// Le nombre de valeurs d'un pattern (`NPV` du JSFX).
 pub const NPV: usize = 231;
@@ -164,9 +164,10 @@ pub fn default_of(i: usize) -> f64 {
     }
 }
 
-/// Un pattern : ses 231 valeurs dans l'ordre du JSFX (PATP).
+/// Un pattern : ses 231 valeurs dans l'ordre du JSFX (PATP), et son rythme en
+/// coups s'il en a un (sinon, ses seize pas).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Pattern(pub Vec<f64>);
+pub struct Pattern(pub Vec<f64>, pub Option<Rhythm>);
 
 impl Pattern {
     /// Le parametre (0-base, l'indice de TrackFX_GetParam) de la valeur i :
@@ -183,9 +184,21 @@ impl Pattern {
     }
 
     /// Le pattern courant lu dans les curseurs : get(p) = la valeur brute du
-    /// parametre p.
+    /// parametre p. Son rythme en coups n'y est pas : [`Pattern::hitting`].
     pub fn from_params(get: impl Fn(usize) -> f64) -> Pattern {
-        Pattern((0..NPV).map(|i| get(Pattern::param_of(i))).collect())
+        let v = (0..NPV).map(|i| get(Pattern::param_of(i)));
+        Pattern(v.collect(), None)
+    }
+
+    /// Le meme, avec ce rythme en coups (aucun : ses seize pas).
+    pub fn hitting(self, r: Option<Rhythm>) -> Pattern {
+        Pattern(self.0, r)
+    }
+
+    /// Son rythme, en coups.
+    pub fn rhythm(&self) -> Rhythm {
+        let steps = || Rhythm::of_steps(&self.hands().steps);
+        self.1.clone().unwrap_or_else(steps)
     }
 
     /// Sa ligne CHORDS.
@@ -235,7 +248,7 @@ impl Pattern {
 
     /// Les defauts (PDEF) : un pattern efface.
     pub fn defaults() -> Pattern {
-        Pattern((0..NPV).map(default_of).collect())
+        Pattern((0..NPV).map(default_of).collect(), None)
     }
 
     /// La valeur `i` (son defaut si le pattern est trop court).
@@ -294,7 +307,7 @@ fn read_bank(v: &[f64]) -> Bank {
         pos += 1;
         x
     };
-    let _ver = next(0.0);
+    let ver = next(0.0);
     let nv = next(0.0);
     let cur = next(0.0);
     let msk = next(1.0);
@@ -316,7 +329,19 @@ fn read_bank(v: &[f64]) -> Bank {
         while p.len() < NPV {
             p.push(default_of(p.len()));
         }
-        *slot = Some(Pattern(p));
+        *slot = Some(Pattern(p, None));
+    }
+    // Depuis la version 2 : les rythmes en coups, dans le meme ordre.
+    if ver > 1.5 {
+        for p in pats.iter_mut().flatten() {
+            if next(0.0) < 0.5 {
+                continue;
+            }
+            let mut w = vec![1.0, next(f64::from(Rhythm::BAR)), next(0.0)];
+            let n = (jround(w[2]).max(0.0) as usize).min(Rhythm::MOST);
+            w.extend((0..2 * n).map(|_| next(0.0)));
+            p.1 = Rhythm::of_words(|i| w.get(i).copied().unwrap_or(0.0));
+        }
     }
     Bank { cur, mask, pats }
 }
@@ -640,12 +665,33 @@ pub fn render_chords(p: &Pattern, chan: u8, bpm: f64) -> Rendered {
     // Le swing de la boucle retarde les seiziemes impairs.
     let swing = p.get(at::SWING) * 0.005;
     let date = |k: u32| (f64::from(k) + if k % 2 == 1 { swing } else { 0.0 }) * 0.25;
+    // Entre deux seiziemes, les coups s'etirent avec eux (`c_date`), en 48es.
+    let step = u32::from(Rhythm::STEP);
+    let fine = |x: u32| {
+        let (k, f) = (x / step, f64::from(x % step) / f64::from(step));
+        date(k) + (date(k + 1) - date(k)) * f
+    };
     // Les frappes : date, duree, force, accord.
     let mut hits: Vec<(f64, f64, f64, usize)> = Vec::new();
     let mut a = 0;
     for (i, c) in prog.list.iter().enumerate() {
         let n = u32::from(c.n);
-        if h.how == How::Rhythm {
+        if let (How::Rhythm, Some(r)) = (h.how, &p.1) {
+            // Le motif tourne depuis le debut de la suite ; un coup s'arrete
+            // avec son accord.
+            let (from, to) = (a * step, (a + n) * step);
+            let one = u32::from(r.len);
+            for z in (from / one)..=(to / one) {
+                for x in r.played() {
+                    let at = z * one + u32::from(x.at);
+                    if (from..to).contains(&at) {
+                        let end = (at + u32::from(x.len)).min(to);
+                        let len = ((fine(end) - fine(at)) * h.gate).max(0.0625);
+                        hits.push((fine(at), len, f64::from(x.force) / 127.0, i));
+                    }
+                }
+            }
+        } else if h.how == How::Rhythm {
             let lv = |k: u32| h.steps[(k % 16) as usize];
             for q in (0..n).filter(|q| lv(a + q) > 0) {
                 let run = (1..16)
@@ -1102,6 +1148,36 @@ mod tests {
         v.iter().flat_map(|x| x.to_le_bytes()).collect()
     }
 
+    /// Les seize pas ou les memes en coups : les memes notes.
+    #[test]
+    fn steps_become_hits_without_a_sound() {
+        let mut p = pat();
+        p.set(at::SWING, 40.0);
+        let list = [(0, 16), (5, 6), (2, 10), (6, 16), (4, 3)];
+        p.set_prog(&Prog {
+            list: list
+                .map(|(d, n)| crate::chords::Chord::new(d, 0, n))
+                .to_vec(),
+            ..Prog::default()
+        });
+        p.set_hands(&Hands {
+            how: How::Rhythm,
+            ..Hands::default()
+        });
+        let a = render_chords(&p, 0, 120.0);
+        let b = render_chords(&p.clone().hitting(Some(p.rhythm())), 0, 120.0);
+        assert_eq!(a.notes.len(), b.notes.len());
+        assert!(a.notes.len() > 60);
+        for (a, b) in a.notes.iter().zip(&b.notes) {
+            assert_eq!(a.pitch, b.pitch);
+            assert!(
+                close(a.start, b.start) && close(a.len, b.len),
+                "{a:?} {b:?}"
+            );
+            assert!(a.vel.abs_diff(b.vel) <= 1, "{a:?} {b:?}");
+        }
+    }
+
     #[test]
     fn the_bank_from_serialize() {
         let mut a = pat();
@@ -1113,7 +1189,7 @@ mod tests {
         v.extend(&a.0);
         v.extend(&b.0);
         // En 32 bits, les valeurs passent par f32 (0,2 n'y tombe pas juste).
-        let f32p = |p: &Pattern| Pattern(p.0.iter().map(|x| *x as f32 as f64).collect());
+        let f32p = |p: &Pattern| Pattern(p.0.iter().map(|x| *x as f32 as f64).collect(), None);
         for (bytes, a, b) in [
             (ser_f32(&v), f32p(&a), f32p(&b)),
             (ser_f64(&v), a.clone(), b.clone()),
@@ -1141,6 +1217,16 @@ mod tests {
         v.extend([9.0; 3]);
         let bank = bank_of_ser(&ser_f64(&v)).unwrap();
         assert_eq!(bank.pats[0].as_ref(), Some(&a));
+        // Depuis la version 2, chaque pattern defini dit son rythme.
+        let r = Rhythm::rolled(1536, 32, || 0.2);
+        let mut v = vec![7301.0, 2.0, NPV as f64, 0.0, 5.0];
+        v.extend(&a.0);
+        v.extend(&b.0);
+        v.push(0.0);
+        v.extend(r.words());
+        let bank = bank_of_ser(&ser_f64(&v)).unwrap();
+        assert_eq!(bank.pats[0].as_ref(), Some(&a));
+        assert_eq!(bank.pats[2], Some(b.clone().hitting(Some(r))));
         // Sans la marque : rien.
         assert!(bank_of_ser(&ser_f32(&[7300.0, 1.0])).is_none());
         assert!(bank_of_ser(&[]).is_none());
