@@ -25,7 +25,7 @@ use cp_session::{
     AudioSrc, COLORS, CellState, Clip, ClockMode, Engine, Hush, Input, Kind, LaneClip, Motion,
     Quant, RecPoll, Session, TempoMode, TrackInfo, Undone,
 };
-use cp_sessionview::{Act, Hit, SendRow, Strip, View};
+use cp_sessionview::{Act, Hit, Strip, View, geo};
 use cp_sys::module::{AudioLoad, HostRef, key_event};
 use cp_sys::reaper::Reaper;
 use cp_sys::sess::{SessTrack, input_label, midi_out_label};
@@ -35,8 +35,11 @@ use cp_ui::pop::Pop;
 
 use crate::ask::Ask;
 
+mod key;
 mod mix;
 mod pattern;
+
+use key::POP_KEY;
 
 /// Le popover du panneau « Region and gain » (les autres sont des questions
 /// rejouees).
@@ -471,6 +474,10 @@ pub(crate) struct SPart {
     region: Option<(usize, usize)>,
     /// L'envoi (colonne, rang) dont le panneau est ouvert.
     send_pop: Option<(usize, usize)>,
+    /// Le panneau d'une ecoute (`key`), s'il est ouvert.
+    key_pop: Option<key::KeyPop>,
+    /// Un geste qui dure : son pas d'annulation, ouvert.
+    edit: Option<&'static str>,
     pub ses: Session,
     pub view: View,
     pub win: Option<SWin>,
@@ -480,6 +487,20 @@ pub(crate) struct SPart {
     /// Par tranche, la vraie place de chaque effet montre (les effets du
     /// systeme -- FX Constellation, ses sources -- ne se montrent pas).
     strip_fx: Vec<Vec<usize>>,
+    /// Les memes tranches dans REAPER : ce que chaque effet est et ecoute ;
+    /// ou va le son de chaque colonne.
+    at: Vec<key::ColAt>,
+    feeds: Vec<Vec<usize>>,
+    /// Le reglage qui suit l'audio dans un effet (sa recherche est longue) :
+    /// son GUID, le compteur du projet, ce qu'on a trouve.
+    follow: HashMap<String, (i32, Option<(usize, i32)>)>,
+    /// Les effets plies (lus du projet au premier besoin).
+    folds: Option<HashSet<String>>,
+    /// Les tiers a entree laterale deja vus (leur nom de REAPER).
+    ears: std::collections::BTreeSet<String>,
+    /// Les hauteurs relues d'avant la tranche en mini-appareils : relevees
+    /// une fois, a noter.
+    raised: bool,
     /// Le projet lu (son onglet, son fichier).
     proj: Option<(usize, String)>,
     state_seen: i32,
@@ -522,6 +543,14 @@ impl SPart {
         if let Some(h) = num("ses_sendh") {
             view.sends_h = h.max(0.0);
         }
+        // Des hauteurs d'avant les mini-appareils (une ligne par effet) : une
+        // fois, au moins celles d'aujourd'hui ; ensuite, celles qu'on tire.
+        let raised = r.ext_get(SECTION, "ses_strip").as_deref() != Some("2");
+        if raised {
+            view.mixer_h = view.mixer_h.max(geo::MIXER);
+            view.fx_h = view.fx_h.max(geo::FX_H);
+            view.sends_h = view.sends_h.max(geo::SENDS_H);
+        }
         SPart {
             ses: Session::new(),
             view,
@@ -530,9 +559,23 @@ impl SPart {
             cache: AudioCache::default(),
             strips: Vec::new(),
             strip_fx: Vec::new(),
+            at: Vec::new(),
+            feeds: Vec::new(),
+            follow: HashMap::new(),
+            folds: None,
+            ears: r
+                .ext_get(SECTION, "ses_ears")
+                .unwrap_or_default()
+                .split('\t')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect(),
+            raised,
             ask: Default::default(),
             region: None,
             send_pop: None,
+            key_pop: None,
+            edit: None,
             proj: None,
             state_seen: i32::MIN,
             saved: 0,
@@ -591,6 +634,7 @@ impl App {
             self.ses_save_now();
         }
         self.ses.proj = Some(id);
+        self.ses.folds = None;
         let r = self.r;
         let mut s = Session::new();
         let has_new = r.proj_ext_get(cp_session::SECTION, "grid").is_some()
@@ -715,49 +759,43 @@ impl App {
         r.undo_end("CP Session: sound track", -1);
     }
 
-    /// Les tranches, dans l'ordre des colonnes.
+    /// Les tranches, dans l'ordre des colonnes. `fx` : leurs effets aussi
+    /// (d'office quand les colonnes ont change).
     fn ses_strips(&mut self, fx: bool) {
+        let cols = &self.ses.ses.cols;
+        let same = self.ses.at.len() == cols.len()
+            && (cols.iter().zip(&self.ses.at)).all(|(c, a)| self.r.xc_track(&c.track.guid) == a.t);
+        let fx = fx || !same;
         let tr: HashMap<String, SessTrack> = self
             .r
             .session_tracks(fx)
             .into_iter()
             .map(|t| (t.guid.clone(), t))
             .collect();
-        let old = std::mem::take(&mut self.ses.strips);
-        let old_map = std::mem::take(&mut self.ses.strip_fx);
+        // Les effets d'abord : les envois disent lequel les ecoute.
+        let rows = if fx { self.ses_rows(&tr) } else { Vec::new() };
+        for (i, row) in rows.into_iter().enumerate() {
+            match self.ses.strips.get_mut(i) {
+                Some(s) => s.fx = row,
+                None => self.ses.strips.push(Strip {
+                    fx: row,
+                    ..Strip::default()
+                }),
+            }
+        }
         let mut strips = Vec::with_capacity(self.ses.ses.cols.len());
-        let mut map = Vec::with_capacity(self.ses.ses.cols.len());
         let mut ins = Vec::with_capacity(self.ses.ses.cols.len());
         for (i, c) in self.ses.ses.cols.iter().enumerate() {
             let Some(t) = tr.get(&c.track.guid) else {
                 strips.push(Strip::default());
-                map.push(Vec::new());
                 ins.push(-1);
                 continue;
             };
             ins.push(t.input);
-            let (shown, real) = if fx {
-                crate::fxb::shown_fx(&t.fx)
-            } else {
-                (
-                    old.get(i).map(|s| s.fx.clone()).unwrap_or_default(),
-                    old_map.get(i).cloned().unwrap_or_default(),
-                )
-            };
-            // Les envois : ou ils vont (le nom de la piste), leur niveau.
-            let r = self.r;
-            let sends = r
-                .xc_track(&c.track.guid)
-                .map(|tk| {
-                    r.xc_sends(tk)
-                        .into_iter()
-                        .map(|s| SendRow {
-                            name: r.xc_track_name(s.dest).0,
-                            vol: s.vol,
-                            mute: s.mute,
-                        })
-                        .collect()
-                })
+            let old = self.ses.strips.get(i);
+            // Les envois : ou ils vont, leur niveau, l'effet qui les ecoute.
+            let sends = (self.r.xc_track(&c.track.guid))
+                .map(|tk| self.ses_send_rows(tk))
                 .unwrap_or_default();
             strips.push(Strip {
                 sends,
@@ -772,14 +810,15 @@ impl App {
                 meter: t.peak,
                 midi_in: t.input >= 0 && t.input & 4096 != 0,
                 selected: t.selected,
-                midi: old.get(i).map_or(0.0, |s| s.midi),
-                fx: shown,
+                midi: old.map_or(0.0, |s| s.midi),
+                fx: old.map(|s| s.fx.clone()).unwrap_or_default(),
+                feeds: self.ses.feeds.get(i).cloned().unwrap_or_default(),
             });
-            map.push(real);
         }
         self.ses.strips = strips;
-        self.ses.strip_fx = map;
         self.ses.in_raw = ins;
+        let peaks = tr.into_iter().map(|(g, t)| (g, t.peak)).collect();
+        self.ses_live(&peaks);
     }
 
     /// Ce qui arrive sur les entrees MIDI (claviers, clavier virtuel), lu
@@ -945,8 +984,12 @@ impl App {
         // souvent.
         let fx = self.ses.ticks % 15 == 0 || self.ses.strips.len() != self.ses.ses.cols.len();
         self.ses_strips(fx);
+        self.ses_edit_guard();
         self.ses_midi_act();
         if self.ses.ticks % 10 == 0 {
+            if std::mem::take(&mut self.ses.raised) {
+                self.ses_keep("ses_strip", "2");
+            }
             let key: Vec<_> = LOOK.iter().map(|k| self.r.theme_color(k)).collect();
             if let Some(w) = &self.ses.win {
                 if w.theme_key != key {
@@ -992,15 +1035,15 @@ impl App {
     /// MIDI retombe.
     fn ses_meters_live(&self) -> bool {
         self.r.play_state() & (play::PLAYING | play::RECORDING) != 0
-            || self
-                .ses
-                .strips
-                .iter()
-                .any(|s| s.meter[0] > 1e-4 || s.meter[1] > 1e-4 || s.midi > 0.0)
+            || self.ses.strips.iter().any(|s| {
+                let keyed =
+                    |f: &cp_sessionview::FxRow| f.key.as_ref().is_some_and(|k| k.level > 0.004);
+                s.meter[0] > 1e-4 || s.meter[1] > 1e-4 || s.midi > 0.0 || s.fx.iter().any(keyed)
+            })
     }
 
-    /// Une image : les cretes seules, relues (le reste des tranches au
-    /// battement).
+    /// Une image : ce qui bouge seul, relu -- les cretes, les boutons des
+    /// effets, ou en est chaque ecoute (le reste des tranches au battement).
     fn ses_frame_meters(&mut self) {
         self.ses_midi_act();
         let peaks: HashMap<String, [f32; 2]> = self.r.session_peaks().into_iter().collect();
@@ -1018,6 +1061,7 @@ impl App {
         if changed {
             self.ses.view.mark();
         }
+        self.ses_live(&peaks);
     }
 
     /// Quelque chose joue, attend ou enregistre.
@@ -1057,7 +1101,7 @@ impl App {
         if shown || dragging || w.hover.1.elapsed().as_secs_f64() < 0.6 {
             return;
         }
-        let Some(text) = self.ses.view.label(&self.ses.ses, h) else {
+        let Some(text) = self.ses.view.label(&self.ses.ses, &self.ses.strips, h) else {
             return;
         };
         let (sx, sy) = ui::cursor_pos();
@@ -1089,6 +1133,8 @@ impl App {
                 self.ses_region_out(out);
             } else if ctx == POP_SEND {
                 self.ses_send_out(out);
+            } else if ctx == POP_KEY {
+                self.ses_key_out(out);
             } else if let cp_ui::pop::Out::Quick(q) = &out {
                 // Une etoile, l'ordre, la taille du menu rapide : il reste
                 // ouvert.
@@ -1391,9 +1437,36 @@ impl App {
             Act::FxBypass { col, fx } => self.ses_fx_bypass(col, fx),
             Act::FxRemove { col, fx } => self.ses_fx_remove(col, fx),
             Act::FxMove { from, to, copy } => self.ses_fx_move(from, to, copy),
-            Act::SendOpen { col, k, x, y } => self.ses_send_open(col, k, x, y),
+            Act::FxKnob {
+                col,
+                fx,
+                p,
+                v,
+                done,
+            } => self.ses_fx_knob(col, fx, p, v, done),
+            Act::FxFold { col, fx, fold } => self.ses_fx_fold(col, fx, fold),
+            Act::KeyOpen { col, fx } => self.ses_key_open(col, fx, false),
+            Act::KeyAmount { col, fx, v, done } => self.ses_key_amount(col, fx, v, done),
+            Act::KeyRemove { col, fx } => self.ses_key_remove(col, fx),
+            Act::SendOpen { col, k, x, y } => {
+                // Un effet l'ecoute : son panneau (celui de l'envoi reste au
+                // clic droit).
+                let key = (self.ses.strips.get(col))
+                    .and_then(|s| s.sends.get(k))
+                    .and_then(|s| s.key);
+                match key {
+                    Some((c, fx)) => self.ses_key_open(c, fx, false),
+                    None => self.ses_send_open(col, k, x, y),
+                }
+            }
             Act::SendMenu { col, k, x, y } => self.ses_send_menu(col, k, x, y),
-            Act::Sidechain { col, dest, fx } => self.ses_sidechain(col, dest, fx),
+            Act::Sidechain {
+                col,
+                dest,
+                fx,
+                param,
+            } => self.ses_sidechain(col, dest, fx, param),
+            Act::SidechainNew { col, dest } => self.ses_sidechain_new(col, dest),
             Act::FxMenu { col, fx, x, y } => self.ses_fx_menu(col, fx, x, y),
             Act::OpenChain(col) => {
                 if let Some(g) = self.ses_guid(col) {
@@ -1418,13 +1491,7 @@ impl App {
                     self.ses_strips(false);
                 }
             }
-            Act::SendRemove { col, k } => {
-                if let Some(tk) = self.ses_guid(col).and_then(|g| r.xc_track(&g)) {
-                    r.xc_send_remove(tk, k);
-                    r.undo_point("CP Session: remove send");
-                    self.ses_strips(false);
-                }
-            }
+            Act::SendRemove { col, k } => self.ses_send_remove(col, k),
             Act::AddSend { col, x, y } => self.ses_add_send(col, x, y),
             Act::OverdubCell { col, scene } => {
                 self.ses_with(|s, e| s.overdub_cell(e, col, scene));
@@ -1442,13 +1509,13 @@ impl App {
             }
             Act::AddFx(col) => {
                 if let Some(g) = self.ses_guid(col) {
-                    let d = self.fx_quick_data();
+                    let d = self.fx_shelf_data();
                     let entries = crate::fxquick::quick_entries(&d);
                     let id = match self.ses.ask.pick(&entries) {
                         Ask::Ready(id) => id,
                         Ask::Open => {
                             let (x, y) = self.ses.view.mouse;
-                            self.ses.view.open_pop(Pop::quick(0, d, x, y));
+                            self.ses.view.open_pop(Pop::shelf(0, d, x, y));
                             self.ses_kick();
                             0
                         }
@@ -1456,7 +1523,7 @@ impl App {
                     };
                     if id != 0 {
                         self.fx_quick_pick(id, &g);
-                        self.ses_strips(false);
+                        self.ses_strips(true);
                     }
                 }
             }
@@ -2708,42 +2775,29 @@ impl App {
     fn ses_fx_menu(&mut self, col: usize, shown: usize, x: f32, y: f32) {
         let Some(g) = self.ses_guid(col) else { return };
         // La rangee montree -> la vraie place dans la chaine.
-        let Some(fx) = self
-            .ses
-            .strip_fx
-            .get(col)
-            .and_then(|m| m.get(shown))
-            .copied()
-        else {
+        let Some(fx) = self.ses_real_fx(col, shown) else {
             return;
         };
-        let fx_shown = shown;
-        let on = self
-            .ses
-            .strips
-            .get(col)
-            .and_then(|s| s.fx.get(fx_shown))
-            .is_some_and(|f| f.1);
+        let row = (self.ses.strips.get(col)).and_then(|s| s.fx.get(shown));
+        let on = row.is_some_and(|f| f.on);
+        let hears = row.is_some_and(|f| f.ears != cp_sessionview::Ears::None || f.key.is_some());
+        let keyed = row.is_some_and(|f| f.key.is_some());
         let items = [
             Some(item(1, "Open", false, true)),
             Some(item(2, "Bypass", !on, true)),
             Some(item(3, "Delete", false, true)),
+            None,
+            Some(item(5, "Sidechain", keyed, hears)),
             None,
             Some(item(4, "Open this track's FX chain", false, true)),
         ];
         let r = self.r;
         match self.ses_menu(x, y, &items) {
             1 => r.track_fx_show(&g, fx as i32),
-            2 => {
-                r.track_fx_enable(&g, fx as i32, !on);
-                r.undo_point("CP Session: bypass");
-            }
-            3 => {
-                r.undo_begin();
-                r.track_fx_delete(&g, fx as i32);
-                r.undo_end("CP Session: delete FX", -1);
-            }
+            2 => return self.ses_fx_bypass(col, shown),
+            3 => return self.ses_fx_remove(col, shown),
             4 => r.track_fx_chain(&g),
+            5 => return self.ses_key_open(col, shown, false),
             _ => {}
         }
         self.ses_strips(true);
@@ -2756,11 +2810,16 @@ impl App {
             "Drag a cell out of the window: into the arrangement",
             "Scene, click: launch the row (Ctrl: keep the others)",
             "Scene, Alt+click: delete it (Ctrl+Z: bring it back)",
-            "Effect, click: open its window",
+            "Effect, click on its name: open its window",
+            "Effect, click on its sign: fold or open its knobs",
+            "Effect knob, drag: turn (Shift: fine); double-click: default",
             "Effect, Ctrl+click: bypass; Alt+click: remove",
             "Effect, drag: move it (Ctrl: copy)",
             "Send, click: settings; Ctrl+click: mute; Alt+click: remove",
-            "Strip output, drag: a send; onto an effect: sidechain 3/4",
+            "Send or output, drag onto a track: a send",
+            "Send or output, drag onto an effect: it listens (sidechain)",
+            "Send or output, drag onto +: a compressor that ducks",
+            "Under an effect, drag: how much; Alt+click: stop listening",
             "Wheel: scenes; Alt: columns; Shift, Ctrl: zoom",
             "Arrows: choose a cell; Enter: launch; Shift+Enter: scene and next",
             "Ctrl+Enter: scene, keep the others; Delete: erase; Ctrl+Z: restore",
@@ -2901,6 +2960,8 @@ impl App {
     }
 
     pub(crate) fn ses_shutdown(&mut self) {
+        self.ses_key_close();
+        self.ses_edit_end();
         let h = self.ses.win.as_ref().map_or(0, |w| w.hwnd.0);
         if let Some(w) = &self.ses.win {
             self.host.frames(w.hwnd, false);
@@ -2915,6 +2976,8 @@ impl App {
     }
 
     pub(crate) fn ses_close(&mut self, user: bool) {
+        self.ses_key_close();
+        self.ses_edit_end();
         let in_band = self.ses_in_band();
         if let Some(w) = &mut self.ses.win {
             w.closing = true;
@@ -3307,6 +3370,11 @@ impl App {
                 out.push_str(&format!(" {}", lanes(g)));
             }
             self.ses.ses.dirty += 1;
+            r.ext_set(SECTION, "selftest_session", &out, false);
+            return;
+        }
+        if let Some(what) = prev.strip_prefix("key ") {
+            let out = self.ses_key_selftest(what);
             r.ext_set(SECTION, "selftest_session", &out, false);
             return;
         }

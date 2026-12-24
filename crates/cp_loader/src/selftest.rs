@@ -61,6 +61,8 @@ pub struct SelfTest {
     /// crete muette.
     hush: Option<String>,
     hush_peak: f32,
+    /// Les trois pistes du sidechain (leurs GUID).
+    key_args: String,
     /// La piste deja en lanes fixes, et ses lanes avant que la Session la
     /// prenne (`mode/joue,joue`).
     hush2: Option<(String, String)>,
@@ -246,6 +248,7 @@ pub fn requested() -> Option<SelfTest> {
         fxb_track: None,
         hush: None,
         hush_peak: 0.0,
+        key_args: String::new(),
         hush2: None,
         wheels: 0,
         last_tick: None,
@@ -3345,6 +3348,92 @@ impl SelfTest {
                         "Session (mesure) : l'arrangement tu -> crete {:.3} ; rendu -> crete {:.3}",
                         self.hush_peak, open
                     ),
+                );
+                // Le sidechain : une source qui sonne, la piste qui ecoute, une
+                // autre. Le module branche, on joue une seconde, il mesure,
+                // retire, annule.
+                let wav = r
+                    .ext_get("CP_Studio", "selftest_session_wav")
+                    .unwrap_or_default();
+                let n = r.session_tracks(false).len() as i32;
+                let made: Vec<String> = ["CPS key kick", "CPS key bass", "CPS key pad"]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, name)| r.insert_track(n + i as i32, name))
+                    .collect();
+                if made.len() != 3 || r.insert_audio_item(&made[0], &wav, 0.0).is_none() {
+                    self.say(false, "Session : pistes du sidechain non creees".into());
+                    return true;
+                }
+                let args = made.join(" ");
+                r.ext_set(
+                    "CP_Studio",
+                    "selftest_session",
+                    &format!("key a {args}"),
+                    false,
+                );
+                act("_CPSTUDIO_SESSION_SELFTEST");
+                let st = r
+                    .ext_get("CP_Studio", "selftest_session")
+                    .unwrap_or_default();
+                let ok = |k: &str| st.split_whitespace().any(|w| w == format!("{k}=1"));
+                self.say(
+                    ok("wired") && ok("shown") && ok("round"),
+                    format!(
+                        "Session : un cable sur une case vide pose un Compressor qui ecoute (envoi 1/2 vers 3/4 sans MIDI, broches, canaux, rien de plus vers le dossier, cle posee, panneau ouvert) ; {st}"
+                    ),
+                );
+                self.say(
+                    ok("second"),
+                    "Session : une deuxieme source arrive sur sa paire a elle (5/6)".to_string(),
+                );
+                self.say(
+                    ok("comp") && ok("follow"),
+                    "Session : ReaComp prend la paire, un reglage de ReaEQ suit la source"
+                        .to_string(),
+                );
+                r.set_edit_cursor(0.0);
+                r.main_on_command(1007);
+                self.key_args = args;
+                self.keys_step = 7;
+                self.ui_at = Some(Instant::now());
+            }
+            7 => {
+                if t < 1.2 {
+                    return false;
+                }
+                r.ext_set(
+                    "CP_Studio",
+                    "selftest_session",
+                    &format!("key b {}", self.key_args),
+                    false,
+                );
+                act("_CPSTUDIO_SESSION_SELFTEST");
+                r.main_on_command(1016);
+                let st = r
+                    .ext_get("CP_Studio", "selftest_session")
+                    .unwrap_or_default();
+                let ok = |k: &str| st.split_whitespace().any(|w| w == format!("{k}=1"));
+                self.say(
+                    ok("gone") && ok("back"),
+                    format!(
+                        "Session : ne plus ecouter retire la cle et son envoi, un seul Ctrl+Z rend tout ; {st}"
+                    ),
+                );
+                self.say(
+                    ok("kept") && ok("freed") && ok("cut"),
+                    "Session : un envoi part avec le dernier effet qui l'ecoutait, et l'inverse"
+                        .to_string(),
+                );
+                self.say(
+                    ok("knob"),
+                    "Session : un bouton d'un mini-appareil tourne en un seul pas".to_string(),
+                );
+                // Le son (il demande la carte son) : au journal.
+                self.say(
+                    true,
+                    "Session (mesure) : level = ou en est la cle, moved = ce que ReaEQ a bouge"
+                        .to_string(),
                 );
                 return true;
             }
