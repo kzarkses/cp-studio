@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use super::*;
 use crate::clip::{TempoMode, bars_for, tempo_from_length, tempo_from_name};
 
+mod prises;
+
 #[derive(Clone, Debug, PartialEq)]
 enum Call {
     LanePlay {
@@ -69,6 +71,11 @@ enum Call {
         id: u32,
         at: i64,
     },
+    Click {
+        v: u32,
+        at: i64,
+        accent: bool,
+    },
 }
 
 struct Fake {
@@ -84,6 +91,10 @@ struct Fake {
     baked: bool,
     /// Ou en est chaque voix qui sonne (frames de la source).
     pos: HashMap<u32, f64>,
+    rec_start: HashMap<u32, i64>,
+    /// La longueur des prises audio finies, par clip.
+    rec_len: HashMap<u32, i64>,
+    take_max: i64,
 }
 
 impl Fake {
@@ -100,6 +111,9 @@ impl Fake {
             rec_stop: HashMap::new(),
             baked: false,
             pos: HashMap::new(),
+            rec_start: HashMap::new(),
+            rec_len: HashMap::new(),
+            take_max: i64::MAX / 4,
         }
     }
     fn take(&mut self) -> Vec<Call> {
@@ -224,6 +238,7 @@ impl Engine for Fake {
     fn audio_rec_start(&mut self, _ch0: i32, _ch1: i32, at: i64) -> u32 {
         let id = self.next_rec;
         self.next_rec += 1;
+        self.rec_start.insert(id, at);
         self.calls.push(Call::AudioRecStart { id, at });
         id
     }
@@ -233,12 +248,16 @@ impl Engine for Fake {
     }
     fn audio_rec_poll(&mut self, id: u32) -> RecPoll {
         match self.rec_stop.get(&id) {
-            Some(&end) if self.now >= end => RecPoll::Ready(AudioSrc {
-                clip: 900 + id,
-                frames: 96000,
-                srate: 48000.0,
-                file_bpm: None,
-            }),
+            Some(&end) if self.now >= end => {
+                let frames = end - self.rec_start.get(&id).copied().unwrap_or(0);
+                self.rec_len.insert(900 + id, frames);
+                RecPoll::Ready(AudioSrc {
+                    clip: 900 + id,
+                    frames,
+                    srate: 48000.0,
+                    file_bpm: None,
+                })
+            }
             _ => RecPoll::Recording,
         }
     }
@@ -256,12 +275,21 @@ impl Engine for Fake {
             p.clone(),
             AudioSrc {
                 clip,
-                frames: 96000,
+                frames: self.rec_len.get(&clip).copied().unwrap_or(BAR),
                 srate: 48000.0,
                 file_bpm: None,
             },
         );
         Some(p)
+    }
+    fn take_max(&self) -> i64 {
+        self.take_max
+    }
+    fn click(&mut self, at: i64, accent: bool) -> Option<u32> {
+        let v = self.next_v;
+        self.next_v += 1;
+        self.calls.push(Call::Click { v, at, accent });
+        Some(v)
     }
 }
 
@@ -497,7 +525,8 @@ fn verrou_de_phase() {
 fn une_prise_midi_part_a_la_frontiere_dure_rec_mesures_et_tourne() {
     let (mut s, mut e) = setup();
     s.rec_bars = 2;
-    // Une colonne qui joue deja : la prise attend la frontiere de 2 mesures.
+    // Une colonne qui joue deja : la prise part a la prochaine mesure, pas a
+    // la prochaine tranche de 2 (sa longueur).
     let a = s.fresh_id();
     s.put(1, 0, Clip::midi(a, 1.0, notes(&[(0.0, 1.0, 60)])));
     s.cols[1].track.input = Input::Midi(-1);
@@ -507,7 +536,7 @@ fn une_prise_midi_part_a_la_frontiere_dure_rec_mesures_et_tourne() {
     s.tick(&mut e);
     e.take();
     assert!(s.record(&mut e, 0, 3));
-    let start = t0 + 2 * BAR;
+    let start = t0 + BAR;
     let end = start + 2 * BAR;
     assert_eq!(
         e.take(),

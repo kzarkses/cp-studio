@@ -78,6 +78,7 @@ mod popwatch;
 mod sampler;
 mod screenpop;
 mod session;
+mod space;
 mod tip;
 mod tuner;
 mod tview;
@@ -538,6 +539,8 @@ pub(crate) struct App {
     ed: editor::EPart,
     /// La Session : la grille, sa fenetre, ce qui joue.
     ses: session::SPart,
+    /// La barre d'espace : ce qui joue en dernier.
+    space: space::Space,
     /// Une transcription Guitar Tab en cours.
     /// Guitar Tab : la fenetre, la prise, la transcription.
     gt: gtab::GPart,
@@ -1890,6 +1893,7 @@ impl Module for App {
             midi_on: false,
             ed: editor::EPart::new(&r),
             ses: session::SPart::new(&r),
+            space: Default::default(),
             gt: gtab::GPart::new(&r),
             browser,
             view: None,
@@ -2139,6 +2143,7 @@ impl Module for App {
         };
         self.ed_tick();
         self.ses_tick();
+        self.space_tick();
         self.fxb_tick();
         self.fxc_tick();
         self.fxw_tick();
@@ -2356,23 +2361,25 @@ impl Module for App {
         if let Some(r) = self.gtab_wnd(m) {
             return Some(r);
         }
+        self.space.see(m);
         if let Some(r) = self.ed_wnd(m) {
             return Some(r);
         }
+        // (Ces vues-la laissent passer Space : une seule regle, `space`.)
         if let Some(r) = self.ses_wnd(m) {
-            return Some(r);
+            return Some(self.space_key(m, r));
         }
         if let Some(r) = self.fxb_wnd(m) {
             return Some(r);
         }
         if let Some(r) = self.fxc_wnd(m) {
-            return Some(r);
+            return Some(self.space_key(m, r));
         }
         if let Some(r) = self.fxw_wnd(m) {
-            return Some(r);
+            return Some(self.space_key(m, r));
         }
         if let Some(r) = self.smp_wnd(m) {
-            return Some(r);
+            return Some(self.space_key(m, r));
         }
         if let Some(r) = self.hmy_wnd(m) {
             return Some(r);

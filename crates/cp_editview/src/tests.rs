@@ -635,7 +635,7 @@ fn les_raccourcis_de_reaper() {
     let a = v.command(40177).unwrap();
     assert!(a.contains(&Act::Commit("CP Editor: transpose")));
     assert_eq!(sel(&v), s0.iter().map(|p| p + 1).collect::<Vec<_>>());
-    assert_eq!(v.command(40016), Some(vec![Act::Main(40044)]));
+    assert_eq!(v.command(40016), Some(vec![Act::Play]));
     v.command(40197);
     assert!((v.grid - 0.5).abs() < 1e-9);
     assert!(

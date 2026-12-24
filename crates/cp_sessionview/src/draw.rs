@@ -2,7 +2,7 @@
 
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color, hex, rgb};
-use cp_session::{CellState, Kind, Session};
+use cp_session::{CellClock, CellState, Kind, Session};
 use cp_ui::paint::rrect;
 use cp_ui::tokens::{Role, shift};
 use cp_ui::{Icon, IconCache, Theme, Tokens};
@@ -409,10 +409,20 @@ impl View {
                 icons.draw(cv, Icon::Play, ix, iy, isz, tk.c.label, true);
             }
         }
-        let Some(c) = clip else { return };
-        // Le nom et la ligne du dessous.
         let tx = x + sw;
         let tw = w - sw - (4.0 * s).round();
+        if matches!(st, CellState::RecQueued | CellState::Recording) {
+            self.draw_take(cv, text, &tk, ses, (col, scene), (tx, y, tw, h), now, s);
+            return;
+        }
+        let Some(c) = clip else { return };
+        // Un lancement qui attend : ce qui lui reste, a droite.
+        let left = ses
+            .clock_of(col, scene, now)
+            .filter(|_| w > 70.0 * s)
+            .map(|k| k.label());
+        // Le nom et la ligne du dessous.
+        let tw_name = tw - left.as_ref().map_or(0.0, |_| (36.0 * s).round());
         let name = if c.name.is_empty() {
             match &c.kind {
                 Kind::Midi(_) => "MIDI".to_string(),
@@ -429,7 +439,17 @@ impl View {
         let (f, small) = (tk.font(Role::Label).font, tk.font(Role::Small).font);
         if two {
             let lh = h * 0.5;
-            text.draw_in(cv, f, tx, y + 2.0, tw, lh, &name, tk.c.bright, Align::Left);
+            text.draw_in(
+                cv,
+                f,
+                tx,
+                y + 2.0,
+                tw_name,
+                lh,
+                &name,
+                tk.c.bright,
+                Align::Left,
+            );
             let sub = match &c.kind {
                 Kind::Midi(n) => {
                     format!("{} · {}", cp_session::clip::length_label(c.bars), n.len())
@@ -451,7 +471,21 @@ impl View {
                 Align::Left,
             );
         } else {
-            text.draw_in(cv, f, tx, y, tw, h, &name, tk.c.bright, Align::Left);
+            text.draw_in(cv, f, tx, y, tw_name, h, &name, tk.c.bright, Align::Left);
+        }
+        if let Some(k) = &left {
+            let lh = if two { h * 0.5 } else { h };
+            text.draw_in(
+                cv,
+                small,
+                tx,
+                y + if two { 2.0 } else { 0.0 },
+                tw - (2.0 * s).round(),
+                lh,
+                k,
+                hex(Ink::QUEUE),
+                Align::Right,
+            );
         }
         // Les passes jouees, a droite.
         let run = &ses.cols[col].run;
@@ -482,19 +516,43 @@ impl View {
                 cv.fill_rect(tx, by, (tw * k as f32).round(), bh, c);
             }
         }
-        if st == CellState::Recording {
-            if let Some(tk) = &run.rec {
-                let k = ((now - tk.start_f) as f64 / (tk.end_f - tk.start_f).max(1) as f64)
-                    .clamp(0.0, 1.0);
-                let bh = (2.0 * s).round().max(1.0);
-                cv.fill_rect(
-                    tx,
-                    y + h - bh - 1.0,
-                    (tw * k as f32).round(),
-                    bh,
-                    hex(Ink::REC),
-                );
-            }
+    }
+
+    /// Une case qui prend, ou va prendre : le compte a rebours (des mesures,
+    /// puis les temps de la derniere), puis « 3/16 » et sa barre. Une case
+    /// haute garde dessous le nom de ce que la prise remplace.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_take(
+        &self,
+        cv: &mut Canvas<'_>,
+        text: &mut TextCache,
+        tk: &Tokens,
+        ses: &Session,
+        (col, scene): (usize, usize),
+        (x, y, w, h): (f32, f32, f32, f32),
+        now: i64,
+        s: f32,
+    ) {
+        let clock = ses.clock_of(col, scene, now);
+        // Rien de date : elle attend le transport.
+        let label = clock.map_or("...".to_string(), |k| k.label());
+        let old = ses
+            .clip(col, scene)
+            .map(|c| c.name.as_str())
+            .filter(|n| h >= 34.0 * s && !n.is_empty());
+        let lh = if old.is_some() { h * 0.5 } else { h };
+        let f = tk.font(Role::Label).font;
+        let ty = y + if old.is_some() { 2.0 } else { 0.0 };
+        text.draw_in(cv, f, x, ty, w, lh, &label, tk.c.bright, Align::Left);
+        if let Some(n) = old {
+            let small = tk.font(Role::Small).font;
+            text.draw_in(cv, small, x, y + lh - 2.0, w, lh, n, tk.c.dim, Align::Left);
+        }
+        if let Some(CellClock::Take { t, .. }) = clock {
+            let bh = (2.0 * s).round().max(1.0);
+            let by = y + h - bh - 1.0;
+            cv.fill_rect(x, by, w, bh, hex(Ink::REC).with_alpha(60));
+            cv.fill_rect(x, by, (w * t as f32).round(), bh, hex(Ink::REC));
         }
     }
 

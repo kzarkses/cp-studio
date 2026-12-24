@@ -33,6 +33,9 @@ pub use dev::{Dial, Ears, FxRow, KeyRow};
 pub enum Tool {
     Clock,
     Quant,
+    /// Le decompte avant une prise.
+    In,
+    /// La longueur d'une prise.
     Rec,
     Overdub,
     StopAll,
@@ -273,6 +276,10 @@ pub enum Act {
     Capture,
     ToggleClock,
     QuantMenu {
+        x: f32,
+        y: f32,
+    },
+    InMenu {
         x: f32,
         y: f32,
     },
@@ -760,6 +767,31 @@ pub struct Layout {
     pub rows_vis: usize,
 }
 
+/// « 1 bar », « 16 bars ».
+pub fn bars(n: u32) -> String {
+    format!("{n} bar{}", if n == 1 { "" } else { "s" })
+}
+
+/// Ce que fait In, avec le reglage du moment.
+fn in_tip(ses: &Session) -> String {
+    match (ses.in_bars, ses.click) {
+        (0, _) => "In: a take starts at the next bar, or at once if nothing plays".into(),
+        (n, true) => format!("In: {} counted in (click), then the take", bars(n)),
+        (n, false) => format!("In: {} to wait, then the take", bars(n)),
+    }
+}
+
+/// Ce que fait Rec.
+fn rec_tip(ses: &Session) -> String {
+    match ses.rec_bars {
+        0 => "Rec: a take runs until you click it again, up to the bar, then loops".into(),
+        n => format!(
+            "Rec: a take lasts {}, then loops. In says when it starts",
+            bars(n)
+        ),
+    }
+}
+
 impl View {
     pub fn new() -> View {
         View {
@@ -1126,12 +1158,12 @@ impl View {
                     "Clock: Free (the Session's own) / Follow (REAPER's transport)".into()
                 }
                 Tool::Quant => format!("Launch quantization: {}", ses.q.label()),
-                Tool::Rec => format!(
-                    "Take length: {} bar(s). A take waits for this boundary and lasts this long",
-                    ses.rec_bars
-                ),
+                Tool::In => in_tip(ses),
+                Tool::Rec => rec_tip(ses),
                 Tool::Overdub => "Overdub the selected column (MIDI)".into(),
-                Tool::StopAll => "Stop every clip at the boundary".into(),
+                Tool::StopAll => {
+                    "Stop every clip at the boundary · Space: the last thing you launched".into()
+                }
                 Tool::Panic => "Panic: stop everything now".into(),
                 Tool::Capture => {
                     "Capture the playing clips into the first empty scene (Ctrl+Shift+I)".into()
@@ -1170,12 +1202,16 @@ impl View {
                         CellState::Empty => {
                             let armed = ses.cols.get(col).is_some_and(|c| c.track.armed);
                             if armed {
-                                format!("Record {} bar(s)", ses.rec_bars)
+                                match ses.rec_bars {
+                                    0 => "Record until you click again".into(),
+                                    n => format!("Record {}", bars(n)),
+                                }
                             } else {
                                 "Arm this track to record here".into()
                             }
                         }
-                        CellState::Recording | CellState::RecQueued => "Finish the take".into(),
+                        CellState::RecQueued => "Cancel the take".into(),
+                        CellState::Recording => "Finish the take at the bar".into(),
                         _ => {
                             let first = match st {
                                 CellState::Playing | CellState::Overdub => "Stop at the boundary",
@@ -1598,6 +1634,7 @@ impl View {
                 // La tranche, comme la console de REAPER : le menu de la piste.
                 Hit::Strip(col, Part::Body) => Some(Act::HeaderMenu { col, x, y }),
                 Hit::Tool(Tool::Quant) => Some(Act::QuantMenu { x, y }),
+                Hit::Tool(Tool::In) => Some(Act::InMenu { x, y }),
                 Hit::Tool(Tool::Rec) => Some(Act::RecMenu { x, y }),
                 Hit::DockHandle => Some(Act::ViewMenu { x, y }),
                 _ => None,
@@ -1621,6 +1658,7 @@ impl View {
             Hit::Tool(t) => Some(match t {
                 Tool::Clock => Act::ToggleClock,
                 Tool::Quant => Act::QuantMenu { x, y: l.header_y },
+                Tool::In => Act::InMenu { x, y: l.header_y },
                 Tool::Rec => Act::RecMenu { x, y: l.header_y },
                 Tool::Overdub => Act::Overdub(ses.sel.0),
                 Tool::StopAll => Act::StopAll,

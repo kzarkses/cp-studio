@@ -107,6 +107,7 @@ fn la_barre_tient_a_toutes_les_largeurs() {
                 for t in [
                     Tool::Clock,
                     Tool::Quant,
+                    Tool::In,
                     Tool::Rec,
                     Tool::Overdub,
                     Tool::StopAll,
@@ -136,8 +137,7 @@ fn la_barre_tient_a_toutes_les_largeurs() {
 }
 
 /// La barre est celle de la WorkStation : ses cases sont sur la meme ligne,
-/// les colonnes partent d'ou partent ses panneaux ; le titre tient dans sa
-/// vue ancree, le retour a l'arrangement ne le chasse pas.
+/// les colonnes partent d'ou partent ses panneaux.
 #[test]
 fn la_barre_est_celle_de_la_workstation() {
     let (_, mut ses, st) = with_master();
@@ -156,7 +156,11 @@ fn la_barre_est_celle_de_la_workstation() {
         b.draw(&mut v, &ses, &st, 0);
         let l = v.layout(&th, 396.0, 900.0);
         assert_eq!(l.header_y, m.below(1));
-        assert!(v.bar(&ses, &l).title, "{hushed}");
+        // Tous les reglages y sont ; le titre leur laisse la place et revient
+        // des que la vue s'elargit.
+        let rare = [Tool::Panic, Tool::Capture];
+        assert!(v.bar(&ses, &l).off.iter().all(|t| rare.contains(t)));
+        assert!(v.bar(&ses, &v.layout(&th, 480.0, 900.0)).title, "{hushed}");
         for (t, x, w) in v.tools(&ses, &l) {
             // Toute la case se clique, ni le vide dessus ni celui dessous.
             for y in [m.y(0), m.y(0) + m.cell - 1.0] {

@@ -96,6 +96,16 @@ pub trait Engine {
     fn audio_rec_start(&mut self, ch0: i32, ch1: i32, at: i64) -> u32;
     fn audio_rec_stop(&mut self, id: u32, at: i64);
     fn audio_rec_poll(&mut self, id: u32) -> RecPoll;
+    /// La plus longue prise audio que le moteur sait garder, en frames.
+    fn take_max(&self) -> i64 {
+        i64::MAX / 4
+    }
+    /// Un clic du decompte au frame `at`, vers l'ecoute seule (jamais par
+    /// une piste : il finirait dans la prise) ; rend sa voix, `None` si le
+    /// son n'est pas pret.
+    fn click(&mut self, _at: i64, _accent: bool) -> Option<u32> {
+        None
+    }
     /// Ecrit une prise sur le disque ; rend son chemin.
     fn save_take(&mut self, clip: u32, name: &str) -> Option<String>;
     /// Change la region `[start, end)` (frames de la source), la boucle et
@@ -228,6 +238,8 @@ pub struct Play {
     pub audio: Option<AudioPlay>,
     /// La passe pour laquelle une suite (Motion) est deja datee.
     pub motion_for: i64,
+    /// Le geste qui l'a lance ([`Session::last_alive`]).
+    pub by: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -265,10 +277,58 @@ pub struct Take {
     pub midi: bool,
     pub id: u32,
     pub start_f: i64,
+    /// La noire du depart (une mesure de la ligne de temps).
+    pub start_b: f64,
     pub end_f: i64,
     pub beats: f64,
     /// La prise a ete arretee a la main avant sa fin.
     pub cut: bool,
+    /// Sans longueur (Rec sur Free) : elle court jusqu'au second clic.
+    pub open: bool,
+    /// Le second clic est passe : elle finit sa mesure.
+    pub closing: bool,
+    /// Les mesures de decompte avant son depart (0 : aucune, pas de clic).
+    pub count: u32,
+    /// Coupee par l'arret du transport : gardee, mais elle ne se lance pas.
+    pub quiet: bool,
+    /// Le geste qui l'a demandee.
+    pub by: u64,
+}
+
+/// Au plus tant de mesures pour une prise MIDI sans longueur : une fin
+/// lointaine, mais une fin (personne ne joue une heure par oubli dans une
+/// memoire sans fond).
+const MIDI_MAX_BARS: f64 = 1024.0;
+
+/// Ce qu'une case attend ou prend, tel que l'ecran le dit
+/// ([`Session::clock_of`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CellClock {
+    /// Un depart date : les noires qui restent, et celles d'une mesure et
+    /// d'un temps.
+    In { left: f64, qpb: f64, unit: f64 },
+    /// Une prise qui court : sa mesure (la premiere = 1), combien elle en
+    /// fait (0 : sans longueur), et la part prise (0..1 ; d'une prise sans
+    /// longueur : de sa mesure).
+    Take { bar: u32, bars: u32, t: f64 },
+}
+
+impl CellClock {
+    /// Ce qui s'ecrit dans la case : des mesures tant qu'il en reste plus
+    /// d'une, puis les temps (4, 3, 2, 1) ; « 3/16 » pendant la prise.
+    pub fn label(&self) -> String {
+        match *self {
+            CellClock::In { left, qpb, unit } => {
+                if left > qpb + 1e-6 {
+                    format!("{} bars", (left / qpb - 1e-6).ceil())
+                } else {
+                    format!("{}", (left / unit.max(1e-6) - 1e-6).ceil().max(1.0))
+                }
+            }
+            CellClock::Take { bar, bars: 0, .. } => format!("{bar}"),
+            CellClock::Take { bar, bars, .. } => format!("{bar}/{bars}"),
+        }
+    }
 }
 
 /// Le nom et la couleur d'une scene (la gouttiere les montre).
@@ -325,6 +385,8 @@ pub struct ColRun {
     pub rec: Option<Take>,
     /// Une prise qui attend le transport : (scene).
     pub rec_wait: Option<usize>,
+    /// Le geste qui a demande `wait` ou `rec_wait`.
+    pub wait_by: u64,
     pub dub: Option<Overdub>,
     /// Un overdub demande sur une case qui ne joue pas encore : il part
     /// quand elle part (sa scene).
@@ -456,7 +518,22 @@ pub struct Session {
     pub cells: HashMap<(String, usize), Clip>,
     pub scenes: usize,
     pub q: Quant,
+    /// La longueur d'une prise, en mesures (0 : Free, jusqu'au second clic).
     pub rec_bars: u32,
+    /// Le decompte avant une prise, en mesures (0 : la prochaine mesure).
+    pub in_bars: u32,
+    /// Le decompte s'entend.
+    pub click: bool,
+    /// Les noires d'un temps (1 en x/4, 0,5 en x/8) : un clic par temps.
+    pub unit: f64,
+    /// Les clics deja postes : (le frame de leur temps, leur voix).
+    clicks: Vec<(i64, u32)>,
+    /// Les gestes de lancement (une scene en est un), et celui en cours.
+    gestures: u64,
+    by: u64,
+    /// Ce qui jouait en dernier, par le numero des clips : ce que Space
+    /// relance.
+    kept: Vec<u64>,
     pub clock: ClockMode,
     pub tl: Timeline,
     /// La case choisie (clavier).
@@ -514,6 +591,13 @@ impl Session {
             scenes: MIN_SCENES,
             q: Quant::Bar,
             rec_bars: 1,
+            in_bars: 0,
+            click: true,
+            unit: 1.0,
+            clicks: Vec::new(),
+            gestures: 0,
+            by: 0,
+            kept: Vec::new(),
             clock: ClockMode::Free,
             tl: Timeline::default(),
             sel: (0, 0),
@@ -692,8 +776,9 @@ impl Session {
         if let Some(p) = self.slots.iter().position(|s| s.as_deref() == Some(guid)) {
             return p as u32;
         }
-        // Le port 0 est celui du navigateur.
-        if let Some(p) = (1..n).find(|&p| self.slots[p].is_none()) {
+        // Le port 0 est celui du navigateur, le dernier celui du decompte
+        // (jamais mis dans une piste).
+        if let Some(p) = (1..n - 1).find(|&p| self.slots[p].is_none()) {
             self.slots[p] = Some(guid.to_string());
             e.route(p as u32, guid);
             return p as u32;
@@ -856,9 +941,36 @@ impl Session {
             }
         }
         for (i, scene) in pending {
-            self.cancel_next(e, i);
-            self.launch(e, i, scene);
+            self.aim_again(e, i, scene);
         }
+        // Une prise qui attend garde sa mesure : elle n'est plus au meme
+        // frame.
+        if big {
+            for i in 0..self.cols.len() {
+                if let Some(t) = self.waiting_take(i, now) {
+                    self.by = t.by;
+                    self.arm(e, i, t.scene, t.start_b, t.count);
+                }
+            }
+        }
+    }
+
+    /// Un lancement qui attendait, vise de nouveau (le meme geste).
+    fn aim_again(&mut self, e: &mut dyn Engine, col: usize, scene: usize) {
+        self.by = self.cols[col].run.next.as_ref().map_or(self.by, |n| n.by);
+        self.cancel_next(e, col);
+        self.launch(e, col, scene);
+    }
+
+    /// La prise d'une colonne, tant qu'elle n'est pas partie.
+    fn waiting_take(&self, col: usize, now: i64) -> Option<Take> {
+        self.cols
+            .get(col)?
+            .run
+            .rec
+            .as_ref()
+            .filter(|t| t.start_f > now && !t.closing)
+            .cloned()
     }
 
     /// Apres un saut du transport : chaque clip qui joue reprend la ou il en
@@ -880,8 +992,20 @@ impl Session {
             .filter_map(|(i, c)| c.run.next.as_ref().map(|n| (i, n.scene)))
             .collect();
         for (i, scene) in pending {
-            self.cancel_next(e, i);
-            self.launch(e, i, scene);
+            self.aim_again(e, i, scene);
+        }
+        // Une prise qui attendait : il lui restait R noires, elle part a la
+        // premiere mesure qui les laisse (le decompte ne recommence pas :
+        // une boucle de l'arrangement plus courte que lui ne finirait
+        // jamais).
+        let here = self.tl.beat(now);
+        let takes: Vec<(usize, Take)> = (0..self.cols.len())
+            .filter_map(|i| self.waiting_take(i, now).map(|t| (i, t)))
+            .collect();
+        for (i, t) in takes {
+            self.by = t.by;
+            let sb = Timeline::entry(here + t.start_b - last_b - 0.25, qpb, 0);
+            self.arm(e, i, t.scene, sb, t.count);
         }
         for i in 0..self.cols.len() {
             let port = self.cols[i].port;
@@ -931,20 +1055,55 @@ impl Session {
         }
     }
 
-    /// Le temps n'est plus a l'arret : demarre-t-il ici ? (Free)
-    fn ensure_running(&mut self, now: i64, lat: i64) -> bool {
+    /// Le temps n'est plus a l'arret : demarre-t-il ici, a la noire `zero` ?
+    /// (Free)
+    fn ensure_running(&mut self, now: i64, lat: i64, zero: f64) -> bool {
         if self.tl.running {
             return true;
         }
         match self.clock {
             ClockMode::Free => {
                 self.tl.f0 = now + lat;
-                self.tl.b0 = 0.0;
+                self.tl.b0 = zero;
                 self.tl.running = true;
                 true
             }
             ClockMode::Follow => false,
         }
+    }
+
+    /// La noire ou l'horloge libre part pour ce clip : zero ; pour un clip
+    /// en Phase lock pris ailleurs qu'a une mesure ronde, une noire ou il
+    /// est a son debut (dans le silence, il n'y a rien sur quoi le caler).
+    fn zero_for(&self, clip: &Clip) -> f64 {
+        if !clip.phase_lock || clip.phase <= 1e-6 {
+            return 0.0;
+        }
+        let (a, b) = clip.span(self.tl.qpb);
+        let on = |b: f64, q: f64| q <= 0.0 || (b / q - (b / q).round()).abs() < 1e-6;
+        let q = self.q.beats(self.tl.qpb);
+        (0..64)
+            .map(|k| clip.phase + k as f64 * (b - a).max(1e-9))
+            .find(|&b| on(b, self.tl.qpb) && on(b, q))
+            .unwrap_or(0.0)
+    }
+
+    /// Un geste de lancement commence : tout ce qu'il lance porte son
+    /// numero.
+    fn begin(&mut self) {
+        self.by = self.stamp();
+    }
+
+    /// Combien de gestes jusqu'ici.
+    pub fn gestures(&self) -> u64 {
+        self.gestures
+    }
+
+    /// Le numero d'un geste neuf (le transport de REAPER se range parmi eux
+    /// quand il part).
+    pub fn stamp(&mut self) -> u64 {
+        self.gestures += 1;
+        self.gestures
     }
 
     fn lat(&self, e: &dyn Engine) -> i64 {
@@ -988,6 +1147,7 @@ impl Session {
             self.stop_col(e, col);
             return;
         }
+        self.begin();
         self.launch(e, col, scene);
     }
 
@@ -1018,13 +1178,19 @@ impl Session {
             && c.run.stop_at.is_none()
             && c.run.next.is_none()
         {
+            let by = self.by;
+            if let Some(p) = self.cols[col].run.play.as_mut() {
+                p.by = by;
+            }
             return true;
         }
         let now = e.now();
         let lat = self.lat(e);
-        if !self.ensure_running(now, lat) {
+        let zero = self.zero_for(&clip);
+        if !self.ensure_running(now, lat, zero) {
             self.cancel_next(e, col);
             self.cols[col].run.wait = Some(scene);
+            self.cols[col].run.wait_by = self.by;
             return true;
         }
         let q = self.q.beats(self.tl.qpb);
@@ -1061,13 +1227,14 @@ impl Session {
             voice: None,
             audio: None,
             motion_for: i64::MIN,
+            by: self.by,
         };
         match &clip.kind {
             Kind::Midi(_) => {
                 let lc = lane_clip(&clip, qpb);
                 play.from = if clip.phase_lock {
                     let (a, b) = play.span;
-                    a + (tb - a).rem_euclid((b - a).max(1e-9))
+                    a + (tb - clip.phase - a).rem_euclid((b - a).max(1e-9))
                 } else {
                     play.span.0
                 };
@@ -1084,6 +1251,7 @@ impl Session {
                 let src = match e.audio_src(&a.path) {
                     None => {
                         self.cols[col].run.wait = Some(scene);
+                        self.cols[col].run.wait_by = self.by;
                         return true;
                     }
                     Some(Err(err)) => {
@@ -1260,13 +1428,20 @@ impl Session {
         self.stop_at_frame(e, col, at);
     }
 
-    /// Arrete toutes les colonnes a la frontiere.
+    /// Arrete toutes les colonnes a la frontiere ; une prise qui attend
+    /// encore s'annule (son decompte aussi).
     pub fn stop_all(&mut self, e: &mut dyn Engine) {
+        let now = e.now();
         for i in 0..self.cols.len() {
+            if let Some(t) = self.waiting_take(i, now) {
+                self.drop_take(e, &t, now);
+                self.cols[i].run.rec = None;
+            }
             self.stop_col(e, i);
             self.cols[i].run.wait = None;
             self.cols[i].run.rec_wait = None;
         }
+        self.tick_clicks(e);
     }
 
     /// Tout coupe, tout de suite : voix, lanes, prises, attentes.
@@ -1296,11 +1471,13 @@ impl Session {
         }
         self.tl.running = self.clock == ClockMode::Follow && self.tl.running;
         self.idle_check();
+        self.tick_clicks(e);
     }
 
     /// Lance une scene : chaque colonne qui y a un clip le lance, les
     /// autres s'arretent (`keep_others` : elles continuent).
     pub fn launch_scene(&mut self, e: &mut dyn Engine, scene: usize, keep_others: bool) {
+        self.begin();
         for i in 0..self.cols.len() {
             if self.cols[i].held {
                 continue;
@@ -1318,9 +1495,18 @@ impl Session {
     // Les prises
     // -----------------------------------------------------------------------
 
-    /// Une prise dans une case vide d'une colonne armee : elle part a la
-    /// frontiere de Rec mesures (tout de suite si rien ne joue), dure Rec
-    /// mesures, puis le clip tourne.
+    /// La longueur d'une prise, telle qu'elle s'ecrit : « 16 », « Free ».
+    pub fn rec_label(&self) -> String {
+        match self.rec_bars {
+            0 => "Free".into(),
+            n => n.to_string(),
+        }
+    }
+
+    /// Une prise dans une case d'une colonne armee. Deux reglages, sans lien :
+    /// In, combien de mesures avant qu'elle parte ([`Timeline::entry`] ; tout
+    /// de suite si rien ne joue et In = 0) ; Rec, combien elle en dure
+    /// (0 : jusqu'au second clic). Puis le clip tourne.
     pub fn record(&mut self, e: &mut dyn Engine, col: usize, scene: usize) -> bool {
         let Some(c) = self.cols.get(col) else {
             return false;
@@ -1331,8 +1517,7 @@ impl Session {
         if c.run.rec.is_some() || c.run.rec_wait.is_some() {
             return self.stop_rec(e, col);
         }
-        let input = c.track.input;
-        let midi = match input {
+        let midi = match c.track.input {
             Input::Midi(_) => true,
             Input::Audio(..) => false,
             Input::None => {
@@ -1344,24 +1529,82 @@ impl Session {
             self.say("MIDI takes need REAPER to restart (new loader)");
             return false;
         }
+        self.begin();
         let now = e.now();
         let lat = self.lat(e);
-        if !self.ensure_running(now, lat) {
+        if !self.ensure_running(now, lat, 0.0) {
             self.cols[col].run.rec_wait = Some(scene);
+            self.cols[col].run.wait_by = self.by;
             return true;
         }
-        let qpb = self.tl.qpb;
-        let lb = self.rec_bars.max(1) as f64 * qpb;
-        let (sb, sf) = self.tl.target(now, lb, lat);
-        let (sb, sf) = if sf < now + lat {
-            // Une prise ne commence jamais dans le passe : la frontiere
-            // suivante.
-            let b = sb + lb;
-            (b, self.tl.frame(b))
-        } else {
-            (sb, sf)
+        let from = self.tl.beat(now + lat);
+        self.record_from(e, col, scene, from)
+    }
+
+    /// Une prise dont le decompte se compte de la noire `from`.
+    fn record_from(&mut self, e: &mut dyn Engine, col: usize, scene: usize, from: f64) -> bool {
+        // Un decompte deja en cours : elles partent ensemble (deux pistes
+        // armees l'une apres l'autre, un seul decompte).
+        let same = self
+            .cols
+            .iter()
+            .filter_map(|c| c.run.rec.as_ref())
+            .filter(|t| t.count > 0 && !t.closing && t.start_b > from + 1e-6)
+            .map(|t| t.start_b)
+            .min_by(f64::total_cmp);
+        let count = self.in_bars;
+        let sb = match same {
+            Some(b) if count > 0 => b,
+            _ => Timeline::entry(from, self.tl.qpb, count),
         };
-        let ef = self.tl.frame(sb + lb);
+        let ok = self.arm(e, col, scene, sb, count);
+        self.tick_clicks(e);
+        ok
+    }
+
+    /// Demande au moteur la prise qui part a la noire `sb` (celle que la
+    /// colonne attendait s'oublie).
+    fn arm(&mut self, e: &mut dyn Engine, col: usize, scene: usize, sb: f64, count: u32) -> bool {
+        let Some(c) = self.cols.get(col) else {
+            return false;
+        };
+        let input = c.track.input;
+        let now = e.now();
+        let lat = self.lat(e);
+        let qpb = self.tl.qpb;
+        // Une prise ne commence jamais dans le passe : la mesure suivante.
+        let mut sb = sb;
+        let mut sf = self.tl.frame(sb);
+        if sf < now + lat {
+            sb = Timeline::entry(self.tl.beat(now + lat), qpb, 0);
+            sf = self.tl.frame(sb);
+        }
+        let midi = matches!(input, Input::Midi(_));
+        let room = if midi {
+            MIDI_MAX_BARS
+        } else {
+            (e.take_max() as f64 / (qpb * self.tl.fpb)).floor().max(1.0)
+        };
+        let open = self.rec_bars == 0;
+        let bars = if open {
+            room
+        } else {
+            (self.rec_bars as f64).min(room)
+        };
+        if !open && bars < self.rec_bars as f64 {
+            self.say(format!("Longest audio take here: {bars} bars"));
+        }
+        let beats = bars.min(MIDI_MAX_BARS) * qpb;
+        let ef = self.tl.frame(sb + beats);
+        // L'arret deja demande a ce qui joue ici (pas celui que la prise
+        // d'avant avait pose a son depart).
+        let run = &self.cols[col].run;
+        let aimed = run.rec.as_ref().map(|t| t.start_f);
+        let old_stop = run.stop_at.filter(|s| Some(*s) != aimed);
+        // Celle qu'elle remplace (visee de nouveau apres un tempo, un saut).
+        if let Some(t) = self.cols[col].run.rec.take() {
+            self.drop_take(e, &t, now);
+        }
         let id = match input {
             Input::Midi(dev) => {
                 let id = e.midi_rec_start(dev, sf);
@@ -1380,32 +1623,53 @@ impl Session {
             return false;
         }
         // Ce qui jouait dans la colonne s'arrete au debut de la prise (la
-        // meme frontiere : pas de silence entre les deux).
+        // meme frontiere : pas de silence entre les deux), ou avant, si on le
+        // lui avait deja demande.
         self.cancel_next(e, col);
+        let at = old_stop.map_or(sf, |s| s.min(sf));
         let c = &mut self.cols[col];
         if let Some(p) = &c.run.play {
             match p.voice {
-                Some(v) => e.voice_stop(v, Some(sf), 0.005),
+                Some(v) => e.voice_stop(v, Some(at), 0.005),
                 None => {
-                    e.lane_stop(c.port, sf);
+                    e.lane_stop(c.port, at);
                 }
             }
-            c.run.stop_at = Some(sf);
+            c.run.stop_at = Some(at);
         }
         c.run.rec = Some(Take {
             scene,
             midi,
             id,
             start_f: sf,
+            start_b: sb,
             end_f: ef,
-            beats: lb,
+            beats,
             cut: false,
+            open,
+            closing: false,
+            count,
+            quiet: false,
+            by: self.by,
         });
         true
     }
 
-    /// Recliquee : une prise qui attend s'annule, une prise qui court finit
-    /// maintenant (arrondie a la mesure du dessus).
+    /// Une prise dont personne ne veut plus.
+    fn drop_take(&mut self, e: &mut dyn Engine, t: &Take, now: i64) {
+        if t.midi {
+            e.midi_rec_stop(t.id, now);
+        } else {
+            e.audio_rec_stop(t.id, now);
+        }
+        self.orphan(t.id, t.midi);
+    }
+
+    /// Recliquee : une prise qui attend s'annule ; une prise qui court finit
+    /// a la mesure (celle du dessus ; un clic juste apres la barre compte
+    /// pour elle, comme un lancement). Le MIDI rend la main tout de suite ;
+    /// l'audio prend sa mesure jusqu'au bout, sinon la boucle serait plus
+    /// courte que sa grille.
     pub fn stop_rec(&mut self, e: &mut dyn Engine, col: usize) -> bool {
         let now = e.now();
         let Some(c) = self.cols.get_mut(col) else {
@@ -1414,21 +1678,13 @@ impl Session {
         if c.run.rec_wait.take().is_some() {
             return true;
         }
-        let Some(t) = c.run.rec.as_mut() else {
+        let Some(t) = c.run.rec.clone() else {
             return false;
         };
         if now < t.start_f {
             // Pas encore partie : annulee.
-            let (id, midi) = (t.id, t.midi);
-            if midi {
-                e.midi_rec_stop(id, now);
-            } else {
-                e.audio_rec_stop(id, now);
-            }
-            self.orphans.push((id, midi));
-            let Some(c) = self.cols.get_mut(col) else {
-                return false;
-            };
+            self.drop_take(e, &t, now);
+            let c = &mut self.cols[col];
             c.run.rec = None;
             c.run.stop_at = None;
             if let Some(p) = &c.run.play {
@@ -1438,21 +1694,27 @@ impl Session {
                 }
             }
             self.say("Take cancelled");
+            self.tick_clicks(e);
             return true;
         }
-        if now >= t.end_f {
+        if now >= t.end_f || t.closing {
             return true;
         }
-        let qpb = self.tl.qpb;
         let el = (now - t.start_f) as f64 / self.tl.fpb;
-        let bars = (el / qpb).ceil().max(1.0);
-        t.beats = bars * qpb;
-        t.end_f = now;
-        t.cut = true;
+        let beats = bars_up(el, self.tl.qpb) * self.tl.qpb;
+        let whole = t.start_f + (beats * self.tl.fpb).round() as i64;
+        let end = if t.midi { now } else { whole.max(now) };
         if t.midi {
-            e.midi_rec_stop(t.id, now);
+            e.midi_rec_stop(t.id, end);
         } else {
-            e.audio_rec_stop(t.id, now);
+            e.audio_rec_stop(t.id, end);
+        }
+        if let Some(t) = self.cols[col].run.rec.as_mut() {
+            t.beats = beats;
+            t.end_f = end;
+            t.open = false;
+            t.closing = true;
+            t.cut = t.midi || end > whole;
         }
         true
     }
@@ -1660,6 +1922,8 @@ impl Session {
         self.tick_dub_wait(e);
         self.tick_dub(e);
         self.tick_motion(e);
+        self.tick_clicks(e);
+        self.keep_alive();
         // --- ce qui attendait son fichier
         for i in 0..self.cols.len() {
             if let Some(s) = self.cols[i].run.wait {
@@ -1670,6 +1934,7 @@ impl Session {
                     };
                     if audio_ready {
                         self.cols[i].run.wait = None;
+                        self.by = self.cols[i].run.wait_by;
                         self.launch(e, i, s);
                     }
                 }
@@ -1808,12 +2073,25 @@ impl Session {
                 continue;
             }
             let guid = self.cols[i].track.guid.clone();
+            self.by = t.by;
+            // Ou la prise a son debut dans la grille (Phase lock).
+            let phase = {
+                let p = t.start_b.rem_euclid(t.beats.max(1e-9));
+                if p < 1e-6 || t.beats - p < 1e-6 {
+                    0.0
+                } else {
+                    p
+                }
+            };
             if t.midi {
                 let Some(evs) = e.midi_rec_take(t.id) else {
                     continue;
                 };
                 self.cols[i].run.rec = None;
-                let notes = notes_of(&evs, self.tl.fpb, t.beats);
+                let mut notes = notes_of(&evs, self.tl.fpb, t.beats);
+                for n in &mut notes {
+                    n.len = n.len.min((t.beats - n.start).max(0.05));
+                }
                 if notes.is_empty() {
                     self.say("Nothing played");
                     continue;
@@ -1821,10 +2099,14 @@ impl Session {
                 let id = self.fresh_id();
                 let mut clip = Clip::midi(id, t.beats / self.tl.qpb, notes);
                 clip.name = format!("Take {}", t.scene + 1);
+                clip.phase = phase;
                 let old = self.cells.insert((guid.clone(), t.scene), clip.clone());
                 self.touch();
                 self.landed(guid, t.scene, old, &clip.name);
                 // Le clip tourne, en phase avec la fin de la prise.
+                if t.quiet {
+                    continue;
+                }
                 if !t.cut {
                     let tb = self.tl.beat(t.end_f);
                     self.launch_at(e, i, t.scene, clip, tb, t.end_f);
@@ -1852,19 +2134,40 @@ impl Session {
                         let id = self.fresh_id();
                         let mut clip = Clip::audio(id, &path);
                         clip.bars = t.beats / self.tl.qpb;
+                        clip.phase = phase;
+                        // Le fichier deborde de ses mesures (coupee juste
+                        // apres la barre) : la case boucle sur elles seules.
+                        let secs = t.beats * 60.0 / self.bpm.max(1.0);
+                        let over = src.frames as f64 / src.srate.max(1.0) > secs + 1e-3;
                         if let Kind::Audio(a) = &mut clip.kind {
                             a.src_bpm = Some(self.bpm);
                             a.looped = true;
+                            if t.cut && over {
+                                a.len = secs;
+                            }
                         }
                         let old = self.cells.insert((guid.clone(), t.scene), clip.clone());
                         self.touch();
                         self.landed(guid, t.scene, old, &clip.name);
+                        // Sans longueur, elle est allee au bout de ce que le
+                        // moteur garde : elle le dit.
+                        if t.open {
+                            self.say(format!("Longest audio take here: {} bars", clip.bars));
+                        }
+                        if t.quiet {
+                            continue;
+                        }
                         let at = now + lat;
                         // Entre la ou en serait la boucle lancee a la fin de
                         // la prise : son debut (frame ET noire, pour Arrange
                         // Rec) est la fin de la prise, pas l'instant ou on la
                         // voit finie (30 a 90 ms plus tard).
-                        let late = (at - t.end_f).max(0);
+                        let fin = if t.cut {
+                            t.start_f + (t.beats * self.tl.fpb).round() as i64
+                        } else {
+                            t.end_f
+                        };
+                        let late = (at - fin).max(0);
                         let tb = self.tl.beat(at - late);
                         self.launch_at(e, i, t.scene, clip, tb, at - late);
                     }
@@ -2021,6 +2324,7 @@ impl Session {
             }
             if let Some(clip) = self.clip(i, t).cloned() {
                 let tb = self.tl.beat(end);
+                self.by = p.by;
                 self.launch_at(e, i, t, clip, tb, end);
             }
         }
@@ -2078,14 +2382,35 @@ impl Session {
             self.silence(e, &mut c);
             c.run.wait = None;
             c.run.rec_wait = None;
-            // Une prise coupee par l'arret du transport : rien n'est garde.
-            if let Some(t) = c.run.rec.take() {
-                if t.midi {
-                    e.midi_rec_stop(t.id, now);
+            // Une prise que le transport coupe : ce qu'elle a deja pris
+            // reste dans sa case, sans se lancer (l'audio garde ses mesures
+            // entieres). Pas encore partie, ou moins d'une mesure d'audio :
+            // rien.
+            if let Some(mut t) = c.run.rec.take() {
+                let qpb = self.tl.qpb;
+                let el = (now - t.start_f) as f64 / self.tl.fpb;
+                let bars = if t.midi {
+                    bars_up(el, qpb)
                 } else {
-                    e.audio_rec_stop(t.id, now);
+                    (el / qpb).floor()
                 }
-                self.orphans.push((t.id, t.midi));
+                .min(t.beats / qpb);
+                if now <= t.start_f || bars < 1.0 {
+                    self.drop_take(e, &t, now);
+                } else {
+                    if t.midi {
+                        e.midi_rec_stop(t.id, now);
+                    } else {
+                        e.audio_rec_stop(t.id, now);
+                    }
+                    t.beats = bars * qpb;
+                    t.end_f = now;
+                    t.open = false;
+                    t.closing = true;
+                    t.cut = true;
+                    t.quiet = true;
+                    c.run.rec = Some(t);
+                }
             }
             if let Some(d) = c.run.dub.as_mut() {
                 d.stopping = true;
@@ -2098,18 +2423,223 @@ impl Session {
             }
             self.cols[i] = c;
         }
+        self.tick_clicks(e);
     }
 
     /// Le transport part (Follow) : les cases et les prises qui attendaient
     /// se programment.
     fn start_waiting(&mut self, e: &mut dyn Engine) {
+        let from = self.tl.beat(e.now() + self.lat(e));
+        // Le transport part d'une barre et on le voit un battement plus
+        // tard : le decompte se compte de cette barre, pas de la suivante.
+        let bar = (from / self.tl.qpb).floor() * self.tl.qpb;
+        let from = if self.in_bars > 0 && from - bar <= 0.25 {
+            bar
+        } else {
+            from
+        };
         for i in 0..self.cols.len() {
+            self.by = self.cols[i].run.wait_by;
             if let Some(s) = self.cols[i].run.wait.take() {
                 self.launch(e, i, s);
             }
             if let Some(s) = self.cols[i].run.rec_wait.take() {
-                self.record(e, i, s);
+                self.record_from(e, i, s, from);
             }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Le decompte
+    // -----------------------------------------------------------------------
+
+    /// Les clics des decomptes en cours, postes une seconde a l'avance (un
+    /// fil principal en retard ne les deplace pas). Tout se deduit des prises
+    /// qui attendent : une prise annulee ou deplacee emporte les siens, deux
+    /// prises qui partent ensemble n'en font qu'un.
+    fn tick_clicks(&mut self, e: &mut dyn Engine) {
+        let now = e.now();
+        let sr = e.srate().max(1.0);
+        // Un clic en retard de moins que cela sonne encore (le transport vu
+        // un battement apres son depart).
+        let late = (0.08 * sr) as i64;
+        let same = |a: i64, b: i64| (a - b).abs() < (sr * 0.001) as i64;
+        let mut want: Vec<(i64, bool)> = Vec::new();
+        if self.click && self.tl.running {
+            let qpb = self.tl.qpb;
+            let unit = if self.unit > 1e-3 { self.unit } else { 1.0 };
+            for t in self.cols.iter().filter_map(|c| c.run.rec.as_ref()) {
+                if t.count == 0 || t.start_f <= now {
+                    continue;
+                }
+                let n = (t.count as f64 * qpb / unit).round() as i64;
+                for k in 1..=n {
+                    // Du depart de la prise, qui ne bouge pas : la ligne de
+                    // temps se re-ancre a chaque battement (Follow).
+                    let back = k as f64 * unit;
+                    let f = t.start_f - (back * self.tl.fpb).round() as i64;
+                    if f < now - late {
+                        break;
+                    }
+                    if f <= now + sr as i64 && !want.iter().any(|w| same(w.0, f)) {
+                        let bars = back / qpb;
+                        want.push((f, (bars - bars.round()).abs() < 1e-6));
+                    }
+                }
+            }
+        }
+        self.clicks.retain(|&(f, v)| {
+            if f > now && !want.iter().any(|w| same(w.0, f)) {
+                e.voice_stop(v, None, 0.0);
+                return false;
+            }
+            f > now - sr as i64
+        });
+        want.sort_unstable();
+        let near = (0.04 * sr) as i64;
+        for (f, accent) in want {
+            // Deja poste ; ou deja entendu, sa prise a peine deplacee.
+            if self
+                .clicks
+                .iter()
+                .any(|c| same(c.0, f) || (c.0 <= now && (c.0 - f).abs() < near))
+            {
+                continue;
+            }
+            if let Some(v) = e.click(f.max(now + self.lat(e) / 4), accent) {
+                self.clicks.push((f, v));
+            }
+        }
+    }
+
+    /// Les clics postes et pas encore oublies (l'auto-test).
+    pub fn clicks_posted(&self) -> usize {
+        self.clicks.len()
+    }
+
+    // -----------------------------------------------------------------------
+    // La derniere chose lancee (Space)
+    // -----------------------------------------------------------------------
+
+    /// Les gestes dont quelque chose vit dans une colonne (joue sans arret
+    /// prevu, attend sa frontiere, prend) : (geste, scene, une prise).
+    fn alive(r: &ColRun) -> impl Iterator<Item = (u64, usize, bool)> + '_ {
+        let play = r
+            .play
+            .as_ref()
+            .filter(|_| r.stop_at.is_none())
+            .map(|p| (p.by, p.scene, false));
+        let next = r.next.as_ref().map(|p| (p.by, p.scene, false));
+        let wait = r.wait.map(|s| (r.wait_by, s, false));
+        let rec = r.rec.as_ref().map(|t| (t.by, t.scene, true));
+        let rec_wait = r.rec_wait.map(|s| (r.wait_by, s, true));
+        [play, next, wait, rec, rec_wait].into_iter().flatten()
+    }
+
+    /// Le dernier geste dont quelque chose vit encore.
+    pub fn last_alive(&self) -> Option<u64> {
+        self.cols
+            .iter()
+            .flat_map(|c| Self::alive(&c.run))
+            .map(|a| a.0)
+            .max()
+    }
+
+    /// Une case ou une prise attend le transport (Follow, a l'arret).
+    pub fn waits_transport(&self) -> bool {
+        self.clock == ClockMode::Follow
+            && !self.tl.running
+            && self
+                .cols
+                .iter()
+                .any(|c| c.run.wait.is_some() || c.run.rec_wait.is_some())
+    }
+
+    /// Retient ce qui vit, pour Space : le dernier geste ; quand la Session
+    /// suit le transport, tout ce qu'il porte (il les arrete et les relance
+    /// ensemble). Plus rien ne vit : ce qui vivait reste retenu.
+    fn keep_alive(&mut self) {
+        let follow = self.clock == ClockMode::Follow;
+        if follow && !self.tl.running {
+            return;
+        }
+        let last = self.last_alive();
+        if last.is_none() && !follow {
+            return;
+        }
+        let mut kept = Vec::new();
+        for (i, c) in self.cols.iter().enumerate() {
+            for (by, scene, take) in Self::alive(&c.run) {
+                if !take && (follow || Some(by) == last) {
+                    kept.extend(self.clip(i, scene).map(|k| k.id));
+                }
+            }
+        }
+        // Une prise seule n'a pas encore de clip a retenir.
+        if !kept.is_empty() || follow {
+            self.kept = kept;
+        }
+    }
+
+    /// Les cases retenues, la ou elles sont maintenant.
+    fn kept_cells(&self) -> Vec<(usize, usize)> {
+        let mut v: Vec<(usize, usize)> = self
+            .cells
+            .iter()
+            .filter(|(_, c)| self.kept.contains(&c.id) && !c.is_empty())
+            .filter_map(|((g, s), _)| Some((self.col_of(g)?, *s)))
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Space aurait-il des cases a relancer ?
+    pub fn has_kept(&self) -> bool {
+        !self.kept_cells().is_empty()
+    }
+
+    /// Arrete la derniere chose lancee (une scene entiere si c'en est une) :
+    /// comme un clic sur chacune de ses cases.
+    pub fn stop_last(&mut self, e: &mut dyn Engine) {
+        self.keep_alive();
+        let Some(last) = self.last_alive() else {
+            return;
+        };
+        for i in 0..self.cols.len() {
+            let r = &self.cols[i].run;
+            let next = r.next.as_ref().is_some_and(|p| p.by == last);
+            let wait = r.wait.is_some() && r.wait_by == last;
+            let play = r.play.as_ref().is_some_and(|p| p.by == last) && r.stop_at.is_none();
+            let rec = r.rec.as_ref().is_some_and(|t| t.by == last)
+                || (r.rec_wait.is_some() && r.wait_by == last);
+            if rec {
+                self.stop_rec(e, i);
+            }
+            if next || wait {
+                self.cancel_next(e, i);
+            } else if play {
+                self.stop_col(e, i);
+            }
+        }
+    }
+
+    /// Relance ce que Space a retenu, d'un seul geste.
+    pub fn relaunch(&mut self, e: &mut dyn Engine) {
+        self.begin();
+        for (col, scene) in self.kept_cells() {
+            self.launch(e, col, scene);
+        }
+    }
+
+    /// Le geste sur la case qu'on edite : une prise finit, sinon un clic.
+    pub fn toggle_cell(&mut self, e: &mut dyn Engine, col: usize, scene: usize) {
+        let Some(c) = self.cols.get(col) else { return };
+        let taking =
+            c.run.rec_wait == Some(scene) || c.run.rec.as_ref().is_some_and(|t| t.scene == scene);
+        if taking {
+            self.stop_rec(e, col);
+        } else {
+            self.click(e, col, scene);
         }
     }
 
@@ -2155,6 +2685,42 @@ impl Session {
         } else {
             CellState::Empty
         }
+    }
+
+    /// Ce qu'une case attend ou prend a `now`, en mesures : le compte a
+    /// rebours d'un depart, ou en est une prise.
+    pub fn clock_of(&self, col: usize, scene: usize, now: i64) -> Option<CellClock> {
+        let r = &self.cols.get(col)?.run;
+        let qpb = self.tl.qpb.max(1e-6);
+        let left = |f: i64| CellClock::In {
+            left: ((f - now) as f64 / self.tl.fpb.max(1.0)).max(0.0),
+            qpb,
+            unit: if self.unit > 1e-3 { self.unit } else { 1.0 },
+        };
+        if let Some(t) = r.rec.as_ref().filter(|t| t.scene == scene) {
+            if now < t.start_f {
+                return Some(left(t.start_f));
+            }
+            let el = (now - t.start_f) as f64 / self.tl.fpb.max(1.0);
+            let bar = (el / qpb + 1e-6).floor();
+            let bars = if t.open { 0.0 } else { (t.beats / qpb).round() };
+            return Some(CellClock::Take {
+                bar: if t.open {
+                    bar + 1.0
+                } else {
+                    (bar + 1.0).min(bars)
+                } as u32,
+                bars: bars as u32,
+                t: if t.open {
+                    el / qpb - bar
+                } else {
+                    el / t.beats.max(1e-6)
+                }
+                .clamp(0.0, 1.0),
+            });
+        }
+        let n = r.next.as_ref().filter(|n| n.scene == scene)?;
+        (n.start_f > now).then(|| left(n.start_f))
     }
 
     /// Les colonnes qui sonnent a `now` (une case qui joue, une prise en
@@ -2215,10 +2781,17 @@ impl Session {
         if let Some(t) = c.run.rec.as_ref().filter(|t| t.midi) {
             let pos = (now >= t.start_f && now < t.end_f)
                 .then(|| ((now - t.start_f) as f64 / fpb).clamp(0.0, t.beats));
+            // Sans longueur : la case s'allonge d'une mesure a la fois.
+            let qpb = self.tl.qpb.max(1e-6);
+            let len = if t.open {
+                ((pos.unwrap_or(0.0) / qpb + 1e-6).floor() + 1.0) * qpb
+            } else {
+                t.beats
+            };
             return Some(RecLive {
                 scene: t.scene,
                 id: t.id,
-                len: t.beats,
+                len,
                 pos,
                 dub: false,
                 dev,
@@ -3159,6 +3732,13 @@ fn rate_for_pass(a: &AudioPlay, pass_s: f64) -> Option<f64> {
     } else {
         None
     }
+}
+
+/// Les mesures d'une prise arretee apres `el` noires : celle du dessus ; un
+/// arret juste apres une barre (la tolerance d'un lancement) compte pour elle.
+fn bars_up(el: f64, qpb: f64) -> f64 {
+    let tol = (qpb / 8.0).min(0.25);
+    ((el - tol) / qpb).ceil().max(1.0)
 }
 
 /// La fin de la passe en cours (ou de la suivante) apres le frame `after`.

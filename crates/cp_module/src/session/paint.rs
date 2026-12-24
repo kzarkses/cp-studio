@@ -178,7 +178,14 @@ impl App {
         let th = self.ses_theme();
         let off = self.ses.view.tools_off(&self.ses.ses, &th);
         let q = format!("Launch: {}", self.ses.ses.q.label());
-        let rec = format!("Take length: {} bar(s)", self.ses.ses.rec_bars);
+        let count = match self.ses.ses.in_bars {
+            0 => "In: the next bar".to_string(),
+            n => format!("In: {}", cp_sessionview::bars(n)),
+        };
+        let rec = match self.ses.ses.rec_bars {
+            0 => "Rec: until you click again".to_string(),
+            n => format!("Rec: {}", cp_sessionview::bars(n)),
+        };
         let mut e: Vec<MenuEntry> = off
             .iter()
             .enumerate()
@@ -193,6 +200,7 @@ impl App {
                     Tool::Capture => MenuEntry::item(id, "Capture as a scene"),
                     Tool::Panic => MenuEntry::item(id, "Panic"),
                     Tool::Quant => MenuEntry::item(id, q.clone()),
+                    Tool::In => MenuEntry::item(id, count.clone()),
                     Tool::Rec => MenuEntry::item(id, rec.clone()),
                     Tool::Clock => MenuEntry::check(
                         id,
@@ -227,6 +235,7 @@ impl App {
                     Some(Tool::Capture) => Act::Capture,
                     Some(Tool::Panic) => Act::Panic,
                     Some(Tool::Quant) => Act::QuantMenu { x, y },
+                    Some(Tool::In) => Act::InMenu { x, y },
                     Some(Tool::Rec) => Act::RecMenu { x, y },
                     Some(Tool::Clock) => Act::ToggleClock,
                     _ => return,

@@ -11,6 +11,7 @@ use cp_ui::{Button, Ev, IconCache, Mods, Theme};
 
 use super::*;
 
+mod prises;
 mod side;
 mod sidechain;
 
@@ -616,6 +617,8 @@ fn scenes_arrets_en_tetes_et_barre() {
     // Chaque chose survolee a un nom.
     for h in [
         Hit::Tool(Tool::Quant),
+        Hit::Tool(Tool::In),
+        Hit::Tool(Tool::Rec),
         Hit::Header(1),
         Hit::Cell {
             col: 1,

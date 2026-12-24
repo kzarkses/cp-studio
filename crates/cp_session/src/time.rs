@@ -142,6 +142,16 @@ impl Timeline {
         self.frame(t)
     }
 
+    /// L'ENTREE D'UNE PRISE demandee a la noire `b` : la premiere mesure
+    /// (`qpb` noires) qui laisse au moins `bars` mesures. `bars` = 0 : la
+    /// prochaine mesure (`b` elle-meme, si elle en est une). L'attente ne
+    /// depasse donc jamais `bars` + 1 mesures, quelle que soit la longueur de
+    /// la prise.
+    pub fn entry(b: f64, qpb: f64, bars: u32) -> f64 {
+        let q = qpb.max(1e-6);
+        (b / q + bars as f64 - 1e-6).ceil() * q
+    }
+
     /// La prochaine frontiere de `q` noires a partir de la noire `b`
     /// (incluse si `b` y est deja, a un millionieme pres).
     pub fn next_boundary(b: f64, q: f64) -> f64 {
