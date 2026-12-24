@@ -1,0 +1,28 @@
+#@ bass
+# Des scies desaccordees qui se battent, le grave droit au centre.
+src Shape=0.667; Voices=0.3333; Detune=0.34; A Spread=0.75; A Level=0.8
+src B On=1; B Shape=0.72; B Voices=0.1667; B Detune=0.52; B Spread=1; B Level=0.55; B Fine=0.53
+src C On=1; C Shape=0.05; C Pitch=0.5; C Level=0.80; A FM From=C
+src Poly=0; Glide=0.17; Phase=Free; Attack=0.12; Decay=0.6; Sustain=0.85; Release=0.36; Drive=0.45
+src Filter Type=LP24; Cutoff=0.63; Reso=0.30; Env=0.08; Key Track=0.3; Vel Amp=0.3; Vel Cutoff=0.6; Level=0.6
+fx Distortion; Shape=0.4; Drive=11; Tone=9000; Mix=50; Output=-3
+fx Filter; Cutoff=20000; Resonance=30
+fx Chorus; Rate=0.23; Depth=45; Delay=14; Stereo=80; Mix=28
+fx Stereo; Width=110; Mono Bass=140
+shape 1 Drift; mode loop; hz 0.11; sync off; pol bi; p 0 0.5 2 -1; p 0.25 1 2 1; p 0.5 0.5 2 -1; p 0.75 0 2 1; p 1 0.5 0 0
+shape 2 Wobble; mode loop; sync 1/8; pol uni; p 0 1 2 0; p 0.5 0 2 0; p 1 1 0 0
+link src.Reso < S1:0.22
+pad src.Cutoff < x 0.42
+pad src.Detune < y 0.55
+pad src.B Detune < y 0.70
+pad Distortion.Drive < y 0.45
+pad Distortion.Output < y -0.20
+macro 1 Wobble 0
+link Filter.Cutoff < S2:0.0[M1:-0.80]
+macro 2 Growl 0
+link src.A FM < M2:0.62
+macro 3 Wide 0
+link Chorus.Mix < M3:0.45
+link Stereo.Width < M3:0.30
+macro 4 Sub 0
+link src.C Level < M4:0.25

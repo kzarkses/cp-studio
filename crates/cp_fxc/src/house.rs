@@ -1068,6 +1068,12 @@ impl Kind {
             Some((pre, rest)) if pre.len() <= 6 && !pre.contains(' ') => rest,
             _ => n,
         };
+        // Un JSFX que REAPER n'a pas encore range dans sa liste porte aussi
+        // son fichier : « CP - Ladder (FX Constellation) [CP FX .../....jsfx] ».
+        let n = match n.strip_suffix(".jsfx]").and_then(|_| n.rsplit_once(" [")) {
+            Some((a, _)) => a.trim(),
+            None => n,
+        };
         let n = n.strip_suffix("(FX Constellation)").unwrap_or(n).trim();
         let n = n.strip_prefix("CP - ").unwrap_or(n).trim();
         SPECS
@@ -1261,6 +1267,8 @@ mod tests {
         }
         assert_eq!(Kind::of_name("Pro-Q 3"), None);
         assert_eq!(Kind::of_name("CP - Comb Filter"), Some(Kind::Comb));
+        let fresh = "JS: CP - Ladder (FX Constellation) [CP FX Constellation/CP_FC_Ladder.jsfx]";
+        assert_eq!(Kind::of_name(fresh), Some(Kind::Ladder));
     }
 
     #[test]

@@ -275,6 +275,17 @@ pub(crate) struct Cur {
     mod_active: bool,
 }
 
+impl Cur {
+    pub(crate) fn active(&self) -> bool {
+        self.active
+    }
+
+    /// L'effet et le curseur qu'il lit (-100 : un CC).
+    pub(crate) fn at(&self) -> (i32, i32) {
+        (self.effect, self.param)
+    }
+}
+
 impl App {
     fn fxc_tk(&self) -> Option<Tk> {
         self.fxc.tk.filter(|&t| self.r.xc_guid(t).is_some())
@@ -284,7 +295,7 @@ impl App {
     // La chaine
     // -----------------------------------------------------------------------
 
-    fn fxc_quick_sig(&self, t: Tk) -> String {
+    pub(crate) fn fxc_quick_sig(&self, t: Tk) -> String {
         let n = self.r.xc_fx_count(t);
         let mut s = format!("{n};");
         for i in 0..n {

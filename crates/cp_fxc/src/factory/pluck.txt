@@ -1,0 +1,28 @@
+#@ pluck
+# Une attaque nette, un filtre qui se ferme, un echo qui repond.
+src Shape=0.667; Voices=0.3333; Detune=0.24; A Spread=0.9; A Level=1
+src B On=1; B Shape=0.95; B Pitch=0.25; B Level=0.52
+src C On=1; C Shape=0.35; C Pitch=0.75; C Level=0.28
+src Phase=Reset; Attack=0.05; Decay=0.46; Sustain=0; Release=0.40; Drive=0.10; Click=0.18
+src Filter Type=LP24; Cutoff=0.44; Reso=0.26; Env=0.80; Key Track=0.5; Vel Amp=0.6; Vel Cutoff=0.75; Level=1
+fx Chorus; Rate=0.5; Depth=35; Delay=10; Stereo=90; Mix=22
+fx Delay; Sync=5; Feedback=42; Tone=4500; Low Cut=300; Ping-Pong=100; Mix=20
+fx Reverb; Size=55; Decay=2.2; Damping=6500; Pre-delay=12; Mix=16
+shape 1 Drift; mode loop; hz 0.17; sync off; pol bi; p 0 0.5 2 -1; p 0.25 1 2 1; p 0.5 0.5 2 -1; p 0.75 0 2 1; p 1 0.5 0 0
+link src.Shape < S1:0.10
+link src.C Level < RAND:0.24:bi
+link src.A Pan < RAND:0.30:bi
+pad src.Cutoff < x 0.38
+pad src.Decay < y 0.34
+pad src.Release < y 0.34
+macro 1 Snap 0
+link src.Click < M1:0.55
+link src.Env < M1:0.25
+macro 2 Echo 0
+link Delay.Mix < M2:0.28
+link Delay.Feedback < M2:0.30
+macro 3 Space 0
+link Reverb.Mix < M3:0.40
+link Reverb.Decay < M3:0.30
+macro 4 Wood 0
+link src.A FM < M4:0.45

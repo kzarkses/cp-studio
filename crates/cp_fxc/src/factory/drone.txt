@@ -1,0 +1,33 @@
+#@ drone
+# Une note suffit : elle tient, et le pad se promene seul.
+src Shape=0.62; Voices=1; Detune=0.22; A Spread=1; A Level=0.60
+src B On=1; B Mode=Wavetable; B Position=0.55; B Pitch=0.25; B Voices=0.3333; B Detune=0.15; B Spread=0.7; B Level=0.60
+src C On=1; C Shape=0.10; C Pitch=0.25; C Level=0.40; B FM From=C; A Color=0.3
+src Trigger=Drone; Drone Pitch=Keys; Phase=Free; Attack=0.68; Decay=0.7; Sustain=1; Release=0.80; Drive=0.22
+src Filter Type=LP24; Cutoff=0.70; Reso=0.24; Env=0.05; Vel Amp=0.2; Level=0.40
+fx NonlinFilter; Cutoff=1400; Resonance=35; Drive=8; Type=0; Character=0.4; Mix=45
+fx FreqShift; Shift=0.35; Feedback=30; Stereo=100; Mix=34
+fx Phaser; Rate=0.03; Depth=85; Center=700; Feedback=45; Stages=8; Stereo=90; Mix=34
+fx Stereo; Width=115; Mono Bass=110
+fx Reverb; Size=96; Decay=11; Damping=4200; Pre-delay=20; Mix=34
+shape 1 Moon; mode loop; hz 0.031; sync off; pol bi; p 0 0.5 2 0; p 0.35 1 2 0; p 0.7 0 2 0; p 1 0.5 0 0
+shape 2 Tide; mode loop; hz 0.053; sync off; pol bi; p 0 0 2 0; p 0.5 1 2 0; p 1 0 0 0
+shape 3 Swell; mode loop; hz 0.083; sync off; pol bi; p 0 0.5 2 0; p 0.25 1 2 0; p 0.75 0 2 0; p 1 0.5 0 0
+link src.B Position < S1:0.60
+link src.B Level < S2:0.36
+link src.A Level < S3:0.36
+link NonlinFilter.Cutoff < S2:0.30
+link src.Shape < S1:0.26
+pad src.Cutoff < x 0.42
+pad src.Detune < y 0.36
+pad Phaser.Mix < y 0.40
+walk 0.12
+macro 1 Metal 0
+link src.B FM < M1:0.60
+macro 2 Grit 0
+link NonlinFilter.Drive < M2:0.50
+link NonlinFilter.Character < M2:0.40
+macro 3 Wind 0
+link src.A Noise < M3:0.45
+macro 4 Space 0
+link Reverb.Mix < M4:0.28

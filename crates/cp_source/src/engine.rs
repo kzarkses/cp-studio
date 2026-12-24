@@ -3312,13 +3312,17 @@ fn wave(q: f64, pos: f64, warp: f64, wl: (usize, usize, f64), c: &Ctx) -> f64 {
     let f0 = (fp as usize).min(crate::WT_FRAMES - 2);
     let ft = fp - f0 as f64;
     let (h0, h1, w) = wl;
-    let rd = |f: usize| {
-        let x = c.wt.read(f, h0, qw);
-        if w > 0.0 {
-            x + (c.wt.read(f, h1, qw) - x) * w
+    let at = |f: usize, h: usize| {
+        let x = c.wt.read(f, h, qw);
+        if warp > 0.0 {
+            x - c.wt.mean(f, h, warp)
         } else {
             x
         }
+    };
+    let rd = |f: usize| {
+        let x = at(f, h0);
+        if w > 0.0 { x + (at(f, h1) - x) * w } else { x }
     };
     let x0 = rd(f0);
     if ft > 0.0 {

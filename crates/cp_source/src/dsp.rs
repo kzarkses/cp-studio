@@ -115,7 +115,7 @@ pub(crate) struct Tables {
 }
 
 const HANN_N: usize = 1024;
-const WARP_ROWS: usize = 17;
+pub(crate) const WARP_ROWS: usize = 17;
 const WARP_N: usize = 256;
 
 pub(crate) fn tables() -> &'static Tables {

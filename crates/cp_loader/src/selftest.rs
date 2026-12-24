@@ -2312,6 +2312,13 @@ impl SelfTest {
                         && field(&st, "vol") == "1",
                     format!("CP Source : la FM se regle (source, type) ; un preset enregistre puis rappele rend la meme chaine, les memes valeurs, le meme volume ({st})"),
                 );
+                // Les sons d'usine, sur une piste qui a sa melodie.
+                act("factory");
+                let st = out();
+                self.say(
+                    field(&st, "bad") == "-" && field(&st, "back") == "1",
+                    format!("Sons d'usine : chacun rend sa chaine, ses liens, ses formes nommees, garde la melodie de la piste ; un seul Ctrl+Z revient ({st})"),
+                );
                 self.keys_step = 38;
                 self.ui_at = Some(Instant::now());
                 false

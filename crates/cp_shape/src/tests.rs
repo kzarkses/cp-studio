@@ -1756,3 +1756,37 @@ fn short_and_long_division_names_read_back() {
     s.sync = Div::from_name("1/8t");
     assert!(s.to_text().contains("sync 1/8 T"));
 }
+
+/// L'etat garde du JSFX, ecrit comme son `@serialize` (32 bits : la version,
+/// puis par slot la boite, le nombre de points, SUSTAIN, la phase et 64
+/// points) rend les points de chaque slot, a leurs decimales.
+#[test]
+fn the_kept_state_gives_its_points_back() {
+    let raw: [[f32; 4]; 3] = [
+        [0.0, 0.2, 0.0, -3.5],
+        [0.37, 0.91, 2.0, 0.4],
+        [1.0, 0.1, 0.0, 0.0],
+    ];
+    let q = |x: f32| (f64::from(x) * 1e6).round() / 1e6;
+    let want = Shape::from_points(
+        &raw.map(|p| Point::new(q(p[0]), q(p[1]), Seg::from_code(q(p[2]), q(p[3])))),
+    );
+    let mut v: Vec<f32> = vec![1.0];
+    for slot in 0..16 {
+        // Le slot 3 est illisible : un nombre de points impossible.
+        let n = if slot == 2 { 0.0 } else { 3.0 };
+        v.extend([7.0, n, 1.0, 0.25]);
+        v.extend(raw.iter().flatten());
+        v.extend(vec![0.0; (crate::MAX_POINTS - raw.len()) * 4]);
+    }
+    let ser: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let got = crate::jsfx::points_of_ser(&ser);
+    assert_eq!(got.len(), 16);
+    assert!(got[2].is_none());
+    let one = got[0].as_ref().unwrap();
+    assert_eq!(one.points(), want.points());
+    assert_eq!((one.sus, one.phase), (1, 0.25));
+    // Rien a lire : aucune forme, jamais une panne.
+    assert!(crate::jsfx::points_of_ser(&[]).is_empty());
+    assert!(crate::jsfx::points_of_ser(&ser[..7]).is_empty());
+}

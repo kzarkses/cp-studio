@@ -61,6 +61,7 @@ mod fxc_srcamp;
 mod fxc_srcmod;
 mod fxc_sync;
 mod fxc_test;
+mod fxc_usine;
 mod fxquick;
 mod fxwin;
 mod grip;
@@ -396,21 +397,7 @@ impl BrowserHost for Adapter<'_> {
         self.r.add_fx(name)
     }
     fn patches(&mut self) -> Vec<String> {
-        let Some(dir) = crate::fxc_sync::preset_dir(&self.r) else {
-            return Vec::new();
-        };
-        let mut v: Vec<String> = std::fs::read_dir(dir)
-            .map(|rd| {
-                rd.flatten()
-                    .filter_map(|e| {
-                        let n = e.file_name().to_string_lossy().into_owned();
-                        n.strip_suffix(".fxc").map(str::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        v.sort_by_key(|s| s.to_lowercase());
-        v
+        crate::fxc_act::presets(&self.r).0
     }
     fn load_patch(&mut self, name: &str) {
         *self.patch = Some(name.to_string());
@@ -1828,7 +1815,7 @@ impl Module for App {
             "CPSTUDIO_FXCONSTELLATION",
             "CP Studio: WorkStation - open (FX Constellation)",
         );
-        let cmd_fxc_test = if crate::gtab::selftest() {
+        let cmd_fxc_test = if crate::gtab::selftest() || crate::fxc_usine::open() {
             host.register_action(
                 "CPSTUDIO_FXC_SELFTEST",
                 "CP Studio: FX Constellation - self-test step",

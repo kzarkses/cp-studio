@@ -1,0 +1,25 @@
+#@ sub
+# Un sinus long qui tombe, un peu de tube ; les notes liees glissent.
+src Shape=0.05; Poly=0; Glide=0.21; Phase=Reset; Attack=0.07; Decay=0.76; Sustain=0; Release=0.33; Drive=0.20; Click=0.3
+src Filter Type=LP24; Cutoff=0.80; Reso=0; Env=0; Vel Amp=0.6; Vel Cutoff=0.6; Level=0.7
+fx Distortion; Shape=2; Drive=15; Tone=5000; Mix=60; Output=-13
+fx Transient; Attack=15
+fx Stereo; Width=100; Mono Bass=150
+shape 1 Drop; mode oneshot; ms 420; pol uni; p 0 1 0 -5; p 0.1 0.03 0 -2; p 1 0 0 0
+link src.Pitch < S1:0.26
+pad src.Drive < x 0.24
+pad Distortion.Drive < x 0.60
+pad Distortion.Output < x -0.15
+pad src.Decay < y 0.40
+pad src.Release < y 0.30
+macro 1 Punch 0
+link Transient.Attack < M1:0.20
+link Transient.Output < M1:-0.17
+link src.Click < M1:0.45
+macro 2 Dirt 0
+link Distortion.Shape < M2:0.33
+link Distortion.Mix < M2:0.45
+macro 3 Buzz 0
+link src.Shape < M3:0.60
+macro 4 Slide 0
+link src.Glide < M4:0.45

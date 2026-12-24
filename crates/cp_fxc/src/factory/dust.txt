@@ -1,0 +1,35 @@
+#@ dust
+# Une pluie de petites notes, chacune a sa place ; la bande vieillit derriere.
+src Mode=Wavetable; Position=0.88; Voices=0.1667; Detune=0.18; A Spread=1; A Level=0.06
+src B On=1; B Mode=Wavetable; B Position=0.60; B Pitch=0.75; B Level=0.02
+src C On=1; C Shape=0; C Noise=1; C Color=0.62; C Level=0.05
+src Phase=Random; Attack=0.40; Decay=0.7; Sustain=0.9; Release=0.72
+src Filter Type=LP; Cutoff=0.76; Reso=0.22; Env=0.04; Key Track=0.4; Vel Amp=0.4; Vel Cutoff=0.6; Level=0.85
+fx EQ3; Low=-5; Mid=4; High=5; Low Freq=260; High Freq=5000
+fx Granular; Grain=70; Density=4; Pitch=12; Spray=100; Stereo=100; Mix=42
+fx LoFi; Age=34; Wow=34; Flutter=20; Hiss=8; Crackle=30; Bandwidth=12000; Drive=16; Mix=65
+fx Delay; Sync=3; Feedback=50; Tone=6000; Low Cut=300; Ping-Pong=100; Mix=24
+fx Reverb; Size=84; Decay=5; Damping=8000; Pre-delay=14; Mix=28
+shape 1 Rain; mode loop; sync 1/8; pol uni; rnd 0.8; p 0 0 0 0; p 0.03 1 0 -6; p 0.95 0 0 0; p 1 0 0 0
+shape 2 Drops; mode loop; sync 1/8 T; pol uni; rnd 1; p 0 0 0 0; p 0.03 1 0 -7; p 0.95 0 0 0; p 1 0 0 0
+shape 3 Steps; mode loop; sync 1/8; pol bi; rnd 1; p 0 0.7 1 0; p 0.5 0.3 1 0; p 1 0.3 0 0
+link src.A Level < S1:0.94
+link src.B Level < S2:0.98
+link src.Position < S3:-0.5
+link src.B Pan < S3:0.9
+link src.A Pan < S3:-0.7
+pad src.Cutoff < x 0.42
+pad Granular.Grain < x -0.40
+pad Granular.Mix < y 0.60
+pad Granular.Pitch < y 0.50
+pad src.Level < y 0.34
+macro 1 Wind 0
+link src.C Level < M1:0.50
+macro 2 Age 0
+link LoFi.Age < M2:0.50
+link LoFi.Crackle < M2:0.40
+macro 3 Echo 0
+link Delay.Mix < M3:0.28
+link Delay.Feedback < M3:0.25
+macro 4 Space 0
+link Reverb.Mix < M4:0.36

@@ -1,0 +1,24 @@
+#@ acid
+# Une scie, un filtre qui chante, de la saturation ; l'accent ouvre.
+src Shape=0.667; Poly=0; Glide=0.16; Phase=Free; Attack=0.07; Decay=0.42; Sustain=0.12; Release=0.20; Drive=0.45
+src Filter Type=LP24; Cutoff=0.46; Reso=0.88; Env=0.62; Key Track=0.35; Vel Amp=0.55; Vel Cutoff=0.95; Level=0.62
+fx Distortion; Shape=0.8; Drive=12; Tone=9500; Mix=75; Output=-5
+fx EQ3; Low=-2; Mid=1; High=2
+fx Delay; Sync=5; Feedback=34; Tone=3800; Low Cut=350; Ping-Pong=70; Mix=9
+fx Reverb; Size=30; Decay=0.9; Damping=5000; Mix=6
+shape 1 Tide; mode loop; sync 4 bars; pol bi; p 0 0.5 2 -1; p 0.25 1 2 1; p 0.5 0.5 2 -1; p 0.75 0 2 1; p 1 0.5 0 0
+link Distortion.Tone < S1:-0.22
+pad src.Cutoff < x 0.46
+pad src.Reso < y 0.24
+pad src.Env < y 0.34
+pad src.Level < y -0.3
+macro 1 Decay 0
+link src.Decay < M1:0.34
+macro 2 Drive 0
+link Distortion.Drive < M2:0.45
+link Distortion.Output < M2:-0.19
+macro 3 Square 0
+link src.Shape < M3:0.333
+macro 4 Echo 0
+link Delay.Mix < M4:0.30
+link Delay.Feedback < M4:0.30

@@ -14,7 +14,7 @@
 //! que les liens et le module lisent depuis toujours (une instance compilee
 //! avant le canal vivant les a, ses liens tiennent) ; [`ALL`] : tous.
 
-use crate::model::{Div, Mode, Shape};
+use crate::model::{Div, Mode, Point, Seg, Shape};
 
 /// Le fichier, dans `Effects`.
 pub const FILE: &str = "FX Constellation - Shapes.jsfx";
@@ -201,6 +201,46 @@ pub const SETTINGS: [Field; 9] = [
     Field::Random,
     Field::Seed,
 ];
+
+/// LES POINTS QUE LE JSFX GARDE dans son etat (`@serialize`, 32 bits) : un
+/// chunk de piste les porte, l'API de REAPER ne les rend pas. Par slot, une
+/// forme aux reglages par defaut (les curseurs disent les siens, [`read`]),
+/// avec ses points, son point SUSTAIN et sa phase ; rien pour un slot
+/// illisible.
+pub fn points_of_ser(ser: &[u8]) -> Vec<Option<Shape>> {
+    const STRIDE: usize = 4 + crate::MAX_POINTS * 4;
+    let v: Vec<f64> = ser
+        .chunks_exact(4)
+        .map(|c| f64::from(f32::from_le_bytes([c[0], c[1], c[2], c[3]])))
+        .collect();
+    if v.first().is_none_or(|ver| *ver < 1.0) {
+        return Vec::new();
+    }
+    v[1..]
+        .chunks_exact(STRIDE)
+        .take(SLOTS)
+        .map(|s| {
+            let n = (s[1] + 0.5).floor();
+            if !(2.0..=crate::MAX_POINTS as f64).contains(&n) {
+                return None;
+            }
+            let pts: Vec<Point> = s[4..]
+                .chunks_exact(4)
+                .take(n as usize)
+                .map(|p| {
+                    // Un nombre ecrit sur 32 bits retrouve ses decimales.
+                    let q = |x: f64| (x * 1e6).round() / 1e6;
+                    Point::new(q(p[0]), q(p[1]), Seg::from_code(p[2], q(p[3])))
+                })
+                .collect();
+            let mut out = Shape::from_points(&pts);
+            out.sus = (s[2] + 0.5).floor().max(0.0) as usize;
+            out.phase = s[3];
+            out.validate();
+            Some(out)
+        })
+        .collect()
+}
 
 /// Les reglages d'une forme, relus des curseurs d'un slot (`get(f)` : la
 /// valeur brute du curseur) ; les points viennent d'ailleurs (la boite).

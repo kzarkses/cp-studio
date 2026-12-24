@@ -15,6 +15,7 @@ use cp_fxcview::panels::{
 };
 use cp_fxcview::{Act, Ctl, PadF, Pin, View};
 use cp_sys::fxc::Tk;
+use cp_sys::reaper::Reaper;
 use cp_sys::ui::{self, MenuEntry};
 use cp_ui::pop::{Out, Pop};
 
@@ -344,7 +345,12 @@ fn parse(s: Option<String>) -> Option<f64> {
 }
 
 /// Les cles de piste qu'un preset emporte (l'etat `CPS_FXC` a part).
-const PRESET_KEYS: [&str; 7] = [
+const PRESET_KEYS: [&str; 10] = [
+    // Ses formes (le JSFX garde leurs points, jamais leurs noms) et l'ampli
+    // dessine de CP Source.
+    cp_fxc::mods::TRACK_KEY,
+    cp_fxc::srcmod::AMP_KEY,
+    cp_fxc::srcamp::PRESET_KEY,
     keys::ROUTES,
     keys::DETACHED,
     keys::LAST,
@@ -353,6 +359,34 @@ const PRESET_KEYS: [&str; 7] = [
     cp_fxc::slots::seq::PARK,
     cp_fxc::slots::notes::PARK,
 ];
+
+/// Les presets : ceux de l'utilisateur, puis ceux d'usine
+/// (`cp_fxc::factory`), qu'un preset du meme nom cache. Rend les noms et
+/// combien sont a l'utilisateur.
+pub(crate) fn presets(r: &Reaper) -> (Vec<String>, usize) {
+    let mut v: Vec<String> = crate::fxc_sync::preset_dir(r)
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    n.strip_suffix(".fxc").map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by_key(|s| s.to_lowercase());
+    let n = v.len();
+    for f in cp_fxc::factory::names() {
+        if !v[..n].iter().any(|u| u.eq_ignore_ascii_case(f)) {
+            v.push(f.to_string());
+        }
+    }
+    (v, n)
+}
+
+/// Le sequenceur dans la chaine d'une piste.
+const SEQ_FILE: &str = "FX Constellation - Sequencer.jsfx";
 
 /// Un choix de menu : les identifiants de chaque famille.
 const M_SRC: u32 = 1000;
@@ -766,11 +800,7 @@ impl App {
             Ctl::StartSynth => self.fxc_start(true),
             Ctl::StartFx => self.fxc_start(false),
             Ctl::PresetPrev | Ctl::PresetNext => {
-                let list = self.fxc_preset_list();
-                if list.is_empty() {
-                    self.fxc_say("no preset yet");
-                    return;
-                }
+                let list = presets(&self.r).0;
                 let cur = list.iter().position(|n| *n == self.fxc.t.preset);
                 let n = list.len() as i64;
                 let i = match (cur, c == Ctl::PresetNext) {
@@ -3330,35 +3360,33 @@ impl App {
     // Les presets et les snapshots
     // -----------------------------------------------------------------------
 
-    pub(crate) fn fxc_preset_list(&self) -> Vec<String> {
-        let Some(dir) = crate::fxc_sync::preset_dir(&self.r) else {
-            return Vec::new();
-        };
-        let mut v: Vec<String> = std::fs::read_dir(dir)
-            .map(|rd| {
-                rd.flatten()
-                    .filter_map(|e| {
-                        let n = e.file_name().to_string_lossy().into_owned();
-                        n.strip_suffix(".fxc").map(str::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        v.sort_by_key(|s| s.to_lowercase());
-        v
-    }
-
     fn fxc_preset_path(&self, name: &str) -> Option<std::path::PathBuf> {
         crate::fxc_sync::preset_dir(&self.r).map(|d| d.join(file_name(name)))
     }
 
+    /// Le preset de l'utilisateur, relu de son fichier.
+    fn fxc_user_preset(&self, name: &str) -> Option<Preset> {
+        self.fxc_preset_path(name)
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| cp_fxc::preset::decode(&String::from_utf8_lossy(&b)))
+    }
+
+    /// Un preset par son nom, et s'il est d'usine : celui de l'utilisateur
+    /// d'abord.
+    fn fxc_preset_named(&self, name: &str) -> Option<(Preset, bool)> {
+        let own = self.fxc_user_preset(name).map(|p| (p, false));
+        own.or_else(|| {
+            let p = cp_fxc::preset::decode(cp_fxc::factory::text(name)?)?;
+            Some((p, true))
+        })
+    }
+
     pub(crate) fn fxc_read_preset(&mut self) {
-        self.fxc.preset = if self.fxc.t.preset.is_empty() {
+        let name = self.fxc.t.preset.clone();
+        self.fxc.preset = if name.is_empty() {
             None
         } else {
-            self.fxc_preset_path(&self.fxc.t.preset.clone())
-                .and_then(|p| std::fs::read(p).ok())
-                .and_then(|b| cp_fxc::preset::decode(&String::from_utf8_lossy(&b)))
+            self.fxc_preset_named(&name).map(|p| p.0)
         };
     }
 
@@ -3372,10 +3400,12 @@ impl App {
         let chunk = r.xc_chunk(t)?;
         let exts = PRESET_KEYS
             .iter()
-            .filter_map(|k| {
-                r.xc_track_ext(t, k)
-                    .filter(|v| !v.is_empty())
-                    .map(|v| (k.to_string(), v))
+            .filter_map(|&k| {
+                let v = match k {
+                    cp_fxc::mods::TRACK_KEY => Some(self.mods_for_preset(t)),
+                    k => r.xc_track_ext(t, k),
+                };
+                v.filter(|v| !v.is_empty()).map(|v| (k.to_string(), v))
             })
             .collect();
         Some(Preset {
@@ -3393,7 +3423,10 @@ impl App {
     /// sienne (les effets prennent des identifiants neufs, recales dans
     /// l'etat et les cles), ses cles, son etat. La piste n'est pas relue ici
     /// (`fxc_arrive` le fait, comme a l'ouverture d'un projet).
-    fn fxc_put_preset(&mut self, t: Tk, p: &Preset, name: &str) -> bool {
+    ///
+    /// `keep_seq` (un son d'usine, qui n'en a pas) : le sequenceur de la piste
+    /// reste, ses patterns et ses accords avec lui ; un sequenceur range aussi.
+    fn fxc_put_preset(&mut self, t: Tk, p: &Preset, name: &str, keep_seq: bool) -> bool {
         let r = self.r;
         let Some(chunk) = r.xc_chunk(t) else {
             return false;
@@ -3408,6 +3441,12 @@ impl App {
             }
             None => Vec::new(),
         };
+        if keep_seq {
+            let here = cp_fxc::chain::chain_lines(&chunk);
+            if let Some(s) = cp_fxc::chain::effect(&here, SEQ_FILE) {
+                inner = cp_fxc::chain::put_first(&inner, &s);
+            }
+        }
         let t0 = std::time::Instant::now();
         let role = self.chords_role(t);
         // Le texte de la piste, lu avant le fondu, porte son volume.
@@ -3421,6 +3460,9 @@ impl App {
         }
         self.chords_keep_role(t, role);
         for k in PRESET_KEYS {
+            if keep_seq && k == cp_fxc::slots::seq::PARK {
+                continue;
+            }
             let v = p
                 .exts
                 .get(k)
@@ -3428,6 +3470,8 @@ impl App {
                 .unwrap_or_default();
             r.xc_set_track_ext(t, k, &v);
         }
+        // Les slots de la chaine d'avant ne sont plus des copies de globaux.
+        r.xc_set_track_ext(t, cp_fxc::mods::MAP_KEY, "");
         let guid = r.xc_guid(t).unwrap_or_default();
         let mut st = p
             .state
@@ -3639,16 +3683,22 @@ impl App {
             return;
         };
         let preset = self.fxc.t.preset.clone();
-        if !self.fxc_put_preset(dst, &p, &preset) {
+        if !self.fxc_put_preset(dst, &p, &preset, false) {
             r.xc_undo_end("Move FX Constellation to a new track");
             self.fxc_say("REAPER refused the chain");
             return;
+        }
+        // La meme musique, le meme projet : ses copies des globaux le restent.
+        const SHAPES: [&str; 2] = [cp_fxc::mods::TRACK_KEY, cp_fxc::mods::MAP_KEY];
+        for k in SHAPES {
+            let v = r.xc_track_ext(src, k).unwrap_or_default();
+            r.xc_set_track_ext(dst, k, &v);
         }
         // La piste d'origine se vide : ses effets, son etat, ses cles.
         for i in (0..r.xc_fx_count(src)).rev() {
             r.xc_fx_delete(src, i);
         }
-        for k in PRESET_KEYS.iter().chain([&crate::fxc::PROJ]) {
+        for k in PRESET_KEYS.iter().chain(&SHAPES).chain([&crate::fxc::PROJ]) {
             r.xc_set_track_ext(src, k, "");
         }
         if r.xc_proj_ext(crate::fxc::PROJ, &src_guid).is_some() {
@@ -3668,11 +3718,7 @@ impl App {
             return;
         };
         // Une capture ne dit rien des snapshots : ceux du preset restent.
-        if let Some(old) = self
-            .fxc_preset_path(name)
-            .and_then(|f| std::fs::read(f).ok())
-            .and_then(|b| cp_fxc::preset::decode(&String::from_utf8_lossy(&b)))
-        {
+        if let Some(old) = self.fxc_user_preset(name) {
             p.snapshots = old.snapshots;
         }
         let Some(path) = self.fxc_preset_path(name) else {
@@ -3697,11 +3743,7 @@ impl App {
     /// Rappelle un preset : la chaine telle qu'elle etait (version 2), puis
     /// la piste relue comme a l'ouverture d'un projet.
     pub(crate) fn fxc_load_preset(&mut self, name: &str) {
-        let Some(p) = self
-            .fxc_preset_path(name)
-            .and_then(|f| std::fs::read(f).ok())
-            .and_then(|b| cp_fxc::preset::decode(&String::from_utf8_lossy(&b)))
-        else {
+        let Some((p, factory)) = self.fxc_preset_named(name) else {
             self.fxc_say(format!("Preset '{name}' not found"));
             return;
         };
@@ -3714,7 +3756,7 @@ impl App {
         r.xc_undo_begin();
         // L'ancien modele ne s'ecrit plus par-dessus le preset.
         self.fxc.dirty_at = None;
-        let ok = self.fxc_put_preset(t, &p, name);
+        let ok = self.fxc_put_preset(t, &p, name, factory);
         let guid = self.fxc.guid.clone();
         self.fxc.last_saved.clear();
         self.fxc_arrive(Some(t), guid);
@@ -3726,6 +3768,13 @@ impl App {
             let also = self.fxc_preset_sources();
             self.fxc_convert_sg(false, &also);
         }
+        // Tout se pose dans ce pas (les formes d'un vieux preset, reprises de
+        // leur JSFX, les liens, la table de CP Source et ses profondeurs) :
+        // ecrit au battement suivant, REAPER en ferait un pas de plus, et un
+        // premier Ctrl+Z ne rendrait rien ; et une piste sans ses formes
+        // jouait un instant sans modulation.
+        self.mods_tick();
+        self.fxc_sync_tick(false);
         r.xc_undo_end(&format!("Load FX Constellation preset: {name}"));
         self.fxc_count("preset_load");
         if ok {
@@ -4081,24 +4130,38 @@ impl App {
     }
 
     fn fxc_preset_menu(&mut self, x: f32, y: f32) {
-        let list = self.fxc_preset_list();
+        let (list, users) = presets(&self.r);
+        let cur = self.fxc.t.preset.clone();
+        // Les siens (dans un sous-menu s'ils sont nombreux), puis ceux
+        // d'usine sous leur titre.
+        let mut items: Vec<MenuEntry> = list
+            .iter()
+            .enumerate()
+            .map(|(i, n)| MenuEntry::check(100 + i as u32, n.clone(), *n == cur))
+            .collect();
+        let factory = items.split_off(users);
+        let mut loads = match items.len() {
+            0..=14 => items,
+            _ => vec![MenuEntry::Sub("Load".into(), items)],
+        };
+        if !factory.is_empty() {
+            if !loads.is_empty() {
+                loads.push(MenuEntry::Sep);
+            }
+            loads.push(MenuEntry::off("Factory".to_string()));
+            loads.extend(factory);
+        }
         if self.fxc_blank() {
             // Une piste sans WorkStation : charger, rien d'autre.
-            let mut e: Vec<MenuEntry> = list
-                .iter()
-                .enumerate()
-                .map(|(i, n)| MenuEntry::item(100 + i as u32, n.clone()))
-                .collect();
-            if e.is_empty() {
-                e.push(MenuEntry::off("no preset yet".to_string()));
-            }
+            let e = loads;
             let id = self.fxc_popup(x, y, &e);
             if let Some(n) = id.checked_sub(100).and_then(|i| list.get(i as usize)) {
                 self.fxc_load_preset(n);
             }
             return;
         }
-        let cur = self.fxc.t.preset.clone();
+        // Un son d'usine ne se renomme ni ne se supprime.
+        let own = list[..users].contains(&cur);
         let mut e = vec![
             MenuEntry::off(if cur.is_empty() {
                 "no preset".to_string()
@@ -4119,29 +4182,16 @@ impl App {
             MenuEntry::item(3, "Save as…"),
             MenuEntry::Sep,
         ];
-        let items: Vec<MenuEntry> = list
-            .iter()
-            .enumerate()
-            .map(|(i, n)| MenuEntry::check(100 + i as u32, n.clone(), *n == cur))
-            .collect();
-        if items.len() <= 24 {
-            e.extend(items);
-        } else {
-            e.push(MenuEntry::Sub("Load".into(), items));
-        }
+        e.extend(loads);
         e.push(MenuEntry::Sep);
-        e.push(MenuEntry::Item {
-            id: 4,
-            text: "Rename…".into(),
-            checked: false,
-            enabled: !cur.is_empty(),
-        });
-        e.push(MenuEntry::Item {
-            id: 5,
-            text: "Delete…".into(),
-            checked: false,
-            enabled: !cur.is_empty(),
-        });
+        for (id, text) in [(4, "Rename…"), (5, "Delete…")] {
+            e.push(MenuEntry::Item {
+                id,
+                text: text.into(),
+                checked: false,
+                enabled: own,
+            });
+        }
         match self.fxc_popup(x, y, &e) {
             1 => self.fxc_init(),
             6 => self.fxc_move_to_new_track(),

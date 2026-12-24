@@ -1,0 +1,27 @@
+#@ keys
+# Deux operateurs : un corps doux, une lame qui tinte ; la force mord.
+src Shape=0; A Level=0.85; A FM From=C; A FM Type=Phase; A FM=0.30
+src B On=1; B Shape=0; B Pitch=1; B Level=0; B FM From=C; B FM=0.22
+src C On=0; C Shape=0; C Pitch=0.5; C FM=0.35
+src Phase=Reset; Attack=0.06; Decay=0.80; Sustain=0; Release=0.40; Drive=0.10
+src Filter Type=LP; Cutoff=0.80; Reso=0; Env=0.14; Vel Amp=0.6; Vel Cutoff=0.65; Level=0.53
+fx EQ3; Low=1.5; Mid=-1.5; High=2; Low Freq=180; High Freq=3500
+fx Tremolo; Rate=4.6; Depth=26; Shape=10; Stereo=100
+fx Chorus; Rate=0.6; Depth=30; Delay=9; Stereo=90; Mix=18
+fx Reverb; Size=38; Decay=1.4; Damping=6000; Pre-delay=8; Mix=13
+shape 1 Tine; mode oneshot; ms 380; pol uni; p 0 1 0 -4; p 1 0 0 0
+shape 2 Bark; mode oneshot; ms 1400; pol uni; p 0 1 0 -4; p 1 0 0 0
+link src.B Level < S1:0.30 M1:0.0
+link src.A FM < S2:0.20 VEL:0.22:bi
+pad src.Cutoff < x 0.34
+pad Tremolo.Depth < y 0.52
+macro 1 Tine 0
+link src.B FM < M1:0.40
+link EQ3.High < M1:0.16
+macro 2 Bark 0
+link src.Drive < M2:0.45
+macro 3 Chorus 0
+link Chorus.Mix < M3:0.45
+macro 4 Room 0
+link Reverb.Mix < M4:0.36
+link Reverb.Decay < M4:0.24

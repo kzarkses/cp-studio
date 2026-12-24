@@ -73,6 +73,51 @@ impl App {
             "blank" => self.fxc_selftest_blank(),
             "ampsrc" => self.fxc_selftest_ampsrc(),
             "batch" => self.fxc_selftest_batch(),
+            // L'atelier des sons d'usine (`fxc_usine`).
+            "usine" => {
+                let text = r.ext_get(SECTION, "usine").unwrap_or_default();
+                match self.fxc_usine_build(&text) {
+                    Ok(()) => "ok".into(),
+                    Err(e) => format!("err {e}"),
+                }
+            }
+            x if x.starts_with("factory_load:") => {
+                self.fxc_load_preset(&x["factory_load:".len()..]);
+                "ok".into()
+            }
+            // Un sequenceur a soi (une melodie), un global : ce qu'un son
+            // d'usine trouve sur une piste deja travaillee.
+            "seq_put" => {
+                self.fxc_seq_add();
+                if let (Some(t), Some(fx)) = (self.fxc.tk, self.fxc.chain.find(FxKind::Seq)) {
+                    for (k, v) in [3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0].iter().enumerate() {
+                        r.xc_set_raw(t, fx, panels::lane_base(1) + k, *v);
+                    }
+                }
+                self.mods_add(cp_fxc::mods::Cat::Global);
+                "ok".into()
+            }
+            "factory" => self.fxc_selftest_factory(),
+            "factory_state" => self.fxc_selftest_factory_state(),
+            // Une variation musicale du son charge, tout compris.
+            "factory_roll" => {
+                use cp_fxc::rollall::{Area, Mode};
+                let mut s = cp_fxc::roll::Settings {
+                    mode: Mode::Variation,
+                    ..Default::default()
+                };
+                for a in [Area::Src, Area::Shp, Area::Mac, Area::Pad] {
+                    s.set_area(a, true);
+                }
+                let his = std::mem::replace(&mut self.fxc.roll, s.into());
+                self.fxc_roll(None);
+                self.fxc.roll = his;
+                "ok".into()
+            }
+            "usine_text" => match self.fxc_usine_text() {
+                Ok(s) => s,
+                Err(e) => format!("err {e}"),
+            },
             "kinds" => self.fxc_selftest_kinds(),
             "laws" => self.fxc_selftest_laws(),
             "chordpad" => self.fxc_selftest_chords(),
@@ -217,6 +262,146 @@ impl App {
             s => format!("unknown step {s}"),
         };
         r.ext_set(SECTION, "selftest_fxc", &out, false);
+    }
+
+    /// LES SONS D'USINE, un par un, sur une piste qui a deja sa melodie : la
+    /// chaine entiere, chaque lien en place, les formes sous leur nom, la
+    /// melodie gardee ; et un seul Ctrl+Z rend la piste d'avant.
+    fn fxc_selftest_factory(&mut self) -> String {
+        const TUNE: [f64; 8] = [3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0];
+        let r = self.r;
+        let Some(t) = self.fxc.tk else {
+            return "factory FAIL no_track".into();
+        };
+        let start = self.r.xc_fx_count(t);
+        r.xc_undo_begin();
+        if self.fxc.chain.find(FxKind::Seq).is_none() {
+            self.fxc_seq_add();
+        }
+        if let Some(fx) = self.fxc.chain.find(FxKind::Seq) {
+            for (k, v) in TUNE.iter().enumerate() {
+                r.xc_set_raw(t, fx, panels::lane_base(1) + k, *v);
+            }
+        }
+        r.xc_undo_end("CPC test: a tune");
+        // La chaine, la melodie, les formes de la piste.
+        let now = |a: &App| {
+            let fx: Vec<String> = (0..r.xc_fx_count(t)).map(|i| r.xc_fx_name(t, i)).collect();
+            let seq = a.fxc.chain.find(FxKind::Seq).map(|fx| {
+                let at = panels::lane_base(1);
+                [0, 1, 2, 3, 4, 5, 6, 7].map(|k| r.xc_get_raw(t, fx, at + k).0)
+            });
+            let own = r
+                .xc_track_ext(t, cp_fxc::mods::TRACK_KEY)
+                .unwrap_or_default();
+            (fx, seq, own)
+        };
+        let undo = |a: &mut App| {
+            // 40029 : annuler.
+            r.main_on_command(40029);
+            a.fxc_scan_chain();
+            a.fxc_reload_if_changed();
+            a.mods_tick();
+        };
+        let before = now(self);
+        let t0 = std::time::Instant::now();
+        let mut bad: Vec<String> = Vec::new();
+        for name in cp_fxc::factory::names() {
+            self.fxc_load_preset(name);
+            let (fx, seq, _) = now(self);
+            let want = cp_fxc::factory::text(name)
+                .and_then(cp_fxc::preset::decode)
+                .and_then(|p| p.chain)
+                .map_or(0, |c| cp_fxc::chain::fx_ids(&c).len());
+            let (good, wrong) = self.fxc_test_links(t);
+            let own = self.own_of_track(t);
+            let named = |m: &cp_fxc::mods::Own| m.shape.is_none() || !m.name.starts_with("Shape ");
+            let mut miss = |ok: bool, what: String| {
+                if !ok {
+                    bad.push(format!("{}:{what}", name.replace(' ', "_")));
+                }
+            };
+            miss(fx.len() == want + 1, format!("chain{}/{want}", fx.len()));
+            miss(seq == Some(TUNE), "tune".into());
+            miss(good >= 8 && wrong == 0, format!("links{good}/{wrong}"));
+            miss(
+                !own.list.is_empty() && own.list.iter().all(named),
+                "shapes".into(),
+            );
+            miss(self.fxc.t.preset == *name, "name".into());
+            undo(self);
+            miss(now(self) == before, "undo".into());
+        }
+        let ms = t0.elapsed().as_millis();
+        undo(self);
+        let back = r.xc_fx_count(t) == start;
+        format!(
+            "factory n={} back={} ms={ms} bad={}",
+            cp_fxc::factory::names().count(),
+            back as u8,
+            if bad.is_empty() {
+                "-".to_string()
+            } else {
+                bad.join(",")
+            }
+        )
+    }
+
+    /// Les liens du plan tels que REAPER les tient : (en place, non).
+    fn fxc_test_links(&self, t: Tk) -> (usize, usize) {
+        use cp_fxc::links::LSrc;
+        let (mut good, mut bad) = (0, 0);
+        for l in &self.fxc.plan.links {
+            let c = self.fxc_cur(t, l.fx, l.param);
+            let right = c.active()
+                && match l.src {
+                    LSrc::Fx { fx, param } => c.at() == (fx as i32, param as i32),
+                    LSrc::Midi { .. } => c.at().0 == -100,
+                };
+            *(if right { &mut good } else { &mut bad }) += 1;
+        }
+        (good, bad)
+    }
+
+    /// Ce que la piste tient apres un preset : ses formes (nom, points), son
+    /// sequenceur (les pas de PITCH), ses copies de globaux, l'ampli dessine,
+    /// et chaque lien du plan compare a celui de REAPER.
+    fn fxc_selftest_factory_state(&mut self) -> String {
+        let r = self.r;
+        let Some(t) = self.fxc.tk else {
+            return "no track".into();
+        };
+        let own = self.own_of_track(t);
+        let shapes: Vec<String> = own
+            .list
+            .iter()
+            .filter_map(|m| {
+                let s = m.shape.as_ref()?;
+                let last = s.points().get(s.points().len().saturating_sub(2))?;
+                Some(format!("{}:{}:{:.2}", m.name, s.points().len(), last.y))
+            })
+            .collect();
+        let seq = self
+            .fxc
+            .chain
+            .find(FxKind::Seq)
+            .map_or(String::new(), |fx| {
+                let at = panels::lane_base(1);
+                let v = (0..8).map(|k| format!("{:.0}", r.xc_get_raw(t, fx, at + k).0));
+                v.collect::<Vec<_>>().join(",")
+            });
+        let (good, bad) = self.fxc_test_links(t);
+        let key = |k: &str| r.xc_track_ext(t, k).unwrap_or_default();
+        format!(
+            "preset={} fx={} shapes=[{}] seq=[{seq}] map=[{}] amp={} links={good} bad={bad} inner={} from={}",
+            self.fxc.t.preset.replace(' ', "_"),
+            r.xc_fx_count(t),
+            shapes.join(" "),
+            key(cp_fxc::mods::MAP_KEY),
+            !key(cp_fxc::srcmod::AMP_KEY).is_empty() as u8,
+            self.fxc.plan.internal.len(),
+            self.fxc.preset.is_some() as u8,
+        )
     }
 
     /// Une source posee fait tourner les images sans la souris : un LFO lache

@@ -71,6 +71,19 @@ impl App {
             .unwrap_or_default();
     }
 
+    /// Les modulateurs qu'un preset emporte : ceux de la piste, et ses copies
+    /// des globaux, devenues siennes (un autre projet n'a pas ces globaux).
+    /// Vide : aucun.
+    pub(crate) fn mods_for_preset(&self, t: Tk) -> String {
+        let mut own = self.own_of_track(t);
+        for (id, slot) in self.mods_map(t).pairs {
+            if let Some(g) = self.fxc.mods.get(id) {
+                own.add_named(slot, &g.name, g.shape.clone());
+            }
+        }
+        own.to_text()
+    }
+
     /// Ceux de la piste montree, ecrits (l'annulation les ramene).
     pub(crate) fn own_save(&mut self) {
         if let Some(t) = self.fxc.tk {
@@ -209,7 +222,7 @@ impl App {
     }
 
     /// Les modulateurs ont change : les lignes, la vue, les liens.
-    fn mods_changed(&mut self) {
+    pub(crate) fn mods_changed(&mut self) {
         self.mods_refresh_rows();
         self.fxc_changed();
     }
@@ -900,6 +913,18 @@ impl App {
             self.mods_refresh_rows();
             return;
         };
+        // Une annulation vient de changer la chaine : elle se relit, et l'etat
+        // de la piste avec, avant toute reprise. Sinon les curseurs d'un
+        // autre effet passaient pour des slots allumes, et le modele d'avant
+        // se gardait par-dessus celui que l'annulation ramene.
+        if self.fxc_quick_sig(t) != self.fxc.sig {
+            self.fxc_scan_chain();
+            self.fxc.links_dirty = true;
+            if self.fxc.dirty_at.is_none() {
+                self.fxc_reload_if_changed();
+            }
+            self.fxc_read_shapes(true);
+        }
         let fx = self.shapes_fx_of(t);
         let mut map = self.mods_map(t);
         // Une copie d'un global disparu s'oublie (son slot, allume, est
@@ -916,8 +941,12 @@ impl App {
         if !self.fxc.shape_migrate {
             let lit = fx.map(|f| self.shapes_lit(t, f)).unwrap_or_default();
             let used = mods::used_sources(&self.fxc.t);
+            let kept = std::cell::OnceCell::new();
             let shape_of = |s: u8| match fx {
-                Some(f) => self.shape_of_slot(t, f, s),
+                Some(f) => {
+                    let kept = kept.get_or_init(|| self.shape_points_kept(t, f));
+                    self.shape_of_slot(t, f, s, kept)
+                }
                 None => Shape::default(),
             };
             let mut own = self.fxc.own.clone();

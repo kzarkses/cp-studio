@@ -1,0 +1,29 @@
+#@ lead
+# Sept scies, sept autres une octave plus haut, une au centre.
+src Shape=0.667; Voices=1; Detune=0.42; A Spread=1; A Level=0.85
+src B On=1; B Shape=0.667; B Voices=1; B Detune=0.36; B Pitch=0.75; B Spread=1; B Level=0.36
+src C On=1; C Shape=0.8; C Pitch=0.25; C Level=0.34
+src Phase=Random; Attack=0.10; Decay=0.5; Sustain=0.85; Release=0.42; Drive=0.08
+src Filter Type=LP; Cutoff=0.88; Reso=0.12; Env=0.06; Key Track=0.3; Vel Amp=0.4; Vel Cutoff=0.6; Level=0.6; Anti-Alias=High
+fx EQ3; Low=-10; Mid=-1; High=2.5; Low Freq=110; High Freq=5000
+fx Compressor; Threshold=-20; Ratio=2.5; Attack=12; Release=140; Makeup=2
+fx Gain; Gain=0
+fx Delay; Sync=5; Feedback=30; Tone=5500; Low Cut=400; Ping-Pong=80; Mix=14
+fx Reverb; Size=62; Decay=2.6; Damping=7500; Pre-delay=22; Mix=20
+shape 1 Vibrato; mode trigger; hz 5.4; sync off; pol bi; p 0 0.5 2 -1; p 0.25 1 2 1; p 0.5 0.5 2 -1; p 0.75 0 2 1; p 1 0.5 0 0
+shape 2 Pump; mode loop; sync 1/4; pol uni; p 0 1 0 0; p 0.06 1 0 -3; p 0.75 0 0 0; p 1 0 0 0
+pad src.Cutoff < x 0.40
+pad src.Detune < y 0.50
+pad src.B Detune < y 0.50
+pad Reverb.Mix < y 0.24
+macro 1 Vibrato 0
+link src.A Fine < S1:0.0[M1:0.28]
+link src.B Fine < S1:0.0[M1:0.28]
+link src.C Fine < S1:0.0[M1:0.28]
+macro 2 Pump 0
+link Gain.Gain < S2:0.0[M2:-0.40]
+macro 3 Octave 0
+link src.B Level < M3:0.40
+macro 4 Echo 0
+link Delay.Mix < M4:0.26
+link Delay.Feedback < M4:0.28

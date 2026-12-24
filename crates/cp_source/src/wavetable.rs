@@ -104,11 +104,17 @@ impl Wavetable {
 /// Les niveaux : 2^h harmoniques, h = 0..=10 (10 : l'image entiere).
 pub(crate) const WT_LEVELS: usize = 11;
 const ROW: usize = WT_LEN + 1;
+use crate::dsp::WARP_ROWS;
 
 /// Les images de la table d'ondes en niveaux sans repliement.
 pub(crate) struct WtMips {
     /// `[image][niveau][WT_LEN + 1]` (un point de garde pour l'interpolation).
     data: Vec<f32>,
+    /// `[image][niveau][WARP_ROWS]` : la moyenne de l'image lue par une phase
+    /// gauchie. WARP serre la lecture d'un cote de l'onde : le son montait
+    /// d'autant (0,39 sur un accord tenu), la place etait perdue et chaque
+    /// depart de note faisait un « poc ».
+    means: Vec<f32>,
 }
 
 /// Les niveaux de la table integree, batis au premier appel (hors du fil
@@ -144,7 +150,39 @@ impl WtMips {
                 data[base + n] = r2[0] as f32;
             }
         }
-        WtMips { data }
+        let mut m = WtMips {
+            data,
+            means: Vec::new(),
+        };
+        let tabs = crate::dsp::tables();
+        let bent: Vec<Vec<f64>> = (0..WARP_ROWS)
+            .map(|k| {
+                let w = k as f64 / (WARP_ROWS - 1) as f64;
+                (0..n)
+                    .map(|i| tabs.warp((i as f64 + 0.5) / n as f64, w))
+                    .collect()
+            })
+            .collect();
+        for f in 0..t.frames.len() {
+            for h in 0..WT_LEVELS {
+                for row in &bent {
+                    let sum: f64 = row.iter().map(|&q| m.read(f, h, q)).sum();
+                    m.means.push((sum / n as f64) as f32);
+                }
+            }
+        }
+        m
+    }
+
+    /// La moyenne de l'image `f` au niveau `h`, lue par une phase gauchie de
+    /// `w` (0..1) : ce qu'il faut lui oter pour qu'elle reste centree.
+    #[inline]
+    pub fn mean(&self, f: usize, h: usize, w: f64) -> f64 {
+        let r = w.clamp(0.0, 1.0) * (WARP_ROWS - 1) as f64;
+        let ri = (r as usize).min(WARP_ROWS - 2);
+        let b = (f * WT_LEVELS + h) * WARP_ROWS + ri;
+        let a = self.means[b] as f64;
+        a + (self.means[b + 1] as f64 - a) * (r - ri as f64)
     }
 
     /// L'image `f` au niveau `h`, a la phase `ph` (0..1), interpolee.
@@ -241,6 +279,30 @@ mod tests {
         fft(&mut re, &mut im, true);
         for (a, b) in re.iter().zip(&orig) {
             assert!((a - b).abs() < 1e-12);
+        }
+    }
+
+    /// WARP deplace la phase, jamais le centre de l'onde.
+    #[test]
+    fn a_warped_frame_stays_centred() {
+        let m = mips();
+        let tabs = crate::dsp::tables();
+        for f in 0..crate::WT_FRAMES {
+            for w in [0.1, 0.33, 0.5, 0.77, 1.0] {
+                let n = 4096;
+                let (mut raw, mut sum) = (0.0, 0.0);
+                for i in 0..n {
+                    let x = m.read(f, 6, tabs.warp((i as f64 + 0.5) / n as f64, w));
+                    raw += x;
+                    sum += x - m.mean(f, 6, w);
+                }
+                assert!(
+                    (sum / n as f64).abs() < 0.004,
+                    "image {f} warp {w} : {:.4} (sans la moyenne {:.3})",
+                    sum / n as f64,
+                    raw / n as f64
+                );
+            }
         }
     }
 

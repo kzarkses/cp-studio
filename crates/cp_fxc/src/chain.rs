@@ -98,6 +98,75 @@ pub fn with_chain(chunk: &str, inner: &[String]) -> String {
     s
 }
 
+/// Le rang de la ligne ou commence chaque effet (`BYPASS`, hors de tout
+/// bloc).
+fn starts(inner: &[String]) -> Vec<usize> {
+    let mut depth = 0usize;
+    let mut out = Vec::new();
+    for (i, l) in inner.iter().enumerate() {
+        if opens(l) {
+            depth += 1;
+        } else if closes(l) {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 && first_word(l) == "BYPASS" {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// Les lignes d'un effet JSFX de la chaine (`file` : son fichier), tel qu'il
+/// est : son etat, son identifiant. Ses liens restent (`<PROGRAMENV`, qui
+/// nomment des effets de CETTE chaine).
+pub fn effect(inner: &[String], file: &str) -> Option<Vec<String>> {
+    let at = starts(inner);
+    let k = at.iter().enumerate().find_map(|(k, &s)| {
+        let head = inner.get(s + 1)?;
+        (first_word(head) == "<JS" && head.contains(file)).then_some(k)
+    })?;
+    let end = at.get(k + 1).copied().unwrap_or(inner.len());
+    let mut out = Vec::new();
+    let mut inside = 0usize;
+    for l in &inner[at[k]..end] {
+        if inside > 0 || first_word(l) == "<PROGRAMENV" {
+            inside = (inside + opens(l) as usize).saturating_sub(closes(l) as usize);
+            continue;
+        }
+        out.push(l.clone());
+    }
+    Some(out)
+}
+
+/// La chaine avec cet effet en tete : les liens des autres nomment leur
+/// source par sa place, qui avance d'un rang.
+pub fn put_first(inner: &[String], effect: &[String]) -> Vec<String> {
+    let at = starts(inner).first().copied().unwrap_or(inner.len());
+    let mut out = inner[..at].to_vec();
+    out.extend_from_slice(effect);
+    out.extend(inner[at..].iter().map(|l| moved(l, 1)));
+    out
+}
+
+/// Un lien (`PLINK echelle place:ecart curseur decalage`) dont la source a
+/// avance de `by` places ; l'ecart entre les deux effets ne change pas. Un
+/// lien MIDI (place negative) reste.
+fn moved(l: &str, by: i64) -> String {
+    if first_word(l) != "PLINK" {
+        return l.to_string();
+    }
+    let mut w: Vec<String> = l.split(' ').map(str::to_string).collect();
+    if let Some(p) = w.get_mut(2) {
+        let (a, rest) = match p.split_once(':') {
+            Some((a, b)) => (a.to_string(), format!(":{b}")),
+            None => (p.clone(), String::new()),
+        };
+        if let Some(n) = a.parse::<i64>().ok().filter(|n| *n >= 0) {
+            *p = format!("{}{rest}", n + by);
+        }
+    }
+    w.join(" ")
+}
+
 /// Les identifiants des effets (`FXID {...}`), dans l'ordre de la chaine.
 pub fn fx_ids(inner: &[String]) -> Vec<String> {
     inner
@@ -241,6 +310,47 @@ FILE \"a.wav\"
 >
 >
 ";
+
+    /// Un son d'usine garde le sequenceur de la piste : il passe en tete, tel
+    /// quel, sans ses liens ; ceux des autres suivent leur source.
+    #[test]
+    fn an_effect_moves_to_the_head_of_another_chain() {
+        let from = chain_lines(TRACK);
+        let seq = effect(&from, "FX Constellation - Sequencer.jsfx").unwrap();
+        assert_eq!(seq.first().map(String::as_str), Some("BYPASS 0 0 0"));
+        assert!(seq.contains(&"AAAA".to_string()) && seq.contains(&"FXID {A}".to_string()));
+        assert!(!seq.iter().any(|l| l.contains("Delay")));
+        assert!(effect(&from, "Nothing.jsfx").is_none());
+
+        let to = put_first(&from, &seq);
+        assert_eq!(fx_ids(&to), ["{A}", "{A}", "{B}"]);
+        assert_eq!(to[0], "WNDRECT 1 2 3 4");
+        // B etait mene par l'effet 0 (un rang plus haut) : il est au rang 1.
+        assert!(to.contains(&"PLINK -0.2 1:1 3 -0.5 \"\"".to_string()));
+        assert_eq!(put_first(&[], &seq), seq);
+
+        // Les liens de l'effet repris restent la-bas.
+        let linked: Vec<String> = [
+            "BYPASS 0 0 0",
+            "<JS S.jsfx \"\"",
+            "1",
+            ">",
+            "FXID {S}",
+            "<PROGRAMENV 3 0 \"Rate\"",
+            "PLINK 1 2:2 0 0 \"\"",
+            ">",
+            "WAK 0 0",
+        ]
+        .map(String::from)
+        .to_vec();
+        let s = effect(&linked, "S.jsfx").unwrap();
+        assert_eq!(s.len(), 6);
+        assert_eq!(s.last().map(String::as_str), Some("WAK 0 0"));
+        assert_eq!(
+            moved("PLINK 1 -100:0 11 0 \"\"", 1),
+            "PLINK 1 -100:0 11 0 \"\""
+        );
+    }
 
     #[test]
     fn the_chain_is_read_whole_and_nothing_else() {

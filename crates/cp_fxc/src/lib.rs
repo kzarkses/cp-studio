@@ -40,6 +40,7 @@ pub mod batch;
 pub mod chain;
 pub mod chords;
 pub mod convert;
+pub mod factory;
 pub mod house;
 pub mod init;
 pub mod jsfx;

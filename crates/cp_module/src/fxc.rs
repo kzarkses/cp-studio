@@ -646,6 +646,12 @@ impl App {
                 }
             }
         }
+        // Ses formes, lues avant que les liens ne s'ecrivent (et apres le
+        // modele, qui tient la base d'un reglage mene) : sans elles, tout
+        // slot passe pour eteint, et CP Source recevait une table vide, puis
+        // la vraie (un trou de modulation, et un pas d'annulation de trop).
+        self.fxc_read_shapes(true);
+        self.mods_refresh_rows();
         // Un Init de cette piste annule pendant qu'une autre etait montree :
         // la vue retrouve ce qu'il avait oublie.
         let state = self.fxc.last_saved.clone();

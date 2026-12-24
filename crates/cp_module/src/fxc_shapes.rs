@@ -1349,10 +1349,28 @@ impl App {
         self.fxc.shape_migrate = self.fxc_has_old_mods();
     }
 
-    /// Les modulateurs de la piste montree (TrackMods) dont le JSFX ne tient
-    /// pas la forme : les slots allumes qu'aucune forme ne tient.
-    pub(crate) fn shape_of_slot(&self, t: Tk, fx: usize, n: u8) -> Shape {
-        self.shape_get(t, fx, n as usize, &Shape::default())
+    /// La forme d'un slot allume qu'aucun modulateur de la piste ne tient (une
+    /// chaine collee, un preset d'avant qu'il ne porte les formes) : ses
+    /// reglages des curseurs, ses points de l'etat que l'effet garde
+    /// (`shape_points_kept`).
+    pub(crate) fn shape_of_slot(&self, t: Tk, fx: usize, n: u8, kept: &[Option<Shape>]) -> Shape {
+        let from = kept
+            .get(n as usize - 1)
+            .cloned()
+            .flatten()
+            .unwrap_or_default();
+        self.shape_get(t, fx, n as usize, &from)
+    }
+
+    /// Les points que le JSFX Shapes garde dans le projet, par slot : le
+    /// chunk de la piste, lu une fois (une reprise est rare).
+    pub(crate) fn shape_points_kept(&self, t: Tk, fx: usize) -> Vec<Option<Shape>> {
+        let guid = self.r.xc_fx_guid(t, fx).unwrap_or_default();
+        self.r
+            .xc_chunk(t)
+            .and_then(|c| cp_fxc::chain::js_ser(&cp_fxc::chain::chain_lines(&c), &guid))
+            .map(|ser| sj::points_of_ser(&ser))
+            .unwrap_or_default()
     }
 
     /// Les modulateurs de la piste montree, relus (pour un appel qui n'a

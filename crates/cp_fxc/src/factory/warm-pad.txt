@@ -1,0 +1,34 @@
+#@ pad
+# Le polyphonique analogique : lent, large, jamais tout a fait juste.
+src Shape=0.667; Voices=0.6667; Detune=0.30; A Spread=1; A Level=0.70
+src B On=1; B Shape=0.90; B Voices=0.3333; B Detune=0.26; B Fine=0.53; B Spread=0.8; B Level=0.45
+src C On=1; C Shape=0.40; C Pitch=0.25; C Level=0.45
+src Phase=Free; Attack=0.50; Decay=0.7; Sustain=0.8; Release=0.66; Drive=0.12
+src Filter Type=LP24; Cutoff=0.60; Reso=0.16; Env=0.20; Key Track=0.35; Vel Amp=0.4; Vel Cutoff=0.6; Level=0.55
+fx EQ3; Low=-3; Mid=0; High=2; Low Freq=160; High Freq=4000
+fx Ensemble; Rate=0.42; Detune=46; Delay=14; Stereo=100; Mix=46
+fx Phaser; Rate=0.07; Depth=60; Center=900; Feedback=18; Stages=4; Stereo=70; Mix=22
+fx Reverb; Size=78; Decay=4.6; Damping=5200; Pre-delay=26; Mix=30
+shape 1 Breath; mode loop; hz 0.09; sync off; pol bi; p 0 0.5 2 -1; p 0.25 1 2 1; p 0.5 0.5 2 -1; p 0.75 0 2 1; p 1 0.5 0 0
+shape 2 Wander; mode loop; hz 0.5; sync off; pol bi; rnd 1; p 0 0.5 2 0; p 1 0.5 0 0
+link src.B Shape < S1:0.30
+link src.Reso < S1:0.14
+link src.B Fine < S2:0.05
+link src.A Fine < S2:-0.04
+pad src.Cutoff < x 0.42
+pad src.Shape < y 0.40
+pad Phaser.Mix < y 0.44
+pad Ensemble.Detune < y 0.6
+pad src.Detune < y 0.36
+macro 1 Air 0
+link src.A Noise < M1:0.55
+link src.Env < M1:0.22
+link EQ3.High < M1:0.20
+macro 2 Slow 0
+link src.Attack < M2:0.26
+link src.Release < M2:0.22
+macro 3 Sub 0
+link src.C Level < M3:0.45
+macro 4 Space 0
+link Reverb.Mix < M4:0.26
+link Reverb.Decay < M4:0.22
