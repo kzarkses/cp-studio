@@ -10,9 +10,21 @@
 //! LE CONTRAT : le module pousse le son (`Source::push`) puis, a l'image,
 //! `View::advance` et `View::draw`. La vue ne demande jamais rien a REAPER.
 
+#![allow(clippy::too_many_arguments)]
+
+mod ana;
+mod chrome;
+mod fft;
+mod lay;
 pub mod mini;
+mod px;
 mod src;
+mod tone;
 mod view;
+mod vis;
+
+#[cfg(test)]
+mod tests;
 
 pub use src::{Beat, Source};
 pub use view::View;
@@ -91,15 +103,28 @@ pub enum Act {
     Watch(Vec<u32>),
     /// La liste entiere des pistes, sous ce point (celles qui n'ont pas tenu
     /// dans la barre) ; `add` : par-dessus la premiere (Ctrl).
-    Tracks { x: f32, y: f32, add: bool },
+    Tracks {
+        x: f32,
+        y: f32,
+        add: bool,
+    },
     /// Entrer dans le plein ecran de l'ecran, ou en sortir.
     Full(bool),
     /// Ce que la vue garde a change ([`View::text`]) : l'ecrire.
     Keep,
     /// Le menu de la fenetre (ou elle vit), a ce point.
-    PlaceMenu { x: f32, y: f32 },
+    PlaceMenu {
+        x: f32,
+        y: f32,
+    },
     /// Son choix.
     PlacePick(u32),
     /// Remettre a zero la sonie totale et la crete.
     ResetLoudness,
+    /// L'onglet de cette vue est tire hors de sa barre (la vue change de
+    /// docker), un autre onglet est choisi, un onglet se ferme : les trois
+    /// gestes de `cp_harmonyview`.
+    DockGrab,
+    DockSwitch(usize),
+    DockClose(usize),
 }
