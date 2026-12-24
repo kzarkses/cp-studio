@@ -55,6 +55,9 @@ pub struct SelfTest {
     keys_step: u8,
     /// Harmony : le dernier etat de ses sons journalise.
     hmy_seen: Option<String>,
+    /// Les kits d'usine a poser, et ou on en est.
+    smp_kits: Vec<String>,
+    smp_at: usize,
     /// La piste de l'auto-test du navigateur d'effets (effacee a la fin).
     fxb_track: Option<String>,
     /// La mesure du silence de l'arrangement (lanes fixes) : sa piste, la
@@ -248,6 +251,8 @@ pub fn requested() -> Option<SelfTest> {
         ui_at: None,
         keys_step: 0,
         hmy_seen: None,
+        smp_kits: Vec::new(),
+        smp_at: 0,
         fxb_track: None,
         hush: None,
         hush_peak: 0.0,
@@ -1870,10 +1875,109 @@ impl SelfTest {
                     pk > 0.01,
                     format!("Sampler : un pad joue sonne dans sa piste ({st})"),
                 );
+                act("kits");
+                let st = out();
+                let names = field(&st, "names");
+                self.smp_kits = names.split(',').map(str::to_string).collect();
+                // Les six synthetises sont toujours la ; Studio et Jazz
+                // viennent avec `cargo xtask install`.
+                self.say(
+                    self.smp_kits.len() >= 6 && field(&st, "offer") != "0",
+                    format!("Sampler : les kits d'usine ({st})"),
+                );
+                act("kit_track");
+                let st = out();
+                self.say(
+                    field(&st, "made") == "1"
+                        && field(&st, "preset") == "Eight"
+                        && field(&st, "undone") == "1",
+                    format!("Sampler : une piste neuve avec un kit, en un pas d'annulation ({st})"),
+                );
+                self.keys_step = 3;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // Les kits l'un apres l'autre, comme avec les fleches : poser ...
+            3 => {
+                let Some(name) = self.smp_kits.get(self.smp_at).cloned() else {
+                    act("undo");
+                    self.keys_step = 5;
+                    self.ui_at = Some(Instant::now());
+                    return false;
+                };
+                act(&format!("kit:{name}"));
+                let st = out();
+                if field(&st, "hidden") == "1" {
+                    // Un preset de l'utilisateur porte ce nom : pas le notre.
+                    self.smp_kits.remove(self.smp_at);
+                    return false;
+                }
+                self.say(
+                    field(&st, "preset") == name
+                        && field(&st, "files") == "16"
+                        && field(&st, "step") == "1",
+                    format!("Sampler : le kit {name} pose, ses 16 fichiers la ({st})"),
+                );
+                self.keys_step = 4;
+                self.ui_at = Some(Instant::now());
+                false
+            }
+            // ... puis attendre que l'effet ait lu CETTE boite et ses sons.
+            4 | 6 => {
+                if t < 0.1 {
+                    return false;
+                }
+                act("state");
+                let st = out();
+                let want = if self.keys_step == 4 { "65535" } else { "1" };
+                let ok = field(&st, "loaded") == want
+                    && field(&st, "errors") == "0"
+                    && (self.keys_step == 6 || field(&st, "seen") == field(&st, "rev"));
+                if !ok && t < 5.0 {
+                    return false;
+                }
+                if self.keys_step == 4 {
+                    let name = &self.smp_kits[self.smp_at];
+                    let what =
+                        format!("Sampler : l'effet a lu les 16 sons de {name} ({t:.1} s ; {st})");
+                    self.say(ok, what);
+                    self.smp_at += 1;
+                    self.keys_step = 3;
+                    return false;
+                }
+                self.say(
+                    ok,
+                    format!(
+                        "Sampler : tout annule, l'effet rejoue le son d'avant ({t:.1} s ; {st})"
+                    ),
+                );
                 act("clean");
                 let st = out();
                 self.say(st.starts_with("cleaned"), format!("Sampler : {st}"));
                 true
+            }
+            // Un Ctrl+Z : le kit d'avant. Les autres : le son seul du debut.
+            5 => {
+                if t < 0.3 {
+                    return false;
+                }
+                let st = out();
+                let before = self.smp_kits.len().checked_sub(2);
+                let before = before.map_or("-", |i| self.smp_kits[i].as_str());
+                let ok = field(&st, "n") == "1" && field(&st, "preset") == before;
+                self.say(
+                    ok,
+                    format!("Sampler : un Ctrl+Z rend le kit d'avant ({st})"),
+                );
+                act("undo_all");
+                let st = out();
+                self.say(
+                    field(&st, "preset") == "-" && field(&st, "sounds") == "1",
+                    format!("Sampler : les autres kits annules un par un ({st})"),
+                );
+                self.keys_step = 6;
+                self.ui_at = Some(Instant::now());
+                false
             }
             _ => true,
         }

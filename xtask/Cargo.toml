@@ -6,5 +6,8 @@ version.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[dependencies]
+cp_drums = { path = "../crates/cp_drums" }
+
 [lints]
 workspace = true

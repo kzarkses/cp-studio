@@ -179,6 +179,18 @@ fn run() -> Result<(), String> {
             &built.join(dll),
         )?;
     }
+    // Les kits de batterie enregistres : du depot s'ils ne sont pas deja la
+    // (les siens passent d'abord).
+    let kits = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../cp_drums/kits"));
+    for (path, from) in cp_drums::files::shipped() {
+        let path = format!(r"Data\{}", path.replace('/', r"\"));
+        if !files
+            .iter()
+            .any(|f| f.root == Root::App && f.path.eq_ignore_ascii_case(&path))
+        {
+            add(&mut files, Root::App, &path, &kits.join(from))?;
+        }
+    }
     add(
         &mut files,
         Root::Clap,

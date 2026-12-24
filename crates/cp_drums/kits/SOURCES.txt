@@ -1,0 +1,123 @@
+The recorded kits: Studio and Jazz
+==================================
+
+Every sound in Studio/ and Jazz/ is made from recordings their authors placed
+in the public domain (Creative Commons Zero 1.0 Universal; the full text, the
+same in the three repositories, is LICENSE.txt). No credit is required; here
+it is anyway, with the way back to each original file.
+
+[v] Virtuosity Drums, by Versilian Studios and Karoryfer Samples
+    https://github.com/sfzinstruments/virtuosity_drums
+    LICENSE: "CC0 1.0 Universal"
+[b] Big Rusty Drums, by Karoryfer Samples
+    https://github.com/sfzinstruments/karoryfer.big-rusty-drums
+    LICENSE: "CC0 1.0 Universal"
+[c] VCSL, the Versilian Community Sample Library
+    https://github.com/sgossner/VCSL
+    LICENSE: "CC0 1.0 Universal"
+
+Taken on 2026-12-24. What was done (tools/drums/recorded.py): the microphones
+of one stroke aligned and mixed, the start trimmed, the tail faded to zero,
+the level set (the highest peaks of five hits rounded off to reach it), 48 kHz
+16 bits. One velocity layer.
+
+
+Studio
+------
+Kick.wav
+    [b] Samples/kick_24/kick/kick/k_vl12_rr1.flac
+    [b] Samples/kick_24/kick/oh/k_vl12_rr1.flac
+Rim.wav
+    [b] Samples/snare_14/sidestick/top/sn_ss_vl4_rr1.flac
+    [b] Samples/snare_14/sidestick/oh/sn_ss_vl4_rr1.flac
+Snare.wav
+    [b] Samples/snare_14/center/top/sn_center_vl9_rr1.flac
+    [b] Samples/snare_14/center/btm/sn_center_vl9_rr1.flac
+    [b] Samples/snare_14/center/oh/sn_center_vl9_rr1.flac
+Clap.wav
+    [c] Idiophones/Struck Idiophones/Claps/Clap_rr1.wav
+Rimshot.wav
+    [b] Samples/snare_14/rimshot/top/sn_rims_vl5_rr1.flac
+    [b] Samples/snare_14/rimshot/btm/sn_rims_vl5_rr1.flac
+    [b] Samples/snare_14/rimshot/oh/sn_rims_vl5_rr1.flac
+Low Tom.wav
+    [b] Samples/tom_18/center/cl/t18_vl7_rr1.flac
+    [b] Samples/tom_18/center/oh/t18_vl7_rr1.flac
+Closed Hat.wav
+    [b] Samples/hihat_14/cl/cl/ht_cl_vl5_rr1.flac
+    [b] Samples/hihat_14/cl/oh/ht_cl_vl5_rr1.flac
+Conga.wav
+    [c] Membranophones/Struck Membranophones/Conga/Conga_HitN_v2_rr1_Sum.wav
+Pedal Hat.wav
+    [b] Samples/hihat_14/chik/cl/ht_chik_vl4_rr1.flac
+    [b] Samples/hihat_14/chik/oh/ht_chik_vl4_rr1.flac
+Mid Tom.wav
+    [b] Samples/tom_15/center/cl/t15_vl6_rr1.flac
+    [b] Samples/tom_15/center/oh/t15_vl6_rr1.flac
+Open Hat.wav
+    [b] Samples/hihat_14/open/cl/ht_open_vl5_rr1.flac
+    [b] Samples/hihat_14/open/oh/ht_open_vl5_rr1.flac
+Cowbell.wav
+    [c] Idiophones/Struck Idiophones/Cowbells/Cowbell1_Hit_v3_rr1_Mid.wav
+Tambourine.wav
+    [c] Idiophones/Struck Idiophones/Tambourine 2/Tamb2_Hit_v2_rr2_Mid.wav
+Crash.wav
+    [b] Samples/crash_17/cr/cl/cr_vl4_rr1.flac
+    [b] Samples/crash_17/cr/oh/cr_vl4_rr1.flac
+High Tom.wav  (transposed +3 semitones)
+    [b] Samples/tom_14/center/cl/t14_vl5_rr1.flac
+    [b] Samples/tom_14/center/oh/t14_vl5_rr1.flac
+Ride.wav
+    [b] Samples/ride_22/rd/cl/rd_vl8_rr1.flac
+    [b] Samples/ride_22/rd/oh/rd_vl8_rr1.flac
+
+Jazz
+----
+Kick.wav
+    [v] Samples/kickmic/kick/kickmic_kick_snoff_vl4_rr1.flac
+    [v] Samples/mid/kick/mid_kick_snoff_vl4_rr1.flac
+    [v] Samples/oh/kick/oh_kick_snoff_vl4_rr1.flac
+Rim.wav
+    [v] Samples/snaremic/snare/snaremic_snare_crossstick_vl12.flac
+    [v] Samples/mid/snare/mid_snare_crossstick_vl12.flac
+    [v] Samples/oh/snare/oh_snare_crossstick_vl12.flac
+Snare.wav
+    [v] Samples/snaremic/snare/snaremic_snare_center_vl28.flac
+    [v] Samples/mid/snare/mid_snare_center_vl28.flac
+    [v] Samples/oh/snare/oh_snare_center_vl28.flac
+Clap.wav
+    [c] Idiophones/Struck Idiophones/Claps/Clap_rr4.wav
+Rimshot.wav
+    [v] Samples/snaremic/snare/snaremic_snare_rimshot_vl8.flac
+    [v] Samples/mid/snare/mid_snare_rimshot_vl8.flac
+    [v] Samples/oh/snare/oh_snare_rimshot_vl8.flac
+Low Tom.wav
+    [v] Samples/mid/ltom/mid_ltom_center_vl13.flac
+    [v] Samples/oh/ltom/oh_ltom_center_vl13.flac
+Closed Hat.wav
+    [v] Samples/mid/hh/mid_hh_closed_vl4_rr1.flac
+    [v] Samples/oh/hh/oh_hh_closed_vl4_rr1.flac
+Conga.wav
+    [v] Samples/perc/close/conga/Conga_22_HitN_101_127_rr1_Close.wav
+Pedal Hat.wav
+    [v] Samples/mid/hh/mid_hh_pedal_vl3_rr1.flac
+    [v] Samples/oh/hh/oh_hh_pedal_vl3_rr1.flac
+Mid Tom.wav  (transposed -4 semitones)
+    [v] Samples/mid/htom/mid_htom_center_vl13.flac
+    [v] Samples/oh/htom/oh_htom_center_vl13.flac
+Open Hat.wav
+    [v] Samples/mid/hh/mid_hh_open_vl3_rr1.flac
+    [v] Samples/oh/hh/oh_hh_open_vl3_rr1.flac
+Cowbell.wav
+    [v] Samples/perc/close/cowbell/Cowbell1_Normal_v2_rr1_Close.wav
+Shaker.wav
+    [v] Samples/perc/close/shaker/LShaker_Shake1D_rr4_Close.wav
+Crash.wav
+    [v] Samples/mid/crash/mid_crash_crash_vl3_rr1.flac
+    [v] Samples/oh/crash/oh_crash_crash_vl3_rr1.flac
+High Tom.wav
+    [v] Samples/mid/htom/mid_htom_center_vl13.flac
+    [v] Samples/oh/htom/oh_htom_center_vl13.flac
+Ride.wav
+    [v] Samples/mid/ride/mid_ride_ride_vl3_rr1.flac
+    [v] Samples/oh/ride/oh_ride_ride_vl3_rr1.flac

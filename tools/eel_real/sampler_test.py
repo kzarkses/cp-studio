@@ -30,7 +30,8 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 JSFX = os.path.join(ROOT, "crates", "cp_module", "src", "cp_sampler.jsfx")
-EELRUN = os.path.join(os.environ.get("TEMP", tempfile.gettempdir()), "cp_eel_real", "eelrun.exe")
+EELRUN = os.environ.get("EELRUN") or os.path.join(
+    os.environ.get("TEMP", tempfile.gettempdir()), "cp_eel_real", "eelrun.exe")
 
 SR = 48000
 KID = 777
@@ -64,8 +65,11 @@ class Kit:
         os.makedirs(os.path.join(self.data, "CP_Studio", "sampler"), exist_ok=True)
         self.n = 0
 
-    def mailbox(self, pads, kid=KID):
+    def mailbox(self, pads, kid=KID, rev=None):
         p = os.path.join(self.data, "CP_Studio", "sampler", f"{kid}.txt")
+        if rev is not None:
+            os.makedirs(p[:-4], exist_ok=True)
+            p = os.path.join(p[:-4], f"{rev}.txt")
         with open(p, "w", encoding="utf-8", newline="\n") as f:
             for i, path in sorted(pads.items()):
                 f.write(f"{i} {path}\n")
@@ -247,6 +251,38 @@ def main():
     ch, sl = kit.run(load({0: os.path.join(work, "absent.wav")}) + ["print 245 248", f"note {T} 36 127", "run 6000"])
     check(sl.get(245) == [0.0] and sl.get(248) == [1.0], f"un fichier absent : pad vide, erreur ({sl.get(245)}, {sl.get(248)})")
     check(all(v == 0 for v in ch[0]), "et rien ne sonne")
+
+    # 15. Un son d'usine (chemin relatif) fait apres coup : l'effet le
+    # redemande de lui-meme, sans que le compteur bouge. Un chemin entier, non
+    # (un disque reseau absent retiendrait le fil audio).
+    late = Kit(os.path.join(work, "late"))
+    for k in (kit, late):
+        k.mailbox({0: "CP_Studio/sampler/factory/X/Kick.wav", 1: os.path.join(work, "absent.wav")}, 804)
+    there = os.path.join(late.data, "CP_Studio", "sampler", "factory", "X")
+    os.makedirs(there, exist_ok=True)
+    write_wav(os.path.join(there, "Kick.wav"), [(v,) for v in ramp], 1, SR)
+    ch, sl = kit.run(["set 1 804", "set 2 1", f"run {3 * SR}", "print 245 248", f"data {late.data}",
+                      f"run {3 * SR}", "print 245 248", f"note {6 * SR + 512} 36 127", "run 6000"])
+    check(sl.get(245) == [0.0, 1.0] and sl.get(248) == [3.0, 2.0],
+          f"un son d'usine fait apres coup se charge seul ({sl.get(245)}, erreurs {sl.get(248)})")
+    check(any(v != 0 for v in ch[0]), "et il sonne")
+
+    # 16. Une annulation apres deux kits : REAPER garde l'etat de l'effet a la
+    # fin du geste, AVANT que l'effet ait lu sa boite (@block n'a pas encore
+    # tourne). Rendre cet etat relit la boite : celle de CE compteur, pas la
+    # derniere ecrite.
+    first, second = Kit(os.path.join(work, "one")), Kit(os.path.join(work, "two"))
+    for k in (first, second):
+        k.mailbox({0: pa}, 805, 1)
+    first.mailbox({0: pa}, 805)
+    second.mailbox({1: pb}, 805)
+    second.mailbox({1: pb}, 805, 2)
+    state = os.path.join(work, "etat.bin")
+    ch, sl = kit.run(["set 1 805", f"data {first.data}", "run 512", "set 2 1", f"save {state}", f"run {SR}",
+                      "print 245", f"data {second.data}", "set 2 2", f"run {SR}", "print 245",
+                      "set 2 1", f"load {state}", f"run {SR}", "print 245 248"])
+    check(sl.get(245) == [1.0, 2.0, 1.0] and sl.get(248) == [0.0],
+          f"une annulation rend les sons du kit d'avant ({sl.get(245)}, erreurs {sl.get(248)})")
 
     print("PASS" if fails == 0 else f"FAIL ({fails})")
     return 0 if fails == 0 else 1

@@ -1308,6 +1308,7 @@ impl App {
                 self.ses_new_track(None);
                 self.ses_refresh_tracks();
             }
+            Act::NewMenu { x, y } => self.ses_new_menu(x, y),
             Act::Select { col, scene } => {
                 self.ses.ses.select_one(col, scene);
             }
@@ -1660,6 +1661,43 @@ impl App {
         let g = r.insert_track(n, name.unwrap_or(""));
         r.undo_end("CP Session: new track", -1);
         g
+    }
+
+    /// Le clic droit de « + » : une piste vide, ou une piste avec un kit
+    /// (d'usine ou a l'utilisateur), choisie et jouable tout de suite.
+    fn ses_new_menu(&mut self, x: f32, y: f32) {
+        let kits = self.smp_kit_names();
+        let user = kits.iter().filter(|(_, f)| !f).count();
+        let mut sub = Vec::new();
+        for (i, (n, _)) in kits.iter().enumerate() {
+            if i == user && user > 0 {
+                sub.push(ui::MenuEntry::Sep);
+            }
+            sub.push(ui::MenuEntry::item(100 + i as u32, n.clone()));
+        }
+        let mut e = vec![ui::MenuEntry::item(1, "New track")];
+        if !sub.is_empty() {
+            e.push(ui::MenuEntry::Sub("Drum kit".into(), sub));
+        }
+        match self.ses_tree(x, y, &e) {
+            1 => {
+                self.ses_new_track(None);
+                self.ses_refresh_tracks();
+            }
+            id if id >= 100 => {
+                let Some((name, _)) = kits.get((id - 100) as usize) else {
+                    return;
+                };
+                match self.smp_new_kit_track(name) {
+                    Some(g) => {
+                        self.r.select_only_track(&g);
+                        self.ses_refresh_tracks();
+                    }
+                    None => self.ses_say("The kit could not be created"),
+                }
+            }
+            _ => {}
+        }
     }
 
     fn ses_rename_track(&mut self, col: usize) {

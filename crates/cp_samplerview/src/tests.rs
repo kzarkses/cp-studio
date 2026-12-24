@@ -200,6 +200,7 @@ fn data<'a>(k: &'a Kit, infos: &'a [PadInfo<'a>], sel: usize) -> Data<'a> {
         play_pos: None,
         msg: None,
         presets: Presets::default(),
+        kits: &[],
     }
 }
 
@@ -251,6 +252,7 @@ fn planche_sans_kit() {
         play_pos: None,
         msg: None,
         presets: Presets::default(),
+        kits: &[],
     };
     let mut v = View::new();
     let mut b = Bench::new(900, 420);
@@ -260,6 +262,70 @@ fn planche_sans_kit() {
         let (x, y) = center(v.layout().pad_rect(i));
         assert_eq!(v.pad_at(x, y), Some(i));
     }
+}
+
+/// Une piste sans kit : les kits d'usine a un clic, a la place du pad.
+#[test]
+fn les_kits_d_usine_sans_kit() {
+    let kits = [
+        ("Eight", "Analog box, round and long"),
+        ("Nine", "House and techno, dry and punchy"),
+        ("Dust", "Lo-fi, 12 bits and tape"),
+        ("Trap", "Long sub kick in F, wide claps, tiny hats"),
+        ("Industrial", "Metal, distortion, noise"),
+        ("Minimal", "Clicks, blips, small sounds"),
+        ("Studio", "Recorded kit, dry and close"),
+        ("Jazz", "Recorded kit, open and light"),
+    ];
+    let infos = empty_infos();
+    let pad = Pad::new(0);
+    let mut d = Data {
+        track: None,
+        pads: &infos,
+        sel: 0,
+        pad: &pad,
+        wave: None,
+        play_pos: None,
+        msg: None,
+        presets: Presets::default(),
+        kits: &kits,
+    };
+    let th = Theme::dark(1.0);
+    for (w, h, name) in [
+        (900, 420, "09_kits"),
+        (520, 720, "09b_kits_narrow"),
+        (360, 480, "09c_kits_tiny"),
+    ] {
+        let mut v = View::new();
+        let mut b = Bench::new(w, h);
+        b.draw(&mut v, &d);
+        let l = *v.layout();
+        for i in 0..kits.len() {
+            let r = l.kit_rect(i, kits.len());
+            assert!(r.h >= 14.0, "{name} {i} : {r:?}");
+            assert!(r.right() <= l.panel.right() && r.bottom() <= l.panel.bottom());
+            let (x, y) = center(r);
+            assert_eq!(v.hit(&d, x, y), Hit::Kit(i));
+        }
+        let (x, y) = center(l.kit_rect(3, kits.len()));
+        v.event(&d, &th, &mv(x, y, Mods::default()));
+        assert!(first_line(v.tip(&d)).starts_with("Long sub"));
+        b.shot(&mut v, &d, name);
+        assert_eq!(
+            v.event(&d, &th, &down(x, y, Button::Left, false)),
+            vec![Act::LoadKit(3)]
+        );
+        // Un pad se touche toujours (un depot y pose un son).
+        let (x, y) = center(l.pad_rect(5));
+        assert_eq!(v.hit(&d, x, y), Hit::Pad(5));
+    }
+    // Rien a proposer : le panneau d'avant.
+    d.kits = &[];
+    let mut v = View::new();
+    let mut b = Bench::new(900, 420);
+    b.draw(&mut v, &d);
+    let (x, y) = center(v.layout().knobs[2]);
+    assert_eq!(v.hit(&d, x, y), Hit::Knob(KNOBS[2]));
 }
 
 #[test]

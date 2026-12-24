@@ -35,6 +35,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cp_drums"
+version = "0.1.0"
+dependencies = [
+ "cp_gfx",
+ "cp_sampler",
+ "cp_sys",
+]
+
+[[package]]
 name = "cp_editview"
 version = "0.1.0"
 dependencies = [
@@ -141,6 +150,7 @@ version = "0.1.0"
 dependencies = [
  "cp_abi",
  "cp_browser",
+ "cp_drums",
  "cp_editview",
  "cp_fxc",
  "cp_fxcview",
@@ -217,6 +227,7 @@ dependencies = [
 name = "cp_setup"
 version = "0.1.0"
 dependencies = [
+ "cp_drums",
  "cp_gfx",
  "cp_sys",
  "cp_ui",
@@ -295,3 +306,6 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.1.0"
+dependencies = [
+ "cp_drums",
+]
