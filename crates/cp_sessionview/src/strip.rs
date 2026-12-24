@@ -712,7 +712,9 @@ impl StripDraw<'_> {
             well(cv, r);
             sc.mini.bars(cv, tk, r, None);
         }
-        let t = sc.lufs.map_or("-".into(), |v| format!("{v:.1}"));
+        let t = sc
+            .lufs
+            .map_or("-".into(), |v| format!("{v:.1}").replace('-', "\u{2212}"));
         let c = if hot { tk.c.bright } else { tk.c.text };
         // Le nombre et son unite, centres ensemble.
         let (fv, fu) = (tk.font(Role::LabelSemi), tk.font(Role::Small));

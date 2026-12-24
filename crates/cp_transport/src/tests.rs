@@ -218,15 +218,34 @@ fn sample_tools(img: impl Fn(&str) -> Option<cp_theme::Frames>) -> Vec<Tool> {
     ]
 }
 
+/// Un accord et un peu d'air, pour les planches : (la petite vue, sa sonie).
+fn heard() -> (cp_scope::mini::Mini, Option<f32>) {
+    let (mut src, mut mini) = (cp_scope::Source::new(), cp_scope::mini::Mini::default());
+    let mut seed = 7u32;
+    for b in 0..240 {
+        let (mut l, mut r) = (vec![0.0f32; 800], vec![0.0f32; 800]);
+        for i in 0..800 {
+            let t = (b * 800 + i) as f32 / 48_000.0;
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let air = (seed >> 16) as f32 / 65_536.0 - 0.5;
+            let s = |f: f32, p: f32| (std::f32::consts::TAU * f * t + p).sin();
+            let low = 0.3 * s(55.0, 0.0) + 0.12 * s(110.0, 0.4);
+            l[i] = low + 0.10 * s(261.6, 0.0) + 0.07 * s(659.3, 1.0) + 0.05 * air;
+            r[i] = low + 0.08 * s(392.0, 0.3) + 0.07 * s(659.3, 2.2) + 0.03 * air;
+        }
+        src.push(48_000.0, &l, &r, cp_scope::Beat::default());
+        mini.advance(&src, 1.0 / 60.0);
+    }
+    (mini, src.short_lufs())
+}
+
 /// Le son du master : contre les modules, sans rien pousser ; redessine seul,
 /// la barre est la meme au bit pres ; un clic ouvre Scope.
 #[test]
 fn le_son_du_master_dans_la_barre() {
     let sound = |t: &mut Transport| {
-        t.scope = Some(ScopeSlot {
-            lufs: Some(-13.8),
-            ..Default::default()
-        });
+        let (mini, lufs) = heard();
+        t.scope = Some(ScopeSlot { mini, lufs });
     };
     for w in [600, 900, 1200, 1600, 2560] {
         let mut b = Bench::new(w, 36);

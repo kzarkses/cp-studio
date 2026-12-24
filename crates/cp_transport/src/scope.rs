@@ -135,7 +135,9 @@ impl Transport {
                 Font::new(face, th.s(13.0) as u16, 700),
                 Font::new(0, th.s(10.0) as u16, 400),
             );
-            let t = sc.lufs.map_or("-".into(), |v| format!("{v:.1}"));
+            let t = sc
+                .lufs
+                .map_or("-".into(), |v| format!("{v:.1}").replace('-', "\u{2212}"));
             let u = text.measure(small, "LUFS").ceil();
             let b = at.lufs;
             // Le nombre finit toujours au meme endroit : l'unite ne bouge pas.
