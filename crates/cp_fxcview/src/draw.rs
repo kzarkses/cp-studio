@@ -280,9 +280,9 @@ impl View {
         }
         // Un pattern porte : sa pastille suit la souris (hors de la fenetre,
         // la vue d'arrivee montre ou il tombe).
-        if let Some(k) = self.pattern_carry() {
+        if let Some((ks, _)) = self.pattern_carry() {
             let (x, y) = self.mouse;
-            let l = format!("Pattern {}", k + 1);
+            let l = cp_fxc::seqclip::clip_name(ks);
             let f = tk.font(F::Label);
             let w = text.measure_t(f.font, &l, f.track) + 2.0 * tk.s(6.0);
             let (bx, by, bh) = (x + tk.s(12.0), y + tk.s(8.0), tk.h.sm);
@@ -1501,6 +1501,7 @@ impl View {
             Look::Chord(l) => {
                 crate::chordui::draw(cv, text, icons, tk, r, l, self.chord.field(), hov);
             }
+            Look::Play(l) => crate::chordpad::draw(cv, text, icons, tk, r, l, hov),
             Look::Osc(l) => crate::osc::draw(cv, text, tk, r, l, hov),
             Look::DropChip { label, color } => {
                 let hot = self

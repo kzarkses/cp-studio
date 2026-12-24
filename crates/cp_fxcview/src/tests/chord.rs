@@ -8,7 +8,7 @@ use cp_fxc::chords::{Chord, Follow, Prog, SEV, TRI};
 use cp_fxc::seqclip::{Pattern, at};
 
 /// La boucle et la suite de la maquette : la mineur, Am F C G.
-fn mock() -> World {
+pub(super) fn mock() -> World {
     let mut w = world();
     let r = &mut w.seq.raw;
     (r[3], r[6], r[7], r[8]) = (2.0, 9.0, 2.0, 4.0);
@@ -30,16 +30,17 @@ fn mock() -> World {
     w
 }
 
-fn prog(l: &[(u8, u8, u8)]) -> Prog {
+pub(super) fn prog(l: &[(u8, u8, u8)]) -> Prog {
     Prog {
         on: true,
         follow: Follow::Key,
         list: l.iter().map(|&(d, q, n)| Chord::new(d, q, n)).collect(),
+        hands: 0,
     }
 }
 
 /// Ce que le module fait d'une suite.
-fn put(w: &mut World, p: &Prog) {
+pub(super) fn put(w: &mut World, p: &Prog) {
     for (i, x) in p.values().into_iter().enumerate() {
         w.seq.raw[Pattern::param_of(at::CHORDS + i)] = x;
     }
@@ -102,7 +103,7 @@ impl T {
     }
 }
 
-fn alt() -> Mods {
+pub(super) fn alt() -> Mods {
     Mods {
         alt: true,
         ..none()

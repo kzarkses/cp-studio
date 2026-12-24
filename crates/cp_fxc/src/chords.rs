@@ -396,9 +396,14 @@ impl Hands {
     /// Le retard d'une note sur celle d'en dessous, en secondes.
     pub fn gap(&self) -> f64 {
         match self.how {
-            How::Strum => 0.006 + 0.07 * self.strum,
+            How::Strum => self.lag(),
             _ => 0.0,
         }
+    }
+
+    /// Le meme, quelle que soit la facon (ce que dit son bouton).
+    pub fn lag(&self) -> f64 {
+        0.006 + 0.07 * self.strum
     }
 
     /// La velocite MIDI d'une frappe de force `f` (0..1).
@@ -1030,6 +1035,52 @@ pub fn carried(old: &Prog, new: &Prog, at: u32) -> u32 {
     (new.start(carry(&old.list, &new.list, i)) + at - old.start(i)) % n
 }
 
+/// REC : l'accord `c` vient d'etre joue. La suite tourne (`at` : sa place, en
+/// seiziemes) : il s'ecrit au temps le plus proche, et prend la fin de
+/// l'accord qu'il coupe. A l'arret : a la place de l'accord choisi `sel`,
+/// puis le suivant est choisi ; sinon au bout, long de `len`. Rend l'accord
+/// choisi apres.
+pub fn record(
+    list: &mut Vec<Chord>,
+    sel: Option<usize>,
+    at: Option<f64>,
+    len: u8,
+    c: Chord,
+) -> Option<usize> {
+    let total: u32 = list.iter().map(|c| u32::from(c.n)).sum();
+    if let (Some(at), true) = (at, total > 0) {
+        let at = ((at / 4.0).round().max(0.0) as u32 * 4) % total;
+        let mut a = 0;
+        let i = list.iter().position(|x| {
+            a += u32::from(x.n);
+            at < a
+        });
+        let Some(i) = i else { return sel };
+        let n = list[i].n;
+        let first = at - (a - u32::from(n));
+        // La suite pleine : l'accord entier change.
+        if first == 0 || list.len() >= MAX {
+            list[i] = c.long(n);
+        } else {
+            list[i].n = first as u8;
+            list.insert(i + 1, c.long(n - first as u8));
+        }
+        return sel;
+    }
+    match sel.filter(|i| *i < list.len()) {
+        Some(i) => {
+            list[i] = c.long(list[i].n);
+            (i + 1 < list.len()).then_some(i + 1)
+        }
+        None => {
+            if list.len() < MAX {
+                list.push(c.long(len));
+            }
+            None
+        }
+    }
+}
+
 /// L'accord que « + » ajoute : quatre degres plus haut que le dernier (le
 /// cycle des quintes), aussi long que lui.
 pub fn next(list: &[Chord]) -> Chord {
@@ -1536,5 +1587,33 @@ mod tests {
     fn a_length_reads_in_bars() {
         let t = [16, 32, 20, 9, 60].map(len_text);
         assert_eq!(t, ["1 bar", "2 bars", "5/4", "9/16", "15/4"]);
+    }
+
+    #[test]
+    fn what_is_played_is_written_at_its_beat() {
+        let c = |d| Chord::new(d, TRI, BAR);
+        let says = |l: &[Chord]| -> Vec<(u8, u8)> { l.iter().map(|c| (c.d, c.n)).collect() };
+        // Rien d'ecrit : l'un apres l'autre, de la duree choisie.
+        let mut l = Vec::new();
+        assert_eq!(record(&mut l, None, None, 8, c(0)), None);
+        assert_eq!(record(&mut l, None, None, 16, c(5)), None);
+        assert_eq!(says(&l), [(0, 8), (5, 16)]);
+        // Un accord choisi : il change, le suivant est choisi.
+        assert_eq!(record(&mut l, Some(0), None, 32, c(3)), Some(1));
+        assert_eq!(record(&mut l, Some(1), None, 32, c(4)), None);
+        assert_eq!(says(&l), [(3, 8), (4, 16)]);
+        // En jouant : au temps le plus proche, il prend la suite de celui
+        // qu'il coupe ; un peu avant le premier temps, c'est le premier.
+        record(&mut l, None, Some(13.4), 16, c(6));
+        assert_eq!(says(&l), [(3, 8), (4, 4), (6, 12)]);
+        record(&mut l, None, Some(23.1), 16, c(1));
+        assert_eq!(says(&l), [(1, 8), (4, 4), (6, 12)]);
+        record(&mut l, None, Some(11.0), 16, c(2));
+        assert_eq!(says(&l), [(1, 8), (4, 4), (2, 12)]);
+        // Pleine : elle ne deborde pas.
+        let mut l = vec![c(0); MAX];
+        record(&mut l, None, None, 16, c(1));
+        record(&mut l, None, Some(8.0), 16, c(2));
+        assert_eq!((l.len(), l[0].d, l[0].n), (MAX, 2, 16));
     }
 }

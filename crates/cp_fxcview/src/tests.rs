@@ -21,6 +21,7 @@ mod ampsrc;
 mod axis;
 mod big;
 mod chord;
+mod chordpad;
 mod device;
 mod fxpopup;
 mod modpop;
@@ -143,8 +144,8 @@ fn world() -> World {
     t.pad.zone = [0.1, 0.9, 0.2, 0.8];
     t.macro_names[0] = "Cutoff".into();
     let mut seq = Js {
-        raw: vec![0.0; 250],
-        norm: vec![0.5; 250],
+        raw: vec![0.0; 256],
+        norm: vec![0.5; 256],
         enabled: true,
     };
     seq.raw[0] = 1.0;
@@ -254,6 +255,7 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
         amp: AmpData::default(),
         hist: None,
         batch: (None, 0),
+        chords: Default::default(),
     }
 }
 
@@ -315,6 +317,12 @@ fn the_three_tabs_draw() {
     small.shot(&mut v, &d, "narrow");
 }
 
+/// Tout entier dans sa zone qui defile.
+fn whole(v: &View, z: u8, r: R) -> bool {
+    let zone = v.items().iter().find(|c| c.look == Look::Clip(z));
+    zone.is_none_or(|c| r.y >= c.r.y && r.bottom() <= c.r.bottom())
+}
+
 #[test]
 fn every_control_is_where_it_is_drawn() {
     let w = world();
@@ -344,6 +352,11 @@ fn every_control_is_where_it_is_drawn() {
             continue;
         }
         let got = v.hit(x, y);
+        // Au ras de sa zone qui defile, a moitie sortie : la poignee entre
+        // deux panneaux y mord.
+        if matches!(got, Ctl::LSeam(_)) && it.clip.is_some_and(|z| !whole(&v, z, it.r)) {
+            continue;
+        }
         // Une pastille posee sur un bouton l'emporte : elle est dessinee
         // par-dessus. L'en-tete d'un effet porte son nom (meme controle).
         if got != it.ctl
@@ -3563,7 +3576,7 @@ fn the_scales_and_the_law_are_those_of_the_jsfx() {
     assert_eq!(jsfx_masks(), panels::SEQ_MASKS.to_vec());
     // La loi qu'on reproduit : si le JSFX la change, la vue doit suivre.
     for line in [
-        "tonic = 12 * (floor(seq_oct + 0.5) + 1) + floor(seq_root + 0.5);",
+        "tonic = 12 * (floor(seq_oct + 0.5) + 1) + rt;",
         "transp = floor(seq_transp + 0.5);",
         "  d = floor(d + 0.5);\r\n  oc = floor(d / NDEG);\r\n  i = d - oc * NDEG;\r\n  oc * 12 + DEG[i];",
         "nt = tonic + ch_under(deg_semi(sp(1, POS[1])), tT) + 12 * floor(sp(2, POS[2]) + 0.5) + transp + in_tr;",
@@ -4268,7 +4281,7 @@ fn a_pattern_chip_plays_on_click_and_is_carried_on_drag() {
     v.event(&mv(r.cx() + 3.0, r.cy(), none()));
     assert_eq!(v.pattern_carry(), None, "under the threshold");
     v.event(&mv(r.cx() + 260.0, r.cy() + 120.0, none()));
-    assert_eq!(v.pattern_carry(), Some(2));
+    assert_eq!(v.pattern_carry().map(|c| c.0), Some(&[2u8][..]));
     b.shot(&mut v, &d, "pattern_porte");
     assert_eq!(
         v.event(&up(r.cx() + 260.0, r.cy() + 120.0, Button::Left, none())),

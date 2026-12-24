@@ -932,7 +932,8 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     );
     // PLAY : une puce posee ; l'horloge suit le transport, elle s'eteint
     // (jamais l'accent eteint).
-    let can = on && clk != 1;
+    let chords = crate::chordpad::flags(j) & cp_fxc::slots::seq::PLAYER_ON != 0;
+    let can = (on || chords) && clk != 1;
     let rr = fl.place(b.chip_w("STOP", F::Label).max(b.chip_w("PLAY", F::Label)));
     b.chip(
         rr,
@@ -1198,7 +1199,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         y = fl.bottom() + row_gap;
     }
     // La ligne CHORDS (la maquette `SeqChords`).
-    let ch = crate::chordui::row(b, v, j, R::new(r.x, y, r.w, 0.0));
+    let ch = crate::chordui::row(b, v, d, j, R::new(r.x, y, r.w, 0.0));
     if ch > 0.0 {
         y += ch + row_gap;
     }

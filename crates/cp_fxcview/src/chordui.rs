@@ -91,7 +91,47 @@ pub struct ChordDrag {
     taken: bool,
     /// Son bord : la duree et le total au depart.
     edge: Option<(u8, u32)>,
+    /// Dans la ligne du panneau CHORDS (`chordpad`), pas celle du
+    /// sequenceur.
+    pad: bool,
 }
+
+impl ChordDrag {
+    /// Un appui en `x0` sur l'accord `i` d'une ligne (son bord gauche, sa
+    /// largeur).
+    pub(crate) fn new(
+        i: usize,
+        x0: f32,
+        (x, w): (f32, f32),
+        copy: bool,
+        edge: Option<(u8, u32)>,
+        pad: bool,
+    ) -> ChordDrag {
+        ChordDrag {
+            i,
+            x0,
+            x,
+            w,
+            moved: false,
+            copy,
+            taken: false,
+            edge,
+            pad,
+        }
+    }
+
+    pub(crate) fn pad(&self) -> bool {
+        self.pad
+    }
+
+    /// La longueur de la suite quand on a pris son bord.
+    pub(crate) fn total(&self) -> Option<u32> {
+        self.edge.map(|e| e.1)
+    }
+}
+
+/// Le bit de l'etat du sequenceur : les accords se jouent.
+pub(crate) const CHORDS_RUN: u32 = 8;
 
 /// Une note du petit dessin : debut et fin (seiziemes), hauteur (0 en haut).
 type Dash = (f32, f32, f32);
@@ -102,15 +142,15 @@ type Heard = (Key, Vec<(Option<u8>, f64)>);
 #[derive(Default)]
 pub struct ChordUi {
     /// La suite (celle du geste en cours, sinon celle du sequenceur).
-    prog: Prog,
+    pub(crate) prog: Prog,
     /// Celle du sequenceur.
     base: Prog,
     /// Celle d'avant la derniere ecriture : le sequenceur la joue encore un
     /// bloc ou deux (le nombre d'images ou l'on s'en souvient).
     was: Option<(Prog, u8)>,
     /// La tete, dans la suite montree (seiziemes, sa fraction avec).
-    head: Option<f64>,
-    key: Option<Key>,
+    pub(crate) head: Option<f64>,
+    pub(crate) key: Option<Key>,
     /// L'accord choisi.
     pub sel: usize,
     pub open: Option<Open>,
@@ -167,7 +207,7 @@ fn picks(key: &Key) -> Vec<Chord> {
     v
 }
 
-fn color(key: &Key, c: &Chord) -> Color {
+pub(crate) fn color(key: &Key, c: &Chord) -> Color {
     crate::col(key.tint(c).rgb8())
 }
 
@@ -215,14 +255,15 @@ fn carried(old: &Prog, new: &Prog, at: f64) -> f64 {
 fn head_of(j: &Js) -> Option<f64> {
     let p = cp_fxc::slots::seq::CHORD_AT;
     let at = j.r(p);
-    (j.has(p) && at >= 0.0 && jround(j.r(15)) as u32 & 1 != 0).then_some(at)
+    (j.has(p) && at >= 0.0 && jround(j.r(15)) as u32 & (1 | CHORDS_RUN) != 0).then_some(at)
 }
 
 impl View {
     /// La tete a bouge d'un pixel entre deux lectures : une image la suit.
     pub fn chord_moves(&self, was: &Js, now: &Js) -> bool {
         let px = |j: &Js| {
-            let w = f64::from(self.chord_strip()?.1);
+            let w = self.chord_strip().or_else(|| self.play_strip())?.1;
+            let w = f64::from(w);
             let n = f64::from(self.chord.base.total().max(1));
             Some((head_of(j)? * w / n).round() as i64)
         };
@@ -248,7 +289,7 @@ impl View {
     }
 
     /// Le rang de l'accord qui joue, dans la suite montree.
-    fn chord_live(&self) -> Option<usize> {
+    pub(crate) fn chord_live(&self) -> Option<usize> {
         self.chord.prog.at(self.chord.head? as u32)
     }
 
@@ -349,7 +390,8 @@ impl View {
 
     /// Apres l'image : la ligne n'est plus la, sa fenetre non plus.
     pub(crate) fn chord_after(&mut self) {
-        if self.chord.open.is_some() && !self.items.iter().any(|i| i.ctl == Ctl::Chord(C::On)) {
+        let lines = [Ctl::Chord(C::On), Ctl::Play(crate::chordpad::P::On)];
+        if self.chord.open.is_some() && !self.items.iter().any(|i| lines.contains(&i.ctl)) {
             self.chord_close();
         }
     }
@@ -394,6 +436,7 @@ impl View {
                 self.chord_put(p)
             }
             C::Verb(i) => {
+                self.play.sel = None;
                 let mut p = self.chord.prog.clone();
                 let c = *p.list.get(sel)?;
                 let n = |n: u32| n.clamp(2, u32::from(chords::LONGEST)) as u8;
@@ -452,7 +495,7 @@ impl View {
     }
 
     /// La suite change (rien si c'est celle du sequenceur).
-    fn chord_put(&mut self, p: Prog) -> Option<Act> {
+    pub(crate) fn chord_put(&mut self, p: Prog) -> Option<Act> {
         self.mark();
         let c = &mut self.chord;
         if p == c.base {
@@ -511,16 +554,14 @@ impl View {
             }
             Button::Left => {
                 let (sx, w) = self.chord_strip()?;
-                self.drag = Some(Drag::Chord(ChordDrag {
+                self.drag = Some(Drag::Chord(ChordDrag::new(
                     i,
-                    x0: x,
-                    x: sx,
-                    w,
-                    moved: false,
-                    copy: mods.ctrl,
-                    taken: false,
-                    edge: edge.then(|| (n, self.chord.prog.total())),
-                }));
+                    x,
+                    (sx, w),
+                    mods.ctrl,
+                    edge.then(|| (n, self.chord.prog.total())),
+                    false,
+                )));
                 Some(None)
             }
             _ => Some(None),
@@ -539,7 +580,7 @@ impl View {
             if g.edge.is_none() {
                 self.chord_close();
             }
-            self.chord.sel = g.i;
+            self.chord_took(&g);
         }
         self.mark();
         if let Some((n0, total)) = g.edge {
@@ -562,7 +603,7 @@ impl View {
             if g.copy && p.list.len() < chords::MAX {
                 p.list.insert(g.i + 1, p.list[g.i]);
                 g.i += 1;
-                self.chord.sel = g.i;
+                self.chord_took(&g);
             }
         }
         let total = p.total();
@@ -580,11 +621,20 @@ impl View {
             let c = p.list.remove(g.i);
             p.list.insert(to, c);
             g.i = to;
-            self.chord.sel = to;
+            self.chord_took(&g);
         }
         self.drag = Some(Drag::Chord(g));
         self.chord.prog = p;
         None
+    }
+
+    /// L'accord tire est le choisi de sa ligne.
+    fn chord_took(&mut self, g: &ChordDrag) {
+        if g.pad {
+            self.play.sel = Some(g.i);
+        } else {
+            self.chord.sel = g.i;
+        }
     }
 
     /// Le lacher : la suite tiree s'ecrit, d'un coup. Sans avoir bouge, un
@@ -594,6 +644,12 @@ impl View {
         if g.moved {
             let p = self.chord.prog.clone();
             return self.chord_put(p);
+        } else if g.pad {
+            return if g.edge.is_some() {
+                Some(Act::Changed)
+            } else {
+                self.line_pick(g.i)
+            };
         } else {
             let again = self.chord.open == Some(Open::Pick) && self.chord.sel == g.i;
             self.chord_close();
@@ -778,7 +834,7 @@ fn item(b: &mut B, r: R, c: Option<C>, l: CLook, tip: &str) {
 }
 
 /// La ligne, a `y` ; rend sa hauteur (0 : un sequenceur d'avant).
-pub(crate) fn row(b: &mut B, v: &View, j: &Js, r: R) -> f32 {
+pub(crate) fn row(b: &mut B, v: &View, d: &Data, j: &Js, r: R) -> f32 {
     let Some(key) = v.chord.key else { return 0.0 };
     let tk = b.tk;
     let p = &v.chord.prog;
@@ -807,7 +863,11 @@ pub(crate) fn row(b: &mut B, v: &View, j: &Js, r: R) -> f32 {
         },
     );
     let total = p.total();
-    if total > 0 {
+    if let Some(name) = d.chords.global {
+        // Une piste Global : d'ou viennent les accords.
+        let fr = R::new(r.x, r.y + bh + tk.sp.x4, lw, bh);
+        crate::chordpad::from_seg(b, fr, name, crate::chordpad::follows(d, j), &[1.0, 1.15]);
+    } else if total > 0 {
         b.text(
             R::new(r.x + tk.s(2.0), r.y + bh + tk.sp.x4, lw, tk.s(14.0)),
             &chords::len_text(total),
@@ -966,10 +1026,14 @@ pub(crate) fn overlay(b: &mut B, v: &View, w: f32, h: f32) {
     let find = |b: &B, c: C| b.items.iter().find(|i| i.ctl == Ctl::Chord(c)).map(|i| i.r);
     let anchor = match open {
         Open::Harmony => find(b, C::Roll),
-        _ => find(b, C::Cell(v.chord.sel as u8)),
+        _ => find(b, C::Cell(v.chord.sel as u8)).or_else(|| {
+            // La ligne du panneau CHORDS.
+            let c = Ctl::Play(crate::chordpad::P::Cell(v.chord.sel as u8));
+            b.items.iter().find(|i| i.ctl == c).map(|i| i.r)
+        }),
     };
     let Some(a) = anchor else { return };
-    let row_h = tk.s(44.0);
+    let row_h = a.h.max(tk.s(44.0));
     let (cw, ch) = match open {
         Open::Pick => (
             372.0,

@@ -34,7 +34,7 @@ pub const PALETTE: u8 = 7;
 /// modulateur, les liens).
 pub const INSPECT: u8 = 8;
 /// Le nombre de zones de la vue.
-pub const ZONES: usize = 9;
+pub const ZONES: usize = 10;
 
 /// Le popover d'un choix de parametre (« + param », un lacher sur un noeud).
 pub const POP_PATCH: u32 = 0x5041_7401;

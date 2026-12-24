@@ -570,6 +570,12 @@ pub fn clip(p: &Pattern, chan: u8, take: Take, bpm: f64) -> Rendered {
     out
 }
 
+/// Le nom d'un clip fait de ces patterns (0-base) : « Pattern 1 + 2 ».
+pub fn clip_name(ks: &[u8]) -> String {
+    let l: Vec<String> = ks.iter().map(|k| (k + 1).to_string()).collect();
+    format!("Pattern {}", l.join(" + "))
+}
+
 /// Plusieurs patterns bout a bout.
 pub fn join(parts: Vec<Rendered>) -> Rendered {
     let mut out = Rendered {

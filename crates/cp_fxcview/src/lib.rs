@@ -21,6 +21,7 @@ pub mod amp;
 pub mod axisui;
 pub mod big;
 mod build;
+pub mod chordpad;
 pub mod chordui;
 mod damage;
 mod devdisp;
@@ -68,6 +69,7 @@ use std::time::{Duration, Instant};
 use cp_fxc::links::Plan;
 use cp_fxc::model::Track;
 use cp_fxc::roll::Settings;
+use cp_fxc::seqclip::Take;
 use cp_gfx::Color;
 use cp_gfx::text::TextCache;
 use cp_ui::handle::{DockTabs, HANDLE_DRAG_PX, Press};
@@ -267,6 +269,8 @@ pub struct Data<'a> {
     pub amp: AmpData<'a>,
     /// Les derniers tirages de ROLL sur cette piste (la bande de l'histoire).
     pub hist: Option<&'a cp_fxc::rollall::History>,
+    /// Les accords hors du sequenceur de la piste (le panneau CHORDS).
+    pub chords: chordpad::ChordsData<'a>,
     /// Les lots d'effets : le rang du lot present (aucun : ils ont quitte la
     /// chaine), et combien l'histoire en garde.
     pub batch: (Option<usize>, usize),
@@ -350,9 +354,10 @@ pub struct Guids {
 
 /// Les parametres du sequenceur qu'une source peut moduler : le swing, la
 /// transposition, les pas des voies a valeurs et leur bas, la mutation, le
-/// de et le haut de chaque voie.
+/// de et le haut de chaque voie, comment les accords partent (gratte, tenue,
+/// velocite).
 pub fn seq_modulable(p: usize) -> bool {
-    if p == 4 || p == 9 {
+    if p == 4 || p == 9 || (251..=253).contains(&p) {
         return true;
     }
     if !(20..218).contains(&p) {
@@ -726,6 +731,8 @@ pub enum Ctl {
     SeqRollAll,
     /// La ligne CHORDS et ses fenetres (`chordui`).
     Chord(chordui::C),
+    /// Le panneau CHORDS (`chordpad`).
+    Play(chordpad::P),
     KbFold,
     Key(u8),
     /// Un global du projet sans copie sur cette piste : un clic l'y pose.
@@ -888,6 +895,10 @@ pub enum Act {
     ShapeDraw(i32, Box<cp_shape::Shape>, bool),
     /// La suite d'accords du pattern courant devient celle-ci.
     Chords(Box<cp_fxc::chords::Prog>),
+    /// Des curseurs du sequenceur, a leur valeur brute.
+    SeqRaw(Vec<(usize, f64)>),
+    /// Faire entendre un accord (le panneau CHORDS), ou le relacher.
+    Hear(chordpad::Hear),
 }
 
 /// Une touche : a nous, du texte, ou a REAPER.
@@ -1015,7 +1026,10 @@ enum Drag {
     /// 4 px, on le porte hors de la fenetre (le glisser commun : une case
     /// libre de la Session en fait un clip MIDI).
     Pattern {
-        k: u8,
+        ks: Vec<u8>,
+        /// Celui qu'un simple clic joue (aucun : la pastille d'un clip).
+        play: Option<u8>,
+        take: Take,
         x0: f32,
         y0: f32,
         moved: bool,
@@ -1097,6 +1111,8 @@ enum Drag {
     Axis(axisui::AxisDrag),
     /// Un accord de la ligne CHORDS, ou son bord.
     Chord(chordui::ChordDrag),
+    /// Un geste du panneau CHORDS.
+    Play(chordpad::G),
     /// Un effet tire dans la chaine par sa poignee ou son en-tete (`head` :
     /// sans bouger, c'est un clic) : lequel, d'ou, les bords de la liste.
     Grip {
@@ -1263,6 +1279,8 @@ pub struct View {
     pub(crate) roll: rollui::RollUi,
     /// La ligne CHORDS du sequenceur.
     pub chord: chordui::ChordUi,
+    /// Le panneau CHORDS.
+    pub play: chordpad::PadUi,
     /// Les devices maison du panneau Effects (le choisi, la poignee tiree,
     /// leurs affichages).
     pub dev: device::Devs,
@@ -1348,6 +1366,7 @@ impl View {
             amp: amp::AmpView::default(),
             roll: rollui::RollUi::default(),
             chord: chordui::ChordUi::default(),
+            play: chordpad::PadUi::default(),
             dev: device::Devs::default(),
         }
     }
@@ -1415,6 +1434,7 @@ impl View {
                 key, moved: true, ..
             } => Some(Act::End(Ctl::ModRange(key))),
             Drag::Amp(g) => self.amp_end(g),
+            Drag::Play(chordpad::G::Pad { .. }) => self.play_cancel(),
             _ => None,
         };
         self.amp.hold_v = None;
@@ -1563,13 +1583,30 @@ impl View {
         self.carry.is_some()
     }
 
-    /// Le pattern porte (0..15), une fois le seuil passe : le module le
-    /// promene vers les autres vues (`carry`).
-    pub fn pattern_carry(&self) -> Option<u8> {
-        match self.drag {
-            Some(Drag::Pattern { k, moved: true, .. }) => Some(k),
+    /// Les patterns portes (0..15) et ce que leur clip en prend, une fois le
+    /// seuil passe : le module les promene vers les autres vues (`carry`).
+    pub fn pattern_carry(&self) -> Option<(&[u8], Take)> {
+        match &self.drag {
+            Some(Drag::Pattern {
+                ks,
+                take,
+                moved: true,
+                ..
+            }) => Some((ks, *take)),
             _ => None,
         }
+    }
+
+    /// Un appui sur ce qui se porte en clip.
+    fn pattern_down(&mut self, ks: Vec<u8>, play: Option<u8>, take: Take, x: f32, y: f32) {
+        self.drag = Some(Drag::Pattern {
+            ks,
+            play,
+            take,
+            x0: x,
+            y0: y,
+            moved: false,
+        });
     }
 
     /// Le sillage et les sauts du pad, quoi qui le bouge (la souris, la
@@ -1677,6 +1714,7 @@ impl View {
         self.modpop_prepare(d);
         self.roll_prepare(d);
         self.chord_prepare(d);
+        self.play_prepare(d);
         let (items, content) = build::build(self, d, th, w, h);
         self.prev = std::mem::replace(&mut self.items, items);
         self.content_h = content;
@@ -2245,6 +2283,9 @@ impl View {
         if let Some(a) = self.chord_press(&c, x, b, mods) {
             return a;
         }
+        if let Some(a) = self.play_press(&c, x, y, b, mods) {
+            return a;
+        }
         // Le grand editeur : son dessin, son voile ; une tuile de forme
         // double-cliquee l'ouvre.
         if let Some(a) = self.big_press(x, y, b, dbl, mods, &c) {
@@ -2627,12 +2668,11 @@ impl View {
                 Some(Act::Note(*n, true))
             }
             (Ctl::SeqPattern(k), _) => {
-                self.drag = Some(Drag::Pattern {
-                    k: *k,
-                    x0: x,
-                    y0: y,
-                    moved: false,
-                });
+                let take = Take {
+                    chords: false,
+                    looped: true,
+                };
+                self.pattern_down(vec![*k], Some(*k), take, x, y);
                 None
             }
             _ => {
@@ -2989,12 +3029,21 @@ impl View {
                 }
                 None
             }
-            Drag::Pattern { k, x0, y0, moved } => {
+            Drag::Pattern {
+                ks,
+                play,
+                take,
+                x0,
+                y0,
+                moved,
+            } => {
                 if !moved && (x - x0).abs().max((y - y0).abs()) <= 4.0 * self.scale {
                     return None;
                 }
                 self.drag = Some(Drag::Pattern {
-                    k,
+                    ks,
+                    play,
+                    take,
                     x0,
                     y0,
                     moved: true,
@@ -3044,6 +3093,7 @@ impl View {
             Drag::RollSlide { what, r, fine } => self.roll_slide(what, r, x, fine),
             Drag::Axis(g) => self.axis_drag(g, x, y, mods),
             Drag::Chord(g) => self.chord_drag(g, x, mods),
+            Drag::Play(g) => self.play_drag(g, x, y, mods),
         }
     }
 
@@ -3143,13 +3193,14 @@ impl View {
             Some(Drag::Paint { ctl, .. }) => Some(Act::End(ctl)),
             // Porte, le pattern part avec le glisser commun (le module) ;
             // sinon, un clic : il joue.
-            Some(Drag::Pattern { k, moved, .. }) => {
+            Some(Drag::Pattern { play, moved, .. }) => {
                 self.mark();
-                if moved {
-                    Some(Act::Changed)
-                } else {
-                    Some(Act::Click(Ctl::SeqPattern(k), mods))
-                }
+                let Some(k) = play.filter(|_| !moved) else {
+                    return Some(Act::Changed);
+                };
+                self.play.multi.clear();
+                self.play.sel = None;
+                Some(Act::Click(Ctl::SeqPattern(k), mods))
             }
             Some(Drag::Grip {
                 guid,
@@ -3184,6 +3235,7 @@ impl View {
             Some(Drag::Key(n)) => Some(Act::Note(n, false)),
             Some(Drag::RollSlide { .. }) => Some(Act::Changed),
             Some(Drag::Chord(g)) => self.chord_up(g),
+            Some(Drag::Play(g)) => self.play_up(g),
             Some(Drag::Axis(g)) if g.moved => Some(Act::Changed),
             Some(Drag::Axis(g)) => Some(Act::Click(Ctl::RollAxis(g.axis), mods)),
             Some(Drag::Press { ctl, mods }) => {
@@ -3207,6 +3259,9 @@ impl View {
                     return a;
                 }
                 if let Some(a) = self.chord_click(&ctl) {
+                    return a;
+                }
+                if let Some(a) = self.play_click(&ctl) {
                     return a;
                 }
                 if self.source_click(&ctl) || self.seq_click(&ctl) {

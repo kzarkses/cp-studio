@@ -545,6 +545,8 @@ pub enum Look {
     Roll(Box<crate::rollui::RLook>),
     /// La ligne CHORDS et ses fenetres (`chordui::CLook`).
     Chord(Box<crate::chordui::CLook>),
+    /// Le panneau CHORDS (`chordpad::PLook`).
+    Play(Box<crate::chordpad::PLook>),
     /// Une puce ou lacher une pastille (un lien du bouton vise) : son point,
     /// « Shape 1 · 35 % ».
     DropChip {
@@ -979,7 +981,7 @@ pub(crate) fn label_of(d: &Data, slot: i32) -> String {
 
 /// Les panneaux de la WorkStation : (nom, titre, icone). Leur rang est celui
 /// de [`Ctl::PanelTab`].
-pub(crate) const PANELS: [(&str, &str, Icon); 7] = [
+pub(crate) const PANELS: [(&str, &str, Icon); 8] = [
     ("source", "Source", Icon::AudioLines),
     ("mods", "Modulators", Icon::Activity),
     ("constellation", "Constellation", Icon::Move),
@@ -987,6 +989,7 @@ pub(crate) const PANELS: [(&str, &str, Icon); 7] = [
     ("seq", "Sequencer", Icon::Grid),
     ("fx", "Effects", Icon::List),
     ("keys", "Keyboard", Icon::Piano),
+    ("chords", "Chords", Icon::Music),
 ];
 
 /// La place minimale d'un panneau (px a 100 %).
@@ -997,6 +1000,7 @@ fn panel_min(name: &str) -> (f32, f32) {
         "constellation" => (240.0, 260.0),
         "macros" => (220.0, 110.0),
         "seq" => (320.0, 150.0),
+        "chords" => (320.0, 150.0),
         "fx" => (280.0, 140.0),
         "keys" => (240.0, 64.0),
         _ => (120.0, 80.0),
@@ -1184,6 +1188,10 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
             "macros" => content[5] = left_zone(&mut b, v, d, c, 1),
             "source" => content[3] = crate::source::panel(&mut b, v, d, c),
             "seq" => content[4] = crate::panels::sequencer(&mut b, v, d, c),
+            "chords" => {
+                let z = crate::chordpad::ZONE as usize;
+                content[z] = crate::chordpad::panel(&mut b, v, d, c);
+            }
             "keys" => keyboard(&mut b, v, d, c),
             _ => {}
         }
@@ -1636,6 +1644,7 @@ pub(crate) fn tab_label(name: &str) -> &'static str {
         "constellation" => "PAD",
         "mods" => "MODULATORS",
         "seq" => "SEQUENCER",
+        "chords" => "CHORDS",
         "source" => "SOURCE",
         "fx" => "EFFECTS",
         "macros" => "MACROS",

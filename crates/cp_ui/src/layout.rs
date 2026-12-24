@@ -340,12 +340,12 @@ impl Layout {
     pub fn workstation_for(class: usize) -> Layout {
         let t = match class {
             2 => {
-                "col(0.93:row(0.21:tabs(constellation),0.59:col(0.6:tabs(seq),0.4:tabs(source,fx,macros)),0.2:tabs(mods)),0.07:tabs(keys))"
+                "col(0.93:row(0.21:tabs(constellation),0.59:col(0.6:tabs(seq,chords),0.4:tabs(source,fx,macros)),0.2:tabs(mods)),0.07:tabs(keys))"
             }
             1 => {
-                "row(0.235:tabs(constellation),0.525:tabs(seq,source,fx,macros,keys),0.24:tabs(mods))"
+                "row(0.235:tabs(constellation),0.525:tabs(seq,chords,source,fx,macros,keys),0.24:tabs(mods))"
             }
-            _ => "row(0.69:tabs(seq,source,fx,macros,keys),0.31:tabs(mods,constellation))",
+            _ => "row(0.69:tabs(seq,chords,source,fx,macros,keys),0.31:tabs(mods,constellation))",
         };
         Layout::from_text(t).unwrap_or_else(Layout::workstation)
     }
@@ -416,6 +416,34 @@ impl Layout {
 
     pub fn has(&self, panel: &str) -> bool {
         self.root.find(panel, &mut Vec::new())
+    }
+
+    /// Le panneau est a l'ecran (l'onglet actif de son groupe).
+    pub fn shows(&self, panel: &str) -> bool {
+        fn walk(n: &Node, p: &str) -> bool {
+            match n {
+                Node::Tabs { panels, active } => panels.get(*active).is_some_and(|x| x == p),
+                Node::Split { kids, .. } => kids.iter().any(|k| walk(&k.1, p)),
+            }
+        }
+        walk(&self.root, panel)
+    }
+
+    /// Un panneau neuf entre dans une disposition d'avant lui : un onglet
+    /// juste apres `after`, sans rien montrer ni deplacer d'autre.
+    pub fn slip(&mut self, panel: &str, after: &str) {
+        let mut path = Vec::new();
+        if self.has(panel) || !self.root.find(after, &mut path) {
+            return;
+        }
+        if let Some(Node::Tabs { panels, active }) = self.root.at_mut(&path) {
+            if let Some(i) = panels.iter().position(|p| p == after) {
+                panels.insert(i + 1, panel.to_string());
+                if *active > i {
+                    *active += 1;
+                }
+            }
+        }
     }
 
     /// Montre un panneau (l'onglet actif de son groupe).
