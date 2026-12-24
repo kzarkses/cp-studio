@@ -25,7 +25,7 @@
 //!   sequenceur y est. Chaque cible reprise perd ses liens ; « Modulated »
 //!   d'entre elles en recoivent un (parfois deux, parfois un lien sur ce
 //!   lien), profondeur et polarite tirees dans la portee du bouton et son
-//!   montant. Variation et Musical n'en reprennent qu'une part (l'intensite
+//!   montant. Variation n'en reprend qu'une part (l'intensite
 //!   fois le montant), Fresh toutes. Les limites tiennent : quatre sources
 //!   par reglage, les 16 bus et les 8 voies de profondeur du Mod Mix, les 32
 //!   routes internes de CP Source ([`Budget`]). Une piste sans forme en
@@ -33,13 +33,15 @@
 //! - R : les profondeurs. La portee (le pad ou le premier lien) suit la loi
 //!   d'avant (« Range span »), fois la largeur de la portee du bouton et son
 //!   montant ; les autres liens et les liens sur liens, la meme loi (leur
-//!   signe reste). La polarite des liens (UNI / BI) : Fresh la tire, Musical
-//!   pose UNI sur une hauteur, Variation la garde ([`ranges`]).
+//!   signe reste). La polarite des liens (UNI / BI) : Fresh la tire,
+//!   Variation la garde ([`ranges`]).
 //! - N : l'inversion, aussi sur les autres boutons suivis ([`invert`]).
-//! - MUSICAL : une profondeur sur une hauteur (PITCH par son PITCH MOD, une
-//!   note, la transposition) tombe sur un intervalle de la gamme, au plus
-//!   une octave ([`depth`]) ; MO y prefere les sources calees sur le tempo
-//!   (et les notes, sur la Source).
+//! - MUSICAL ([`crate::rollkind`]) : aucun axe ne mene une hauteur (PITCH
+//!   par son PITCH MOD, une note, la transposition) : entre deux notes
+//!   justes, une forme est fausse. Choisie a la main (« Roll this »), elle se
+//!   mene, sa profondeur tombe alors sur un intervalle de la gamme, au plus
+//!   une octave ([`depth`]), en UNI ; MO prefere les sources calees sur le
+//!   tempo (et les notes, sur la Source), un seul lien par bouton.
 //!
 //! LE GESTE A LA MAIN ([`mod_changed`]) : avec « Lock what I touched », un
 //! bouton dont on change les liens a la main se verrouille, comme un bouton
@@ -50,6 +52,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::model::{MAX_SOURCES, PState, Src, Track, split_pkey};
 use crate::roll::{Rng, Settings};
 use crate::rollall::{Area, Cand, Ctx, Knob, Law, Mode, World, eligible, key};
+use crate::rollkind::RollKind;
 use crate::slots::{Pol, mix, shapes, source_center};
 
 // ---------------------------------------------------------------------------
@@ -183,6 +186,10 @@ pub fn semis(c: &Cand) -> Option<f64> {
     }
 }
 
+fn musical(s: &Settings) -> bool {
+    s.kind == RollKind::Musical
+}
+
 /// Un bouton que les axes de modulation prennent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
@@ -198,7 +205,8 @@ pub struct Target {
 
 /// Les boutons du systeme que les axes de modulation prennent : dans la
 /// portee, tires par leur menu (ni verrouilles, ni sortis), un montant, une
-/// destination. Les parametres d'effets n'y sont pas (leur pool d'avant).
+/// destination. Musical laisse les hauteurs, sauf choisies a la main. Les
+/// parametres d'effets n'y sont pas (leur pool d'avant).
 pub fn targets(w: &World, t: &Track, s: &Settings) -> Vec<Target> {
     w.knobs
         .iter()
@@ -206,12 +214,16 @@ pub fn targets(w: &World, t: &Track, s: &Settings) -> Vec<Target> {
         .filter_map(|c| {
             let mkey = c.mkey.clone()?;
             let knob = t.knob(&c.key);
+            let semis = semis(c);
+            if musical(s) && semis.is_some() && knob.include != Some(true) {
+                return None;
+            }
             (knob.amount > 1e-9).then(|| Target {
                 key: c.key.clone(),
                 mkey,
                 area: c.area,
                 knob,
-                semis: semis(c),
+                semis,
                 own: own_source(&c.key),
             })
         })
@@ -261,7 +273,7 @@ pub fn depth(k: &Knob, s: &Settings, semis: Option<f64>, g: f64, ctx: &Ctx, rng:
     let u = lo + rng.f() * (hi - lo);
     let cap = (k.hi - k.lo).abs() * k.amount.clamp(0.0, 1.0);
     match semis {
-        Some(st) if s.mode == Mode::Musical && st > 0.0 => {
+        Some(st) if musical(s) && st > 0.0 => {
             let g = if g.abs() < 1e-9 { 1.0 } else { g.abs() };
             snap_depth(u, st, cap * g, ctx) / g
         }
@@ -440,13 +452,11 @@ fn redepth(
         let sign = if l.depth < 0.0 { -1.0 } else { 1.0 };
         l.depth = (sign * depth(&x.knob, s, x.semis, g, ctx, rng)).clamp(-1.0, 1.0);
     }
-    match s.mode {
-        Mode::Fresh => {
-            let p = if rng.chance(0.5) { Pol::Uni } else { Pol::Bi };
-            l.pol = pol_of(p, natural(w, l.slot));
-        }
-        Mode::Musical if x.semis.is_some() => l.pol = pol_of(Pol::Uni, natural(w, l.slot)),
-        _ => {}
+    if musical(s) && x.semis.is_some() {
+        l.pol = pol_of(Pol::Uni, natural(w, l.slot));
+    } else if s.mode == Mode::Fresh {
+        let p = if rng.chance(0.5) { Pol::Uni } else { Pol::Bi };
+        l.pol = pol_of(p, natural(w, l.slot));
     }
     for d in &mut l.dmods {
         let y = Target {
@@ -600,7 +610,7 @@ fn pick(
         .filter(|m| Some(m.slot) != x.own && !not.contains(&m.slot))
         .filter(|m| shapes_ok || m.kind != SrcKind::Shape)
         .collect();
-    let fav: Vec<&ModSrc> = if s.mode == Mode::Musical {
+    let fav: Vec<&ModSrc> = if musical(s) {
         ok.iter()
             .copied()
             .filter(|m| {
@@ -618,8 +628,8 @@ fn pick(
 }
 
 /// Un lien neuf de `slot` vers `x` : sa profondeur ([`depth`]) et son signe
-/// tires ; sa polarite : tiree (Variation, Fresh), UNI sur une hauteur
-/// (Musical), celle de la source sinon.
+/// tires ; sa polarite : tiree, sauf en Musical (UNI sur une hauteur, celle
+/// de la source sinon).
 #[allow(clippy::too_many_arguments)]
 fn new_link(
     slot: i32,
@@ -633,9 +643,9 @@ fn new_link(
     let m = depth(&x.knob, s, x.semis, g, ctx, rng);
     let sign = if rng.chance(0.5) { -1.0 } else { 1.0 };
     let mut l = Src::new(slot, sign * m);
-    l.pol = match s.mode {
-        Mode::Musical if x.semis.is_some() => pol_of(Pol::Uni, natural(w, slot)),
-        Mode::Musical => None,
+    l.pol = match (musical(s), x.semis.is_some()) {
+        (true, true) => pol_of(Pol::Uni, natural(w, slot)),
+        (true, false) => None,
         _ => {
             let p = if rng.chance(0.5) { Pol::Uni } else { Pol::Bi };
             pol_of(p, natural(w, slot))
@@ -646,8 +656,8 @@ fn new_link(
 
 /// MO : des liens tires sur les parametres d'effets suivis du pool (`pool`,
 /// comme avant) et les boutons du systeme de la portee. Chaque cible reprise
-/// (toutes en Fresh ; en Variation et Musical, chacune a la chance de
-/// l'intensite fois son montant) perd ses liens, puis en recoit un avec la
+/// (toutes en Fresh ; en Variation, chacune a la chance de l'intensite fois
+/// son montant) perd ses liens, puis en recoit un avec la
 /// chance « Modulated » ; un deuxieme (un bus) ou un lien sur ce lien (une
 /// voie de profondeur) parfois, hors de Musical. Un bouton du systeme qui
 /// recoit un lien quitte le pad (une source le mene) ; un parametre d'effet
@@ -723,7 +733,7 @@ pub fn mods(
         }
         out.slots.push(first);
         out.linked.push(x.key.clone());
-        if s.mode == Mode::Musical {
+        if musical(s) {
             continue;
         }
         // Un deuxieme lien : un bus de somme.

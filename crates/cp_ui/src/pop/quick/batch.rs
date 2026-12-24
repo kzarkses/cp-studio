@@ -2,11 +2,14 @@
 //! sous la recherche (ROLL et son nombre, Knobs, la reserve, l'histoire,
 //! Keep) et les tuiles du lot present.
 //!
-//! Le tirage pioche dans ce que la liste montre ; rien de choisi : nos
-//! effets. Le menu ne tire rien lui-meme : il rend un [`BatchOut`],
-//! l'appelant pose les effets et rend le nouvel etat ([`Quick::set_batch`]).
+//! Le tirage pioche dans ce que la liste montre (rien de choisi : nos
+//! effets) ET que le caractere de ROLL accepte ([`crate::kinds`] ; les
+//! marques de chaque ligne). Le menu ne tire rien lui-meme : il rend un
+//! [`BatchOut`], l'appelant pose les effets et rend le nouvel etat
+//! ([`Quick::set_batch`]).
 
 use super::*;
+use crate::kinds;
 
 /// Une tuile : un effet du lot present.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,6 +32,8 @@ pub struct QuickBatch {
     pub count: u8,
     /// Les boutons se tirent aussi.
     pub knobs: bool,
+    /// Le caractere de ROLL (0..2).
+    pub kind: u8,
     pub tiles: Vec<QuickTile>,
     /// Le rang du lot present (0 d'abord ; aucun : ils ont tous quitte la
     /// chaine) et combien l'histoire en garde.
@@ -40,6 +45,9 @@ pub struct QuickBatch {
 pub const BATCH_MAX: u8 = 8;
 /// Les tuiles d'une rangee.
 const COLS: usize = 4;
+
+/// Une marque de caractere, au bout d'une ligne.
+const MARK_W: f32 = 24.0;
 
 const G_DIE: &str = "M4 4h16v16H4zM9 9h.2M15 15h.2M15 9h.2M9 15h.2";
 const G_LOCKED: &str = "M5 11h14v9H5zM8 11V8a4 4 0 0 1 8 0v3";
@@ -57,6 +65,9 @@ pub(super) struct Geo {
     roll: R,
     less: R,
     more: R,
+    kinds: [R; 3],
+    /// Les trois noms tiennent (sinon le nom du choisi seul).
+    named: bool,
     knobs: R,
     pool: R,
     prev: R,
@@ -72,8 +83,114 @@ impl Quick {
     /// change.
     pub(crate) fn set_batch(&mut self, b: Option<QuickBatch>) -> bool {
         let ch = self.d.batch != b;
-        self.d.batch = b;
+        if ch {
+            let k = |b: &Option<QuickBatch>| b.as_ref().map(|b| b.kind);
+            let other = k(&self.d.batch) != k(&b);
+            self.d.batch = b;
+            self.dirty = true;
+            self.mark_lot();
+            if other {
+                self.sort_kind();
+            }
+        }
         ch
+    }
+
+    /// Le caractere present tire cet effet (sans lot : la question ne se
+    /// pose pas).
+    pub(super) fn of_kind(&self, i: usize) -> bool {
+        match (&self.d.batch, self.d.items.get(i)) {
+            (Some(b), Some(it)) => it.rolls && it.kinds >> b.kind & 1 != 0,
+            _ => false,
+        }
+    }
+
+    /// Range la liste pour le caractere present : ses effets d'abord.
+    pub(super) fn sort_kind(&mut self) {
+        self.first = (0..self.d.items.len()).map(|i| self.of_kind(i)).collect();
+    }
+
+    /// Les effets du lot present, dans la liste.
+    pub(super) fn mark_lot(&mut self) {
+        let tiles = self.d.batch.as_ref().map_or(&[][..], |b| &b.tiles);
+        let on = |it: &QuickItem| tiles.iter().any(|t| t.ours == it.ours && t.name == it.name);
+        self.in_lot = self.d.items.iter().map(on).collect();
+    }
+
+    /// La marque de la ligne `li` sous `x` (`right` : le bord des lignes).
+    pub(super) fn mark_at(&self, li: usize, right: f32, x: f32) -> Option<u8> {
+        self.d.batch.as_ref()?;
+        let Line::Row { it } = self.lines[li] else {
+            return None;
+        };
+        if !self.d.items[it as usize].rolls {
+            return None;
+        }
+        let w = self.s(MARK_W);
+        let k = ((x - (right - self.s(26.0) - 3.0 * w)) / w).floor();
+        (0.0..3.0).contains(&k).then_some(k as u8)
+    }
+
+    /// Les trois marques d'une ligne, a gauche de `right` ; rend leur bord
+    /// gauche. Un effet qu'aucun lot ne tire garde sa place vide.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn marks_draw(
+        &self,
+        cv: &mut Canvas<'_>,
+        p: &Pal,
+        icons: &mut IconCache,
+        item: &QuickItem,
+        k: usize,
+        right: f32,
+        r: R,
+    ) -> f32 {
+        let Some(b) = &self.d.batch else {
+            return right;
+        };
+        let (w, h) = (self.s(MARK_W), self.s(22.0));
+        let x0 = right - 3.0 * w;
+        if !item.rolls {
+            return x0;
+        }
+        let z = self.s(12.0);
+        for m in 0..3u8 {
+            let on = item.kinds >> m & 1 != 0;
+            let hot = self.hover == Hit::Mark(k, m);
+            let c = R::new(x0 + w * m as f32, (r.cy() - h * 0.5).round(), w, h);
+            let bg = match (on && m == b.kind, hot) {
+                (true, false) => Some(p.accent.fade(0.18)),
+                (true, true) => Some(p.accent.fade(0.30)),
+                (false, true) => Some(p.raised),
+                _ => None,
+            };
+            if let Some(bg) = bg {
+                rrect(cv, c.x + 1.0, c.y, c.w - 2.0, c.h, p.tk.r.chip, bg);
+            }
+            let fg = match (on, m == b.kind) {
+                (true, true) => p.accent,
+                (true, false) => p.text,
+                _ if hot => p.dim,
+                _ => p.faint,
+            };
+            let (gx, gy) = (c.x + (c.w - z) * 0.5, c.cy() - z * 0.5);
+            kinds::draw(cv, icons, m as usize, gx, gy, z, 2.8, fg);
+        }
+        x0
+    }
+
+    /// Ce que dit le pied sur un caractere ou une marque.
+    pub(super) fn kind_hint(&self) -> Option<(&'static [&'static str], &'static str)> {
+        const IN: [&str; 3] = ["In Musical", "In Sound design", "In Apocalypse"];
+        const OUT: [&str; 3] = ["Not in Musical", "Not in Sound design", "Not in Apocalypse"];
+        match self.hover {
+            Hit::Kind(k) => Some((&["Click"], kinds::TIPS[k as usize])),
+            Hit::Mark(r, m) => {
+                let on = self.d.items[self.item_at(r)?].kinds >> m & 1 != 0;
+                let w = if on { &IN } else { &OUT };
+                Some((&["Click"], w[m as usize]))
+            }
+            _ => None,
+        }
     }
 
     /// Ce que le tirage peut prendre (`Quick::rebuild`) : la reserve, et son
@@ -118,12 +235,16 @@ impl Quick {
             }
         }
         // Chacun une fois (un recent est aussi dans sa famille) ; ni
-        // instrument ni chaine.
+        // instrument ni chaine ; ce que le caractere accepte.
         let mut seen = vec![false; self.d.items.len()];
         ids.retain(|&i| {
             let i = i as usize;
             self.d.items[i].rolls && !std::mem::replace(&mut seen[i], true)
         });
+        self.pool_all = ids.len() as u32;
+        if self.d.batch.is_some() {
+            ids.retain(|&i| self.of_kind(i as usize));
+        }
         self.pool = ids;
         self.pool_txt = txt;
     }
@@ -166,8 +287,6 @@ impl Quick {
         g.less = at(g.roll.right() + g6, b24, b24);
         g.more = at(g.less.right() - 1.0, b24, b24);
         let lf = tk.font(Role::LabelSemi);
-        let kw = (text.measure_t(lf.font, "Knobs", lf.track) + s(16.0)).ceil();
-        g.knobs = at(g.more.right() + g6, kw, b24);
         // De droite a gauche : Keep, la corbeille, l'histoire ; ce qui reste
         // au nom de la reserve.
         let mut right = x + w - g6;
@@ -180,6 +299,28 @@ impl Quick {
             g.prev = at(g.num.x - b24, b24, b24);
             right = g.prev.x;
         }
+        // Les trois caracteres, avec leurs noms si la bande est large (le
+        // choisi garde le sien), puis Knobs.
+        let nm: Vec<f32> = kinds::NAMES
+            .iter()
+            .map(|n| text.measure_t(lf.font, n, lf.track).ceil())
+            .collect();
+        let knw = (text.measure_t(lf.font, "Knobs", lf.track) + s(16.0)).ceil();
+        let (bare, x0) = (s(28.0), g.more.right() + g6);
+        let full = |k: usize| s(8.0) + s(12.0) + s(6.0) + nm[k] + s(8.0);
+        let all: f32 = (0..3).map(full).sum();
+        g.named = x0 + all + g6 + knw + g6 + s(96.0) <= right - g6;
+        let mut kx = x0;
+        for (k, r) in g.kinds.iter_mut().enumerate() {
+            let w = if g.named || k == bt.kind as usize {
+                full(k)
+            } else {
+                bare
+            };
+            *r = at(kx, w, b24);
+            kx = r.right() - 1.0;
+        }
+        g.knobs = at(kx + 1.0 + g6, knw, b24);
         let px = g.knobs.right() + g6;
         g.pool = R::new(px, y, (right - g6 - px).max(0.0), g.strip.h);
         let mut end = g.strip.bottom();
@@ -232,6 +373,9 @@ impl Quick {
             (g.roll, Hit::Roll),
             (g.less, Hit::Less),
             (g.more, Hit::More),
+            (g.kinds[0], Hit::Kind(0)),
+            (g.kinds[1], Hit::Kind(1)),
+            (g.kinds[2], Hit::Kind(2)),
             (g.knobs, Hit::Knobs),
             (g.prev, Hit::Prev),
             (g.next, Hit::Next),
@@ -261,6 +405,16 @@ impl Quick {
                 let b = self.d.batch.as_mut()?;
                 b.knobs = !b.knobs;
                 BatchOut::Knobs(b.knobs)
+            }
+            Hit::Kind(k) => {
+                let b = self.d.batch.as_mut()?;
+                if b.kind == k {
+                    return None;
+                }
+                b.kind = k;
+                self.dirty = true;
+                self.sort_kind();
+                BatchOut::Kind(k)
             }
             Hit::Prev if self.can_go(-1) => BatchOut::Go(-1),
             Hit::Next if self.can_go(1) => BatchOut::Go(1),
@@ -342,7 +496,8 @@ impl Quick {
         let word = std::str::from_utf8(&word).unwrap_or("ROLL");
         let (k, ww) = (s(13.0), text.measure_t(bf.font, word, bf.track));
         let x0 = (r.x + (r.w - k - s(6.0) - ww) * 0.5).round();
-        glyph_ui(cv, icons, G_DIE, "", 3.0, x0, r.cy() - k * 0.5, k, fg);
+        let kd = bt.kind as usize;
+        kinds::draw(cv, icons, kd, x0, r.cy() - k * 0.5, k, 3.0, fg);
         put(
             text,
             cv,
@@ -379,6 +534,23 @@ impl Quick {
             let fg = if can { fg } else { p.disabled };
             glyph_ui(cv, icons, path, "", 3.0, gx, gy, k, fg);
         }
+        let z = s(12.0);
+        for (i, r) in g.kinds.iter().copied().enumerate() {
+            let on = i == kd;
+            let co = Corners::seg(i == 0, i == 2);
+            let fg = btn(cv, r, co, on, Hit::Kind(i as u8));
+            if !(g.named || on) {
+                let (gx, gy) = mid(r, z);
+                kinds::draw(cv, icons, i, gx, gy, z, 2.8, fg);
+                continue;
+            }
+            let gx = r.x + s(8.0);
+            kinds::draw(cv, icons, i, gx, r.cy() - z * 0.5, z, 2.8, fg);
+            let tx = gx + z + s(6.0);
+            let tw = r.right() - tx;
+            let name = kinds::NAMES[i];
+            put(text, cv, lf, tx, r.y, tw, r.h, name, fg, Align::Left);
+        }
         let r = g.knobs;
         let fg = btn(cv, r, Corners::ALL, bt.knobs, Hit::Knobs);
         put(text, cv, lf, r.x, r.y, r.w, r.h, "Knobs", fg, Align::Center);
@@ -389,7 +561,7 @@ impl Quick {
             let k = s(11.0);
             glyph_ui(cv, icons, G_HOUSE, "", 2.6, r.x, r.cy() - k * 0.5, k, p.dim);
             let f = tk.font(Role::Label);
-            let num = Num::new(self.pool.len() as u32);
+            let num = Num::of(self.pool.len() as u32, self.pool_all);
             let nw = text.measure_t(f.font, num.as_str(), f.track).ceil() + 1.0;
             let tx = r.x + k + s(5.0);
             let tw = (text.measure_t(f.font, &self.pool_txt, f.track).ceil() + 1.0)

@@ -8,7 +8,10 @@
 //! - A droite, la liste : sections, groupes, lignes (glyphe, nom, pastille,
 //!   format, etoile). Fleches, Entree, Echap ; la souris qui passe choisit.
 //! - En bas, les touches et le compte ; la poignee agrandit le popover.
-//! - Sur la WorkStation, LES LOTS sous la recherche : `quick/batch.rs`.
+//! - Sur la WorkStation, LES LOTS sous la recherche : `quick/batch.rs`. La
+//!   liste suit alors le caractere de ROLL : ses effets d'abord, les autres
+//!   eteints, et trois marques par ligne disent a quels caracteres l'effet
+//!   appartient (un clic change ; garde avec les favoris).
 //!
 //! Des milliers d'effets : le modele (les lignes montrees et leurs hauteurs)
 //! se refait seulement quand la recherche, la section, l'ordre ou un favori
@@ -165,6 +168,8 @@ pub struct QuickItem {
     pub fav: bool,
     /// Un lot peut le tirer (ni un instrument, ni une chaine).
     pub rolls: bool,
+    /// Les caracteres de ROLL qui le tirent (bits 0..2, [`crate::kinds`]).
+    pub kinds: u8,
     /// Ce que la recherche lit (minuscules) : nom, editeur, sorte...
     pub hay: String,
 }
@@ -203,6 +208,8 @@ pub struct QuickData {
 pub enum QuickOut {
     /// L'etoile d'une ligne : son numero, favori ou plus.
     Fav(u32, bool),
+    /// Les marques d'une ligne : son numero, ses caracteres.
+    Kinds(u32, u8),
     OursFirst(bool),
     ByVendor(bool),
     /// La taille tiree a la poignee (px a 100 %), au relachement.
@@ -262,6 +269,8 @@ enum Rail {
 struct RailRow {
     k: Rail,
     n: u32,
+    /// Combien le caractere present peut tirer.
+    inn: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -276,6 +285,8 @@ enum Hit {
     Seg(bool),
     Row(usize),
     Star(usize),
+    /// Une marque : la ligne, le caractere.
+    Mark(usize, u8),
     Thumb,
     Grip,
     Body,
@@ -284,6 +295,7 @@ enum Hit {
     Less,
     More,
     Knobs,
+    Kind(u8),
     Prev,
     Next,
     Drop,
@@ -314,6 +326,12 @@ pub(crate) struct Quick {
     /// Ce qu'un tirage peut prendre (des rangs de `items`), et son nom.
     pool: Vec<u32>,
     pool_txt: String,
+    /// Combien il en prendrait sans le caractere.
+    pool_all: u32,
+    /// Le caractere present a cet effet, au dernier rangement (une marque
+    /// changee ne fait pas sauter sa ligne) ; l'effet est dans le lot.
+    first: Vec<bool>,
+    in_lot: Vec<bool>,
     bt: batch::Geo,
     exp_ours: bool,
     exp_third: bool,
@@ -407,23 +425,37 @@ fn find_ci(hay: &str, needle: &str) -> Option<(usize, usize)> {
 
 /// Un nombre ecrit sans allouer.
 struct Num {
-    buf: [u8; 10],
+    buf: [u8; 24],
     at: usize,
 }
 
 impl Num {
-    fn new(mut n: u32) -> Num {
-        let mut buf = [0u8; 10];
-        let mut at = buf.len();
+    fn new(n: u32) -> Num {
+        let mut x = Num {
+            buf: [0; 24],
+            at: 24,
+        };
+        x.push(n);
+        x
+    }
+    /// « a / b ».
+    fn of(a: u32, b: u32) -> Num {
+        let mut x = Num::new(b);
+        x.at -= 3;
+        x.buf[x.at..x.at + 3].copy_from_slice(b" / ");
+        x.push(a);
+        x
+    }
+    /// Un nombre devant ce qui est deja ecrit.
+    fn push(&mut self, mut n: u32) {
         loop {
-            at -= 1;
-            buf[at] = b'0' + (n % 10) as u8;
+            self.at -= 1;
+            self.buf[self.at] = b'0' + (n % 10) as u8;
             n /= 10;
             if n == 0 {
                 break;
             }
         }
-        Num { buf, at }
     }
     fn as_str(&self) -> &str {
         std::str::from_utf8(&self.buf[self.at..]).unwrap_or("")
@@ -453,7 +485,7 @@ impl Quick {
         }
         let size = d.size.unwrap_or(QUICK_SIZE);
         let size = (size.0.max(QUICK_MIN.0), size.1.max(QUICK_MIN.1));
-        Quick {
+        let mut q = Quick {
             placeholder: format!("Search {n} effects"),
             d,
             field: TextField::default(),
@@ -463,6 +495,9 @@ impl Quick {
             picks: Vec::new(),
             pool: Vec::new(),
             pool_txt: String::new(),
+            pool_all: 0,
+            first: Vec::new(),
+            in_lot: Vec::new(),
             bt: batch::Geo::default(),
             exp_ours: true,
             exp_third: false,
@@ -500,7 +535,10 @@ impl Quick {
             resize: None,
             thumb: None,
             size,
-        }
+        };
+        q.sort_kind();
+        q.mark_lot();
+        q
     }
 
     // -----------------------------------------------------------------------
@@ -523,6 +561,7 @@ impl Quick {
         self.sel = 0;
         self.scroll = 0.0;
         self.dirty = true;
+        self.sort_kind();
     }
 
     fn order(&self) -> [Sec; 4] {
@@ -543,6 +582,11 @@ impl Quick {
         self.lines.clear();
         self.rows.clear();
         let mut shown = vec![false; n];
+        // Avec les lots : les effets du caractere d'abord, dans chaque groupe.
+        let passes: &[Option<bool>] = match self.d.batch {
+            Some(_) => &[Some(true), Some(false)],
+            None => &[None],
+        };
         let (ps, pg) = match self.pick {
             Pick::All => (None, None),
             Pick::Sec(s) => (Some(s), None),
@@ -595,11 +639,14 @@ impl Quick {
                             g: g as u16,
                             n: k,
                         });
-                        for &i in list {
-                            if self.hit[i as usize] {
-                                self.rows.push(self.lines.len() as u32);
-                                self.lines.push(Line::Row { it: i });
-                                shown[i as usize] = true;
+                        for want in passes {
+                            for &i in list {
+                                let k = i as usize;
+                                if self.hit[k] && want.is_none_or(|w| self.first[k] == w) {
+                                    self.rows.push(self.lines.len() as u32);
+                                    self.lines.push(Line::Row { it: i });
+                                    shown[k] = true;
+                                }
                             }
                         }
                         total += k;
@@ -621,54 +668,37 @@ impl Quick {
     }
 
     fn rebuild_rail(&mut self) {
-        let hit = &self.hit;
-        let cnt = |list: &[u32]| list.iter().filter(|&&i| hit[i as usize]).count() as u32;
-        let ours: u32 = self.ours_g.iter().map(|l| cnt(l)).sum();
-        let third: u32 = self.type_g.iter().map(|l| cnt(l)).sum();
-        let recent = self.d.recent[..self.d.recent.len().min(QUICK_RECENT)]
-            .iter()
-            .filter(|&&i| hit.get(i).copied().unwrap_or(false))
-            .count() as u32;
-        let fav = self
-            .d
-            .items
-            .iter()
-            .zip(hit)
-            .filter(|(it, h)| it.fav && **h)
-            .count() as u32;
         let mut rail = std::mem::take(&mut self.rail);
         rail.clear();
-        rail.push(RailRow {
-            k: Rail::All,
-            n: hit.iter().filter(|h| **h).count() as u32,
-        });
-        rail.push(RailRow {
-            k: Rail::Sec(Sec::Recent),
-            n: recent,
-        });
+        // Une ligne : combien repondent, combien le caractere peut tirer.
+        let tally = |it: &mut dyn Iterator<Item = usize>| -> (u32, u32) {
+            it.filter(|&i| self.hit.get(i).copied().unwrap_or(false))
+                .fold((0, 0), |(n, k), i| (n + 1, k + u32::from(self.of_kind(i))))
+        };
+        let cnt = |l: &[u32]| tally(&mut l.iter().map(|&i| i as usize));
+        let sum = |g: &[Vec<u32>]| tally(&mut g.iter().flatten().map(|&i| i as usize));
+        let (ours, third) = (sum(&self.ours_g), sum(&self.type_g));
+        let last = self.d.recent.len().min(QUICK_RECENT);
+        let recent = tally(&mut self.d.recent[..last].iter().copied());
+        let n = self.d.items.len();
+        let fav = tally(&mut (0..n).filter(|&i| self.d.items[i].fav));
+        let row = |k: Rail, (n, inn): (u32, u32)| RailRow { k, n, inn };
+        rail.push(row(Rail::All, tally(&mut (0..n))));
+        rail.push(row(Rail::Sec(Sec::Recent), recent));
         for s in self.order() {
             match s {
                 Sec::Ours => {
-                    rail.push(RailRow {
-                        k: Rail::Sec(Sec::Ours),
-                        n: ours,
-                    });
+                    rail.push(row(Rail::Sec(Sec::Ours), ours));
                     if self.exp_ours {
                         for (g, l) in self.ours_g.iter().enumerate() {
-                            rail.push(RailRow {
-                                k: Rail::Group(Sec::Ours, g as u16),
-                                n: cnt(l),
-                            });
+                            rail.push(row(Rail::Group(Sec::Ours, g as u16), cnt(l)));
                         }
                     }
                 }
                 Sec::Third => {
-                    rail.push(RailRow {
-                        k: Rail::Sec(Sec::Third),
-                        n: third,
-                    });
+                    rail.push(row(Rail::Sec(Sec::Third), third));
                     if self.exp_third {
-                        rail.push(RailRow { k: Rail::Seg, n: 0 });
+                        rail.push(row(Rail::Seg, (0, 0)));
                         let groups = if self.d.by_vendor {
                             &self.vend_g
                         } else {
@@ -678,20 +708,14 @@ impl Quick {
                             if l.is_empty() {
                                 continue;
                             }
-                            rail.push(RailRow {
-                                k: Rail::Group(Sec::Third, g as u16),
-                                n: cnt(l),
-                            });
+                            rail.push(row(Rail::Group(Sec::Third, g as u16), cnt(l)));
                         }
                     }
                 }
                 _ => {}
             }
         }
-        rail.push(RailRow {
-            k: Rail::Sec(Sec::Fav),
-            n: fav,
-        });
+        rail.push(row(Rail::Sec(Sec::Fav), fav));
         self.rail = rail;
     }
 
@@ -1023,6 +1047,9 @@ impl Quick {
                 if x >= right - self.s(26.0) {
                     return Hit::Star(k);
                 }
+                if let Some(m) = self.mark_at(li, right, x) {
+                    return Hit::Mark(k, m);
+                }
                 if x >= self.list_r.x + self.s(6.0) {
                     return Hit::Row(k);
                 }
@@ -1115,7 +1142,7 @@ impl Quick {
         let h = self.hit_at(x, y);
         let mut ch = h != self.hover;
         self.hover = h;
-        if let Hit::Row(k) | Hit::Star(k) = h {
+        if let Hit::Row(k) | Hit::Star(k) | Hit::Mark(k, _) = h {
             if self.sel != k {
                 self.sel = k;
                 ch = true;
@@ -1154,6 +1181,7 @@ impl Quick {
                 self.sel = 0;
                 self.scroll = 0.0;
                 self.dirty = true;
+                self.sort_kind();
                 // Ctrl : une famille de plus, ou de moins.
                 if let (Rail::Group(s, g), true) = (r.k, mods.ctrl) {
                     if let (true, Pick::Group(a, b)) = (self.picks.is_empty(), self.pick) {
@@ -1211,15 +1239,22 @@ impl Quick {
             },
             Hit::Row(k) => (self.pick_row(k), false),
             Hit::Star(k) => {
-                let Some(&li) = self.rows.get(k) else {
+                let Some(it) = self.item_at(k) else {
                     return (None, false);
                 };
-                let Line::Row { it } = self.lines[li as usize] else {
-                    return (None, false);
-                };
-                let item = &mut self.d.items[it as usize];
+                let item = &mut self.d.items[it];
                 item.fav = !item.fav;
                 let out = QuickOut::Fav(item.id, item.fav);
+                self.dirty = true;
+                (Some(Out::Quick(out)), true)
+            }
+            Hit::Mark(k, m) => {
+                let Some(it) = self.item_at(k) else {
+                    return (None, false);
+                };
+                let item = &mut self.d.items[it];
+                item.kinds ^= 1 << m;
+                let out = QuickOut::Kinds(item.id, item.kinds);
                 self.dirty = true;
                 (Some(Out::Quick(out)), true)
             }
@@ -1244,13 +1279,18 @@ impl Quick {
         }
     }
 
-    /// Le choix d'une ligne : son numero.
-    fn pick_row(&self, k: usize) -> Option<Out> {
+    /// L'effet de la ligne `k` (rang au clavier).
+    fn item_at(&self, k: usize) -> Option<usize> {
         let li = *self.rows.get(k)? as usize;
         match self.lines.get(li)? {
-            Line::Row { it } => Some(Out::Pick(self.d.items.get(*it as usize)?.id)),
+            Line::Row { it } if (*it as usize) < self.d.items.len() => Some(*it as usize),
             _ => None,
         }
+    }
+
+    /// Le choix d'une ligne : son numero.
+    fn pick_row(&self, k: usize) -> Option<Out> {
+        self.item_at(k).map(|it| Out::Pick(self.d.items[it].id))
     }
 
     fn key(&mut self, k: u32, mods: Mods) -> (Option<Out>, bool) {
@@ -1560,7 +1600,9 @@ impl Quick {
         // Une tuile survolee dit ses gestes ; sinon les touches, tant qu'il
         // y a la place avant le compte.
         let tile = matches!(self.hover, Hit::Tile(_));
+        let kind = self.kind_hint();
         let hints: &[(&[&str], &str)] = match (tile, self.d.batch.is_some()) {
+            _ if kind.is_some() => kind.as_slice(),
             (true, _) => &[(&["Click"], "Keep"), (&["Alt"], "+ click: remove")],
             (false, true) => &[
                 (&["\u{2191}", "\u{2193}"], "Move"),
@@ -1753,6 +1795,7 @@ impl Quick {
             } else if hot {
                 rrect(cv, bx, row.y, bw, row.h, tk.r.ctl, tk.hover(p.rail));
             }
+            let lots = self.d.batch.is_some();
             let dim = searching && rw.n == 0;
             let fade = |c: Color| if dim { c.fade(0.45) } else { c };
             let (label, glyph, gfill, gc, gw): (&str, &str, &str, Color, f32) = match rw.k {
@@ -1798,7 +1841,12 @@ impl Quick {
                 tk.font(Role::Band)
             };
             let fg = if active || hot { p.bright } else { p.text };
-            let num = Num::new(rw.n);
+            // Avec les lots : ce que le caractere peut tirer, sur le compte.
+            let num = if lots {
+                Num::of(rw.inn, rw.n)
+            } else {
+                Num::new(rw.n)
+            };
             let nf = tk.font(Role::Small);
             let nw = text.measure_t(nf.font, num.as_str(), nf.track);
             let right = bx + bw - s(6.0);
@@ -2014,10 +2062,18 @@ impl Quick {
                 };
                 let k = self.rows.partition_point(|x| (*x as usize) < li);
                 let on = k == self.sel;
-                if on {
-                    rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, p.accent.fade(0.16));
+                let lot = self.in_lot.get(it as usize).copied().unwrap_or(false);
+                if on || lot {
+                    let bg = p.accent.fade(if on { 0.16 } else { 0.10 });
+                    rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, bg);
                 }
-                let fg = if on { p.bright } else { p.text };
+                // Hors du caractere present : eteint.
+                let live = self.d.batch.is_none() || self.of_kind(it as usize);
+                let fg = match (live, on) {
+                    (false, _) => p.dim,
+                    (true, true) => p.bright,
+                    (true, false) => p.text,
+                };
                 let gz = s(12.0);
                 let gx = r.x + s(8.0);
                 let (gs, _, gw) = item.glyph.path();
@@ -2030,11 +2086,12 @@ impl Quick {
                     gx,
                     r.cy() - gz * 0.5,
                     gz,
-                    if item.ours { p.accent } else { p.dim },
+                    if item.ours && live { p.accent } else { p.dim },
                 );
-                // A droite : l'etoile, le format, la pastille.
+                // A droite : l'etoile, les marques, le format, la pastille.
                 let star = R::new(r.right() - s(26.0), r.y, s(26.0), r.h);
-                let fmt_r = R::new(star.x - s(6.0) - s(30.0), r.y, s(30.0), r.h);
+                let left = self.marks_draw(cv, p, icons, item, k, star.x, r);
+                let fmt_r = R::new(left - s(6.0) - s(30.0), r.y, s(30.0), r.h);
                 let sf = tk.font(Role::Small);
                 if !item.fmt.is_empty() {
                     put(
@@ -2051,7 +2108,11 @@ impl Quick {
                     );
                 }
                 let nx = gx + gz + s(8.0);
-                let mut name_right = fmt_r.x - s(8.0);
+                let mut name_right = match (item.fmt.is_empty(), self.d.batch.is_some()) {
+                    // Sans format, la pastille va jusqu'aux marques.
+                    (true, true) => left - s(8.0),
+                    _ => fmt_r.x - s(8.0),
+                };
                 if !item.tag.is_empty() {
                     let tag_hit = !self.words.is_empty()
                         && self.words.iter().any(|w| {

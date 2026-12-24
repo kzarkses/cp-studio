@@ -5,13 +5,14 @@ use super::*;
 use crate::axisui::ax;
 use cp_fxc::roll::{AXES, Axis, AxisOp, Settings};
 use cp_fxc::rollall::{self, Op};
+use cp_fxc::rollkind::RollSets;
 
 fn chip_of(a: Axis) -> Ctl {
     Ctl::RollAxis(AXES.iter().position(|x| *x == a).unwrap() as u8)
 }
 
 /// Le reglage que rend un geste, applique.
-fn apply(act: Option<Act>, w: &World, s: &mut Settings) -> bool {
+fn apply(act: Option<Act>, w: &World, s: &mut RollSets) -> bool {
     let Some(Act::Roll(op)) = act else {
         return false;
     };
@@ -23,7 +24,7 @@ fn apply(act: Option<Act>, w: &World, s: &mut Settings) -> bool {
 fn an_axis_is_set_on_its_own_button() {
     let w = world();
     let p = plan(&w.t, &chain(), &Ctx::default());
-    let mut s = Settings::default();
+    let mut s = RollSets::from(Settings::default());
     let mut bench = Bench::new(1500, 1000);
     let mut v = fx_view();
     v.show_panel("constellation");
@@ -78,7 +79,7 @@ fn an_axis_is_set_on_its_own_button() {
     assert_eq!(v.event(&mv(n.cx() + 90.0, n.cy(), none())), None);
     v.event(&up(n.cx() + 90.0, n.cy(), Button::Left, none()));
     // Le clic droit : la carte de MO, contre sa pastille.
-    s = Settings::default();
+    s = Settings::default().into();
     shot!("axis_chips2");
     v.event(&down(mo.cx(), mo.cy(), Button::Right, none()));
     v.event(&up(mo.cx(), mo.cy(), Button::Right, none()));

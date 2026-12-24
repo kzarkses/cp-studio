@@ -32,6 +32,7 @@ use cp_fxc::init;
 use cp_fxc::model::{Pad, Track};
 use cp_fxc::mods::TrackMods;
 use cp_fxc::rollall::History;
+use cp_fxc::rollkind::RollSets;
 use cp_fxc::slots::{FxKind, bridge, kbd, keys, seq};
 use cp_fxc::srcmod::TRACK_KEY as SRCMOD_KEY;
 use cp_fxcview::View;
@@ -57,6 +58,8 @@ pub(crate) struct Kept {
     pub folded: Vec<String>,
     /// Le device choisi.
     pub dev: Option<String>,
+    /// Les reglages de ROLL (ses trois caracteres), s'il y avait touche.
+    pub roll: Option<RollSets>,
 }
 
 impl Kept {
@@ -77,6 +80,7 @@ impl Kept {
             lane: self.lane.or(old.lane),
             folded,
             dev: self.dev.or(old.dev),
+            roll: self.roll.or(old.roll),
         }
     }
 }
@@ -119,6 +123,7 @@ pub(crate) fn forget(
         lane,
         folded,
         dev: v.dev.sel.take(),
+        roll: None,
     }
 }
 
@@ -177,13 +182,14 @@ impl App {
             .init_undo
             .take()
             .filter(|u| u.guid == guid && !u.undone);
-        let kept = forget(
+        let mut kept = forget(
             &mut self.fxc.view,
             &mut self.fxc.hist,
             &guid,
             seq_guid.as_deref(),
             &gone,
         );
+        kept.roll = self.fxc_init_roll();
         let kept = match old {
             Some(o) => kept.or(o.kept),
             None => kept,
@@ -268,6 +274,13 @@ impl App {
         self.fxc_count("init");
         self.fxc_changed();
         self.fxc.view.mark_full();
+    }
+
+    /// Les trois caracteres de ROLL comme au premier jour ; rend les siens,
+    /// s'ils ne l'etaient pas.
+    fn fxc_init_roll(&mut self) -> Option<RollSets> {
+        let fresh = self.fxc.roll.fresh();
+        (fresh != self.fxc.roll).then(|| std::mem::replace(&mut self.fxc.roll, fresh))
     }
 
     /// Relache chaque lien a nous de la piste (la valeur a sa base). Rend
@@ -452,6 +465,9 @@ impl App {
         let k = u.kept.clone();
         if back {
             restore(&mut self.fxc.view, &mut self.fxc.hist, &guid, &k);
+            if let Some(s) = &k.roll {
+                self.fxc.roll = s.clone();
+            }
             self.fxc_count("init_undone");
         } else {
             let seq = k.lane.as_ref().map(|l| l.0.clone());
@@ -462,6 +478,7 @@ impl App {
                 seq.as_deref(),
                 &k.folded,
             );
+            self.fxc_init_roll();
         }
         self.fxc.prefs_dirty = true;
     }
@@ -491,8 +508,7 @@ mod tests {
     }
 
     /// Ce que la vue retient de la piste part, celui des autres pistes
-    /// reste ; ce qui est rendu est exactement ce qui etait la. Les reglages
-    /// de ROLL (des preferences) ne sont pas a la vue : rien ne les touche.
+    /// reste ; ce qui est rendu est exactement ce qui etait la.
     #[test]
     fn init_forgets_the_track_in_the_view_and_undo_gives_it_back() {
         let mut v = View::new();

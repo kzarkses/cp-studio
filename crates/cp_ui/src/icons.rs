@@ -164,6 +164,11 @@ pub enum Icon {
     ShapeRandom,
     ShapeHold,
     ShapeSteps,
+    /// Les trois caracteres de ROLL (`crate::kinds`) : la note, l'onde
+    /// brisee, l'eclair.
+    KindMusical,
+    KindDesign,
+    KindApocalypse,
     /// Coche (un choix fait, une case cochee).
     Check,
     /// Moins (un pas de moins).
@@ -431,6 +436,9 @@ impl Icon {
             Icon::ShapeSquare => r#"<path d="M2 18V6h10v12h10V6" />"#,
             Icon::ShapeRandom => r#"<path d="M2 12c3-7 5 6 8-1s5-6 7 2 4 2 5-2" />"#,
             Icon::ShapeHold => r#"<path d="M2 14h4V8h4v8h4V6h4v6h4" />"#,
+            Icon::KindMusical => concat!("<path d=\"", kind_path!(0), "\" />"),
+            Icon::KindDesign => concat!("<path d=\"", kind_path!(1), "\" />"),
+            Icon::KindApocalypse => concat!("<path d=\"", kind_path!(2), "\" />"),
             Icon::Check => r#"<path d="M20 6 9 17l-5-5" />"#,
             Icon::Minus => r#"<path d="M5 12h14" />"#,
             Icon::Drum => {
@@ -697,6 +705,9 @@ mod tests {
             Icon::ShapeRandom,
             Icon::ShapeHold,
             Icon::ShapeSteps,
+            Icon::KindMusical,
+            Icon::KindDesign,
+            Icon::KindApocalypse,
             Icon::Check,
             Icon::Minus,
             Icon::Drum,

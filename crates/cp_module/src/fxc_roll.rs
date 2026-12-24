@@ -20,11 +20,18 @@
 //! UN TIRAGE SE FAIT A BLANC (`cp_fxc::rollear`) : les valeurs, puis MO, XY,
 //! N et R (sur les parametres d'effets suivis et sur chaque bouton de la
 //! portee) sur une copie du modele ; CP Source les joue hors ligne ; le
-//! premier qui s'entend s'ecrit, d'un coup ([`App::fxc_roll_put`]). Variation
-//! et Musical partent du DEPART que l'histoire garde, pas du tirage d'avant.
+//! premier qui s'entend s'ecrit, d'un coup ([`App::fxc_roll_put`]). « My
+//! sound » (Variation) part du DEPART que l'histoire garde, pas du tirage
+//! d'avant.
 //! Les effets ne s'ecoutent pas d'avance : [`App::fxc_roll_listen`] compare,
 //! juste apres, la crete de la Source a celle de la piste, et retire les
 //! effets qui la font taire.
+//!
+//! LE CARACTERE (`cp_fxc::rollkind` : Musical, Sound design, Apocalypse)
+//! decide de tout le reste : la portee, les axes, jusqu'ou va chaque bouton.
+//! « + 4 FX » pose aussi un lot d'effets (`fxc_batch.rs`), dans le meme pas
+//! d'annulation ; leurs boutons viennent d'etre tires, ROLL les laisse. Un
+//! retour dans l'histoire rend aussi le caractere du tirage, et son lot.
 //!
 //! Avec « Lock what I touched », un geste a la main sur des liens verrouille
 //! son bouton ([`App::fxc_roll_watch`]).
@@ -33,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
+use cp_fxc::batch::{Batches, Tile};
 use cp_fxc::model::{PState, Track, split_pkey};
 use cp_fxc::roll::{self, Axis, Settings};
 use cp_fxc::rollall::{self, Area, PadK, Snap, Sub, Undo, World, key, key::Key};
@@ -56,9 +64,10 @@ pub(crate) struct RollWatch {
     before: Snap,
     settings: Settings,
     tries: u8,
-    /// Un lot d'effets (`fxc_batch.rs`) : les siens (leur numero). Vide : un
-    /// tirage de ROLL.
+    /// Un lot d'effets (`fxc_batch.rs`) : les siens (leur numero).
     batch: Vec<u32>,
+    /// Un tirage de ROLL (avec ou sans lot) ; sinon un lot seul.
+    rolled: bool,
 }
 
 impl RollWatch {
@@ -72,6 +81,7 @@ impl RollWatch {
             settings: Settings::default(),
             tries: 0,
             batch: fx,
+            rolled: false,
         }
     }
 }
@@ -106,6 +116,14 @@ fn world_vals(w: &World) -> BTreeMap<String, f64> {
     m
 }
 
+/// Ces boutons viennent d'etre tires (un lot neuf) : ROLL les laisse.
+fn leave(w: &mut World, keys: &[String]) {
+    let mine = |c: &&mut rollall::Cand| keys.contains(&c.key);
+    for c in w.knobs.iter_mut().filter(mine) {
+        c.default_in = false;
+    }
+}
+
 impl App {
     fn roll_t(&self) -> Option<Tk> {
         self.fxc.tk.filter(|&t| self.r.xc_guid(t).is_some())
@@ -126,6 +144,7 @@ impl App {
         let guids = self.fxc_guids();
         rollui::world(
             &rollui::Inputs {
+                kind: s.kind,
                 t,
                 fx: &p.rows,
                 source: p.source.as_ref(),
@@ -167,7 +186,7 @@ impl App {
             .filter(|_| self.r.xc_undo_label() == rollall::UNDO_ROLL)
             .and_then(|_| Some(self.fxc.hist.get(&guid)?.current()?.snap.clone()));
         let before = known.clone().unwrap_or_else(|| self.fxc_roll_snap(None));
-        let s = self.fxc.roll.clone();
+        let s = (*self.fxc.roll).clone();
         let around = only.is_none() && rollear::around(s.mode);
         let loose = self.fxc_roll_loose();
         let h = self.fxc.hist.entry(guid.clone()).or_default();
@@ -181,10 +200,25 @@ impl App {
         if let Some(d) = hands {
             self.host.info(&format!("FX Constellation : {d}"));
         }
+        // « + 4 FX » : un lot neuf avec les boutons.
+        let want = match only.is_none() && s.fx_on {
+            true => self
+                .batch_want()
+                .map_err(|why| self.fxc_say(why))
+                .unwrap_or_default(),
+            false => Vec::new(),
+        };
+        let lot = !want.is_empty();
         self.fxc.roll_watch = None;
-        let after = rollall::one_step(self, rollall::UNDO_ROLL, |app| {
-            app.fxc_roll_body(t, only, home.as_ref(), known.as_ref())
+        let (fresh, after) = rollall::one_step(self, rollall::UNDO_ROLL, |app| {
+            let fresh = match lot {
+                true => app.fxc_batch_with_roll(t, want),
+                false => Vec::new(),
+            };
+            let after = app.fxc_roll_body(t, only, home.as_ref(), known.as_ref(), &fresh);
+            (fresh, after)
         });
+        let lot = lot.then(|| self.batch_tiles());
         self.fxc.roll_at = Some((guid.clone(), Instant::now()));
         // Un tirage qui a change les effets : la piste sonne-t-elle encore ?
         let fx = |s: &Snap| -> Vec<(String, f64)> {
@@ -203,24 +237,31 @@ impl App {
                 before,
                 settings: s,
                 tries: 0,
-                batch: Vec::new(),
+                batch: fresh,
+                rolled: true,
             });
         }
-        self.fxc.hist.entry(guid).or_default().done(after);
+        let kind = self.fxc.roll.kind();
+        let h = self.fxc.hist.entry(guid).or_default();
+        h.done(after);
+        h.sign(kind, lot);
         self.fxc.view.mark();
     }
 
     /// Un tirage (dans le pas d'annulation ouvert), autour de `home` s'il en
-    /// a un ; `known` : ce que le tirage d'il y a un instant a laisse. Rend
-    /// son instantane.
+    /// a un ; `known` : ce que le tirage d'il y a un instant a laisse ;
+    /// `lot` : les effets que ce tirage vient de poser (leurs boutons sont
+    /// deja tires). Rend son instantane.
     fn fxc_roll_body(
         &mut self,
         t: Tk,
         only: Option<Axis>,
         home: Option<&Snap>,
         known: Option<&Snap>,
+        lot: &[u32],
     ) -> Snap {
-        let mut s = self.fxc.roll.clone();
+        let mut s = (*self.fxc.roll).clone();
+        let lot = self.batch_keys(lot);
         let armed: Vec<Axis> = roll::AXES
             .into_iter()
             .filter(|&a| only.map_or(s.is_armed(a), |o| o == a))
@@ -235,7 +276,8 @@ impl App {
         // Un parametre verrouille, ou sorti de ROLL par son menu : aucun axe
         // ne le touche.
         let rows = &self.fxc.rows;
-        let pool = rollall::axis_pool(&pool, &self.fxc.t, &|k| rollui::fx_safe_of(rows, k));
+        let safe = |k: &str| rollui::axis_safe_of(s.kind, rows, k);
+        let pool = rollall::axis_pool(&pool, &self.fxc.t, &safe);
         // MO sur une piste sans forme : elle en recoit une, si les formes
         // sont dans la portee. A 0 (son defaut), il ne lie rien, et le dit.
         if on(Axis::Mods) && s.mod_prob <= 0.0 {
@@ -257,6 +299,7 @@ impl App {
                     c.v = *v;
                 }
             }
+            leave(&mut w, &lot);
             w
         };
         let was = fresh(self.fxc_roll_world());
@@ -358,6 +401,7 @@ impl App {
         }
         self.fxc_count("roll");
         self.fxc_roll_settle();
+        let wrote: Vec<String> = wrote.into_iter().chain(lot).collect();
         let mut after = self.fxc_roll_after(&wrote);
         // Ce que CP Source ne dit pas encore.
         for c in d.world.knobs.iter().filter(|c| c.area == Area::Src) {
@@ -611,7 +655,7 @@ impl App {
     fn fxc_roll_fix(&mut self, mut rw: RollWatch) {
         let Some(t) = self.roll_t() else { return };
         rw.tries += 1;
-        if !rw.batch.is_empty() {
+        if !rw.rolled {
             if self.fxc_batch_quiet(&rw.batch, rw.tries) {
                 rw.watch = rollear::Watch::default();
                 rw.last = Instant::now();
@@ -619,7 +663,7 @@ impl App {
             }
             return;
         }
-        let again = rw.tries <= 2 && rw.settings.area_on(Area::Fx);
+        let again = rw.tries <= 2 && (rw.settings.area_on(Area::Fx) || !rw.batch.is_empty());
         if !again {
             rw.tries = rw.tries.max(3);
         }
@@ -628,14 +672,21 @@ impl App {
             return;
         }
         let tries = rw.tries;
+        let lot = self.batch_keys(&rw.batch);
         let after = rollall::one_step(self, rollall::UNDO_ROLL, |app| {
+            // Ses effets neufs se retirent avec les autres.
+            if !lot.is_empty() {
+                app.fxc_batch_again(t, &rw.batch, tries);
+                app.fxc_read_values(true);
+            }
             if tries == 3 {
                 let snap = app.fxc_roll_fx_of(&rw.before);
-                let led: Vec<String> = app.fxc_roll_led().cloned().collect();
+                let led = app.fxc_roll_led().cloned().chain(lot).collect::<Vec<_>>();
                 app.fxc_roll_restore(t, &snap);
                 return app.fxc_roll_after(&led);
             }
-            let was = app.fxc_roll_world();
+            let mut was = app.fxc_roll_world();
+            leave(&mut was, &lot);
             let plan = if again {
                 // Depuis les effets d'avant le tirage.
                 let mut w = was.clone();
@@ -653,7 +704,8 @@ impl App {
                     ..rollall::Plan::default()
                 }
             };
-            let keys: Vec<String> = plan.knobs.iter().map(|k| k.0.clone()).collect();
+            let mut keys: Vec<String> = plan.knobs.iter().map(|k| k.0.clone()).collect();
+            keys.extend(lot);
             for (k, v) in &plan.knobs {
                 app.fxc_roll_write(t, k, *v);
             }
@@ -809,24 +861,56 @@ impl App {
         }
     }
 
-    /// Revenir au tirage `i` de l'histoire de la piste : son instantane, en
-    /// un pas d'annulation.
+    /// Revenir au tirage `i` de l'histoire de la piste : son instantane, le
+    /// lot d'effets qu'il avait, en un pas d'annulation ; le caractere qui
+    /// l'a fait redevient le present.
     pub(crate) fn fxc_roll_back(&mut self, i: usize) {
         let Some(t) = self.roll_t() else { return };
         let guid = self.fxc.guid.clone();
+        let (_, pool) = self.fxc_pool();
+        let live = self.batch_live();
+        let tiles: Vec<Tile> = live.iter().map(|l| l.0).collect();
+        let none = Batches::default();
+        let b = self.fxc.batches.get(&guid).unwrap_or(&none);
         let Some(h) = self.fxc.hist.get_mut(&guid) else {
             return;
         };
-        let Some(snap) = h.pick(i).cloned() else {
+        let lot = h.lot_back(i, b, &tiles).map(|mut l| {
+            // Une tuile detachee n'est plus a ROLL : elle reste.
+            let out = live.iter().filter(|(_, g)| !pool.contains(g));
+            l.extend(
+                out.map(|x| x.0)
+                    .filter(|t| !l.iter().any(|x| x.uid == t.uid))
+                    .collect::<Vec<_>>(),
+            );
+            l
+        });
+        let Some(mut snap) = h.pick(i).cloned() else {
             return;
         };
-        // Choisi : Variation repart de lui.
-        h.start_here();
-        let n = h.current().map_or(0, |e| e.n);
+        let (n, kind) = h.current().map_or((0, None), |e| (e.n, e.kind));
         self.fxc.roll_watch = None;
-        rollall::one_step(self, rollall::UNDO_BACK, |app| {
-            app.fxc_roll_restore(t, &snap)
+        let snap = rollall::one_step(self, rollall::UNDO_BACK, |app| {
+            if let Some(l) = lot {
+                app.fxc_batch_back(t, l);
+            }
+            // Un effet remis a un GUID neuf : l'instantane parle de lui.
+            if let Some(b) = app.fxc.batches.get(&guid) {
+                let list = b.renamed(&snap.order, &app.batch_chain(t));
+                snap.rename(&list);
+            }
+            app.fxc_roll_restore(t, &snap);
+            snap
         });
+        // Choisi : « My sound » repart de lui.
+        if let Some(h) = self.fxc.hist.get_mut(&guid) {
+            h.put(i, snap);
+            h.start_here();
+        }
+        if kind.is_some_and(|k| self.fxc.roll.choose(k)) {
+            self.fxc.prefs_dirty = true;
+        }
+        self.fxc.view.mark();
         self.fxc_count("roll_back");
         self.fxc_say(format!("back to roll #{n}"));
     }
@@ -937,7 +1021,7 @@ impl App {
     /// `only` : une seule (le menu de sa tuile), sinon toutes, les places
     /// vides comprises. Un pas d'annulation.
     pub(crate) fn fxc_shapes_dice(&mut self, only: Option<usize>) {
-        let s = self.fxc.roll.clone();
+        let s = (*self.fxc.roll).clone();
         self.fxc_in_one_step("WorkStation: roll shapes", |app| {
             if only.is_none() {
                 app.fxc_roll_wake(&s);
@@ -945,7 +1029,7 @@ impl App {
             let Some(t) = app.roll_t() else { return };
             let mut list = app.fxc_roll_world().shapes;
             list.retain(|(n, _)| only.is_none_or(|o| o == *n));
-            let list = rollall::new_shapes(&list, &app.fxc.t, &mut app.fxc.rng);
+            let list = rollall::new_shapes(&list, &app.fxc.t, s.kind, &mut app.fxc.rng);
             app.fxc_roll_shapes(t, &list);
         });
         self.fxc.view.mark();

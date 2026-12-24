@@ -169,7 +169,7 @@ fn the_source_never_rolls_its_outputs_mailboxes_or_structure() {
 #[test]
 fn include_lock_range_and_amount_persist_with_the_track() {
     let mut t = Track::default();
-    let mut s = Settings::default();
+    let mut s = RollSets::default();
     let k = key::src(cp_source::p::CUTOFF);
     let fx = pkey("{FX-1}", 7);
     apply(
@@ -442,11 +442,12 @@ fn musical_snaps_to_the_real_laws() {
         let v = snap(src_law(p::LEGATO), j as f64 / 20.0, 0.0, 1.0, false, &ctx);
         assert!(v == 0.0 || v == 1.0);
     }
-    // Les divisions d'une forme : une vraie division ; Musical, une droite.
+    // Les divisions d'une forme : une vraie division ; Musical, une droite ou
+    // une pointee.
     for j in 0..=60 {
         let v = snap(Law::Divs, j as f64 / 60.0, 0.0, 1.0, true, &ctx);
         let k = (v * 30.0).floor() as u8;
-        assert_eq!(k % 3, 0, "1/16, 1/8... jamais pointee ni triolet");
+        assert_ne!(k % 3, 2, "1/16, 1/8, 1/8 D... jamais un triolet");
         let mut sh = cp_shape::Preset::Sine.shape();
         sh.sync = Div::new(5);
         shape_apply(&mut sh, ShapeK::Speed, v);
@@ -471,7 +472,7 @@ fn musical_snaps_to_the_real_laws() {
     let (w, t) = world();
     let mut s = bare();
     s.scope_all();
-    s.mode = Mode::Musical;
+    s.kind = RollKind::Musical;
     s.intensity = 1.0;
     for seed in 1..40 {
         for (k, v) in roll_knobs(&w.knobs, &t, &s, &ctx, &mut Rng::new(seed)) {
@@ -526,7 +527,7 @@ fn a_locked_knob_never_moves() {
 fn lock_what_i_touched() {
     let (w, mut t) = world();
     let ctx = Ctx::default();
-    let mut s = bare();
+    let mut s = RollSets::from(bare());
     s.scope_all();
     let k = key::src(cp_source::p::RESO);
     // Eteint : tourner un bouton ne le verrouille pas.
@@ -560,7 +561,7 @@ fn steps_shapes_and_the_pad_follow_their_laws() {
     s.intensity = 1.0;
     s.mode = Mode::Fresh;
     for seed in 1..60 {
-        for (l, k, v) in roll_steps(&w.lanes, &s, &mut Rng::new(seed)) {
+        for (l, k, v) in roll_steps(&w.lanes, &s, &Ctx::default(), &mut Rng::new(seed)) {
             let lane = w.lanes.iter().find(|x| x.l == l).unwrap();
             assert!(k < lane.vals.len());
             if lane.bools {
@@ -575,7 +576,7 @@ fn steps_shapes_and_the_pad_follow_their_laws() {
     for l in &mut still {
         l.dice = 0.0;
     }
-    assert!(roll_steps(&still, &s, &mut Rng::new(4)).is_empty());
+    assert!(roll_steps(&still, &s, &Ctx::default(), &mut Rng::new(4)).is_empty());
     // Les points : les deux bouts restent, les autres bougent.
     let mut sh = cp_shape::Preset::Triangle.shape();
     let before = sh.points().to_vec();
@@ -620,36 +621,44 @@ fn steps_shapes_and_the_pad_follow_their_laws() {
 }
 
 #[test]
-fn presets_set_the_whole_roll() {
-    let mut s = Settings::default();
-    assert_eq!(preset_of(&s), None);
-    for p in PRESETS {
-        p.apply(&mut s);
-        assert_eq!(preset_of(&s), Some(p));
-    }
-    Preset::Everything.apply(&mut s);
-    assert!(AREAS.iter().all(|a| s.area_on(*a)));
-    assert!(SUBS.iter().all(|x| s.sub_on(*x)));
-    assert_eq!((s.count, s.mode, s.intensity), (0, Mode::Fresh, 1.0));
-    Preset::Gentle.apply(&mut s);
-    assert!(s.sub_on(Sub::Filter) && !s.sub_on(Sub::Gen) && !s.area_on(Area::Chain));
-    assert_eq!(s.count, 4);
-    // Un reglage de plus : « Custom ».
-    s.intensity = 0.4;
-    assert_eq!(preset_of(&s), None);
-    // Les gestes du popover.
-    let mut t = Track::default();
+fn the_popover_sets_the_present_kind_only() {
+    let (mut t, mut s) = (Track::default(), RollSets::default());
+    let was = s.clone();
     apply(&Op::Intensity(0.427), &mut t, &mut s);
-    assert_eq!(s.intensity, 0.43);
     apply(&Op::Count(8), &mut t, &mut s);
-    apply(&Op::Mode(Mode::Musical), &mut t, &mut s);
-    assert_eq!((s.count, s.mode), (8, Mode::Musical));
+    apply(&Op::Mode(Mode::Fresh), &mut t, &mut s);
+    assert_eq!((s.intensity, s.count, s.mode), (0.43, 8, Mode::Fresh));
     apply(&Op::None, &mut t, &mut s);
     assert!(AREAS.iter().all(|a| !s.area_on(*a)));
     apply(&Op::Area(Area::Mac), &mut t, &mut s);
     assert!(s.area_on(Area::Mac));
     apply(&Op::All, &mut t, &mut s);
     assert!(AREAS.iter().all(|a| s.area_on(*a)));
+    // Une zone sans partie allumee : l'allumer les allume toutes ; une partie
+    // d'une zone eteinte : elle seule.
+    apply(&Op::Sub(Sub::Lanes), &mut t, &mut s);
+    apply(&Op::Sub(Sub::Steps), &mut t, &mut s);
+    apply(&Op::Area(Area::Seq), &mut t, &mut s);
+    apply(&Op::Area(Area::Seq), &mut t, &mut s);
+    assert!(s.sub_on(Sub::Lanes) && s.sub_on(Sub::Steps));
+    // Les effets neufs : combien, aucun.
+    apply(&Op::FxCount(6), &mut t, &mut s);
+    assert_eq!((s.fx_on, s.batch), (true, 6));
+    apply(&Op::FxCount(0), &mut t, &mut s);
+    assert_eq!((s.fx_on, s.batch), (false, 6));
+    apply(&Op::FxOn, &mut t, &mut s);
+    assert!(s.fx_on);
+    // Les autres caracteres n'ont pas bouge ; le present revient a l'origine.
+    for k in [RollKind::Design, RollKind::Apocalypse] {
+        assert_eq!(s.set(k), was.set(k));
+    }
+    apply(&Op::Kind(RollKind::Design), &mut t, &mut s);
+    assert_eq!((s.kind(), s.intensity), (RollKind::Design, 0.8));
+    apply(&Op::KindAmount(RollKind::Apocalypse, 0.5), &mut t, &mut s);
+    assert_eq!(s.kind(), RollKind::Design);
+    assert_eq!(s.set(RollKind::Apocalypse).intensity, 0.5);
+    apply(&Op::KindReset(RollKind::Musical), &mut t, &mut s);
+    assert_eq!(s.set(RollKind::Musical), was.set(RollKind::Musical));
 }
 
 /// L'etat d'une piste pour l'histoire : des valeurs, que les ecritures
@@ -763,6 +772,60 @@ fn a_roll_is_one_undo_step() {
     assert_eq!(r.steps.len(), 2);
 }
 
+/// Un tirage qui a pose un lot (« + 4 FX ») le ramene ; un lot pose a la main
+/// reste quand on revient dans l'histoire de ROLL.
+#[test]
+fn a_roll_brings_its_batch_back() {
+    use crate::batch::{Pick, Tile};
+    let mut b = Batches::default();
+    let born = |b: &mut Batches, g: &str| -> Tile {
+        let pick = Pick {
+            name: g.into(),
+            fam: 0,
+            rank: 0,
+            own: false,
+        };
+        let uid = b.born(pick, g.into(), vec![0.5]);
+        Tile { uid, lock: false }
+    };
+    let snap = |order: &[&str]| Snap {
+        order: order.iter().map(|g| g.to_string()).collect(),
+        vals: order.iter().map(|g| (pkey(g, 2), 0.3)).collect(),
+        model: format!("p {}", order.join(" ")),
+        ..Snap::default()
+    };
+    let mut h = History::default();
+    // #0 : sa piste ; #1 : ROLL sans lot ; #2 et #3 : ROLL et son lot.
+    h.push(Some(snap(&["{q}"])), snap(&["{q}"]));
+    h.sign(RollKind::Musical, None);
+    let hand = vec![born(&mut b, "{h}")];
+    b.push(hand.clone());
+    assert_eq!(h.lot_back(0, &b, &hand), None, "le sien reste");
+    let one = vec![born(&mut b, "{a}"), born(&mut b, "{b}")];
+    b.push(one.clone());
+    h.push(None, snap(&["{q}", "{a}", "{b}"]));
+    h.sign(RollKind::Design, Some(one.clone()));
+    let two = vec![born(&mut b, "{c}")];
+    b.push(two.clone());
+    h.push(None, snap(&["{q}", "{c}"]));
+    h.sign(RollKind::Apocalypse, Some(two.clone()));
+    assert_eq!(h.lot_back(2, &b, &two), Some(one.clone()));
+    assert_eq!(h.lot_back(3, &b, &two), None, "il est la");
+    assert_eq!(h.lot_back(0, &b, &two), Some(Vec::new()), "le lot part");
+    assert_eq!(h.lot_back(2, &b, &hand), Some(one.clone()));
+    assert_eq!(h.pins(&b).len(), 3, "le lot fait a la main n'y est pas");
+    // Revenus sous des GUID neufs : l'instantane parle des memes.
+    b.fx_mut(one[0].uid).unwrap().guids.push("{z}".into());
+    let chain: Vec<String> = ["{q}", "{z}", "{b}"].map(String::from).to_vec();
+    let mut s = h.entries[2].snap.clone();
+    s.rename(&b.renamed(&s.order.clone(), &chain));
+    assert_eq!(s.order, chain);
+    assert_eq!(s.model, "p {q} {z} {b}");
+    assert!(s.vals.contains_key("{z}#2") && !s.vals.contains_key("{a}#2"));
+    h.put(2, s.clone());
+    assert_eq!(h.entries[2].snap, s);
+}
+
 /// Un dessin neuf : valide, une boucle qui se referme, et qui bouge.
 #[test]
 fn a_new_shape_is_a_new_drawing() {
@@ -789,7 +852,7 @@ fn a_new_shape_is_a_new_drawing() {
     }
     assert!(seen.len() > 390 && steps > 80 && curves > 150);
     // Le de : une forme verrouillee, ou qui n'est pas une boucle, reste ;
-    // une forme calee reste calee.
+    // Musical la cale.
     let mut t = Track::default();
     t.knob_mut(&key::points(1)).lock = true;
     t.knob_mut(&key::shape(1, ShapeK::Speed)).lock = true;
@@ -798,7 +861,7 @@ fn a_new_shape_is_a_new_drawing() {
         (2, cp_shape::Preset::Sine.shape()),
         (3, cp_shape::Preset::Adsr.shape()),
     ];
-    let out = new_shapes(&list, &t, &mut rng);
+    let out = new_shapes(&list, &t, RollKind::Musical, &mut rng);
     assert_eq!(out.iter().map(|x| x.0).collect::<Vec<_>>(), [2]);
-    assert_eq!(out[0].1.sync.is_some(), list[1].1.sync.is_some());
+    assert!(out[0].1.sync.is_some());
 }

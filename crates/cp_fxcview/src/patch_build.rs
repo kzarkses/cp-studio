@@ -1264,14 +1264,11 @@ fn node_items(b: &mut B, v: &View, d: &Data, g: &Graph, i: usize, lt: &Lit) {
                 at(6.0, 28.0, n.w - 12.0, 24.0),
                 Ctl::Roll,
                 "ROLL",
-                None,
+                Some(cp_ui::kinds::ICONS[d.roll.kind().index()]),
                 true,
                 true,
                 Tone::Accent,
-                &format!(
-                    "Roll every armed axis ({} of 8 armed)",
-                    d.roll.armed_count()
-                ),
+                &crate::rollui::roll_tip(d),
             );
             let aw = (n.w - 12.0 - 3.0 * 3.0) / 4.0;
             for k in 0..AXES.len() {
@@ -2058,6 +2055,32 @@ fn notes_body(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     y - r.y
 }
 
+/// Les trois caracteres de ROLL, cote a cote (`names` : avec leurs noms) ;
+/// rend leur bord droit.
+fn kind_seg(b: &mut B, d: &Data, x: f32, y: f32, h: f32, ws: &[f32], names: bool) -> f32 {
+    use cp_fxc::rollkind::KINDS;
+    let parts: Vec<(Option<Icon>, &str)> = KINDS
+        .iter()
+        .map(|k| {
+            let name = if names { k.label() } else { "" };
+            (Some(cp_ui::kinds::ICONS[k.index()]), name)
+        })
+        .collect();
+    let tips = KINDS.map(|k| format!("{}: {}", k.label(), k.tip()));
+    let tips: Vec<&str> = tips.iter().map(String::as_str).collect();
+    b.seg_at(
+        x,
+        y,
+        h,
+        &parts,
+        ws,
+        d.roll.kind().index(),
+        |i| Ctl::RollKind(i as u8),
+        &tips,
+        F::LabelSemi,
+    )
+}
+
 /// ROLL : le bouton, ses huit axes, ce qu'il tire (une puce par parametre :
 /// un clic choisit son noeud).
 fn roll_body(b: &mut B, v: &View, d: &Data, g: &Graph, r: R) -> f32 {
@@ -2068,13 +2091,16 @@ fn roll_body(b: &mut B, v: &View, d: &Data, g: &Graph, r: R) -> f32 {
         R::new(r.x, r.y, rw, h),
         Ctl::Roll,
         "ROLL",
-        Some(Icon::Dices),
+        Some(cp_ui::kinds::ICONS[d.roll.kind().index()]),
         true,
         true,
         Tone::Accent,
-        "Roll every armed axis now",
+        &crate::rollui::roll_tip(d),
     );
     let mut x = r.x + rw + tk.sp.x8;
+    // Les trois caracteres.
+    let ws = b.seg_widths(&cp_ui::kinds::NAMES, F::LabelSemi, 16.0);
+    x = kind_seg(b, d, x, r.y, h, &ws, true) + tk.sp.x8;
     let aw = tk.s(56.0);
     for k in 0..AXES.len() {
         crate::axisui::chip(b, v, d, R::new(x, r.y, aw, h), k);

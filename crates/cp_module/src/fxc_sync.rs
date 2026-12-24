@@ -398,6 +398,9 @@ impl App {
                 format: fx_format(&f.name),
                 meters,
                 tile: None,
+                marks: cp_fxc::house::Kind::of_name(&f.name)
+                    .filter(|_| house)
+                    .and_then(|k| crate::fxquick::marks_of(&self.fxb.st, k)),
             });
         }
         self.fxc.rows = rows;
@@ -434,6 +437,7 @@ impl App {
                 format: String::new(),
                 meters: Vec::new(),
                 tile: None,
+                marks: None,
             });
         }
         self.fxc.inner_rows = inner;

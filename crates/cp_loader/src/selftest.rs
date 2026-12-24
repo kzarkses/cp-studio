@@ -2748,6 +2748,12 @@ impl SelfTest {
                 act("batch");
                 let st = out();
                 self.say(st.starts_with("batch OK"), format!("Lots d'effets : {st}"));
+                act("kinds");
+                let st = out();
+                self.say(
+                    st.starts_with("kinds OK"),
+                    format!("ROLL, ses trois caracteres : {st}"),
+                );
                 self.keys_step = 4;
                 self.ui_at = Some(Instant::now());
                 false

@@ -12,6 +12,8 @@
 //!   lot d'avant revient tel qu'on l'a quitte.
 //! - « Keep » : le lot devient une part ordinaire de la chaine, le prochain
 //!   s'ajoute apres.
+//! - ROLL peut poser un lot avec ses boutons (« + 4 FX ») : revenir a un de
+//!   ses tirages ramene le lot qu'il avait pose ([`Batches::lot_in`]).
 //!
 //! QUEL LOT EST LA ? Ce que la chaine dit, jamais ce qu'on croit y avoir mis :
 //! Ctrl+Z defait un tirage (les effets d'avant reviennent, sous leur ancien
@@ -20,7 +22,7 @@
 //!
 //! Le modele seul : REAPER est dans `cp_module::fxc_batch`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::PState;
 use crate::roll::Rng;
@@ -42,6 +44,9 @@ pub struct Pick {
     pub fam: u8,
     /// Sa place dans une chaine qui sonne (le plus petit d'abord).
     pub rank: u8,
+    /// Le caractere present est le sien ([`crate::rollfx::own`]) : la moitie
+    /// d'un lot au moins vient de la.
+    pub own: bool,
 }
 
 /// L'etat d'un effet, hors de la chaine : de quoi le remettre tel quel.
@@ -99,6 +104,9 @@ pub struct Batches {
     /// Le lot a ete retire ([`Batches::drop_all`]) : plus d'histoire, sauf si
     /// Ctrl+Z le ramene.
     gone: bool,
+    /// Les effets que l'histoire de ROLL peut ramener : gardes, meme quand
+    /// plus aucun lot ne les tient.
+    pinned: BTreeSet<u32>,
 }
 
 impl Batches {
@@ -259,9 +267,65 @@ impl Batches {
         self.tidy();
     }
 
+    /// Les effets que l'histoire de ROLL tient (tous, a chaque fois).
+    pub fn pin(&mut self, uids: BTreeSet<u32>) {
+        self.pinned = uids;
+    }
+
+    /// « Keep » : le lot present devient une part ordinaire de la chaine ;
+    /// l'histoire des lots repart de zero (celle de ROLL garde les siens).
+    pub fn keep(&mut self, chain: &[String]) {
+        let now: Vec<u32> = self.live(chain).iter().map(|t| t.0.uid).collect();
+        self.lots.clear();
+        self.was.clear();
+        (self.at, self.gone) = (0, false);
+        self.fx.retain(|u, _| !now.contains(u));
+        self.tidy();
+    }
+
+    /// Les effets de lots que nomme `order` (les GUID d'un instantane de
+    /// ROLL), dans son ordre, avec leur dernier cadenas.
+    pub fn lot_in(&self, order: &[String]) -> Vec<Tile> {
+        let lock = |u: u32| {
+            let now = self.lot(self.at).iter();
+            let all = now.chain(self.lots.iter().rev().flatten());
+            let mut all = all.chain(self.was.iter().rev().flat_map(|w| &w.1));
+            all.find(|t| t.uid == u).is_some_and(|t| t.lock)
+        };
+        order
+            .iter()
+            .filter_map(|g| self.fx.iter().find(|(_, f)| f.guids.contains(g)))
+            .map(|(&uid, _)| Tile {
+                uid,
+                lock: lock(uid),
+            })
+            .collect()
+    }
+
+    /// Le lot de l'histoire fait des memes effets.
+    pub fn find(&self, lot: &[Tile]) -> Option<usize> {
+        (0..self.lots.len())
+            .rev()
+            .find(|&i| same(&self.lots[i], lot))
+    }
+
+    /// Les effets de `order` qui ont un autre GUID dans `chain` (partis puis
+    /// revenus, ou rendus par Ctrl+Z) : (l'ancien, le present).
+    pub fn renamed(&self, order: &[String], chain: &[String]) -> Vec<(String, String)> {
+        order
+            .iter()
+            .filter(|g| !chain.contains(g))
+            .filter_map(|g| {
+                let (uid, _) = self.fx.iter().find(|(_, f)| f.guids.contains(g))?;
+                Some((g.clone(), self.guid_in(*uid, chain)?.clone()))
+            })
+            .collect()
+    }
+
     /// Aller au lot `i`.
     pub fn go(&mut self, i: usize) {
         self.at = i.min(self.lots.len().saturating_sub(1));
+        self.gone = false;
     }
 
     /// Le cadenas d'une tuile du lot d'aujourd'hui ; aucune : faux.
@@ -280,15 +344,17 @@ impl Batches {
     /// Les effets qu'aucun lot ne tient ne se gardent pas.
     fn tidy(&mut self) {
         let (lots, was) = (&self.lots, &self.was);
+        let pinned = &self.pinned;
         let kept = |u: u32| {
             let mut all = lots.iter().chain(was.iter().map(|w| &w.1)).flatten();
-            all.any(|t| t.uid == u)
+            pinned.contains(&u) || all.any(|t| t.uid == u)
         };
         self.fx.retain(|u, _| kept(*u));
     }
 
     /// UN TIRAGE : `n` effets, les gardes de `was` (le lot present) compris.
-    /// Un garde garde sa place, les neufs prennent les autres.
+    /// Un garde garde sa place, les neufs prennent les autres ; la moitie des
+    /// neufs au moins est propre au caractere (`Pick::own`).
     pub fn roll(&self, was: &[Tile], pool: &[Pick], n: usize, rng: &mut Rng) -> Vec<Slot> {
         let name = |t: &Tile| self.fx.get(&t.uid).map(|f| f.pick.clone());
         let keep: Vec<Tile> = was.iter().copied().filter(|t| t.lock).collect();
@@ -296,8 +362,13 @@ impl Batches {
         let near: Vec<Pick> = was.iter().filter_map(name).collect();
         let mut got: Vec<Pick> = keep.iter().filter_map(name).collect();
         let mut add = Vec::new();
+        let half = (n - keep.len()).div_ceil(2);
         while keep.len() + add.len() < n {
-            let Some(i) = draw(pool, &got, &near, rng) else {
+            let own = add.len() < half
+                && pool
+                    .iter()
+                    .any(|p| p.own && !got.iter().any(|g| g.name == p.name));
+            let Some(i) = draw(pool, &got, &near, own, rng) else {
                 break;
             };
             got.push(pool[i].clone());
@@ -320,9 +391,16 @@ impl Batches {
     }
 }
 
+/// Deux lots des memes effets (l'ordre et les cadenas ne comptent pas).
+pub fn same(a: &[Tile], b: &[Tile]) -> bool {
+    let ids = |l: &[Tile]| l.iter().map(|t| t.uid).collect::<BTreeSet<u32>>();
+    ids(a) == ids(b)
+}
+
 /// Un effet de la reserve : d'une famille que `got` n'a pas, et pas un du lot
-/// d'avant (`near`) ; a defaut, un neuf ; a defaut, n'importe lequel.
-pub fn draw(pool: &[Pick], got: &[Pick], near: &[Pick], rng: &mut Rng) -> Option<usize> {
+/// d'avant (`near`) ; a defaut, un neuf ; a defaut, n'importe lequel. `own` :
+/// parmi ceux du caractere.
+pub fn draw(pool: &[Pick], got: &[Pick], near: &[Pick], own: bool, rng: &mut Rng) -> Option<usize> {
     let has = |l: &[Pick], p: &Pick| l.iter().any(|g| g.name == p.name);
     let fam = |p: &Pick| got.iter().any(|g| g.fam == p.fam);
     let tests: [&dyn Fn(&Pick) -> bool; 4] = [
@@ -332,7 +410,9 @@ pub fn draw(pool: &[Pick], got: &[Pick], near: &[Pick], rng: &mut Rng) -> Option
         &|_| true,
     ];
     for t in tests {
-        let ok: Vec<usize> = (0..pool.len()).filter(|&i| t(&pool[i])).collect();
+        let ok: Vec<usize> = (0..pool.len())
+            .filter(|&i| (!own || pool[i].own) && t(&pool[i]))
+            .collect();
         if !ok.is_empty() {
             return Some(ok[rng.int(0, ok.len() as i64 - 1) as usize]);
         }
@@ -350,6 +430,7 @@ mod tests {
                 name: format!("fx{i}"),
                 fam: i as u8 % fams,
                 rank: 9 - i as u8 % fams,
+                own: i % 3 == 0,
             })
             .collect()
     }
@@ -556,6 +637,40 @@ mod tests {
         assert_eq!(b.live(&alone).len(), 3);
         assert!(b.sync(&chain));
         assert_eq!(b.lot(0), one.as_slice());
+    }
+
+    /// ROLL et ses lots : revenir a un tirage retrouve le sien, meme apres
+    /// Keep ou une corbeille ; un effet remis porte un GUID neuf.
+    #[test]
+    fn a_roll_finds_its_lot_again() {
+        let p = pool(32, 9);
+        let mut rng = Rng::new(21);
+        let (mut b, mut chain, mut k) = (Batches::default(), Vec::new(), 0);
+        chain.push("{mine}".to_string());
+        let start = chain.clone();
+        let mut orders = Vec::new();
+        for _ in 0..2 {
+            let was: Vec<Tile> = b.live(&chain).into_iter().map(|t| t.0).collect();
+            let l = b.roll(&was, &p, 3, &mut rng);
+            put(&mut b, &l, &p, &mut chain, &mut k);
+            orders.push(chain.clone());
+        }
+        let ids = |l: &[Tile]| l.iter().map(|t| t.uid).collect::<Vec<u32>>();
+        let (a, z) = (b.lot(0).to_vec(), b.lot(1).to_vec());
+        assert_eq!(ids(&b.lot_in(&orders[0])), ids(&a));
+        assert_eq!(b.find(&b.lot_in(&orders[1])), Some(1));
+        assert!(b.lot_in(&start).is_empty(), "les siens n'y sont pas");
+        // Keep : le premier lot revient quand meme, le garde est ordinaire.
+        b.pin(ids(&a).into_iter().chain(ids(&z)).collect());
+        b.keep(&chain);
+        assert!(b.is_empty() && b.live(&chain).is_empty());
+        assert_eq!(ids(&b.lot_in(&orders[0])), ids(&a));
+        assert!(b.lot_in(&orders[1]).is_empty());
+        // Remis : son instantane le retrouve sous son nouveau nom.
+        let old = orders[0][1].clone();
+        b.fx_mut(a[0].uid).unwrap().guids.push("{new}".into());
+        chain.push("{new}".into());
+        assert_eq!(b.renamed(&orders[0], &chain), [(old, "{new}".to_string())]);
     }
 
     #[test]

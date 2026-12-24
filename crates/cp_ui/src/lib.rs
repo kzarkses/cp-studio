@@ -14,6 +14,8 @@
 #![allow(clippy::too_many_arguments)]
 
 pub mod gesture;
+#[macro_use]
+pub mod kinds;
 pub mod handle;
 pub mod icons;
 pub mod layout;

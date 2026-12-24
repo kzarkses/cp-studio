@@ -14,10 +14,17 @@
 //! - L'oreille de ROLL ecoute aussi : la Source joue et la piste se tait, les
 //!   boutons du lot se retirent, deux fois, puis reviennent a leurs valeurs
 //!   de depart ([`App::fxc_batch_quiet`]).
+//! - LE CARACTERE DE ROLL choisit la reserve : ce que la liste montre et que
+//!   leurs marques lui laissent (`crate::fxquick::kinds_of`) ; la moitie du
+//!   lot au moins fait sa couleur.
+//! - ROLL peut poser un lot avec ses boutons (« + 4 FX »), dans son pas
+//!   d'annulation ([`App::fxc_batch_with_roll`]) ; son histoire le ramene
+//!   ([`App::fxc_batch_back`]).
 
 use cp_fxc::batch::{self, Batches, Pick, Slot, State, Tile};
 use cp_fxc::model::{pkey, split_pkey};
-use cp_fxc::rollall;
+use cp_fxc::rollall::{self, Op};
+use cp_fxc::rollkind::KINDS;
 use cp_fxcview::{batch as bar, rollui};
 use cp_sys::fxc::Tk;
 use cp_sys::ui::MenuEntry;
@@ -31,7 +38,7 @@ const UNDO_BACK: &str = "WorkStation: back to a batch";
 const UNDO_DROP: &str = "WorkStation: remove the batch";
 
 /// Ce qu'un lot veut dans la chaine, dans l'ordre.
-enum Want {
+pub(crate) enum Want {
     /// Un effet de l'histoire : la, il reste ; parti, il revient.
     Known(Tile),
     New(Pick, bool),
@@ -49,7 +56,7 @@ enum Into {
 
 impl App {
     /// Les GUID de la chaine, lus dans REAPER.
-    fn batch_chain(&self, t: Tk) -> Vec<String> {
+    pub(crate) fn batch_chain(&self, t: Tk) -> Vec<String> {
         (0..self.r.xc_fx_count(t))
             .map(|i| self.r.xc_fx_guid(t, i).unwrap_or_default())
             .collect()
@@ -60,7 +67,7 @@ impl App {
     }
 
     /// Le lot present, ses effets et leurs GUID.
-    fn batch_live(&self) -> Vec<(Tile, String)> {
+    pub(crate) fn batch_live(&self) -> Vec<(Tile, String)> {
         let chain = self.batch_seen();
         let b = self.fxc.batches.get(&self.fxc.guid);
         b.map(|b| {
@@ -124,6 +131,7 @@ impl App {
             .collect();
         let (at, of) = self.fxc.batch_at;
         QuickBatch {
+            kind: self.fxc.roll.kind().index() as u8,
             count: self.fxc.roll.batch as u8,
             knobs: self.fxc.roll.batch_knobs,
             tiles,
@@ -176,6 +184,12 @@ impl App {
                     self.fxc_fx_verb(&g, 6);
                 }
             }
+            BatchOut::Kind(k) => {
+                if let Some(k) = KINDS.get(k as usize) {
+                    self.fxc_roll_op(&Op::Kind(*k));
+                    self.fxc_batch_show();
+                }
+            }
             BatchOut::Count(n) => {
                 self.fxc.roll.batch = (n as usize).clamp(1, batch::MAX);
                 self.fxc.prefs_dirty = true;
@@ -212,7 +226,7 @@ impl App {
         }
     }
 
-    /// Le menu du de : combien, leurs boutons, l'histoire.
+    /// Le menu du de : combien, le caractere, leurs boutons, l'histoire.
     pub(crate) fn fxc_batch_menu(&mut self, x: f32, y: f32) {
         let n = self.fxc.roll.batch;
         let mut e: Vec<MenuEntry> = (1..=batch::MAX)
@@ -221,6 +235,9 @@ impl App {
                 MenuEntry::check(k as u32, format!("{k} effect{s}"), k == n)
             })
             .collect();
+        e.push(MenuEntry::Sep);
+        let kind = self.fxc.roll.kind();
+        e.extend(KINDS.map(|k| MenuEntry::check(30 + k.index() as u32, k.label(), k == kind)));
         e.push(MenuEntry::Sep);
         e.push(MenuEntry::check(
             20,
@@ -239,6 +256,7 @@ impl App {
             21 => self.fxc.batch_pool.clear(),
             22 => self.fxc_batch_keep(),
             23 => self.fxc_batch_drop(),
+            k @ 30..=32 => self.fxc_batch_out(BatchOut::Kind((k - 30) as u8)),
             _ => {}
         }
     }
@@ -254,11 +272,14 @@ impl App {
             .collect();
     }
 
-    /// La reserve du tirage : la derniere, sinon les notres.
+    /// La reserve du tirage : la derniere, sinon les notres ; dedans, ceux que
+    /// le caractere de ROLL peut tirer.
     fn batch_picks(&mut self) -> Vec<Pick> {
         self.fxb_load();
         let names: std::collections::HashSet<&str> =
             self.fxc.batch_pool.iter().map(String::as_str).collect();
+        let kind = self.fxc.roll.kind();
+        let st = &self.fxb.st;
         self.fxb
             .cat
             .plugins
@@ -267,7 +288,8 @@ impl App {
                 true => p.house.is_some(),
                 false => names.contains(p.name.as_str()),
             })
-            .filter_map(crate::fxquick::batch_pick)
+            .filter(|p| crate::fxquick::kinds_of(st, p) & kind.bit() != 0)
+            .filter_map(|p| crate::fxquick::batch_pick(st, p, kind))
             .collect()
     }
 
@@ -276,6 +298,17 @@ impl App {
         if self.fxc_t().is_none() {
             return;
         }
+        match self.batch_want() {
+            Ok(want) => {
+                self.fxc_batch_make(want, Into::Push, UNDO);
+                self.fxc_count("batch");
+            }
+            Err(why) => self.fxc_say(why),
+        }
+    }
+
+    /// Le lot qu'un tirage veut ; sinon, pourquoi il n'y a rien de neuf.
+    pub(crate) fn batch_want(&mut self) -> Result<Vec<Want>, String> {
         let pool = self.batch_picks();
         let was: Vec<Tile> = self.batch_live().into_iter().map(|t| t.0).collect();
         let n = self.fxc.roll.batch;
@@ -291,15 +324,56 @@ impl App {
             .collect();
         if !want.iter().any(|w| matches!(w, Want::New(..))) {
             // Tout est garde (ou la reserve est vide) : rien de neuf.
-            self.fxc_say(if pool.is_empty() {
-                "No FX to draw from"
-            } else {
-                "Every FX of the batch is locked"
+            let kind = self.fxc.roll.kind().label();
+            return Err(match pool.is_empty() {
+                true => format!("No {kind} FX in this list"),
+                false => "Every FX of the batch is locked".into(),
             });
-            return;
         }
-        self.fxc_batch_make(want, Into::Push, UNDO);
+        Ok(want)
+    }
+
+    /// Le lot de « + 4 FX », dans le pas d'annulation de ROLL. Rend les
+    /// numeros des effets neufs.
+    pub(crate) fn fxc_batch_with_roll(&mut self, t: Tk, want: Vec<Want>) -> Vec<u32> {
+        let track = self.fxc.guid.clone();
+        let mut b = self.fxc.batches.remove(&track).unwrap_or_default();
+        let fresh = self.fxc_batch_body(t, &track, &mut b, want, Into::Push);
+        self.fxc.batches.insert(track, b);
+        self.fxc_batch_show();
         self.fxc_count("batch");
+        fresh
+    }
+
+    /// Le lot d'un tirage de ROLL revient (vide : le lot present part), dans
+    /// le pas d'annulation du retour.
+    pub(crate) fn fxc_batch_back(&mut self, t: Tk, lot: Vec<Tile>) {
+        let track = self.fxc.guid.clone();
+        self.fxb_load();
+        let mut b = self.fxc.batches.remove(&track).unwrap_or_default();
+        let how = match b.find(&lot) {
+            Some(i) if !lot.is_empty() => Into::Go(i),
+            _ if lot.is_empty() => Into::Set,
+            _ => Into::Push,
+        };
+        let want = lot.into_iter().map(Want::Known).collect();
+        self.fxc_batch_body(t, &track, &mut b, want, how);
+        self.fxc.batches.insert(track, b);
+        self.fxc_batch_show();
+    }
+
+    /// Les tuiles presentes.
+    pub(crate) fn batch_tiles(&self) -> Vec<Tile> {
+        self.batch_live().into_iter().map(|t| t.0).collect()
+    }
+
+    /// Les cles des parametres de ces effets (par leur numero).
+    pub(crate) fn batch_keys(&self, uids: &[u32]) -> Vec<String> {
+        let live = self.batch_live();
+        let mine = |g: &str| live.iter().any(|(t, x)| x == g && uids.contains(&t.uid));
+        let rows = self.fxc.rows.iter().filter(|r| mine(&r.guid));
+        rows.flat_map(|r| r.params.iter().map(|p| p.key.clone()))
+            .collect()
     }
 
     /// Une seule tuile, retiree au sort sur place.
@@ -313,7 +387,17 @@ impl App {
             .iter()
             .filter_map(|t| Some(b.fx(t.0.uid)?.pick.clone()))
             .collect();
-        let Some(i) = batch::draw(&pool, &got, &[], &mut self.fxc.rng) else {
+        // La moitie du lot au moins fait la couleur du caractere : les autres
+        // y suffisent-ils ?
+        let own = |n: &str| pool.iter().any(|p| p.own && p.name == n);
+        let rest = was.iter().filter(|t| t.0.uid != uid);
+        let rest = rest.filter(|t| b.fx(t.0.uid).is_some_and(|f| own(&f.pick.name)));
+        let short = rest.count() < was.len().div_ceil(2)
+            && pool
+                .iter()
+                .any(|p| p.own && !got.iter().any(|g| g.name == p.name));
+        let Some(i) = batch::draw(&pool, &got, &[], short, &mut self.fxc.rng) else {
+            self.fxc_say("No other FX in this list");
             return;
         };
         let want = was
@@ -331,7 +415,9 @@ impl App {
         let Some(i) = crate::fxquick::quick_plugin(&self.fxb.cat, id) else {
             return;
         };
-        let Some(pick) = crate::fxquick::batch_pick(&self.fxb.cat.plugins[i]) else {
+        let kind = self.fxc.roll.kind();
+        let p = &self.fxb.cat.plugins[i];
+        let Some(pick) = crate::fxquick::batch_pick(&self.fxb.st, p, kind) else {
             self.fxc_say("Only effects go into a batch");
             return;
         };
@@ -385,7 +471,13 @@ impl App {
 
     /// Le lot reste ; le prochain s'ajoute apres.
     fn fxc_batch_keep(&mut self) {
-        self.fxc.batches.remove(&self.fxc.guid);
+        let chain = self.batch_seen();
+        let hist = self.fxc.hist.get(&self.fxc.guid);
+        if let Some(b) = self.fxc.batches.get_mut(&self.fxc.guid) {
+            // L'histoire de ROLL peut encore ramener les siens.
+            b.pin(hist.map(|h| h.pins(b)).unwrap_or_default());
+            b.keep(&chain);
+        }
         self.fxc_batch_show();
         self.fxc.view.mark();
     }
@@ -534,6 +626,8 @@ impl App {
             }
         }
         self.fxc_repair_links(t, &links);
+        let hist = self.fxc.hist.get(track);
+        b.pin(hist.map(|h| h.pins(b)).unwrap_or_default());
         match how {
             Into::Push => b.push(lot),
             Into::Go(i) => b.go(i),
@@ -614,7 +708,7 @@ impl App {
     fn batch_draw(&mut self, t: Tk, b: &Batches, uid: u32, g: &str) {
         let r = self.r;
         let ctx = self.fxc_roll_ctx();
-        let s = self.fxc.roll.clone();
+        let s = (*self.fxc.roll).clone();
         let (Some(i), Some(f)) = (r.xc_fx_index(t, g), b.fx(uid)) else {
             return;
         };
@@ -636,40 +730,40 @@ impl App {
             self.fxc_say("Something mutes this track after the Source");
             return false;
         }
-        let track = self.fxc.guid.clone();
-        let live: Vec<(u32, String)> = self
-            .batch_live()
-            .into_iter()
-            .filter(|(k, _)| fx.contains(&k.uid) && !k.lock)
-            .map(|(k, g)| (k.uid, g))
-            .collect();
-        if live.is_empty() {
+        let live = self.batch_live();
+        if !live.iter().any(|(k, _)| fx.contains(&k.uid) && !k.lock) {
             return false;
         }
-        let Some(b) = self.fxc.batches.remove(&track) else {
-            return false;
-        };
-        rollall::one_step(self, UNDO, |app| {
-            for (uid, g) in &live {
-                // Un reglage deja mene a la main reste.
-                let Some(i) = app.r.xc_fx_index(t, g) else {
-                    continue;
-                };
-                if tries < 3 && app.fxc.roll.batch_knobs {
-                    app.batch_draw(t, &b, *uid, g);
-                } else if let Some(f) = b.fx(*uid) {
-                    let n = f.init.len().saturating_sub(3);
-                    for (k, v) in f.init.iter().enumerate().take(n) {
-                        app.r.xc_set(t, i, k, *v);
-                    }
-                }
-            }
-        });
-        self.fxc.batches.insert(track, b);
-        self.fxc_count("batch_again");
+        rollall::one_step(self, UNDO, |app| app.fxc_batch_again(t, fx, tries));
         self.fxc_say("The batch went silent: rolled again");
         self.fxc_batch_show();
         self.fxc.view.mark();
         true
+    }
+
+    /// Les effets neufs `fx` retires au sort (dans le pas d'annulation
+    /// ouvert) ; au troisieme essai, leurs valeurs de depart.
+    pub(crate) fn fxc_batch_again(&mut self, t: Tk, fx: &[u32], tries: u8) {
+        let track = self.fxc.guid.clone();
+        let live = self.batch_live();
+        let Some(b) = self.fxc.batches.remove(&track) else {
+            return;
+        };
+        let mine = |k: &Tile| fx.contains(&k.uid) && !k.lock;
+        for (k, g) in live.iter().filter(|(k, _)| mine(k)) {
+            let Some(i) = self.r.xc_fx_index(t, g) else {
+                continue;
+            };
+            if tries < 3 && self.fxc.roll.batch_knobs {
+                self.batch_draw(t, &b, k.uid, g);
+            } else if let Some(f) = b.fx(k.uid) {
+                let n = f.init.len().saturating_sub(3);
+                for (p, v) in f.init.iter().enumerate().take(n) {
+                    self.r.xc_set(t, i, p, *v);
+                }
+            }
+        }
+        self.fxc.batches.insert(track, b);
+        self.fxc_count("batch_again");
     }
 }

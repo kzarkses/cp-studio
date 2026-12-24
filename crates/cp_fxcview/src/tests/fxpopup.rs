@@ -17,6 +17,14 @@ const FAMS: [&str; 9] = [
     "Texture",
 ];
 
+/// Les caracteres de ROLL d'un des notres (la table mesuree).
+fn ours_mask(n: &str) -> u8 {
+    let k = cp_fxc::house::ALL
+        .into_iter()
+        .find(|k| k.spec().title == n || (n == "Vowel" && k.spec().title.starts_with(n)));
+    cp_fxc::rollfx::mask(k.unwrap_or_else(|| panic!("{n}")))
+}
+
 /// Les notres et les tiers de la maquette, ses recents et ses favoris.
 fn mock() -> QuickData {
     let ours: [(&str, u16); 32] = [
@@ -104,6 +112,7 @@ fn mock() -> QuickData {
             vendor: 0,
             fav: false,
             rolls: true,
+            kinds: ours_mask(n),
             hay: format!("{n} {}", FAMS[*f as usize]).to_lowercase(),
         })
         .collect();
@@ -123,6 +132,7 @@ fn mock() -> QuickData {
             vendor: vendors.iter().position(|x| x == v).unwrap() as u16,
             fav: false,
             rolls: true,
+            kinds: cp_fxc::rollfx::THIRD,
             hay: format!("{n} {v} {}", types[*t]).to_lowercase(),
         });
     }
@@ -230,6 +240,7 @@ fn lot() -> cp_ui::pop::QuickBatch {
             bars: bars.to_vec(),
         };
     cp_ui::pop::QuickBatch {
+        kind: 1,
         count: 4,
         knobs: true,
         tiles: vec![
@@ -269,13 +280,12 @@ fn chain_rows() -> Vec<FxRow> {
 fn a_batch_draws_safe_knobs() {
     use crate::rollui::{batch_values, fx_safe};
     use cp_fxc::roll::{Rng, Settings};
+    use cp_fxc::rollfx;
+    use cp_fxc::rollkind::{KINDS, RollKind};
     let ctx = cp_fxc::rollall::Ctx::default();
     let mut rng = Rng::new(5);
-    for musical in [false, true] {
-        let mut s = Settings::default();
-        if musical {
-            s.mode = cp_fxc::rollall::Mode::Musical;
-        }
+    for roll in KINDS {
+        let mut s = Settings::of(roll);
         // La portee de ROLL ne compte pas : le de du lot tire ses effets.
         s.set_area(cp_fxc::rollall::Area::Fx, false);
         for kind in cp_fxc::house::ALL {
@@ -286,7 +296,12 @@ fn a_batch_draws_safe_knobs() {
                 let read = |p: usize| kind.norm_default(p);
                 for (p, v) in batch_values(&r, &read, &s, &ctx, &mut rng) {
                     let row = r.params.iter().find(|x| x.index == p).expect("a row");
-                    let (lo, hi) = fx_safe(&r, row).span().unwrap_or((0.0, 1.0));
+                    // En Musical, un effet pose expres garde sa portee juste.
+                    let safe = match roll {
+                        RollKind::Musical => rollfx::tuned(kind, p),
+                        _ => fx_safe(roll, &r, row),
+                    };
+                    let (lo, hi) = safe.span().unwrap_or((0.0, 1.0));
                     assert!(
                         v >= lo.min(hi) - 1e-9 && v <= hi + 1e-9,
                         "{title} {} {v}: {lo}..{hi}",

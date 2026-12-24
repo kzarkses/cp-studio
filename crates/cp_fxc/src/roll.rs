@@ -159,6 +159,11 @@ impl Axis {
 /// Les reglages de ROLL (des preferences, pour toute la machine).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    /// Le caractere dont ce sont les reglages ([`crate::rollkind`]).
+    pub kind: crate::rollkind::RollKind,
+    /// ROLL pose aussi un lot d'effets neufs (« + 4 FX » ; combien :
+    /// `batch`).
+    pub fx_on: bool,
     /// Les axes armes (dans l'ordre de [`AXES`]).
     pub armed: [bool; 8],
     pub random_min: usize,
@@ -197,8 +202,12 @@ pub struct Settings {
 }
 
 impl Default for Settings {
+    /// Les reglages d'avant les caracteres (ceux qu'une ligne ancienne
+    /// complete) ; ceux d'un caractere : [`Settings::of`].
     fn default() -> Settings {
         Settings {
+            kind: crate::rollkind::RollKind::Design,
+            fx_on: false,
             armed: [false, true, true, true, true, true, true, false],
             random_min: 3,
             random_max: 8,
@@ -267,10 +276,10 @@ impl Settings {
         }
     }
 
-    /// Le reglage d'un axe comme au premier jour (MO : la part que son
-    /// armement pose).
+    /// Le reglage d'un axe comme au premier jour de son caractere (MO : la
+    /// part que son armement pose).
     pub fn reset_dial(&mut self, a: Axis) {
-        match Settings::default().dial(a) {
+        match Settings::of(self.kind).dial(a) {
             Some(Dial::Span(lo, hi)) => self.set_dial(a, lo, hi),
             Some(Dial::Part(v)) => {
                 let v = if a == Axis::Mods { MODS_FIRST } else { v };
@@ -526,12 +535,22 @@ pub fn apply_roll(s: &mut cp_shape::Shape, rr: &SlotRoll) {
     s.validate();
 }
 
+/// Une forme neuve, selon le caractere (`rollall::new_pace`) : Musical, une
+/// division, sa phase sur un quart ; Sound design jusqu'a 30 Hz, Apocalypse
+/// jusqu'a 1 kHz.
 pub fn roll_slot(s: &Settings, rng: &mut Rng) -> SlotRoll {
+    use crate::rollkind::RollKind;
+    let musical = s.kind == RollKind::Musical;
+    let (lo, hi, free): (f64, f64, f64) = match s.kind {
+        RollKind::Apocalypse => (0.5, s.kind.top_hz(), 0.75),
+        _ => (0.05, s.kind.top_hz(), 0.55),
+    };
     let shape = s.lfo_shape.then(|| rng.int(0, 4) as u8);
-    let free_rate = |rng: &mut Rng| (rng.f() * (10f64.ln() - 0.05f64.ln()) + 0.05f64.ln()).exp();
+    let free_rate = |rng: &mut Rng| (rng.f() * (hi.ln() - lo.ln()) + lo.ln()).exp();
     let (rate, sync) = match (s.lfo_rate, s.lfo_sync) {
+        (true, _) | (_, true) if musical => (None, Some(rng.int(1, 6) as u8)),
         (true, true) => {
-            if rng.chance(0.5) {
+            if rng.chance(free) {
                 (Some(free_rate(rng)), Some(0))
             } else {
                 (None, Some(rng.int(1, 6) as u8))
@@ -545,7 +564,10 @@ pub fn roll_slot(s: &Settings, rng: &mut Rng) -> SlotRoll {
         shape,
         rate,
         sync,
-        phase: s.lfo_phase.then(|| rng.f()),
+        phase: s.lfo_phase.then(|| match musical {
+            true => rng.int(0, 3) as f64 / 4.0,
+            false => rng.f(),
+        }),
     }
 }
 

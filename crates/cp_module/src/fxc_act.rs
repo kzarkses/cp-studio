@@ -7,6 +7,7 @@ use cp_fxc::model::{MAX_SOURCES, Nav, PState, Pad, Track, pkey, split_pkey};
 use cp_fxc::preset::{Preset, Snapshot, file_name, next_snapshot_name};
 use cp_fxc::roll::{self, AXES, Settings};
 use cp_fxc::rollall;
+use cp_fxc::rollkind::{KINDS, RollKind, RollSets};
 use cp_fxc::slots::{Band, FxKind, band_of, bank, bridge, keys, sg};
 use cp_fxcview::chordui::{self, C};
 use cp_fxcview::panels::{
@@ -27,10 +28,43 @@ use crate::App;
 // Les preferences
 // ---------------------------------------------------------------------------
 
-pub(crate) fn encode_roll(s: &Settings) -> String {
+/// Les reglages de ROLL : le caractere present, puis ceux de chacun (dans
+/// l'ordre de `KINDS`).
+pub(crate) fn encode_roll(r: &RollSets) -> String {
+    let sets = KINDS.map(|k| encode_set(r.set(k)));
+    format!("cur={}|{}", r.kind().key(), sets.join("|"))
+}
+
+/// Relit [`encode_roll`]. Un texte d'avant les caracteres (un seul jeu de
+/// reglages) : il devient Musical si son mode l'etait, sinon Sound design,
+/// et reste le present ; les deux autres sont d'origine.
+pub(crate) fn decode_roll(t: &str) -> RollSets {
+    let mut parts = t.split('|');
+    let head = parts.next().unwrap_or("");
+    match head.trim().strip_prefix("cur=") {
+        Some(k) => {
+            let mut next = |k| decode_set(parts.next().unwrap_or(""), Settings::of(k));
+            RollSets::new(
+                RollKind::from_key(k).unwrap_or_default(),
+                KINDS.map(&mut next),
+            )
+        }
+        None => {
+            let mut s = decode_set(t, Settings::default());
+            let musical = t.split_whitespace().any(|w| w == "mode=mus");
+            s.kind = match musical {
+                true => RollKind::Musical,
+                false => RollKind::Design,
+            };
+            s.into()
+        }
+    }
+}
+
+fn encode_set(s: &Settings) -> String {
     let armed: String = s.armed.iter().map(|&a| if a { '1' } else { '0' }).collect();
     format!(
-        "armed={armed} min={} max={} by={} mo={} ex={} rmin={} rmax={} int={} bmin={} bmax={} lfo={} lsh={} lr={} ls={} lp={} areas={} subs={} count={} mode={} lt={} bn={} bk={}",
+        "armed={armed} min={} max={} by={} mo={} ex={} rmin={} rmax={} int={} bmin={} bmax={} lfo={} lsh={} lr={} ls={} lp={} areas={} subs={} count={} mode={} lt={} bn={} bk={} fx={}",
         s.random_min,
         s.random_max,
         s.bypass_pct,
@@ -52,16 +86,17 @@ pub(crate) fn encode_roll(s: &Settings) -> String {
         s.mode.key(),
         s.lock_touched as u8,
         s.batch,
-        s.batch_knobs as u8
+        s.batch_knobs as u8,
+        s.fx_on as u8
     )
 }
 
-pub(crate) fn decode_roll(t: &str) -> Option<Settings> {
+/// Un jeu de reglages ; ce qui manque vient de `d`.
+fn decode_set(t: &str, d: Settings) -> Settings {
     let m: BTreeMap<&str, &str> = t
         .split_whitespace()
         .filter_map(|p| p.split_once('='))
         .collect();
-    let d = Settings::default();
     let f = |k: &str, def: f64| m.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(def);
     let b = |k: &str, def: bool| m.get(k).map_or(def, |v| *v == "1");
     let mut armed = d.armed;
@@ -70,23 +105,25 @@ pub(crate) fn decode_roll(t: &str) -> Option<Settings> {
             armed[i] = c == '1';
         }
     }
-    Some(Settings {
+    Settings {
+        kind: d.kind,
+        fx_on: b("fx", d.fx_on),
         armed,
-        random_min: f("min", 3.0).clamp(1.0, 300.0) as usize,
-        random_max: f("max", 8.0).clamp(1.0, 300.0) as usize,
+        random_min: f("min", d.random_min as f64).clamp(1.0, 300.0) as usize,
+        random_max: f("max", d.random_max as f64).clamp(1.0, 300.0) as usize,
         bypass_pct: f("by", d.bypass_pct).clamp(0.0, 1.0),
-        mod_prob: f("mo", 0.0).clamp(0.0, 1.0),
-        exclusive_xy: b("ex", true),
-        range_min: f("rmin", 0.0).clamp(0.0, 1.0),
-        range_max: f("rmax", 1.0).clamp(0.0, 1.0),
+        mod_prob: f("mo", d.mod_prob).clamp(0.0, 1.0),
+        exclusive_xy: b("ex", d.exclusive_xy),
+        range_min: f("rmin", d.range_min).clamp(0.0, 1.0),
+        range_max: f("rmax", d.range_max).clamp(0.0, 1.0),
         intensity: f("int", d.intensity).clamp(0.0, 1.0),
-        base_min: f("bmin", 0.0).clamp(0.0, 1.0),
-        base_max: f("bmax", 1.0).clamp(0.0, 1.0),
-        lfo_slots: f("lfo", 8.0).clamp(1.0, 8.0) as usize,
-        lfo_shape: b("lsh", true),
-        lfo_rate: b("lr", true),
-        lfo_sync: b("ls", false),
-        lfo_phase: b("lp", false),
+        base_min: f("bmin", d.base_min).clamp(0.0, 1.0),
+        base_max: f("bmax", d.base_max).clamp(0.0, 1.0),
+        lfo_slots: f("lfo", d.lfo_slots as f64).clamp(1.0, 8.0) as usize,
+        lfo_shape: b("lsh", d.lfo_shape),
+        lfo_rate: b("lr", d.lfo_rate),
+        lfo_sync: b("ls", d.lfo_sync),
+        lfo_phase: b("lp", d.lfo_phase),
         // ROLL partout : absent (des reglages d'avant), le defaut.
         areas: m
             .get("areas")
@@ -105,7 +142,7 @@ pub(crate) fn decode_roll(t: &str) -> Option<Settings> {
         lock_touched: b("lt", d.lock_touched),
         batch: f("bn", d.batch as f64).clamp(1.0, cp_fxc::batch::MAX as f64) as usize,
         batch_knobs: b("bk", d.batch_knobs),
-    })
+    }
 }
 
 pub(crate) fn encode_view(v: &View) -> String {
@@ -831,6 +868,14 @@ impl App {
                     MenuEntry::off("Sources"),
                     g("Modulate", "Drag a dot onto a knob"),
                     g("Remove", "Alt+click"),
+                    MenuEntry::Sep,
+                    MenuEntry::off("Roll"),
+                    g(RollKind::Musical.label(), RollKind::Musical.tip()),
+                    g(RollKind::Design.label(), RollKind::Design.tip()),
+                    g(RollKind::Apocalypse.label(), RollKind::Apocalypse.tip()),
+                    g("How far", "Drag the kind"),
+                    g("What it touches", "Right-click the kind"),
+                    g("New effects too", "+ n FX"),
                     g("Roll one axis", "Right-click the axis"),
                     MenuEntry::Sep,
                     MenuEntry::off("Chords"),
@@ -843,6 +888,7 @@ impl App {
                     g("How many, knobs, keep", "Right-click the dice"),
                     g("Keep one in the next roll", "Its padlock"),
                     g("Draw from some families", "Ctrl+click them in + Effect"),
+                    g("Which kinds draw an effect", "Its three marks in + Effect"),
                 ];
                 let (x, y) = self.fxc.view.mouse;
                 let pop_e = e.iter().map(help_line).collect();
@@ -1959,24 +2005,27 @@ impl App {
                 self.fxc.prefs_dirty = true;
                 self.fxc.view.mark();
             }
-            // ROLL : tirer, ses reglages, les reglages tout faits.
+            // ROLL : tirer, ses reglages, son caractere, ses effets neufs.
             Ctl::Roll => {
-                let cur = rollall::preset_of(&self.fxc.roll);
+                let cur = self.fxc.roll.kind();
                 let mut e = vec![
                     MenuEntry::item(1, "Roll now"),
                     MenuEntry::item(2, "ROLL settings…"),
                     MenuEntry::Sep,
                 ];
-                for (i, p) in rollall::PRESETS.iter().enumerate() {
-                    e.push(MenuEntry::check(10 + i as u32, p.label(), cur == Some(*p)));
-                }
+                e.extend(
+                    KINDS.map(|k| MenuEntry::check(10 + k.index() as u32, k.label(), k == cur)),
+                );
+                e.push(MenuEntry::Sep);
+                let (n, on) = (self.fxc.roll.batch, self.fxc.roll.fx_on);
+                e.push(MenuEntry::check(20, format!("+ {n} FX"), on));
                 match self.fxc_popup(x, y, &e) {
                     1 => self.fxc_roll(None),
                     2 => self.fxc.view.open_roll_settings(),
                     i @ 10..=12 => {
-                        rollall::PRESETS[(i - 10) as usize].apply(&mut self.fxc.roll);
-                        self.fxc.prefs_dirty = true;
+                        self.fxc_roll_op(&rollall::Op::Kind(KINDS[(i - 10) as usize]));
                     }
+                    20 => self.fxc_roll_op(&rollall::Op::FxOn),
                     _ => {}
                 }
             }
@@ -2108,7 +2157,7 @@ impl App {
             None => MenuEntry::off("Send to Session (no Session column)"),
         });
         head.push(MenuEntry::item(11, "Insert at the edit cursor"));
-        let id = self.fxc_popup(x, y, &head).max(0) as u32;
+        let id = self.fxc_popup(x, y, &head);
         if id == 11 {
             let q = self.r.time_to_qn(self.r.cursor_position());
             self.chords_insert(ks, take, &track, q);
@@ -2231,7 +2280,7 @@ impl App {
                 &mut self.fxc.rng,
             ),
             8 => {
-                let s = self.fxc.roll.clone();
+                let s = (*self.fxc.roll).clone();
                 roll::ranges(&mut self.fxc.t, &keys, &s, &mut self.fxc.rng);
             }
             9 => {
@@ -2541,7 +2590,7 @@ impl App {
                 self.fxc_changed();
             }
             3 => {
-                let s = self.fxc.roll.clone();
+                let s = (*self.fxc.roll).clone();
                 roll::ranges(&mut self.fxc.t, &keys, &s, &mut self.fxc.rng);
                 self.fxc_changed();
             }
@@ -3427,7 +3476,7 @@ impl App {
             }
         };
         pool.sort();
-        let settings = self.fxc.roll.clone();
+        let settings = (*self.fxc.roll).clone();
         // De la modulation : une part des parametres suivis recevra une
         // forme de la piste, tiree au hasard (comme l'axe MO de ROLL).
         // Seulement sur la piste suivie ; le JSFX des formes s'y pose d'abord
@@ -4363,24 +4412,63 @@ mod tests {
         assert!(w.play.take.chords);
     }
 
-    /// Les reglages de ROLL partout (la portee, le nombre, le mode, « Lock
-    /// what I touched ») passent un redemarrage ; des reglages d'avant se
-    /// relisent avec les defauts (les zones neuves eteintes).
+    /// Les reglages de ROLL (chaque caractere les siens) passent un
+    /// redemarrage.
     #[test]
     fn roll_settings_survive_a_restart() {
-        use cp_fxc::rollall::{Area, Mode, Preset, Sub};
-        let mut s = Settings::default();
-        Preset::Wild.apply(&mut s);
-        s.toggle_sub(Sub::Order);
-        s.mode = Mode::Musical;
-        s.lock_touched = true;
-        let back = decode_roll(&encode_roll(&s)).unwrap();
-        assert_eq!(back, s);
-        let old = decode_roll("armed=01111110 min=3 max=8 int=0.3").unwrap();
-        assert_eq!(old, Settings::default());
-        assert!(old.area_on(Area::Fx) && !old.area_on(Area::Src));
-        // Un nombre qui n'est pas une case du popover : le defaut.
-        assert_eq!(decode_roll("count=7").unwrap().count, 0);
+        use cp_fxc::rollall::{Area, Mode, Sub};
+        let mut r = RollSets::default();
+        r.lock_touched = true;
+        r.set_intensity(RollKind::Musical, 0.42);
+        r.choose(RollKind::Apocalypse);
+        r.set_area(Area::Mac, false);
+        r.toggle_sub(Sub::Order);
+        r.choose(RollKind::Design);
+        (r.mode, r.count, r.fx_on, r.batch) = (Mode::Variation, 8, true, 6);
+        let back = decode_roll(&encode_roll(&r));
+        assert_eq!(back, r);
+        assert_eq!(back.kind(), RollKind::Design);
+        assert_eq!(back.set(RollKind::Musical).intensity, 0.42);
+        assert!(!back.set(RollKind::Apocalypse).area_on(Area::Mac));
+        // Un nombre qui n'est pas une case du popover : celui d'origine ; un
+        // caractere qui manque aussi.
+        let r = decode_roll("cur=apo|count=7 int=0.5");
+        assert_eq!((r.kind(), r.count), (RollKind::Apocalypse, 0));
+        assert_eq!(r.set(RollKind::Musical).intensity, 0.5);
+        assert_eq!(*r, Settings::of(RollKind::Apocalypse));
+        // Jamais lance : les trois, d'origine, Musical d'abord.
+        assert_eq!(decode_roll("cur=mus"), RollSets::default());
+    }
+
+    /// Ses reglages d'avant les caracteres : rien de ce qu'il avait regle ne
+    /// se perd, dans Musical si son mode l'etait, sinon dans Sound design.
+    #[test]
+    fn older_roll_settings_become_a_kind() {
+        use cp_fxc::rollall::{Area, Mode};
+        let old = "armed=11110001 min=2 max=5 by=0.2 mo=0.7 ex=0 rmin=0.1 rmax=0.6 int=0.45 bmin=0 bmax=1 lfo=3 lsh=1 lr=1 ls=1 lp=0 areas=14 subs=31 count=8";
+        for (mode, kind, m) in [
+            ("fresh", RollKind::Design, Mode::Fresh),
+            ("mus", RollKind::Musical, Mode::Variation),
+            ("var", RollKind::Design, Mode::Variation),
+        ] {
+            let r = decode_roll(&format!("{old} mode={mode} lt=1 bn=6 bk=0"));
+            assert_eq!((r.kind(), r.mode), (kind, m), "{mode}");
+            assert_eq!((r.intensity, r.mod_prob, r.count), (0.45, 0.7, 8));
+            assert_eq!((r.random_min, r.random_max, r.batch), (2, 5, 6));
+            assert_eq!((r.areas, r.subs, r.range_max), (14, 31, 0.6));
+            assert!(r.lock_touched && !r.fx_on && !r.exclusive_xy && !r.batch_knobs);
+            // Les autres, d'origine (ce qu'ils partagent, le sien).
+            let other = match kind {
+                RollKind::Musical => RollKind::Design,
+                _ => RollKind::Musical,
+            };
+            assert_eq!(r.set(other).intensity, Settings::of(other).intensity);
+            assert!(r.set(other).lock_touched);
+            assert_eq!(decode_roll(&encode_roll(&r)), r);
+        }
+        let bare = decode_roll("armed=01111110 min=3 max=8 int=0.3");
+        assert_eq!(*bare, Settings::default());
+        assert!(bare.area_on(Area::Fx) && !bare.area_on(Area::Src));
     }
 
     /// PATCH, ses places tirees et ses parametres montres (par piste)

@@ -393,6 +393,7 @@ fn roll_leaves_what_nobody_hears() {
     let world_of = |t: &cp_fxc::model::Track| {
         rollui::world(
             &rollui::Inputs {
+                kind: cp_fxc::rollkind::RollKind::Design,
                 t,
                 fx: &[],
                 source: Some(&j),

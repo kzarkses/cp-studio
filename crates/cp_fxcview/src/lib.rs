@@ -27,6 +27,7 @@ mod damage;
 mod devdisp;
 pub mod device;
 mod draw;
+pub mod kindui;
 pub mod modpop;
 mod osc;
 pub mod panels;
@@ -68,7 +69,7 @@ use std::time::{Duration, Instant};
 
 use cp_fxc::links::Plan;
 use cp_fxc::model::Track;
-use cp_fxc::roll::Settings;
+use cp_fxc::rollkind::RollSets;
 use cp_fxc::seqclip::Take;
 use cp_gfx::Color;
 use cp_gfx::text::TextCache;
@@ -173,6 +174,9 @@ pub struct FxRow {
     pub meters: Vec<(usize, f64)>,
     /// Une tuile du lot d'effets present (`cp_fxc::batch`) : son cadenas.
     pub tile: Option<bool>,
+    /// Les caracteres de ROLL que ses marques lui donnent ; aucun : ceux de
+    /// la table (`cp_fxc::rollfx`).
+    pub marks: Option<u8>,
 }
 
 /// Les gestes de la barre des lots d'effets ([`Ctl::Batch`]).
@@ -248,7 +252,7 @@ pub struct Data<'a> {
     pub has_preset: bool,
     /// Le fondu A → B (aucun : pas de capture A et B).
     pub morph: Option<f64>,
-    pub roll: &'a Settings,
+    pub roll: &'a RollSets,
     pub links: usize,
     /// Les parametres menes, par une source ou par le pad (`PState::led`).
     pub led: usize,
@@ -540,6 +544,11 @@ pub enum Ctl {
     RollGear,
     RollScope,
     RollHist(u8),
+    /// Une pastille de caractere, « + n FX », le petit de d'une tete de
+    /// panneau (le rang de sa zone dans `rollall::AREAS`) : `kindui`.
+    RollKind(u8),
+    RollFx,
+    RollArea(u8),
     /// Le petit carre d'un bouton (le bouton qu'il marque) : ROLL le prend
     /// ou le laisse.
     RollPick(Box<Ctl>),
@@ -1109,6 +1118,8 @@ enum Drag {
     },
     /// La pastille d'un axe de ROLL, tiree : son reglage.
     Axis(axisui::AxisDrag),
+    /// Une pastille de caractere, ou « + n FX ».
+    Kind(kindui::KindDrag),
     /// Un accord de la ligne CHORDS, ou son bord.
     Chord(chordui::ChordDrag),
     /// Un geste du panneau CHORDS.
@@ -2266,7 +2277,7 @@ impl View {
         if let Some(a) = self.axis_press(&c, x, y, b, dbl, mods) {
             return a;
         }
-        if let Some(a) = self.roll_down(&c, x, y, b) {
+        if let Some(a) = self.roll_down(&c, x, y, b, dbl) {
             return a;
         }
         // Le popover d'un bouton module : un appui dedans l'epingle, ailleurs
@@ -3092,6 +3103,7 @@ impl View {
             }
             Drag::RollSlide { what, r, fine } => self.roll_slide(what, r, x, fine),
             Drag::Axis(g) => self.axis_drag(g, x, y, mods),
+            Drag::Kind(g) => self.kind_drag(g, x, mods),
             Drag::Chord(g) => self.chord_drag(g, x, mods),
             Drag::Play(g) => self.play_drag(g, x, y, mods),
         }
@@ -3234,6 +3246,7 @@ impl View {
             }
             Some(Drag::Key(n)) => Some(Act::Note(n, false)),
             Some(Drag::RollSlide { .. }) => Some(Act::Changed),
+            Some(Drag::Kind(g)) => self.kind_up(g),
             Some(Drag::Chord(g)) => self.chord_up(g),
             Some(Drag::Play(g)) => self.play_up(g),
             Some(Drag::Axis(g)) if g.moved => Some(Act::Changed),

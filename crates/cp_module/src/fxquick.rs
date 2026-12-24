@@ -11,10 +11,17 @@
 //!   passe par `fxb_add_to`, qui tient les recents) ; « Ours first », le
 //!   rangement des tiers et la taille se gardent avec ses reglages.
 //! - Le numero d'une ligne : le rang de l'effet dans le catalogue + 1.
+//! - LES TROIS MARQUES de chaque ligne : les caracteres de ROLL qui peuvent
+//!   tirer cet effet. La table mesuree (`cp_fxc::rollfx`) pour les notres,
+//!   Sound design et Apocalypse pour un tiers ; une marque posee a la main
+//!   passe avant, et se garde avec les favoris.
 
 use std::collections::{HashMap, HashSet};
 
-use cp_fxlist::{Catalog, Kind, Store, house};
+use cp_fxc::rollfx;
+use cp_fxc::rollkind::RollKind;
+use cp_fxcview::rollui;
+use cp_fxlist::{Catalog, Kind, Plugin, Store, house};
 use cp_sys::ui::MenuEntry;
 use cp_ui::pop::{Glyph, QUICK_RECENT, QuickData, QuickGroup, QuickItem, QuickOut};
 
@@ -69,6 +76,36 @@ fn groups(names: Vec<&str>, first: &[&str], last: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// Le nom sous lequel les marques d'un effet se gardent : le fichier d'un
+/// des notres (REAPER lui donne plusieurs noms), le nom d'un tiers.
+fn mark_name(p: &Plugin) -> &str {
+    let ours = p.house.and_then(|k| house::HOUSE.get(k as usize));
+    ours.map_or(p.name.as_str(), |h| h.file)
+}
+
+/// Un des notres, tel que `cp_fxc` le connait.
+fn house_kind(p: &Plugin) -> Option<cp_fxc::house::Kind> {
+    let h = p.house.and_then(|k| house::HOUSE.get(k as usize))?;
+    cp_fxc::house::Kind::of_name(h.name)
+}
+
+/// Les caracteres d'un effet dont rien n'a ete dit a la main.
+fn born_kinds(p: &Plugin) -> u8 {
+    house_kind(p).map_or(rollfx::THIRD, rollfx::mask)
+}
+
+/// Les caracteres de ROLL qui peuvent tirer cet effet (un masque).
+pub(crate) fn kinds_of(st: &Store, p: &Plugin) -> u8 {
+    let marked = st.kinds.get(mark_name(p)).copied();
+    marked.unwrap_or_else(|| born_kinds(p))
+}
+
+/// Les marques posees a la main sur un des notres (aucune : la table).
+pub(crate) fn marks_of(st: &Store, k: cp_fxc::house::Kind) -> Option<u8> {
+    let h = house::HOUSE.iter().find(|h| h.name == k.spec().title)?;
+    st.kinds.get(h.file).copied()
+}
+
 /// Ce que montre le menu rapide : le catalogue, les recents, les favoris et
 /// les reglages du navigateur d'effets.
 pub(crate) fn quick_data(cat: &Catalog, st: &Store) -> QuickData {
@@ -98,6 +135,7 @@ pub(crate) fn quick_data(cat: &Catalog, st: &Store) -> QuickData {
             vendor: 0,
             fav: st.is_fav(cat, i),
             rolls: true,
+            kinds: kinds_of(st, p),
             hay: p.haystack().to_string(),
         });
     }
@@ -148,6 +186,7 @@ pub(crate) fn quick_data(cat: &Catalog, st: &Store) -> QuickData {
             vendor: vend_ix.get(vendor_of(p)).copied().unwrap_or(0),
             fav: st.is_fav(cat, i),
             rolls: p.kind != Kind::Chain && !p.instrument,
+            kinds: kinds_of(st, p),
             hay: p.haystack().to_string(),
         });
     }
@@ -209,9 +248,10 @@ pub(crate) fn glyph_of(p: &cp_fxlist::Plugin) -> Glyph {
 }
 
 /// Un effet du catalogue pour un lot (`cp_fxc::batch`) : sa famille, sa
-/// place dans une chaine qui sonne (la couleur d'abord, l'espace a la fin).
-/// Aucun : un instrument ou une chaine.
-pub(crate) fn batch_pick(p: &cp_fxlist::Plugin) -> Option<cp_fxc::batch::Pick> {
+/// place dans une chaine qui sonne (la couleur d'abord, l'espace a la fin),
+/// et s'il fait la couleur de ce caractere (la table, ou marque pour lui
+/// seul). Aucun : un instrument ou une chaine.
+pub(crate) fn batch_pick(st: &Store, p: &Plugin, kind: RollKind) -> Option<cp_fxc::batch::Pick> {
     if p.instrument || p.kind == Kind::Chain {
         return None;
     }
@@ -231,6 +271,7 @@ pub(crate) fn batch_pick(p: &cp_fxlist::Plugin) -> Option<cp_fxc::batch::Pick> {
         name: p.name.clone(),
         fam,
         rank,
+        own: house_kind(p).and_then(rollfx::own) == Some(kind) || kinds_of(st, p) == kind.bit(),
     })
 }
 
@@ -261,6 +302,20 @@ pub(crate) fn quick_keep(cat: &Catalog, st: &mut Store, q: &QuickOut) -> bool {
                 return false;
             }
             st.toggle_fav(cat, i);
+        }
+        QuickOut::Kinds(id, mask) => {
+            let Some(i) = quick_plugin(cat, id) else {
+                return false;
+            };
+            let p = &cat.plugins[i];
+            if kinds_of(st, p) == mask {
+                return false;
+            }
+            // Comme la table : plus rien a garder.
+            match mask == born_kinds(p) {
+                true => st.kinds.remove(mark_name(p)),
+                false => st.kinds.insert(mark_name(p).to_string(), mask),
+            };
         }
         QuickOut::OursFirst(v) => st.set.quick_ours_first = v,
         QuickOut::ByVendor(v) => st.set.quick_by_vendor = v,
@@ -297,6 +352,13 @@ impl App {
             if matches!(q, QuickOut::Fav(..)) {
                 self.fxb.view.refresh(&self.fxb.cat, &self.fxb.st);
                 self.fxb.view.mark();
+            }
+            // Musical peut tirer un effet de la chaine, ou ne le peut plus.
+            if matches!(q, QuickOut::Kinds(..)) {
+                for r in &mut self.fxc.rows {
+                    r.marks = rollui::house_of(r).and_then(|k| marks_of(&self.fxb.st, k));
+                }
+                self.fxc.view.mark();
             }
             self.fxb_save_soon();
         }
@@ -441,6 +503,52 @@ mod tests {
         let mut p = Pop::quick(0, d, 10.0, 10.0);
         assert_eq!(p.quick_ours_first(), Some(false));
         assert_eq!(p.quick_sections(), ["THIRD-PARTY", "OURS"]);
+    }
+
+    /// Les trois marques : la table mesuree, puis ce qu'on y met a la main,
+    /// garde avec les favoris ; remise comme la table, plus rien a garder.
+    #[test]
+    fn the_marks_of_an_effect_are_kept_with_the_favorites() {
+        let c = catalog();
+        let mut st = Store::default();
+        let (m, d, a) = (
+            RollKind::Musical,
+            RollKind::Design.bit(),
+            RollKind::Apocalypse.bit(),
+        );
+        // Chaque effet de la table partagee est connu de `cp_fxc`.
+        for (k, h) in house::HOUSE.iter().enumerate() {
+            let p = c.plugins.iter().find(|p| p.house == Some(k as u8));
+            let kind = house_kind(p.expect("au catalogue"));
+            assert_eq!(kind.expect(h.name).spec().title, h.name);
+        }
+        let at = |n: &str| {
+            let mut all = c.plugins.iter();
+            let i = all.position(|p| cp_fxlist::house::shown(&p.name) == n || p.label == n);
+            i.unwrap_or_else(|| panic!("{n}"))
+        };
+        let (gate, eq) = (at("Trance Gate"), at("ReaEQ"));
+        let mask = |st: &Store, i: usize| kinds_of(st, &c.plugins[i]);
+        assert_eq!(mask(&st, eq), d | a, "un tiers : jamais Musical d'office");
+        assert_ne!(mask(&st, gate) & m.bit(), 0);
+        assert!(batch_pick(&st, &c.plugins[gate], m).unwrap().own);
+        assert!(!batch_pick(&st, &c.plugins[eq], m).unwrap().own);
+        let keep =
+            |st: &mut Store, i: usize, v: u8| quick_keep(&c, st, &QuickOut::Kinds(i as u32 + 1, v));
+        assert!(!keep(&mut st, eq, d | a), "deja la");
+        assert!(keep(&mut st, eq, m.bit()) && keep(&mut st, gate, a));
+        let back = Store::decode(&st.encode()).unwrap();
+        assert_eq!((mask(&back, eq), mask(&back, gate)), (m.bit(), a));
+        assert!(batch_pick(&back, &c.plugins[eq], m).unwrap().own);
+        let kind = house_kind(&c.plugins[gate]).unwrap();
+        assert_eq!(marks_of(&back, kind), Some(a));
+        let q = quick_data(&c, &back);
+        let it = q.items.iter().find(|x| x.name == "Trance Gate").unwrap();
+        assert_eq!(it.kinds, a);
+        // Comme la table : le fichier ne garde plus rien.
+        assert!(keep(&mut st, eq, d | a));
+        assert!(keep(&mut st, gate, rollfx::mask(kind)));
+        assert!(st.kinds.is_empty() && marks_of(&st, kind).is_none());
     }
 
     /// Le geste qui ouvre le menu : il se rejoue avec le choix et pose

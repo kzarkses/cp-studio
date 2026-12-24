@@ -396,6 +396,9 @@ fn le_fichier_se_relit() {
             src: "cat:Delay".into(),
         }),
     });
+    // Les marques de ROLL (aucun caractere : une marque aussi).
+    st.kinds.insert("VST3: Pro-Q 3 (FabFilter)".into(), 5);
+    st.kinds.insert("CP_FC_Granular".into(), 0);
     st.set.dice_count = 7;
     st.set.steal = false;
     st.set.open_groups = [false, true, false, true];

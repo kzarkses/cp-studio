@@ -17,7 +17,8 @@ use cp_abi::{
 };
 use cp_fxc::links::{Chain, Plan};
 use cp_fxc::model::Track;
-use cp_fxc::roll::{Rng, Settings};
+use cp_fxc::roll::Rng;
+use cp_fxc::rollkind::RollSets;
 use cp_fxcview::{Act, Ctl, Data, FxRow, Js, KeyUse, View};
 use cp_gfx::IRect;
 use cp_sys::fxc::Tk;
@@ -130,7 +131,8 @@ pub(crate) struct CPart {
     pub(crate) sg_convert: bool,
     pub(crate) macros: [f64; 8],
     pub(crate) src: BTreeMap<i32, f64>,
-    pub(crate) roll: Settings,
+    /// Les reglages de ROLL : ceux de ses trois caracteres et le present.
+    pub(crate) roll: RollSets,
     pub(crate) rng: Rng,
     /// Les derniers tirages de ROLL, par piste (GUID) : la bande de
     /// l'histoire, le temps de la session (`fxc_roll.rs`).
@@ -285,7 +287,7 @@ impl CPart {
         let mut view = View::new();
         let roll = r
             .ext_get(SECTION, "fxc_roll")
-            .and_then(|s| crate::fxc_act::decode_roll(&s))
+            .map(|s| crate::fxc_act::decode_roll(&s))
             .unwrap_or_default();
         if let Some(s) = r.ext_get(SECTION, "fxc_view") {
             crate::fxc_act::decode_view(&s, &mut view);

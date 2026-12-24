@@ -54,6 +54,8 @@ pub mod preset;
 pub mod roll;
 pub mod rollall;
 pub mod rollear;
+pub mod rollfx;
+pub mod rollkind;
 pub mod rollmod;
 pub mod rollsafe;
 pub mod seqclip;

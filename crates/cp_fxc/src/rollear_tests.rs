@@ -7,11 +7,11 @@ use crate::rollall::Lane;
 use crate::rollsafe::Safe;
 use cp_source::{g, gen_of, layer_param, x, x_of};
 
-/// Les reglages de Cedric le jour de la plainte : « Everything », Fresh, a
-/// fond, tous les boutons.
+/// Les reglages du jour de la plainte (tout, Fresh, a fond, tous les
+/// boutons) : Apocalypse, chaque zone et chaque partie.
 fn everything() -> Settings {
-    let mut s = Settings::default();
-    rollall::Preset::Everything.apply(&mut s);
+    let mut s = Settings::of(RollKind::Apocalypse);
+    s.scope_all();
     s
 }
 

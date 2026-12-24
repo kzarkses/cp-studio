@@ -10,16 +10,17 @@
 //! - la ZONE ROLL du Pad : le reglage a cote de ROLL, le resume de la portee
 //!   (« Effects · Source · Seq », « 4 / 37 »), l'histoire des cinq derniers
 //!   tirages ;
-//! - le POPOVER des reglages : la portee, l'intensite, le nombre, le mode,
-//!   les reglages tout faits, « Lock what I touched ».
+//! - les trois CARACTERES et le POPOVER des reglages : `kindui`.
 //!
 //! La vue ne change rien d'elle-meme : chaque geste rend une `Act::Roll`
 //! (`cp_fxc::rollall::Op`) ou une `Act::RollBack` que le module applique.
 
 use cp_fxc::model::Track;
 use cp_fxc::rollall::{
-    self, AREAS, Area, COUNTS, Cand, Knob, Lane, Law, MODES, Op, PRESETS, PadK, ShapeK, World, key,
+    self, AREAS, Area, COUNTS, Cand, Knob, Lane, Law, MODES, Op, PadK, ShapeK, World, key,
 };
+use cp_fxc::rollfx;
+use cp_fxc::rollkind::{KINDS, RollKind};
 use cp_fxc::rollmod::ModSrc;
 use cp_fxc::rollsafe::{self, Safe};
 use cp_gfx::path::Path;
@@ -28,7 +29,7 @@ use cp_gfx::{Canvas, Color};
 use cp_ui::paint::{Corners, rline, rrect, rrect_c};
 use cp_ui::{Button, Icon, IconCache, Tokens};
 
-use crate::build::{B, Chip, F, Item, Look, Tone};
+use crate::build::{B, F, Item, Look, Tone};
 use crate::draw::put;
 use crate::osc::Face;
 use crate::panels::{LANES, SEQ, SRC, lane_base};
@@ -103,22 +104,51 @@ fn step_secs(seq: Option<&Js>, bpm: f64) -> Option<f64> {
     ))
 }
 
-/// La surete d'un reglage de CP Source : la coupure suit le type du filtre.
-fn src_safe(j: &Js, i: usize, step: Option<f64>) -> Safe {
+/// La surete d'un reglage de CP Source pour ce caractere : la coupure suit
+/// le type du filtre.
+fn src_safe(kind: RollKind, j: &Js, i: usize, step: Option<f64>) -> Safe {
     use cp_source::p;
     if i == p::CUTOFF && j.has(p::FILTER_TYPE) {
         let ty = cp_source::enum_index(p::FILTER_TYPE, j.n(p::FILTER_TYPE));
-        return rollsafe::cutoff(ty.unwrap_or(0));
+        return kind.cutoff(ty.unwrap_or(0));
     }
-    rollsafe::src(i, step)
+    kind.src(i, step)
 }
 
-/// La surete d'un parametre d'effet : la table des effets maison, ou les
-/// sorties d'un autre, reconnues a leur nom.
-pub fn fx_safe(r: &FxRow, p: &crate::ParamRow) -> Safe {
-    match cp_fxc::house::Kind::of_name(&r.name).filter(|_| r.house) {
-        Some(k) => rollsafe::house(k, p.index),
-        None => rollsafe::named(&p.name),
+/// L'effet maison d'une rangee.
+pub fn house_of(r: &FxRow) -> Option<cp_fxc::house::Kind> {
+    cp_fxc::house::Kind::of_name(&r.name).filter(|_| r.house)
+}
+
+/// La surete d'un parametre d'effet pour ce caractere : la table des effets
+/// maison (`cp_fxc::rollfx` ; ses marques passent avant elle : un effet mis
+/// en Musical s'y tire), ou les sorties et les hauteurs d'un autre,
+/// reconnues a leur nom.
+pub fn fx_safe(kind: RollKind, r: &FxRow, p: &crate::ParamRow) -> Safe {
+    let Some(k) = house_of(r) else {
+        return kind.named(&p.name);
+    };
+    match (kind, r.marks) {
+        (RollKind::Musical, Some(m)) if m & kind.bit() != 0 => rollfx::tuned(k, p.index),
+        (RollKind::Musical, Some(_)) => {
+            let (lo, hi) = rollfx::tuned(k, p.index).span().unwrap_or((0.0, 1.0));
+            Safe::Never(lo, hi)
+        }
+        _ => rollfx::safe(kind, k, p.index),
+    }
+}
+
+/// Ce que MO, XY et P peuvent prendre d'un parametre d'effet : en Musical,
+/// jamais une hauteur (entre deux notes justes, tout est faux).
+pub fn axis_safe_of(kind: RollKind, fx: &[FxRow], k: &str) -> Safe {
+    let safe = fx_safe_of(kind, fx, k);
+    let pitch = kind == RollKind::Musical
+        && param_of(fx, k)
+            .and_then(|(r, p)| Some(rollfx::moves_pitch(house_of(r)?, p.index)))
+            .unwrap_or(false);
+    match pitch {
+        true => Safe::Never(0.0, 1.0),
+        false => safe,
     }
 }
 
@@ -130,9 +160,9 @@ const BATCH_FEW: usize = 24;
 const BATCH_SOME: usize = 8;
 
 /// LES BOUTONS D'UN EFFET QU'UN LOT VIENT DE POSER (`cp_fxc::batch`) : tires
-/// dans leur portee sure, comme ROLL en mode Fresh a pleine intensite (cales
-/// si ROLL est en Musical). `read` : ses valeurs de depart. Rend (rang,
-/// valeur).
+/// dans leur portee sure, comme ROLL en mode Fresh a pleine intensite (dans
+/// la gamme et au tempo en Musical). `read` : ses valeurs de depart. Rend
+/// (rang, valeur).
 pub fn batch_values(
     r: &FxRow,
     read: &dyn Fn(usize) -> f64,
@@ -141,8 +171,13 @@ pub fn batch_values(
     rng: &mut cp_fxc::roll::Rng,
 ) -> Vec<(usize, f64)> {
     let mut knobs: Vec<Cand> = Vec::new();
+    let house = house_of(r);
     for p in &r.params {
-        let mut safe = fx_safe(r, p);
+        // Pose expres : sa portee juste, meme hors de ce caractere.
+        let mut safe = match (house, s.kind) {
+            (Some(k), RollKind::Musical) => rollfx::tuned(k, p.index),
+            _ => fx_safe(s.kind, r, p),
+        };
         // Le dosage d'un effet tiers : tire aussi (ROLL le laisse).
         let word = p.name.trim().to_lowercase();
         if word.starts_with("mix") || word.starts_with("dry/wet") {
@@ -152,7 +187,8 @@ pub fn batch_values(
         if !safe.rolls() {
             continue;
         }
-        let mut c = Cand::new(p.key.clone(), read(p.index), fx_law(p.steps)).with_safe(safe);
+        let law = fx_law(house, p);
+        let mut c = Cand::new(p.key.clone(), read(p.index), law).with_safe(safe);
         c.default_in = true;
         knobs.push(c);
     }
@@ -169,36 +205,32 @@ pub fn batch_values(
         knobs,
         ..World::default()
     };
-    let mut out = rollall::plan(&w, &t, &set, ctx, rng, true).knobs;
-    if s.mode == rollall::Mode::Musical {
-        (set.mode, set.intensity) = (rollall::Mode::Musical, 0.0);
-        for (k, v) in &mut out {
-            if let Some(c) = w.knobs.iter().find(|c| c.key == *k) {
-                let c = Cand { v: *v, ..c.clone() };
-                *v = rollall::roll_value(&c, &t.knob(k), &set, ctx, rng);
-            }
-        }
-    }
+    let out = rollall::plan(&w, &t, &set, ctx, rng, true).knobs;
     out.into_iter()
         .filter_map(|(k, v)| Some((cp_fxc::model::split_pkey(&k)?.1, v)))
         .collect()
 }
 
+fn param_of<'a>(fx: &'a [FxRow], k: &str) -> Option<(&'a FxRow, &'a crate::ParamRow)> {
+    let r = row_of(fx, k)?;
+    Some((r, r.params.iter().find(|p| p.key == k)?))
+}
+
 /// La surete du parametre d'effet `k` (cle du modele) ; inconnu : libre.
-pub fn fx_safe_of(fx: &[FxRow], k: &str) -> Safe {
-    row_of(fx, k)
-        .and_then(|r| Some((r, r.params.iter().find(|p| p.key == k)?)))
-        .map_or(Safe::Free, |(r, p)| fx_safe(r, p))
+pub fn fx_safe_of(kind: RollKind, fx: &[FxRow], k: &str) -> Safe {
+    param_of(fx, k).map_or(Safe::Free, |(r, p)| fx_safe(kind, r, p))
 }
 
 /// La surete du bouton `k` (`cp_fxc::rollsafe`), a cette image.
 fn safe_in(d: &Data, k: &str) -> Safe {
+    let kind = d.roll.kind();
     if key::is_fx(k) {
-        return fx_safe_of(d.fx, k);
+        return fx_safe_of(kind, d.fx, k);
     }
     let step = step_secs(d.seq, d.amp.tempo.bpm);
     match (key::parse(k), d.source) {
-        (Some(key::Key::Src(i)), Some(j)) => src_safe(j, i, step),
+        (Some(key::Key::Src(i)), Some(j)) => src_safe(kind, j, i, step),
+        (Some(key::Key::Shape(_, ShapeK::Speed)), _) => kind.rate(),
         _ => rollsafe::of_key(k, step),
     }
 }
@@ -211,6 +243,8 @@ fn safe_in(d: &Data, k: &str) -> Safe {
 /// etat : la meme recette).
 pub struct Inputs<'a> {
     pub t: &'a Track,
+    /// Le caractere de ROLL : jusqu'ou va chaque bouton.
+    pub kind: RollKind,
     pub fx: &'a [FxRow],
     pub source: Option<&'a Js>,
     pub seq: Option<&'a Js>,
@@ -226,9 +260,13 @@ pub struct Inputs<'a> {
     pub bpm: f64,
 }
 
-/// La loi d'un parametre d'effet par ses crans (0 continu, 2 interrupteur).
-fn fx_law(steps: u8) -> Law {
-    match steps {
+/// La loi d'un parametre d'effet : son curseur, s'il est a nous (une note,
+/// un temps, une vitesse) ; sinon ses crans (0 continu, 2 interrupteur).
+fn fx_law(house: Option<cp_fxc::house::Kind>, p: &crate::ParamRow) -> Law {
+    if let Some(kind) = house {
+        return Law::House { kind, p: p.index };
+    }
+    match p.steps {
         0 | 1 => Law::Cont,
         2 => Law::Toggle,
         n => Law::Steps(n as usize),
@@ -351,6 +389,7 @@ pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
     let mut w = World::default();
     for r in i.fx.iter().filter(|r| !r.detached) {
         w.chain += 1;
+        let house = house_of(r);
         for p in r.params.iter().filter(|p| !skip(&p.key)) {
             let ps = i.t.params.get(&p.key);
             let tracked = ps.is_some_and(|s| s.sel);
@@ -358,8 +397,8 @@ pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
                 Some(s) if s.sel => s.base,
                 _ => p.live,
             };
-            let safe = fx_safe(r, p);
-            let mut c = Cand::new(p.key.clone(), v, fx_law(p.steps)).with_safe(safe);
+            let safe = fx_safe(i.kind, r, p);
+            let mut c = Cand::new(p.key.clone(), v, fx_law(house, p)).with_safe(safe);
             c.default_in = rollall::default_in(&p.key, r.house, tracked, safe);
             c.span = i.span;
             w.knobs.push(c);
@@ -378,7 +417,7 @@ pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
                     || i.t.knob(&key::src(p)).include == Some(true))
             {
                 let c = Cand::new(key::src(p), j.n(p), rollall::src_law(p));
-                w.knobs.push(c.with_safe(src_safe(j, p, step)));
+                w.knobs.push(c.with_safe(src_safe(i.kind, j, p, step)));
             }
         }
     }
@@ -463,6 +502,7 @@ pub fn world_of(d: &Data) -> World {
     world(
         &Inputs {
             t: d.t,
+            kind: d.roll.kind(),
             fx: d.fx,
             source: d.source,
             seq: d.seq,
@@ -518,8 +558,8 @@ pub mod row {
 /// Les controles du popover des reglages (`Ctl::RollPop`).
 pub mod pop {
     pub const CLOSE: u16 = 0;
-    pub const ALL: u16 = 1;
-    pub const NONE: u16 = 2;
+    /// Le caractere present comme au premier jour.
+    pub const RESET: u16 = 1;
     /// + le rang de la zone.
     pub const AREA: u16 = 10;
     /// + le rang de la partie (`rollall::SUBS`).
@@ -529,9 +569,11 @@ pub mod pop {
     pub const COUNT: u16 = 50;
     /// + le rang du mode.
     pub const MODE: u16 = 60;
-    /// + le rang du reglage tout fait.
-    pub const PRESET: u16 = 70;
+    /// + le rang du caractere (`rollkind::KINDS`).
+    pub const KIND: u16 = 70;
     pub const LOCK_TOUCHED: u16 = 80;
+    /// + le rang du nombre d'effets neufs (`kindui::NEW_FX`).
+    pub const FX: u16 = 90;
 }
 
 /// Le menu d'un bouton, ouvert.
@@ -569,8 +611,8 @@ pub struct RollUi {
     pub menu: Option<KnobMenu>,
     /// Le popover des reglages.
     pub settings: bool,
-    /// L'intensite a l'image d'avant (le curseur part d'elle).
-    intensity: f64,
+    /// Les caracteres a l'image d'avant (leurs gestes partent de la).
+    pub(crate) seen: crate::kindui::Seen,
     /// La carte d'un axe (`axisui`), et le reglage de chacun a l'image
     /// d'avant (le geste part de lui).
     pub axis: Option<crate::axisui::AxisCard>,
@@ -659,7 +701,7 @@ impl View {
 
     /// Avant l'image : ce que le menu doit savoir du modele.
     pub(crate) fn roll_prepare(&mut self, d: &Data) {
-        self.roll.intensity = d.roll.intensity;
+        self.roll.seen = crate::kindui::Seen::of(d);
         self.roll.dials = cp_fxc::roll::AXES.map(|a| d.roll.dial(a));
         if d.track.is_none() {
             self.roll.menu = None;
@@ -707,7 +749,14 @@ impl View {
     /// Un appui : les popovers de ROLL le prennent (une rangee, un
     /// curseur, leur carte), le menu d'un bouton se ferme ailleurs, un clic
     /// droit sur un bouton l'ouvre. `None` : pas pour ROLL.
-    pub(crate) fn roll_down(&mut self, c: &Ctl, x: f32, y: f32, b: Button) -> Option<Option<Act>> {
+    pub(crate) fn roll_down(
+        &mut self,
+        c: &Ctl,
+        x: f32,
+        y: f32,
+        b: Button,
+        dbl: bool,
+    ) -> Option<Option<Act>> {
         let on_menu = matches!(c, Ctl::RollMenu(_))
             || matches!(c, Ctl::JsSet(SRC, i, _) if cp_source::fm_of(*i).is_some())
             || (matches!(c, Ctl::RollCard(true)) && self.roll.menu.is_some());
@@ -716,6 +765,9 @@ impl View {
             self.roll.menu = None;
             self.mark();
             return Some(Some(Act::Changed));
+        }
+        if let Some(a) = self.kind_press(c, x, y, b, dbl) {
+            return Some(a);
         }
         match c {
             // Le petit carre : un clic bascule ; le clic droit est celui de
@@ -733,13 +785,13 @@ impl View {
             }
             Ctl::RollPick(k) if b == Button::Right => {
                 let k = (**k).clone();
-                self.roll_down(&k, x, y, b)
+                self.roll_down(&k, x, y, b, dbl)
                     .or(Some(Some(Act::Menu(k, x, y))))
             }
             Ctl::RollCard(_) => Some(None),
             Ctl::RollMenu(i) if b == Button::Left => Some(self.menu_press(*i, x)),
             Ctl::RollMenu(_) => Some(None),
-            Ctl::RollPop(i) if b == Button::Left => Some(self.pop_press(*i, x)),
+            Ctl::RollPop(i) if b == Button::Left => Some(self.pop_press(*i, x, dbl)),
             Ctl::RollPop(_) => Some(None),
             Ctl::RollGear | Ctl::RollScope if b == Button::Left => {
                 self.toggle_roll_settings();
@@ -748,7 +800,7 @@ impl View {
             Ctl::RollHist(i) if b == Button::Left => Some(Some(Act::RollBack(*i as usize))),
             Ctl::OscArea(l) if b == Button::Right => {
                 let k = self.osc_main(*l as usize)?;
-                self.roll_down(&k, x, y, b)
+                self.roll_down(&k, x, y, b, dbl)
                     .or(Some(Some(Act::Menu(k, x, y))))
             }
             _ if b == Button::Right && !self.patch.on => {
@@ -842,16 +894,18 @@ impl View {
         }
     }
 
-    fn pop_press(&mut self, i: u16, x: f32) -> Option<Act> {
+    fn pop_press(&mut self, i: u16, x: f32, dbl: bool) -> Option<Act> {
+        use crate::kindui::NEW_FX;
         use rollall::SUBS;
+        let cur = self.roll.seen.cur;
         let op = match i {
             pop::CLOSE => {
                 self.roll.settings = false;
                 self.mark();
                 return Some(Act::Changed);
             }
-            pop::ALL => Op::All,
-            pop::NONE => Op::None,
+            pop::RESET => Op::KindReset(cur),
+            pop::INTENSITY if dbl => Op::Intensity(cp_fxc::roll::Settings::of(cur).intensity),
             pop::INTENSITY => {
                 let r = self.rect_of(&Ctl::RollPop(pop::INTENSITY))?;
                 self.drag = Some(Drag::RollSlide {
@@ -871,12 +925,13 @@ impl View {
             i if (pop::COUNT..pop::COUNT + 5).contains(&i) => {
                 Op::Count(COUNTS[(i - pop::COUNT) as usize])
             }
-            i if (pop::MODE..pop::MODE + 3).contains(&i) => {
+            i if (pop::MODE..pop::MODE + 2).contains(&i) => {
                 Op::Mode(MODES[(i - pop::MODE) as usize])
             }
-            i if (pop::PRESET..pop::PRESET + 3).contains(&i) => {
-                Op::Preset(PRESETS[(i - pop::PRESET) as usize])
+            i if (pop::KIND..pop::KIND + 3).contains(&i) => {
+                Op::Kind(KINDS[(i - pop::KIND) as usize])
             }
+            i if (pop::FX..pop::FX + 5).contains(&i) => Op::FxCount(NEW_FX[(i - pop::FX) as usize]),
             _ => return None,
         };
         Some(Act::Roll(op))
@@ -1015,8 +1070,12 @@ pub enum RLook {
         hi: f64,
         mark: Option<f64>,
     },
-    /// Un bouton de texte discret (All, None).
-    TextBtn(String),
+    /// Un caractere de ROLL (`kindui`) : son rang, son intensite, choisi.
+    Kind { k: usize, v: f64, on: bool },
+    /// « + n FX » : combien d'effets neufs, poses ou non.
+    NewFx { n: usize, on: bool },
+    /// Le petit de d'une tete de panneau : le caractere y touche.
+    AreaDie { on: bool },
     /// L'interrupteur de « Lock what I touched ».
     Switch { on: bool, label: String },
     /// Le resume de la portee : son texte, « 4 / 37 ».
@@ -1034,9 +1093,9 @@ pub enum RLook {
         cur: bool,
         empty: bool,
         home: bool,
+        /// Le caractere qui l'a fait ; aucun : un etat fait a la main.
+        kind: Option<usize>,
     },
-    /// Le pied du popover : « Each ROLL is one undo step », Ctrl+Z.
-    Foot,
     /// La pastille d'un axe (`axisui`) : son nom, son reglage ecrit et trace,
     /// armee, sa carte ouverte.
     Axis {
@@ -1489,23 +1548,6 @@ pub(crate) fn draw(
         } => {
             crate::axisui::draw_chip(cv, text, tk, r, hov, label, value, *dial, *on, *lit, *idle);
         }
-        RLook::TextBtn(label) => {
-            if hov {
-                rrect(cv, r.x, r.y, r.w, r.h, tk.r.cell, c.raised);
-            }
-            put(
-                text,
-                cv,
-                tk.font(F::Small),
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                label,
-                c.text,
-                Align::Center,
-            );
-        }
         RLook::Switch { on, label } => {
             let (w, h) = (tk.s(28.0), tk.s(16.0));
             let y = (r.cy() - h / 2.0).round();
@@ -1618,6 +1660,7 @@ pub(crate) fn draw(
             cur,
             empty,
             home,
+            kind,
         } => {
             let rr = tk.r.ctl;
             let bg = if *cur {
@@ -1645,72 +1688,51 @@ pub(crate) fn draw(
             let (bw, gap) = (tk.s(3.0), tk.s(1.1));
             let total = 8.0 * bw + 7.0 * gap;
             let x0 = r.cx() - total / 2.0;
-            let base = r.y + tk.s(18.0);
+            let base = r.y + tk.s(24.0);
             let col = if *cur { c.accent } else { c.tick };
             for (j, v) in bars.iter().enumerate() {
                 let hh = tk.s(2.0) + v.clamp(0.0, 1.0) * tk.s(12.0);
                 cv.fill_rect(x0 + j as f32 * (bw + gap), base - hh, bw, hh, col);
             }
-            put(
-                text,
-                cv,
-                tk.font(F::Tiny),
-                r.x,
-                base + tk.s(1.0),
-                r.w,
-                tk.s(12.0),
-                n,
-                if *cur { c.bright } else { c.dim },
-                Align::Center,
-            );
+            // Le signe du caractere et le numero, ou « start ».
+            let f = tk.font(F::Tiny);
+            let col = if *cur { c.bright } else { c.dim };
+            let nw = (text.measure_t(f.font, n, f.track) + 1.0).ceil();
+            let (z, g) = match kind {
+                Some(_) => (tk.s(9.0), tk.s(3.0)),
+                None => (0.0, 0.0),
+            };
+            let x0 = (r.cx() - (z + g + nw) / 2.0).round();
+            let (y0, h) = (base + tk.s(3.0), tk.s(12.0));
+            if let Some(k) = kind {
+                cp_ui::kinds::draw(cv, icons, *k, x0, y0 + (h - z) / 2.0, z, 2.6, col);
+            }
+            put(text, cv, f, x0 + z + g, y0, nw, h, n, col, Align::Left);
             if *home {
                 let d = tk.s(4.0);
                 let m = tk.s(4.0);
                 rrect(cv, r.x + m, r.y + m, d, d, d / 2.0, c.accent);
             }
         }
-        RLook::Foot => {
-            let sz = tk.icon.md;
-            icons.draw(
-                cv,
-                Icon::RotateCcw,
-                (r.x + tk.s(10.0)).round(),
-                (r.cy() - sz as f32 / 2.0).round(),
-                sz,
-                c.dim,
-                false,
-            );
-            let tx = r.x + tk.s(10.0) + sz as f32 + tk.s(6.0);
-            put(
-                text,
-                cv,
-                tk.font(F::Label),
-                tx,
-                r.y,
-                r.w,
-                r.h,
-                "Each ROLL is one undo step",
-                c.dim,
-                Align::Left,
-            );
-            let f = tk.font(F::Small);
-            let kw = (text.measure_t(f.font, "Ctrl+Z", f.track) + 2.0 * tk.s(5.0)).ceil();
-            let kh = tk.s(16.0);
-            let (kx, ky) = (r.right() - tk.s(10.0) - kw, (r.cy() - kh / 2.0).round());
-            rrect(cv, kx, ky, kw, kh, tk.r.cell, c.raised);
-            rline(cv, kx, ky, kw, kh, tk.r.cell, 1.0, c.seam);
-            put(
-                text,
-                cv,
-                f,
-                kx,
-                ky,
-                kw,
-                kh,
-                "Ctrl+Z",
-                c.bright,
-                Align::Center,
-            );
+        RLook::Kind { k, v, on } => {
+            crate::kindui::draw_pill(cv, text, icons, tk, r, hov, *k, *v, *on);
+        }
+        RLook::NewFx { n, on } => {
+            crate::kindui::draw_new_fx(cv, text, tk, r, hov, *n, *on);
+        }
+        RLook::AreaDie { on } => {
+            if hov {
+                rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, c.raised);
+            }
+            let sz = tk.s(12.0);
+            let (x, y) = ((r.cx() - sz / 2.0).round(), (r.cy() - sz / 2.0).round());
+            let (col, fill) = match (*on, hov) {
+                (true, false) => (c.accent, Some(c.accent.fade(0.22))),
+                (true, true) => (c.accent_hover, Some(c.accent.fade(0.3))),
+                (false, false) => (c.tick, None),
+                (false, true) => (c.text, None),
+            };
+            dice(cv, x, y, sz, col, fill);
         }
     }
 }
@@ -1825,6 +1847,23 @@ fn pick_rect(tk: &Tokens, r: R, mini: bool, left: bool) -> R {
 // La zone ROLL du Pad
 // ---------------------------------------------------------------------------
 
+/// La hauteur des tuiles de l'histoire.
+const HIST_H: f32 = 44.0;
+
+/// L'infobulle de ROLL : le caractere, son intensite.
+pub(crate) fn roll_tip(d: &Data) -> String {
+    let r = d.roll;
+    let fx = match r.fx_on {
+        true => format!(" + {} FX", r.batch),
+        false => String::new(),
+    };
+    format!(
+        "Roll: {}, {:.0} %{fx} · one undo step\nRight-click: settings",
+        r.kind().label(),
+        r.intensity * 100.0
+    )
+}
+
 /// Le resume de la portee : les zones allumees (« Effects · Source · Seq »)
 /// et « par tirage / dans la portee ».
 pub fn summary(d: &Data) -> (String, String) {
@@ -1843,40 +1882,43 @@ pub fn summary(d: &Data) -> (String, String) {
     (text, format!("{} / {}", n.per_roll(d.roll), n.total))
 }
 
-/// ROLL et son reglage, les huit axes, le resume, l'histoire ; rend le bas.
+/// Les trois caracteres, ROLL, les effets neufs et le reglage, les huit
+/// axes, le resume, l'histoire ; rend le bas.
 pub(crate) fn pad_area(b: &mut B, v: &View, d: &Data, ix: f32, iw: f32, y: f32) -> f32 {
     let tk = b.tk;
     let gap = tk.sp.x6;
-    let mut y = y;
-    // ROLL : 30 px d'accent ; son reglage, une case de 30 a cote.
-    let rollh = tk.h.xl;
-    let gw = rollh;
+    let mut y = y + tk.sp.x3;
+    let ph = tk.s(crate::kindui::PILL_H);
+    crate::kindui::pills(b, d, R::new(ix, y, iw, ph));
+    y += ph + gap;
+    // ROLL : 32 px d'accent, le signe du caractere ; « + n FX » et son
+    // reglage a cote.
+    let rollh = tk.s(32.0);
+    let (g4, gw, fw) = (tk.sp.x4, rollh, tk.s(crate::kindui::FX_W));
     b.button_ex(
-        R::new(ix, y, iw - gw - tk.sp.x4, rollh),
+        R::new(ix, y, iw - gw - fw - 2.0 * g4, rollh),
         Ctl::Roll,
         "ROLL",
-        None,
+        Some(cp_ui::kinds::ICONS[d.roll.kind().index()]),
         true,
         true,
         Tone::Accent,
-        &format!(
-            "Roll what is in scope ({} of 8 axes armed) · one undo step\nRight-click: roll now, settings, presets",
-            d.roll.armed_count()
-        ),
+        &roll_tip(d),
     );
+    crate::kindui::fx_pill(b, d, R::new(ix + iw - gw - g4 - fw, y, fw, rollh));
     b.button(
         R::new(ix + iw - gw, y, gw, rollh),
         Ctl::RollGear,
         "",
         Some(Icon::SlidersVertical),
         v.roll.settings,
-        "ROLL settings: scope, intensity, count, mode",
+        "ROLL settings",
     );
     y += rollh + gap;
     // Les huit axes, en deux rangees de quatre.
     let ag = tk.sp.x3;
     let aw = ((iw - 3.0 * ag) / 4.0).floor();
-    let ah = tk.s(26.0);
+    let ah = tk.s(22.0);
     for i in 0..cp_fxc::roll::AXES.len() {
         let r = R::new(
             ix + (aw + ag) * (i % 4) as f32,
@@ -1928,7 +1970,7 @@ pub(crate) fn pad_area(b: &mut B, v: &View, d: &Data, ix: f32, iw: f32, y: f32) 
     let n = rollall::HISTORY;
     let hg = tk.sp.x4;
     let ew = ((iw - hg * (n as f32 - 1.0)) / n as f32).floor();
-    let eh = tk.s(34.0);
+    let eh = tk.s(HIST_H);
     for i in 0..n {
         let r = R::new(ix + (ew + hg) * i as f32, y, ew, eh);
         let e = d.hist.and_then(|h| h.entries.get(i).map(|e| (h, e)));
@@ -1941,16 +1983,26 @@ pub(crate) fn pad_area(b: &mut B, v: &View, d: &Data, ix: f32, iw: f32, y: f32) 
                     r,
                     Ctl::RollHist(i as u8),
                     RLook::Hist {
-                        n: format!("#{}", e.n),
+                        n: match e.kind {
+                            Some(_) => format!("#{}", e.n),
+                            None => "start".into(),
+                        },
                         bars: h.finger(i),
                         cur: now,
                         empty: false,
                         home,
+                        kind: e.kind.map(RollKind::index),
                     },
-                    &match (now, home) {
-                        (_, true) => format!("#{} · the start: Variation turns around it", e.n),
-                        (true, _) => format!("#{} · now · click: start from it", e.n),
-                        _ => format!("#{} · click: back to it, start from it", e.n),
+                    &{
+                        let who = match e.kind {
+                            Some(k) => format!("#{} · {}", e.n, k.label()),
+                            None => "Your sound".to_string(),
+                        };
+                        match (now, home) {
+                            (_, true) => format!("{who} · the start: My sound turns around it"),
+                            (true, _) => format!("{who} · now · click: start from it"),
+                            _ => format!("{who} · click: back to it, start from it"),
+                        }
                     },
                 );
             }
@@ -1964,6 +2016,7 @@ pub(crate) fn pad_area(b: &mut B, v: &View, d: &Data, ix: f32, iw: f32, y: f32) 
                     cur: false,
                     empty: true,
                     home: false,
+                    kind: None,
                 },
                 "",
             ),
@@ -1983,7 +2036,7 @@ pub(crate) fn overlay(b: &mut B, v: &View, d: &Data, w: f32, h: f32) {
         return;
     }
     if v.roll.settings {
-        settings(b, d, w, h);
+        crate::kindui::settings(b, d, w, h);
     }
     if let Some(m) = &v.roll.menu {
         knob_menu(b, v, d, m, w, h);
@@ -2424,340 +2477,6 @@ fn fm_rows(b: &mut B, j: &Js, l: usize, r: R) {
         R::new(r.x + tk.s(4.0), y + tk.s(3.0), r.w - tk.s(8.0), 1.0),
         Ctl::None,
         Look::Sep,
-        "",
-    );
-}
-
-/// Le popover des reglages, a droite du reglage de ROLL (son bec vers lui).
-fn settings(b: &mut B, d: &Data, w: f32, h: f32) {
-    use rollall::SUBS;
-    let tk = b.tk;
-    let c = tk.c;
-    let s = d.roll;
-    let pw = tk.s(404.0);
-    let (head, foot) = (tk.s(30.0), tk.s(30.0));
-    let (px, py) = (tk.s(10.0), tk.s(8.0));
-    let gap = tk.s(12.0);
-    let ar = tk.s(26.0);
-    let ph = head
-        + py
-        + tk.s(18.0)
-        + tk.s(2.0)
-        + 7.0 * ar
-        + gap
-        + tk.s(16.0 + 3.0 + 22.0 + 3.0 + 13.0)
-        + gap
-        + tk.s(16.0 + 3.0 + 22.0)
-        + gap
-        + tk.s(16.0 + 3.0 + 24.0)
-        + gap
-        + tk.s(16.0 + 3.0 + 26.0)
-        + gap
-        + tk.s(24.0)
-        + tk.s(10.0)
-        + foot;
-    // Le reglage de ROLL (ou le resume) : le popover a sa droite.
-    let anchor = b
-        .items
-        .iter()
-        .rev()
-        .find(|i| i.ctl == Ctl::RollGear || i.ctl == Ctl::Roll)
-        .map(|i| i.r);
-    let (x, y, caret) = match anchor {
-        Some(a) => {
-            let x = (a.right() + tk.s(14.0)).min((w - pw - tk.s(6.0)).max(tk.s(6.0)));
-            let y = (a.cy() - tk.s(360.0)).clamp(tk.s(6.0), (h - ph - tk.s(6.0)).max(tk.s(6.0)));
-            let cy = a.cy() - y;
-            let caret = (x > a.right() && cy > tk.s(12.0) && cy < ph - tk.s(12.0)).then_some(cy);
-            (x, y, caret)
-        }
-        None => (((w - pw) / 2.0).max(0.0), ((h - ph) / 2.0).max(0.0), None),
-    };
-    let card = R::new(x.round(), y.round(), pw, ph.round());
-    b.push(
-        R::new(
-            card.x - tk.s(12.0),
-            card.y - tk.s(12.0),
-            card.w + tk.s(24.0),
-            card.h + tk.s(24.0),
-        ),
-        Ctl::None,
-        Look::PopShadow { card },
-        "",
-    );
-    roll_item(
-        b,
-        card,
-        Ctl::RollCard(false),
-        RLook::Card { head, foot, caret },
-        "",
-    );
-    // La bande de titre : le de, ROLL, settings, fermer.
-    let mut hx = card.x + tk.s(10.0);
-    b.glyph(R::new(hx, card.y, tk.s(12.0), head), Icon::Dices, c.accent);
-    hx += tk.s(12.0) + tk.s(6.0);
-    let rw = (tk.text_w(F::LabelBold, "ROLL") + 2.0).ceil();
-    b.text(
-        R::new(hx, card.y, rw, head),
-        "ROLL",
-        F::LabelBold,
-        c.bright,
-        Align::Left,
-    );
-    hx += rw + tk.s(6.0);
-    b.text(
-        R::new(hx, card.y, tk.s(80.0), head),
-        "settings",
-        F::Label,
-        c.dim,
-        Align::Left,
-    );
-    let cb = tk.s(22.0);
-    b.button_ex(
-        R::new(
-            card.right() - tk.s(4.0) - cb,
-            card.y + (head - cb) / 2.0,
-            cb,
-            cb,
-        ),
-        Ctl::RollPop(pop::CLOSE),
-        "",
-        Some(Icon::X),
-        false,
-        true,
-        Tone::Quiet,
-        "Close",
-    );
-    let (ix, iw) = (card.x + px, card.w - 2.0 * px);
-    let mut y = card.y + head + py;
-    let count = rollall::count(&world_of(d), d.t, s);
-    // SCOPE : All, None ; une rangee par zone.
-    let sh = tk.s(18.0);
-    b.text(
-        R::new(ix, y, iw / 2.0, sh),
-        "SCOPE",
-        F::CapsSm,
-        c.dim,
-        Align::Left,
-    );
-    let tbw = tk.s(32.0);
-    roll_item(
-        b,
-        R::new(ix + iw - tbw, y, tbw, sh),
-        Ctl::RollPop(pop::NONE),
-        RLook::TextBtn("None".into()),
-        "Clear the scope",
-    );
-    roll_item(
-        b,
-        R::new(ix + iw - 2.0 * tbw, y, tbw, sh),
-        Ctl::RollPop(pop::ALL),
-        RLook::TextBtn("All".into()),
-        "Everything in scope",
-    );
-    y += sh + tk.s(2.0);
-    for (i, a) in AREAS.iter().enumerate() {
-        let on = s.area_on(*a);
-        let n = count.per_area[a.index()];
-        roll_item(
-            b,
-            R::new(ix, y + (ar - tk.s(24.0)) / 2.0, tk.s(104.0), tk.s(24.0)),
-            Ctl::RollPop(pop::AREA + i as u16),
-            RLook::Row {
-                left: Left::Check(on),
-                label: a.label().into(),
-                hint: String::new(),
-                right: Right::None,
-                lit: false,
-                enabled: true,
-            },
-            a.tip(),
-        );
-        let mut sx = ix + tk.s(104.0) + tk.s(6.0);
-        for sb in a.subs() {
-            let cw = b.chip_w_pad(sb.label(), F::SmallBold, 7.0);
-            let si = SUBS.iter().position(|x| x == sb).unwrap_or(0);
-            b.chip_k(
-                R::new(sx, y + (ar - tk.s(20.0)) / 2.0, cw, tk.s(20.0)),
-                Ctl::RollPop(pop::SUB + si as u16),
-                sb.label(),
-                s.sub_on(*sb),
-                on,
-                Chip::Axis,
-                sb.tip(),
-            );
-            sx += cw + tk.s(3.0);
-        }
-        b.text(
-            R::new(ix + iw - tk.s(36.0), y, tk.s(36.0), ar),
-            &if on && n > 0 {
-                n.to_string()
-            } else {
-                "–".to_string()
-            },
-            F::Small,
-            c.dim,
-            Align::Right,
-        );
-        y += ar;
-    }
-    y += gap;
-    // INTENSITY.
-    let lh = tk.s(16.0);
-    let head_row = |b: &mut B, y: f32, l: &str, right: &str, bright: bool| {
-        b.text(
-            R::new(ix, y, iw / 2.0, lh),
-            l,
-            F::CapsSm,
-            c.dim,
-            Align::Left,
-        );
-        if !right.is_empty() {
-            b.text(
-                R::new(ix + iw / 2.0, y, iw / 2.0, lh),
-                right,
-                if bright { F::Label } else { F::Small },
-                if bright { c.bright } else { c.dim },
-                Align::Right,
-            );
-        }
-    };
-    let it = s.intensity;
-    head_row(
-        b,
-        y,
-        "INTENSITY",
-        &if it >= 0.995 {
-            "Full random".to_string()
-        } else {
-            format!("{:.0} %", it * 100.0)
-        },
-        true,
-    );
-    y += lh + tk.s(3.0);
-    roll_item(
-        b,
-        R::new(ix, y, iw, tk.s(22.0)),
-        Ctl::RollPop(pop::INTENSITY),
-        RLook::Slider {
-            kind: SliderKind::Intensity,
-            lo: 0.0,
-            hi: it,
-            mark: None,
-        },
-        "How far a roll moves from the current value: drag",
-    );
-    y += tk.s(22.0) + tk.s(3.0);
-    b.text(
-        R::new(ix, y, iw / 2.0, tk.s(13.0)),
-        "Nudge",
-        F::Small,
-        c.dim,
-        Align::Left,
-    );
-    b.text(
-        R::new(ix + iw / 2.0, y, iw / 2.0, tk.s(13.0)),
-        "Full random",
-        F::Small,
-        c.dim,
-        Align::Right,
-    );
-    y += tk.s(13.0) + gap;
-    // PER ROLL.
-    head_row(b, y, "PER ROLL", &format!("of {}", count.total), false);
-    y += lh + tk.s(3.0);
-    let labels: Vec<String> = COUNTS
-        .iter()
-        .map(|n| {
-            if *n == 0 {
-                "ALL".to_string()
-            } else {
-                n.to_string()
-            }
-        })
-        .collect();
-    let parts: Vec<(Option<Icon>, &str)> = labels.iter().map(|l| (None, l.as_str())).collect();
-    let cur = COUNTS.iter().position(|n| *n == s.count).unwrap_or(4);
-    let tips: Vec<String> = COUNTS
-        .iter()
-        .map(|n| {
-            if *n == 0 {
-                "Every knob in scope".to_string()
-            } else {
-                format!("{n} knobs per roll")
-            }
-        })
-        .collect();
-    let tips: Vec<&str> = tips.iter().map(|t| t.as_str()).collect();
-    b.seg_ic(
-        R::new(ix, y, iw, tk.s(22.0)),
-        &parts,
-        cur,
-        |i| Ctl::RollPop(pop::COUNT + i as u16),
-        &tips,
-    );
-    y += tk.s(22.0) + gap;
-    // MODE.
-    head_row(b, y, "MODE", "", false);
-    y += lh + tk.s(3.0);
-    let icons = [Icon::Activity, Icon::Shuffle, Icon::Music];
-    let parts: Vec<(Option<Icon>, &str)> = MODES
-        .iter()
-        .zip(icons)
-        .map(|(m, i)| (Some(i), m.label()))
-        .collect();
-    let tips: Vec<&str> = MODES.iter().map(|m| m.tip()).collect();
-    let cur = MODES.iter().position(|m| *m == s.mode).unwrap_or(0);
-    b.seg_ic(
-        R::new(ix, y, iw, tk.s(24.0)),
-        &parts,
-        cur,
-        |i| Ctl::RollPop(pop::MODE + i as u16),
-        &tips,
-    );
-    y += tk.s(24.0) + gap;
-    // PROTECT MY SOUND : les reglages tout faits.
-    let cur = rollall::preset_of(s);
-    head_row(
-        b,
-        y,
-        "PROTECT MY SOUND",
-        if cur.is_none() { "Custom" } else { "" },
-        false,
-    );
-    y += lh + tk.s(3.0);
-    let pg = tk.s(4.0);
-    let bw = ((iw - 2.0 * pg) / 3.0).floor();
-    for (i, (p, ic)) in PRESETS
-        .iter()
-        .zip([Icon::ShapeSine, Icon::Zap, Icon::Dices])
-        .enumerate()
-    {
-        b.button(
-            R::new(ix + (bw + pg) * i as f32, y, bw, tk.s(26.0)),
-            Ctl::RollPop(pop::PRESET + i as u16),
-            p.label(),
-            Some(ic),
-            cur == Some(*p),
-            p.tip(),
-        );
-    }
-    y += tk.s(26.0) + gap;
-    roll_item(
-        b,
-        R::new(ix, y, iw, tk.s(24.0)),
-        Ctl::RollPop(pop::LOCK_TOUCHED),
-        RLook::Switch {
-            on: s.lock_touched,
-            label: "Lock what I touched".into(),
-        },
-        "A knob turned by hand locks itself: ROLL leaves it alone",
-    );
-    roll_item(
-        b,
-        R::new(card.x, card.bottom() - foot - 1.0, card.w, foot),
-        Ctl::None,
-        RLook::Foot,
         "",
     );
 }

@@ -150,6 +150,8 @@ pub enum Look {
     Tab {
         label: String,
         active: bool,
+        /// La place du petit de de ROLL, a droite du nom (px ; 0 : aucun).
+        die: f32,
     },
     Panel(Shade),
     /// Une couture entre deux panneaux (`row` : ils sont cote a cote) et sa
@@ -1125,18 +1127,35 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
                 Look::Panel(Shade::Head { fx: false }),
                 "Drag: move it beside or into another group · right-click: panels",
             );
+            let label = tab_label(name);
+            let tx = hr.x + tk.inset.head_x;
+            let lw = (tk.text_w(F::Caps, label) + 2.0).ceil();
+            let mut right = hr.right() - tk.inset.head_x;
+            // Le petit de : le caractere de ROLL touche-t-il ce panneau.
+            if let Some(a) = crate::kindui::area_of_panel(name) {
+                let dw = tk.s(24.0);
+                right = hr.right() - tk.s(4.0) - dw;
+                let r = R::new(right, hr.y, dw, hr.h - 1.0);
+                crate::kindui::area_die(&mut b, d, r, a);
+            }
             b.text(
-                R::new(
-                    hr.x + tk.inset.head_x,
-                    hr.y,
-                    hr.w - 2.0 * tk.inset.head_x,
-                    hr.h - 1.0,
-                ),
-                tab_label(name),
+                R::new(tx, hr.y, lw.min(right - tx), hr.h - 1.0),
+                label,
                 F::Caps,
                 tk.c.label,
                 Align::Left,
             );
+            // La gamme que ROLL suit.
+            if name == "seq" && d.seq.is_some() {
+                let gx = tx + lw + tk.sp.x8;
+                b.text(
+                    R::new(gx, hr.y, (right - gx).max(0.0), hr.h - 1.0),
+                    &crate::kindui::scale_name(d),
+                    F::Label,
+                    tk.c.dim,
+                    Align::Left,
+                );
+            }
             R::new(
                 card.x + 1.0,
                 hr.bottom(),
@@ -1156,7 +1175,9 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
                     continue;
                 };
                 let label = tab_label(name);
-                let tw0 = (tk.text_w(F::Caps, label) + 2.0 * tk.inset.tab_x + 2.0).ceil();
+                let area = crate::kindui::area_of_panel(name);
+                let die = area.map_or(0.0, |_| tk.s(20.0));
+                let tw0 = (tk.text_w(F::Caps, label) + 2.0 * tk.inset.tab_x + 2.0 + die).ceil();
                 if x + tw0 > g.bar.right() + 1.0 {
                     break;
                 }
@@ -1166,9 +1187,20 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
                     Look::Tab {
                         label: label.to_string(),
                         active: k == g.active,
+                        die,
                     },
                     "Click: show · drag: move it beside or into another group · right-click: panels",
                 );
+                if let Some(a) = area {
+                    let h = tk.s(22.0);
+                    let r = R::new(
+                        x + tw0 - tk.sp.x4 - die,
+                        g.bar.y + (tk.h.tab - h) / 2.0,
+                        die,
+                        h,
+                    );
+                    crate::kindui::area_die(&mut b, d, r, a);
+                }
                 x += tw0 + tk.sp.x2;
             }
             R::new(
@@ -1696,8 +1728,11 @@ pub(crate) fn left_zone(b: &mut B, v: &View, d: &Data, r: R, part: u8) -> f32 {
         let mh = tk.h.md;
         // Le carre de la maquette garde 10 px d'air de chaque cote (196 px
         // dans une colonne de 218).
+        // Tout le reste (ROLL, ses caracteres, son histoire) se voit sous
+        // lui ; dans un panneau trop court, il garde 220 px tant que l'histoire
+        // seule passe sous le bord.
         let side = (iw - b.s(20.0))
-            .min(r.h - b.s(269.0))
+            .min((r.h - b.s(413.0)).max((r.h - b.s(343.0)).min(b.s(220.0))))
             .max(b.s(110.0))
             .floor();
         // Les modes du pad, chez lui : Single / Granular, son sillage et
@@ -2270,19 +2305,20 @@ fn batch_bar(b: &mut B, d: &Data, min: f32, x: f32, by: f32, h: f32) -> f32 {
             );
         }
     }
+    let kd = d.roll.kind().label();
     if let Some(x) = take(dw, 0.0) {
         b.button_ex(
             R::new(x, by, dw, h),
             Ctl::Batch(k::ROLL),
             &die,
-            Some(Icon::Dices),
+            Some(cp_ui::kinds::ICONS[d.roll.kind().index()]),
             true,
             true,
             Tone::Accent,
-            if of > 0 {
-                "Another batch: it replaces this one, except the FX you lock \u{00b7} right-click: how many"
+            &if of > 0 {
+                format!("Another {kd} batch: it replaces this one, except the FX you lock \u{00b7} right-click: how many")
             } else {
-                "A batch of random FX at the end of the chain \u{00b7} right-click: how many"
+                format!("A {kd} batch of FX at the end of the chain \u{00b7} right-click: how many")
             },
         );
     }

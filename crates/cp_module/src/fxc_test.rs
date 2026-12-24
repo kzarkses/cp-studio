@@ -73,6 +73,7 @@ impl App {
             "blank" => self.fxc_selftest_blank(),
             "ampsrc" => self.fxc_selftest_ampsrc(),
             "batch" => self.fxc_selftest_batch(),
+            "kinds" => self.fxc_selftest_kinds(),
             "chordpad" => self.fxc_selftest_chords(),
             "run" => self.fxc_selftest_run(),
             "state" => format!("state {}", self.fxc_state_line()),
@@ -1383,7 +1384,7 @@ impl App {
             self.fxc_open();
         }
         let patch = std::mem::replace(&mut self.fxc.view.patch.on, false);
-        let his = std::mem::take(&mut self.fxc.roll);
+        let his = self.fxc_test_roll_sets();
         let pool = std::mem::take(&mut self.fxc.batch_pool);
         self.fxc.roll.batch = 3;
         let track = r.xc_guid(t).unwrap_or_default();
@@ -1574,11 +1575,166 @@ impl App {
         )
     }
 
+    /// Les reglages de ROLL du test (les effets suivis, un tirage doux) ;
+    /// rend les siens, a remettre.
+    fn fxc_test_roll_sets(&mut self) -> cp_fxc::rollkind::RollSets {
+        let plain = cp_fxc::roll::Settings::default();
+        std::mem::replace(&mut self.fxc.roll, plain.into())
+    }
+
+    /// LES TROIS CARACTERES DE ROLL, sur une piste a lui (la Source, un
+    /// reverb) : chacun se choisit, tire en UN pas d'annulation, et signe sa
+    /// tuile ; les pas de Musical restent des degres, sa transposition garde
+    /// la gamme ; Apocalypse pose aussi trois effets (« + 3 FX »). L'histoire
+    /// rend le caractere et le lot, Ctrl+Z la piste d'avant.
+    fn fxc_selftest_kinds(&mut self) -> String {
+        use cp_fxc::rollall::{Op, UNDO_ROLL};
+        use cp_fxc::rollear;
+        use cp_fxc::rollkind::{KINDS, RollKind};
+        let r = self.r;
+        let prev = (self.fxc.tk, self.fxc.guid.clone(), self.fxc.locked);
+        let Some(t) = r.xc_insert_track_end() else {
+            return "kinds FAIL no track".into();
+        };
+        r.xc_set_track_name(t, TRACK);
+        for o in (0..r.xc_track_count()).filter_map(|i| r.xc_track_index(i)) {
+            r.xc_set_track_value(o, "I_SELECTED", (o == t) as u8 as f64);
+        }
+        if self.fxc.win.is_none() {
+            self.fxc_open();
+        }
+        let patch = std::mem::replace(&mut self.fxc.view.patch.on, false);
+        let his = std::mem::take(&mut self.fxc.roll);
+        let pool = std::mem::take(&mut self.fxc.batch_pool);
+        let track = r.xc_guid(t).unwrap_or_default();
+        self.fxc_arrive(Some(t), track.clone());
+        self.fxc.locked = true;
+        let click = |a: &mut App, c: Ctl| a.fxc_act(Act::Click(c, Mods::default()));
+        click(self, Ctl::StartSynth);
+        let own = r
+            .xc_fx_add(t, "JS:CP FX Constellation/CP_FC_Reverb.jsfx", None)
+            .and_then(|i| r.xc_fx_guid(t, i))
+            .unwrap_or_default();
+        let settle = |a: &mut App| {
+            a.fxc_scan_chain();
+            a.fxc_sync_tick(false);
+            a.fxc_read_values(true);
+        };
+        settle(self);
+        let tiles = |a: &App| -> Vec<String> {
+            let it = a.fxc.rows.iter().filter(|r| r.tile.is_some());
+            it.map(|r| r.guid.clone()).collect()
+        };
+        let mine = |a: &App| {
+            let user = a.fxc.rows.iter().filter(|x| x.guid == own).count();
+            user == 1 && a.fxc.rows.len() == 1 + tiles(a).len()
+        };
+        let mut out: Vec<(String, bool)> = Vec::new();
+        let mut snaps = Vec::new();
+        let mut ms = 0.0f64;
+        for k in KINDS {
+            self.fxc_act(Act::Roll(Op::Kind(k)));
+            if k == RollKind::Apocalypse {
+                self.fxc_act(Act::Roll(Op::FxCount(3)));
+            }
+            r.xc_undo_point("CPC test: before a kind");
+            let was = self.fxc_roll_snap(None);
+            let t0 = std::time::Instant::now();
+            click(self, Ctl::Roll);
+            ms = ms.max(t0.elapsed().as_secs_f64() * 1000.0);
+            let label = r.xc_undo_label() == UNDO_ROLL;
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            settle(self);
+            let key = k.key();
+            out.push((format!("{key}_step"), label));
+            let now = self.fxc_roll_snap(None);
+            out.push((format!("{key}_moved"), now.vals != was.vals));
+            let h = self.fxc.hist.get(&track);
+            let sign = h.and_then(|h| h.current()?.kind);
+            out.push((format!("{key}_sign"), sign == Some(k)));
+            let n = if k == RollKind::Apocalypse { 3 } else { 0 };
+            out.push((format!("{key}_fx"), tiles(self).len() == n && mine(self)));
+            if k == RollKind::Musical {
+                let ctx = self.fxc_roll_ctx();
+                let j = self.fxc.seq.clone();
+                let raw = |p: usize| j.as_ref().map_or(0.5, |j| j.r(p));
+                let b = panels::lane_base(1);
+                let whole = (0..16).all(|i| (raw(b + i) - raw(b + i).round()).abs() < 1e-6);
+                let tr = raw(9).round() as i32;
+                out.push(("mus_key".into(), whole && ctx.shifts(tr)));
+            }
+            snaps.push(now);
+        }
+        // Le retour : le caractere, le lot, les reglages.
+        let same = |a: &App, i: usize| {
+            let loose = a.fxc_roll_loose();
+            let s = a.fxc_roll_snap(None);
+            let far = |k: &String, v: &f64| {
+                !loose.contains(k) && s.vals.get(k).is_none_or(|x| (x - v).abs() > 2e-3)
+            };
+            let want = a.fxc.hist.get(&track).and_then(|h| h.entries.get(i));
+            want.is_some_and(|e| !e.snap.vals.iter().any(|(k, v)| far(k, v)))
+        };
+        let last = tiles(self);
+        for (i, k, n) in [
+            (1, RollKind::Musical, 0),
+            (3, RollKind::Apocalypse, 3),
+            (0, RollKind::Apocalypse, 0),
+            (3, RollKind::Apocalypse, 3),
+        ] {
+            self.fxc_act(Act::RollBack(i));
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            settle(self);
+            let at = format!("back{i}_{n}");
+            out.push((format!("{at}_kind"), self.fxc.roll.kind() == k));
+            out.push((format!("{at}_fx"), tiles(self).len() == n && mine(self)));
+            out.push((format!("{at}_vals"), same(self, i)));
+        }
+        out.push(("back_new".into(), tiles(self) != last));
+        // Un seul Ctrl+Z : tout ce que le retour a remis repart.
+        r.main_on_command(40029);
+        self.fxc_reload_if_changed();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        settle(self);
+        out.push(("undo".into(), tiles(self).is_empty() && mine(self)));
+        let first = self.fxc.hist.get(&track).map(|h| h.entries[0].snap.clone());
+        let loose = self.fxc_roll_loose();
+        let far = first
+            .and_then(|f| rollear::differs(&self.fxc_roll_snap(None), &f, &|k| loose.contains(k)));
+        out.push(("undo_vals".into(), far.is_none()));
+        self.fxc.batches.remove(&track);
+        self.fxc.hist.remove(&track);
+        self.fxc.batch_pool = pool;
+        self.fxc.roll = his;
+        self.fxc.dirty_at = None;
+        self.fxc.view.patch.on = patch;
+        self.fxc_arrive(prev.0, prev.1);
+        self.fxc.locked = prev.2;
+        for o in (0..r.xc_track_count()).filter_map(|i| r.xc_track_index(i)) {
+            r.xc_set_track_value(o, "I_SELECTED", (o == t) as u8 as f64);
+        }
+        r.main_on_command(40005);
+        self.fxc_sync_tick(false);
+        let ok = out.iter().all(|o| o.1);
+        let bad: Vec<&str> = out.iter().filter(|o| !o.1).map(|o| o.0.as_str()).collect();
+        format!(
+            "kinds {} checks={} bad={} ms={ms:.0} far={}",
+            if ok { "OK" } else { "FAIL" },
+            out.len(),
+            if bad.is_empty() {
+                "-".into()
+            } else {
+                bad.join(",")
+            },
+            far.map_or("-".into(), |d| d.replace(' ', "_")),
+        )
+    }
+
     /// Le scenario principal, avec les reglages de ROLL par defaut : ceux de
     /// Cedric (jusqu'a 40 parametres) feraient mentir le compte des
     /// parametres suivis. Les siens reviennent apres.
     fn fxc_selftest_run(&mut self) -> String {
-        let his = std::mem::take(&mut self.fxc.roll);
+        let his = self.fxc_test_roll_sets();
         let out = self.fxc_selftest_run_body();
         self.fxc.roll = his;
         out
@@ -2604,17 +2760,29 @@ impl App {
         true
     }
 
-    /// UN VRAI TIRAGE DE TOUT, sur CP Source : « Everything » a fond, quatre
+    /// UN VRAI TIRAGE DE TOUT, sur CP Source : Apocalypse a fond, quatre
     /// Fresh, puis des Variations. Les reglages de ROLL de l'utilisateur
     /// reviennent.
     fn fxc_selftest_roll_go(&mut self) -> String {
-        use cp_fxc::rollall::{Mode, Preset};
+        use cp_fxc::rollall::{Area, Mode, SUBS, Sub};
         let k = self.fxc.stats.get("roll_test").copied().unwrap_or(0);
         if k == 0 {
             self.fxc.hist.remove(&self.fxc.guid);
         }
-        let mut s = cp_fxc::roll::Settings::default();
-        Preset::Everything.apply(&mut s);
+        let mut s = cp_fxc::roll::Settings {
+            kind: cp_fxc::rollkind::RollKind::Apocalypse,
+            intensity: 1.0,
+            mode: Mode::Fresh,
+            ..Default::default()
+        };
+        let own = [Area::Src, Area::Seq, Area::Shp, Area::Mac, Area::Pad];
+        own.iter().for_each(|a| s.set_area(*a, true));
+        let subs = SUBS
+            .iter()
+            .filter(|x| !matches!(x, Sub::Order | Sub::Bypass));
+        s.subs = subs.fold(0, |a, x| a | x.bit());
+        s.arm(cp_fxc::roll::Axis::Order, true);
+        s.arm(cp_fxc::roll::Axis::Bypass, true);
         // Les modulations aussi, et des profondeurs qui s'entendent.
         s.arm(cp_fxc::roll::Axis::Mods, true);
         s.mod_prob = 0.7;
@@ -2623,7 +2791,7 @@ impl App {
             s.mode = Mode::Variation;
             s.intensity = 0.3;
         }
-        let his = std::mem::replace(&mut self.fxc.roll, s);
+        let his = std::mem::replace(&mut self.fxc.roll, s.into());
         let t0 = std::time::Instant::now();
         self.fxc_roll(None);
         let ms = t0.elapsed().as_secs_f64() * 1e3;

@@ -173,7 +173,7 @@ fn the_scope_and_the_menu_choose_the_targets() {
     assert!(!tg.iter().any(|x| x.key == key::src(cp_source::p::ATTACK)));
     assert!(tg.iter().any(|x| x.key == key::src(cp_source::p::CUTOFF)));
     // Verrouille, sorti de ROLL, montant nul : pas pris.
-    let mut s = all();
+    let mut s = crate::rollkind::RollSets::from(all());
     let cut = key::src(cp_source::p::CUTOFF);
     let reso = key::src(cp_source::p::RESO);
     let m1 = key::mac(1);
@@ -308,6 +308,13 @@ fn xy_range_stays_in_the_knob_range_and_amount() {
 // ---------------------------------------------------------------------------
 // MO
 // ---------------------------------------------------------------------------
+
+fn musical_mo() -> Settings {
+    Settings {
+        kind: RollKind::Musical,
+        ..mo(Mode::Variation)
+    }
+}
 
 fn mo(mode: Mode) -> Settings {
     Settings {
@@ -629,13 +636,20 @@ fn musical_snaps_pitch_depths_to_the_scale() {
     let mp = mkey_of(&w, &key::src(pi));
     let major = [2, 4, 5, 7, 9, 11, 12];
     let mut rng = Rng::new(17);
+    // D'office, aucune forme ne mene une hauteur ; choisie a la main, si.
+    assert!(
+        !targets(&w, &t, &musical_mo())
+            .iter()
+            .any(|x| x.semis.is_some())
+    );
+    t.knob_mut(&key::src(pi)).include = Some(true);
     let mut seen = BTreeSet::new();
     for _ in 0..60 {
         mods(
             &mut t,
             &pool,
             &w,
-            &mo(Mode::Musical),
+            &musical_mo(),
             &Ctx::default(),
             &mut rng,
             &read,
@@ -661,7 +675,7 @@ fn musical_snaps_pitch_depths_to_the_scale() {
         ..Ctx::default()
     };
     for _ in 0..40 {
-        ranges(&mut t, &pool, &w, &mo(Mode::Musical), &ctx, &mut rng);
+        ranges(&mut t, &pool, &w, &musical_mo(), &ctx, &mut rng);
         let st = (t.params[&mp].range * 96.0).round() as i32;
         assert!([3, 5, 7, 10, 12].contains(&st), "{st}");
     }

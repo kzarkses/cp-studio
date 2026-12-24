@@ -466,7 +466,7 @@ impl View {
                     false,
                 );
             }
-            Look::Tab { label, active } => {
+            Look::Tab { label, active, die } => {
                 // L'onglet de la maquette : 27 px, arrondi en haut (5),
                 // ouvert en bas sur le trait de la barre ; le choisi a le
                 // fond du panneau, le texte clair et 2 px d'accent sous son
@@ -497,7 +497,7 @@ impl View {
                     tk.font(F::Caps),
                     r.x,
                     r.y + 1.0,
-                    r.w,
+                    r.w - die,
                     r.h - 1.0,
                     label,
                     if *active { c.bright } else { c.dim },

@@ -37,6 +37,21 @@ impl Safe {
         !matches!(self, Safe::Never(..))
     }
 
+    /// La meme, resserree sur [lo, hi] : ce qu'un caractere de ROLL en laisse
+    /// ([`crate::rollkind`]). Rien de commun : la sienne.
+    pub fn within(self, lo: f64, hi: f64) -> Safe {
+        let (a, b) = match self {
+            Safe::Never(..) => return self,
+            Safe::Range(a, b) => (a, b),
+            Safe::Free => (0.0, 1.0),
+        };
+        let (x, y) = (a.max(lo), b.min(hi));
+        match x <= y {
+            true => Safe::Range(x, y),
+            false => self,
+        }
+    }
+
     /// Sa portee (aucune : toute la course).
     pub fn span(self) -> Option<(f64, f64)> {
         match self {

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use cp_fxc::links::{Chain, ChainFx, Ctx, plan};
 use cp_fxc::model::{PState, Track, pkey};
 use cp_fxc::roll::Settings;
+use cp_fxc::rollkind::RollSets;
 use cp_fxc::slots::fx_kind;
 use cp_gfx::text::TextCache;
 use cp_gfx::{Canvas, Scratch, Surface, png};
@@ -24,6 +25,7 @@ mod chord;
 mod chordpad;
 mod device;
 mod fxpopup;
+mod kinds;
 mod modpop;
 mod osc;
 mod patch;
@@ -63,7 +65,7 @@ struct World {
     t: Track,
     fx: Vec<FxRow>,
     seq: Js,
-    roll: Settings,
+    roll: RollSets,
     src: BTreeMap<i32, f64>,
     /// Les tetes de lecture des formes.
     heads: BTreeMap<i32, f64>,
@@ -114,6 +116,7 @@ fn world() -> World {
             format: "VST3".into(),
             meters: Vec::new(),
             tile: None,
+            marks: None,
         });
     }
     t.params.insert(
@@ -193,7 +196,7 @@ fn world() -> World {
         t,
         fx,
         seq,
-        roll: Settings::default(),
+        roll: Settings::default().into(),
         src: BTreeMap::new(),
         heads,
         mods,

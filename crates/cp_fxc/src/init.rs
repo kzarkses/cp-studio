@@ -17,7 +17,8 @@
 //! | CP Source | gardee (l'instrument) et allumee ; chaque reglage a son defaut ([`source_defaults`] : la couche A en sinus, B et C eteintes et en sinus, l'ampli ADSR) ; ses sons retires (`cp_source::mailbox::NONE`) ; l'ampli dessine oublie ; sa table de modulation vide, ses 32 profondeurs neutres ([`crate::srcmod::build`] d'un plan vide) |
 //! | le sequenceur | garde et allume ; ses curseurs a leur defaut, un seul pattern ([`seq_reset_patterns`]) ; sa voie ouverte se ferme |
 //! | le bridge | garde ; les macros a leur defaut, le pad au centre |
-//! | les reglages de ROLL (portee, intensite, nombre, mode, « Lock what I touched ») | gardes : des preferences, pas la piste |
+//! | les trois caracteres de ROLL (portee, intensite, axes, nombre, mode, effets neufs) | d'origine, Musical le present ; Ctrl+Z rend les siens |
+//! | « Lock what I touched », ce que MO tire, les marques des effets | gardes : des habitudes, pas la piste |
 //! | l'histoire de ROLL, les places et parametres montres de PATCH, le device choisi, les replis des effets retires | oublies ; Ctrl+Z les rend (le module les garde en memoire) |
 //! | la vue : le modulateur choisi, les popovers, le grand editeur, le mode Map, la couche choisie de la Source ; une capture du pad armee | fermes (la couche : A) ; arretee |
 //!

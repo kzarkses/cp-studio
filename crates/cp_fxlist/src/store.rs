@@ -3,6 +3,8 @@
 //! compteurs d'usage, les onglets et les reglages. Un fichier texte, une
 //! ligne par chose ; les effets y sont nommes comme REAPER les nomme.
 
+use std::collections::BTreeMap;
+
 use crate::Catalog;
 
 /// Une regle d'onglet : une recherche dans une liste, tenue a jour toute
@@ -155,6 +157,10 @@ pub struct Store {
     pub recent: Vec<String>,
     pub uses: Vec<(String, u32)>,
     pub tabs: Vec<Tab>,
+    /// Les marques d'un effet : les caracteres de ROLL qui peuvent le tirer
+    /// (un masque : 1 Musical, 2 Sound design, 4 Apocalypse), seulement
+    /// celles posees a la main. Un des notres : le nom de son fichier.
+    pub kinds: BTreeMap<String, u8>,
     pub set: Settings,
 }
 
@@ -289,6 +295,9 @@ impl Store {
         for (n, c) in &self.uses {
             o.push_str(&format!("use {c} {n}\n"));
         }
+        for (n, m) in &self.kinds {
+            o.push_str(&format!("kinds {m} {n}\n"));
+        }
         for t in &self.tabs {
             o.push_str(&format!("tab {}\n", t.name));
             if let Some(r) = &t.rule {
@@ -360,6 +369,13 @@ impl Store {
                     if let Some((c, n)) = v.split_once(' ') {
                         if let Ok(c) = c.parse() {
                             st.uses.push((n.to_string(), c));
+                        }
+                    }
+                }
+                "kinds" => {
+                    if let Some((m, n)) = v.split_once(' ') {
+                        if let Ok(m) = m.parse::<u8>() {
+                            st.kinds.insert(n.to_string(), m & 7);
                         }
                     }
                 }

@@ -15,7 +15,7 @@
 //!   son fil ; le premier qui tombe dans la fourchette ([`Band`]) ; a bout
 //!   de temps, le plus proche. Mesure : 98 % de tirages muets avant la
 //!   surete et l'oreille, aucun avec.
-//! - LE DEPART ([`crate::rollall::Home`]) : Variation et Musical tournent autour du son
+//! - LE DEPART ([`crate::rollall::Home`]) : Variation tourne autour du son
 //!   qu'on avait, pas du tirage d'avant (qui derivait : au vingtieme, 2 %
 //!   des sons s'entendaient encore). Un geste, un retour dans l'histoire ou
 //!   une annulation fait du son present le nouveau depart ([`same`]).
@@ -37,6 +37,7 @@ use crate::links::{self, Chain};
 use crate::model::{Track, split_pkey};
 use crate::roll::{Axis, Rng, Settings};
 use crate::rollall::{self, Area, Cand, Ctx, Mode, Plan, Snap, Sub, World, key};
+use crate::rollkind::RollKind;
 use crate::rollmod::{self, Mo, ModSrc};
 use crate::rollsafe;
 use crate::seqclip::{self, Pattern};
@@ -87,7 +88,7 @@ impl Job<'_> {
         } else {
             Plan::default()
         };
-        let world = after(self.w, &plan);
+        let world = after(self.w, &plan, s.kind);
         let mut t = self.t.clone();
         let own: BTreeMap<&str, f64> = world.knobs.iter().filter_map(base_of).collect();
         // La base d'un parametre deja mene suit son bouton (l'ecriture la
@@ -179,8 +180,8 @@ pub fn shape_at_base(t: &Track, fx: &str, n: usize, s: &Shape) -> Shape {
     out
 }
 
-/// Le monde apres ce plan.
-pub fn after(w: &World, plan: &Plan) -> World {
+/// Le monde apres ce plan, tire par ce caractere.
+pub fn after(w: &World, plan: &Plan, kind: RollKind) -> World {
     let mut out = w.clone();
     let vals: BTreeMap<&str, f64> = plan.knobs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     for c in &mut out.knobs {
@@ -196,7 +197,7 @@ pub fn after(w: &World, plan: &Plan) -> World {
             .iter_mut()
             .filter(|c| c.key == key::src(p::CUTOFF))
         {
-            c.safe = rollsafe::cutoff(i).span();
+            c.safe = kind.cutoff(i).span();
         }
     }
     for &(l, k, v) in &plan.steps {
@@ -884,7 +885,7 @@ pub fn rescue_fx(w: &World, t: &Track) -> Vec<(String, f64)> {
 
 /// Ce mode tourne-t-il autour du depart ?
 pub fn around(m: Mode) -> bool {
-    matches!(m, Mode::Variation | Mode::Musical)
+    m == Mode::Variation
 }
 
 #[cfg(test)]

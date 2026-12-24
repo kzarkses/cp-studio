@@ -103,6 +103,7 @@ fn data() -> QuickData {
         vendor: 0,
         fav: false,
         rolls: true,
+        kinds: 7,
         hay: format!("{name} {}", FAMS[fam as usize]).to_lowercase(),
     };
     let third = |id: u32, name: &str, vendor: u16, ty: u16| {
@@ -119,6 +120,7 @@ fn data() -> QuickData {
             vendor,
             fav: false,
             rolls: true,
+            kinds: 6,
             hay: format!("{name} {v} {t}").to_lowercase(),
         }
     };
@@ -481,6 +483,7 @@ fn thousands_of_effects_open_and_scroll_at_once() {
             vendor: 0,
             fav: k % 500 == 0,
             rolls: true,
+            kinds: 6,
         });
     }
     let mut t = text();
@@ -550,6 +553,7 @@ fn lots() -> QuickBatch {
     QuickBatch {
         count: 4,
         knobs: true,
+        kind: 1,
         tiles: vec![
             tile(7, "Distortion", false),
             tile(8, "Delay", true),
@@ -768,5 +772,106 @@ fn the_tiles_take_their_rows_and_the_list_the_rest() {
         for b in &r[i + 1..] {
             assert!(a.right() <= b.x || b.right() <= a.x || a.bottom() <= b.y);
         }
+    }
+}
+
+/// Le caractere borne la reserve, range la liste, compte dans le rail.
+#[test]
+fn the_kind_bounds_the_pool_and_sorts_the_list() {
+    let mut t = text();
+    let mut d = data();
+    d.items[0].kinds = 6; // Compressor : pas en Musical
+    d.items[6].rolls = false; // ReaSynth
+    d.batch = Some(lots());
+    let mut p = open(d, &mut t);
+    let kind = |p: &mut Pop, t: &mut TextCache, k: u8| {
+        let at = at_hit(p, Hit::Kind(k));
+        let o = click(p, at);
+        relayout(p, t);
+        o
+    };
+    let rail = |p: &Pop, k: Rail| {
+        let r = q(p).rail.iter().find(|r| r.k == k).copied().unwrap();
+        (r.inn, r.n)
+    };
+    // Sound design : tout ; le choisir encore ne dit rien.
+    assert_eq!(kind(&mut p, &mut t, 1), None);
+    assert_eq!(rail(&p, Rail::Sec(Sec::Third)), (4, 5));
+    // Musical : ni le compresseur, ni les tiers ; il passe apres le Gate.
+    assert_eq!(batch(kind(&mut p, &mut t, 0)), BatchOut::Kind(0));
+    assert_eq!(p.quick_pool(), Some(("Ours".into(), 5)));
+    assert_eq!(rail(&p, Rail::Sec(Sec::Ours)), (5, 6));
+    assert_eq!(rail(&p, Rail::Sec(Sec::Third)), (0, 5));
+    assert_eq!(p.quick_rows()[3..5], ["Gate", "Compressor"]);
+    let roll = at_hit(&p, Hit::Roll);
+    assert_eq!(
+        batch(click(&mut p, roll)),
+        BatchOut::Roll(vec![2, 3, 4, 5, 6])
+    );
+    // Une famille de tiers en Musical : rien a tirer.
+    let at = rail_at(&p, Rail::Sec(Sec::Third));
+    click(&mut p, at);
+    relayout(&mut p, &mut t);
+    assert_eq!(p.quick_pool(), Some(("Third-party".into(), 0)));
+    assert_eq!(click(&mut p, roll), None);
+}
+
+/// Une marque dit le caractere d'un effet ; la ligne reste ou elle est
+/// jusqu'au prochain rangement.
+#[test]
+fn a_mark_changes_the_kinds_of_a_row() {
+    let mut t = text();
+    let mut p = open_lots(&mut t);
+    let names = p.quick_rows();
+    let k = names.iter().rposition(|n| n == "Gate").unwrap();
+    let spot = |p: &Pop, m: u8| {
+        let kq = q(p);
+        let w = kq.s(24.0);
+        let x = kq.row_right() - kq.s(26.0) - 3.0 * w + w * (m as f32 + 0.5);
+        (x, row_at(p, k).1)
+    };
+    let at = spot(&p, 1);
+    p.event(&mv(at.0, at.1));
+    assert_eq!(q(&p).hover, Hit::Mark(k, 1));
+    assert_eq!(q(&p).kind_hint().unwrap().1, "In Sound design");
+    let o = click(&mut p, at).unwrap();
+    assert!(!o.closes());
+    assert_eq!(o, Out::Quick(QuickOut::Kinds(2, 0b101)));
+    relayout(&mut p, &mut t);
+    assert_eq!(p.quick_rows(), names, "elle ne saute pas");
+    assert_eq!(p.quick_pool(), Some(("Ours".into(), 5)));
+    assert_eq!(q(&p).kind_hint().unwrap().1, "Not in Sound design");
+    // Encore : elle revient.
+    let o = click(&mut p, at);
+    assert_eq!(o, Some(Out::Quick(QuickOut::Kinds(2, 0b111))));
+    // Un instrument n'a pas de marque ; sans lot, personne.
+    let li = (0..q(&p).lines.len())
+        .find(|&l| q(&p).lines[l] == Line::Row { it: 6 })
+        .unwrap();
+    let x = at.0;
+    let right = q(&p).row_right();
+    assert_eq!(q(&p).mark_at(li, right, x), None);
+    let p = open(data(), &mut t);
+    let li = q(&p).rows[k] as usize;
+    assert_eq!(q(&p).mark_at(li, right, x), None);
+}
+
+/// Sur la plus petite largeur, la bande garde tout dans la carte : le
+/// caractere choisi garde son nom.
+#[test]
+fn the_strip_fits_its_width() {
+    let mut t = text();
+    for w in [560.0, 700.0, 940.0] {
+        let mut d = data();
+        d.size = Some((w, 474.0));
+        d.batch = Some(lots());
+        let p = open(d, &mut t);
+        let kq = q(&p);
+        let named = (0..3u8)
+            .map(|k| at_hit(&p, Hit::Kind(k)))
+            .collect::<Vec<_>>();
+        assert!(named.windows(2).all(|w| w[0].0 < w[1].0));
+        let (a, b) = (at_hit(&p, Hit::Knobs), at_hit(&p, Hit::Prev));
+        assert!(a.0 < b.0 && b.0 < kq.card.right(), "{w}");
     }
 }

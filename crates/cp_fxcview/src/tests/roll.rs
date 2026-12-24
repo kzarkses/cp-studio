@@ -4,7 +4,8 @@
 
 use super::*;
 use crate::rollui::{self, Left, MENU_ROWS, RLook, Right, pop, row};
-use cp_fxc::rollall::{self, Area, History, Mode, Op, Preset, Snap, Sub, key};
+use cp_fxc::rollall::{self, Area, History, Mode, Op, Snap, Sub, key};
+use cp_fxc::rollkind::{KINDS, RollKind};
 
 /// Une piste ou chaque sorte de bouton est la : CP Source, le sequenceur,
 /// les formes, les macros, le pad.
@@ -353,6 +354,7 @@ fn history() -> History {
     };
     for k in 0..6 {
         h.push(Some(snap(0.0)), snap(k as f64 + 1.0));
+        h.sign(KINDS[k % 3], None);
     }
     h.pick(3);
     h
@@ -413,16 +415,20 @@ fn the_pad_roll_area_and_the_settings_popover() {
         at(&mut v, pop::SUB + si),
         Some(Act::Roll(Op::Sub(Sub::Amp)))
     );
-    assert_eq!(at(&mut v, pop::ALL), Some(Act::Roll(Op::All)));
-    assert_eq!(at(&mut v, pop::NONE), Some(Act::Roll(Op::None)));
     assert_eq!(at(&mut v, pop::COUNT + 2), Some(Act::Roll(Op::Count(8))));
     assert_eq!(
-        at(&mut v, pop::MODE + 2),
-        Some(Act::Roll(Op::Mode(Mode::Musical)))
+        at(&mut v, pop::MODE + 1),
+        Some(Act::Roll(Op::Mode(Mode::Fresh)))
     );
+    for k in KINDS {
+        let got = at(&mut v, pop::KIND + k.index() as u16);
+        assert_eq!(got, Some(Act::Roll(Op::Kind(k))));
+    }
+    // Les effets neufs : Off, puis combien ; Reset, ce caractere d'origine.
+    assert_eq!(at(&mut v, pop::FX + 3), Some(Act::Roll(Op::FxCount(6))));
     assert_eq!(
-        at(&mut v, pop::PRESET + 1),
-        Some(Act::Roll(Op::Preset(Preset::Wild)))
+        at(&mut v, pop::RESET),
+        Some(Act::Roll(Op::KindReset(RollKind::Design)))
     );
     assert_eq!(
         at(&mut v, pop::LOCK_TOUCHED),
@@ -458,23 +464,6 @@ fn the_pad_roll_area_and_the_settings_popover() {
     assert_eq!(v.key(cp_ui::vk::ESCAPE, none()), Some(Act::Changed));
     v.layout(&d, &th, vw, vh);
     assert!(v.items().iter().all(|i| i.ctl != Ctl::RollCard(false)));
-    // Les reglages tout faits : celui qui est la s'allume.
-    let mut w2 = w.clone();
-    Preset::Gentle.apply(&mut w2.roll);
-    let d2 = Data {
-        roll: &w2.roll,
-        source: Some(&src),
-        guids: Guids::default(),
-        hist: Some(&h),
-        ..data(&w, &p)
-    };
-    v.open_roll_settings();
-    v.layout(&d2, &th, vw, vh);
-    let lit = v.items().iter().any(|i| {
-        i.ctl == Ctl::RollPop(pop::PRESET) && matches!(i.look, Look::Button { on: true, .. })
-    });
-    assert!(lit, "Gentle s'allume");
-    bench.shot(&mut v, &d2, "roll_settings_gentle");
 }
 
 #[test]

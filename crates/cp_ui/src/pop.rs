@@ -290,6 +290,8 @@ pub enum BatchOut {
     Remove(u32),
     Count(u8),
     Knobs(bool),
+    /// Le caractere de ROLL (0..2, [`crate::kinds`]).
+    Kind(u8),
     /// Le lot d'avant (-1) ou d'apres (1).
     Go(i32),
     /// Le lot quitte la chaine, l'histoire se vide.

@@ -9,14 +9,17 @@
 //!   touchait qu'aux pastilles).
 //! - L'INTENSITE (jusqu'ou un tirage s'eloigne de la valeur actuelle, celle
 //!   de `Settings::intensity`), le NOMBRE de boutons par tirage, le MODE
-//!   (Variation, Fresh, Musical).
+//!   (Variation : « My sound » ; Fresh : « Anywhere »).
+//! - LE CARACTERE ([`crate::rollkind`]) : Musical, Sound design, Apocalypse ;
+//!   chacun a ses reglages, et dit ce qu'un tirage a le droit de faire.
 //! - CHAQUE BOUTON ([`Knob`], par piste dans `Track::rk`, garde avec la
 //!   piste) : tire ou non, verrouille, sa portee (deux bornes) et son
 //!   montant. Un parametre d'effet garde le sens d'avant : il est tire s'il
 //!   est suivi (ou s'il est d'un effet maison), sauf avis contraire.
 //! - Musical cale sur les vraies lois : la gamme du sequenceur pour les
 //!   hauteurs, les divisions du tempo pour les temps, les cases d'une liste
-//!   (`cp_source::enum_value`). Une liste tombe toujours sur une case, un
+//!   (`cp_source::enum_value`), le sens de chaque curseur de nos effets
+//!   ([`crate::rollfx`]). Une liste tombe toujours sur une case, un
 //!   interrupteur sur 0 ou 1, une division sur une vraie division, quel que
 //!   soit le mode ([`snap`]).
 //! - L'HISTOIRE : les cinq derniers tirages, chacun un instantane de tout ce
@@ -28,13 +31,15 @@
 //! n'y en a qu'un par piste, et la cle survit a CP Source retiree puis
 //! remise.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cp_shape::{Div, Shape};
 
-use crate::model::{Pad, Track};
+use crate::batch::{Batches, Tile};
+use crate::model::{Pad, Track, pkey, split_pkey};
 use crate::roll::{Axis, Rng, Settings};
 use crate::rollear::Band;
+use crate::rollkind::{RollKind, RollSets};
 use crate::rollsafe::{self, Safe};
 use crate::slots::shapes::{Field, from_knob, knob};
 
@@ -209,26 +214,22 @@ pub enum Mode {
     /// N'importe ou dans la portee du bouton (l'intensite dit combien on
     /// s'y rend).
     Fresh,
-    /// Autour de la valeur, cale : la gamme, les divisions, les cases.
-    Musical,
 }
 
-pub const MODES: [Mode; 3] = [Mode::Variation, Mode::Fresh, Mode::Musical];
+pub const MODES: [Mode; 2] = [Mode::Variation, Mode::Fresh];
 
 impl Mode {
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Variation => "VARIATION",
-            Mode::Fresh => "FRESH",
-            Mode::Musical => "MUSICAL",
+            Mode::Variation => "My sound",
+            Mode::Fresh => "Anywhere",
         }
     }
 
     pub fn tip(self) -> &'static str {
         match self {
-            Mode::Variation => "Around the current value",
-            Mode::Fresh => "Anywhere in the knob's roll range",
-            Mode::Musical => "Snapped: the scale for pitches, divisions for times",
+            Mode::Variation => "Every roll turns around the sound you made",
+            Mode::Fresh => "Anywhere in each knob's roll range",
         }
     }
 
@@ -236,7 +237,6 @@ impl Mode {
         match self {
             Mode::Variation => "var",
             Mode::Fresh => "fresh",
-            Mode::Musical => "mus",
         }
     }
 
@@ -282,6 +282,10 @@ impl Settings {
             a => {
                 if on {
                     self.areas |= 1 << a.index();
+                    // Aucune partie : toutes (une zone vide ne tire rien).
+                    if !a.subs().is_empty() && a.subs().iter().all(|x| !self.sub_on(*x)) {
+                        a.subs().iter().for_each(|x| self.subs |= x.bit());
+                    }
                 } else {
                     self.areas &= !(1 << a.index());
                 }
@@ -322,111 +326,6 @@ impl Settings {
             self.set_area(a, false);
         }
     }
-}
-
-/// Les trois reglages tout faits du popover (« PROTECT MY SOUND »).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Preset {
-    Gentle,
-    Wild,
-    Everything,
-}
-
-pub const PRESETS: [Preset; 3] = [Preset::Gentle, Preset::Wild, Preset::Everything];
-
-impl Preset {
-    pub fn label(self) -> &'static str {
-        match self {
-            Preset::Gentle => "Gentle",
-            Preset::Wild => "Wild",
-            Preset::Everything => "Everything",
-        }
-    }
-
-    pub fn tip(self) -> &'static str {
-        match self {
-            Preset::Gentle => "Gentle: the effects, the FILTER and the pad, a little at a time",
-            Preset::Wild => "Wild: almost everything, far, sixteen at a time",
-            Preset::Everything => {
-                "Everything: every knob but the levels, the chain order, full random"
-            }
-        }
-    }
-
-    /// (zones, parties, Effects, ORDER, BYPASS, intensite, nombre, mode).
-    #[allow(clippy::type_complexity)]
-    fn cfg(self) -> (&'static [Area], u16, bool, bool, bool, f64, usize, Mode) {
-        match self {
-            Preset::Gentle => (
-                &[Area::Src, Area::Seq, Area::Pad],
-                Sub::Filter.bit() | Sub::Lanes.bit(),
-                true,
-                false,
-                false,
-                0.15,
-                4,
-                Mode::Variation,
-            ),
-            Preset::Wild => (
-                &[Area::Src, Area::Seq, Area::Shp, Area::Mac, Area::Pad],
-                Sub::Gen.bit()
-                    | Sub::Filter.bit()
-                    | Sub::Amp.bit()
-                    | Sub::Lanes.bit()
-                    | Sub::Steps.bit()
-                    | Sub::Rate.bit()
-                    | Sub::Set.bit(),
-                true,
-                false,
-                true,
-                0.7,
-                16,
-                Mode::Fresh,
-            ),
-            Preset::Everything => (
-                &[Area::Src, Area::Seq, Area::Shp, Area::Mac, Area::Pad],
-                SUBS.iter()
-                    .filter(|s| !matches!(s, Sub::Order | Sub::Bypass))
-                    .fold(0, |a, s| a | s.bit()),
-                true,
-                true,
-                true,
-                1.0,
-                0,
-                Mode::Fresh,
-            ),
-        }
-    }
-
-    pub fn apply(self, s: &mut Settings) {
-        let (areas, subs, fx, order, bypass, intensity, count, mode) = self.cfg();
-        s.areas = areas.iter().fold(0, |a, x| a | (1 << x.index()));
-        s.subs = subs;
-        s.arm(Axis::Bases, fx);
-        s.arm(Axis::Order, order);
-        s.arm(Axis::Bypass, bypass);
-        s.intensity = intensity;
-        s.count = count;
-        s.mode = mode;
-    }
-
-    /// Les reglages sont exactement ceux-la.
-    pub fn matches(self, s: &Settings) -> bool {
-        let mut p = s.clone();
-        self.apply(&mut p);
-        let free = Sub::Order.bit() | Sub::Bypass.bit();
-        p.areas == s.areas
-            && p.subs & !free == s.subs & !free
-            && p.armed == s.armed
-            && (p.intensity - s.intensity).abs() < 1e-9
-            && p.count == s.count
-            && p.mode == s.mode
-    }
-}
-
-/// Le reglage tout fait que les reglages sont (aucun : « Custom »).
-pub fn preset_of(s: &Settings) -> Option<Preset> {
-    PRESETS.into_iter().find(|p| p.matches(s))
 }
 
 // ---------------------------------------------------------------------------
@@ -826,6 +725,12 @@ pub enum Law {
     Divs,
     /// Un temps, par sa loi : Musical le cale sur une division du tempo.
     Time(Time),
+    /// Le curseur `p` d'un effet maison : une liste, des entiers, ou continu ;
+    /// Musical le lit par son sens ([`crate::rollfx::musical`]).
+    House {
+        kind: crate::house::Kind,
+        p: usize,
+    },
 }
 
 /// Les lois de temps : ce qu'une position de bouton dure, en secondes.
@@ -886,15 +791,29 @@ impl Ctx {
         self.degrees.is_empty() || self.degrees.contains(&r)
     }
 
-    /// Les divisions droites du tempo (1/64 a 8 mesures), en secondes.
+    /// Transposer de `st` demi-tons garde-t-il CHAQUE degre sur la gamme ?
+    /// L'octave, toujours ; en majeur ou en mineur, rien d'autre.
+    pub fn shifts(&self, st: i32) -> bool {
+        self.degrees.iter().all(|d| self.in_scale(d + st, false))
+    }
+
+    /// Les divisions droites et pointees du tempo (1/64 a 8 mesures), en
+    /// secondes.
     pub fn divisions(&self) -> Vec<f64> {
         let q = 60.0 / self.bpm.max(1.0);
         (1..=Div::COUNT)
-            .filter(|i| (i - 1) % 3 == 0)
+            .filter(|i| in_time((i - 1) as usize))
             .filter_map(Div::new)
             .map(|d| d.beats(self.bar) * q)
             .collect()
     }
+}
+
+/// Une division juste pour Musical : droite ou pointee, pas un triolet. Le
+/// rang (0..29) dans les divisions de `cp_shape::Div` : droite, pointee,
+/// triolet, trois par trois.
+fn in_time(k: usize) -> bool {
+    k % 3 != 2
 }
 
 /// La plus proche de `v` parmi `cands` qui tombent dans [lo, hi] ; aucune
@@ -939,7 +858,8 @@ fn solve(t: Time, secs: f64, lo: f64, hi: f64) -> Option<f64> {
 /// La valeur que `v` devient, dans [lo, hi], par la loi de son bouton : une
 /// liste sur une case, un interrupteur sur 0 ou 1, des entiers sur un
 /// entier, une division sur une division ; `musical` : une hauteur sur la
-/// gamme, un temps sur une division du tempo, une division droite.
+/// gamme (un intervalle, seulement s'il y laisse chaque degre), un temps sur
+/// une division du tempo, une division droite ou pointee.
 pub fn snap(law: Law, v: f64, lo: f64, hi: f64, musical: bool, ctx: &Ctx) -> f64 {
     let (lo, hi) = (lo.min(hi).clamp(0.0, 1.0), lo.max(hi).clamp(0.0, 1.0));
     let v = v.clamp(lo, hi);
@@ -964,7 +884,11 @@ pub fn snap(law: Law, v: f64, lo: f64, hi: f64, musical: bool, ctx: &Ctx) -> f64
             let inside = |c: &f64| *c >= lo - 1e-9 && *c <= hi + 1e-9;
             let scale: Vec<f64> = all
                 .iter()
-                .filter(|(st, c)| ctx.in_scale(*st, abs) && inside(c))
+                .filter(|(_, c)| inside(c))
+                .filter(|(st, _)| match abs {
+                    true => ctx.in_scale(*st, true),
+                    false => ctx.shifts(*st),
+                })
                 .map(|x| x.1)
                 .collect();
             if musical && !scale.is_empty() {
@@ -976,7 +900,7 @@ pub fn snap(law: Law, v: f64, lo: f64, hi: f64, musical: bool, ctx: &Ctx) -> f64
         }
         Law::Divs => {
             let c: Vec<f64> = (0..Div::COUNT as usize)
-                .filter(|k| !musical || k % 3 == 0)
+                .filter(|k| !musical || in_time(*k))
                 .map(|k| (k as f64 + 0.5) / Div::COUNT as f64)
                 .collect();
             pick(&c, v, lo, hi)
@@ -991,6 +915,20 @@ pub fn snap(law: Law, v: f64, lo: f64, hi: f64, musical: bool, ctx: &Ctx) -> f64
                 .filter_map(|s| solve(t, s, lo, hi))
                 .collect();
             if c.is_empty() { v } else { pick(&c, v, lo, hi) }
+        }
+        Law::House { kind, p } => {
+            let juste = musical
+                .then(|| crate::rollfx::musical(kind, p, ctx))
+                .flatten()
+                .unwrap_or_default();
+            // Une portee choisie a la main ou rien n'est juste : la sienne.
+            if juste.iter().any(|c| *c >= lo - 1e-9 && *c <= hi + 1e-9) {
+                return pick(&juste, v, lo, hi);
+            }
+            match crate::rollfx::steps(kind, p) {
+                0 | 1 => v,
+                n => snap(Law::Steps(n), v, lo, hi, false, ctx),
+            }
         }
     }
 }
@@ -1057,8 +995,7 @@ pub fn eligible(c: &Cand, t: &Track, s: &Settings) -> bool {
 }
 
 /// La portee d'un bouton : la sienne si elle a ete choisie, sinon la sure,
-/// dans sa borne de plus. Autour de sa valeur (Variation, Musical), une
-/// valeur posee a la main hors de la portee sure y reste permise : la nappe
+/// dans sa borne de plus. Autour de sa valeur (Variation), une valeur posee a la main hors de la portee sure y reste permise : la nappe
 /// de l'utilisateur garde sa longue attaque.
 fn bounds(c: &Cand, k: &Knob, mode: Mode) -> (f64, f64) {
     let (a, b) = match c.safe {
@@ -1071,17 +1008,17 @@ fn bounds(c: &Cand, k: &Knob, mode: Mode) -> (f64, f64) {
     if lo <= hi { (lo, hi) } else { (a, b) }
 }
 
-/// Ce qu'un bouton devient : autour de sa valeur (Variation, Musical), ou
-/// vers un point de sa portee (Fresh), d'autant que l'intensite fois son
-/// montant ; puis borne et cale ([`snap`]).
+/// Ce qu'un bouton devient : autour de sa valeur (Variation), ou vers un
+/// point de sa portee (Fresh), d'autant que l'intensite fois son montant ;
+/// puis borne et cale ([`snap`]) selon le caractere.
 pub fn roll_value(c: &Cand, k: &Knob, s: &Settings, ctx: &Ctx, rng: &mut Rng) -> f64 {
     let (lo, hi) = bounds(c, k, s.mode);
     let a = (s.intensity * k.amount).clamp(0.0, 1.0);
     let raw = match s.mode {
         Mode::Fresh => c.v + (lo + rng.f() * (hi - lo) - c.v) * a,
-        Mode::Variation | Mode::Musical => c.v + (rng.f() * 2.0 - 1.0) * 0.5 * a * (hi - lo),
+        Mode::Variation => c.v + (rng.f() * 2.0 - 1.0) * 0.5 * a * (hi - lo),
     };
-    snap(c.law, raw, lo, hi, s.mode == Mode::Musical, ctx)
+    snap(c.law, raw, lo, hi, s.kind.in_key(c.area), ctx)
 }
 
 /// Les boutons d'un tirage : ceux de la portee, au hasard, autant que le
@@ -1135,11 +1072,42 @@ impl Lane {
     }
 }
 
+/// Un degre de la voie PITCH que Musical prefere : une fois sur deux ou
+/// presque, la note voisine de l'accord de la tonique (1, 3, 5, 7 d'une
+/// gamme de sept notes ; la tonique et le milieu d'une autre).
+fn chord_tone(v: f64, lo: f64, hi: f64, ctx: &Ctx, rng: &mut Rng) -> f64 {
+    let n = ctx.degrees.len() as i64;
+    if n < 3 || !rng.chance(0.62) {
+        return v;
+    }
+    let tone = |d: i64| {
+        let r = d.rem_euclid(n);
+        if n == 7 {
+            r % 2 == 0
+        } else {
+            r == 0 || r == n / 2
+        }
+    };
+    let (a, b) = (lo.ceil() as i64, hi.floor() as i64);
+    (a..=b)
+        .filter(|d| tone(*d))
+        .min_by(|x, y| (*x as f64 - v).abs().total_cmp(&(*y as f64 - v).abs()))
+        .map_or(v, |d| d as f64)
+}
+
 /// Les pas d'un tirage : (voie, pas, valeur brute). Chaque pas a sa chance
 /// d'etre tire (plus l'intensite est grande, plus il y en a) ; il va vers
 /// un nouveau tirage d'autant que l'intensite fois le DICE de sa voie, dans
-/// LO..HI, entier ou interrupteur comme sa voie.
-pub fn roll_steps(lanes: &[Lane], s: &Settings, rng: &mut Rng) -> Vec<(usize, usize, f64)> {
+/// LO..HI, entier ou interrupteur comme sa voie. Musical : la voie PITCH (des
+/// degres, toujours dans la gamme) penche vers les notes de l'accord, un temps
+/// fort s'eteint rarement.
+pub fn roll_steps(
+    lanes: &[Lane],
+    s: &Settings,
+    ctx: &Ctx,
+    rng: &mut Rng,
+) -> Vec<(usize, usize, f64)> {
+    let musical = s.kind == RollKind::Musical;
     let p = 0.25 * s.intensity + 0.05;
     let mut out = Vec::new();
     for lane in lanes {
@@ -1156,7 +1124,9 @@ pub fn roll_steps(lanes: &[Lane], s: &Settings, rng: &mut Rng) -> Vec<(usize, us
                 if !rng.chance(a) {
                     continue;
                 }
-                if rng.chance(lane.hi.clamp(0.0, 1.0)) {
+                let d = lane.hi.clamp(0.0, 1.0);
+                let beat = musical && k % 4 == 0;
+                if rng.chance(if beat { d.max(0.85) } else { d }) {
                     1.0
                 } else {
                     0.0
@@ -1168,7 +1138,11 @@ pub fn roll_steps(lanes: &[Lane], s: &Settings, rng: &mut Rng) -> Vec<(usize, us
                 };
                 let t = t.clamp(lo, hi);
                 if lane.int {
-                    t.round().clamp(lo.ceil(), hi.floor().max(lo.ceil()))
+                    let t = t.round().clamp(lo.ceil(), hi.floor().max(lo.ceil()));
+                    match musical && lane.l == crate::seqclip::PITCH {
+                        true => chord_tone(t, lo, hi, ctx, rng),
+                        false => t,
+                    }
                 } else {
                     t
                 }
@@ -1219,6 +1193,77 @@ pub fn shape_cands(n: usize, s: &Shape) -> Vec<Cand> {
             Law::Cont,
         ),
     ]
+}
+
+/// La vitesse d'une forme qui tourne : libre (Hz) ou calee.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pace {
+    Free(f64),
+    Div(Div),
+}
+
+/// UNE VITESSE NEUVE selon le caractere : Musical, une division droite ou
+/// pointee (du 1/16 a deux mesures) ; Sound design, une fois sur deux libre
+/// (0,3 a 30 Hz) ; Apocalypse, trois fois sur quatre (0,5 Hz a 1 kHz).
+pub fn new_pace(kind: RollKind, rng: &mut Rng) -> Pace {
+    const MUSICAL: [&str; 10] = [
+        "1/16", "1/8", "1/8 D", "1/4", "1/4 D", "1/2", "1/2 D", "1 bar", "1 bar", "2 bars",
+    ];
+    const ANY: [&str; 10] = [
+        "1/32", "1/16 T", "1/16", "1/8 T", "1/8", "1/8 D", "1/4", "1/2", "1 bar", "2 bars",
+    ];
+    let log = |rng: &mut Rng, a: f64, b: f64| (a.ln() + rng.f() * (b.ln() - a.ln())).exp();
+    let free = match kind {
+        RollKind::Musical => None,
+        RollKind::Design => rng.chance(0.55).then(|| (0.3, kind.top_hz())),
+        RollKind::Apocalypse => rng.chance(0.75).then(|| (0.5, kind.top_hz())),
+    };
+    if let Some((a, b)) = free {
+        return Pace::Free(log(rng, a, b));
+    }
+    let l = if kind == RollKind::Musical {
+        MUSICAL
+    } else {
+        ANY
+    };
+    let name = l[rng.int(0, l.len() as i64 - 1) as usize];
+    Div::from_name(name).map_or(Pace::Free(1.0), Pace::Div)
+}
+
+impl Pace {
+    pub fn put(self, s: &mut Shape) {
+        match self {
+            Pace::Free(hz) => (s.sync, s.hz) = (None, hz),
+            Pace::Div(d) => s.sync = Some(d),
+        }
+        s.validate();
+    }
+}
+
+/// La vitesse tiree d'une forme qui tourne : Fresh en prend une neuve
+/// ([`new_pace`], avec la chance de l'intensite) ; une forme libre que Musical
+/// tire se cale sur la division la plus proche. Une portee choisie a la main,
+/// ou une forme d'un coup : la valeur tiree.
+fn roll_pace(s: &mut Shape, v: f64, kn: &Knob, st: &Settings, ctx: &Ctx, rng: &mut Rng) {
+    if !s.mode.loops() || kn.narrowed() {
+        shape_apply(s, ShapeK::Speed, v);
+        return;
+    }
+    let a = (st.intensity * kn.amount).clamp(0.0, 1.0);
+    if st.mode == Mode::Fresh && rng.chance(a) {
+        new_pace(st.kind, rng).put(s);
+        return;
+    }
+    shape_apply(s, ShapeK::Speed, v);
+    if st.kind == RollKind::Musical && s.sync.is_none() {
+        let beats = ctx.bpm.max(1.0) / 60.0 / s.hz.max(1e-9);
+        let far = |d: &Div| (d.beats(ctx.bar) / beats).ln().abs();
+        s.sync = (1..=Div::COUNT)
+            .filter(|i| in_time((i - 1) as usize))
+            .filter_map(Div::new)
+            .min_by(|x, y| far(x).total_cmp(&far(y)));
+        s.validate();
+    }
 }
 
 /// Un bouton d'une forme pose a la position `v`.
@@ -1290,10 +1335,14 @@ pub fn new_points(s: &mut Shape, rng: &mut Rng) {
 }
 
 /// Des formes neuves (le de de SHAPES) : le dessin et la vitesse de chaque
-/// forme qui tourne, sauf ce que son menu verrouille ; calee, elle reste
-/// calee. Rend celles qui ont change.
-pub fn new_shapes(list: &[(usize, Shape)], t: &Track, rng: &mut Rng) -> Vec<(usize, Shape)> {
-    const DIVS: [&str; 6] = ["1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bars"];
+/// forme qui tourne ([`new_pace`], selon le caractere), sauf ce que son menu
+/// verrouille. Rend celles qui ont change.
+pub fn new_shapes(
+    list: &[(usize, Shape)],
+    t: &Track,
+    kind: RollKind,
+    rng: &mut Rng,
+) -> Vec<(usize, Shape)> {
     let mut out = Vec::new();
     for (n, sh) in list.iter().filter(|(_, s)| s.mode.loops()) {
         let mut s = sh.clone();
@@ -1301,12 +1350,7 @@ pub fn new_shapes(list: &[(usize, Shape)], t: &Track, rng: &mut Rng) -> Vec<(usi
             new_points(&mut s, rng);
         }
         if t.knob(&key::shape(*n, ShapeK::Speed)).rolls(true) {
-            if s.sync.is_some() {
-                s.sync = cp_shape::Div::from_name(DIVS[rng.int(0, 5) as usize]);
-            } else {
-                s.hz = (rng.f() * (8f64.ln() - 0.1f64.ln()) + 0.1f64.ln()).exp();
-            }
-            s.validate();
+            new_pace(kind, rng).put(&mut s);
         }
         if s != *sh {
             out.push((*n, s));
@@ -1436,7 +1480,7 @@ fn pair_filter(
     let index = |v: f64| cp_source::enum_index(p::FILTER_TYPE, v).unwrap_or(0);
     let to = rolled.iter().find(|r| r.0 == tk).map(|r| r.1);
     let now = index(to.unwrap_or(ty.v));
-    let span = rollsafe::cutoff(now).span();
+    let span = s.kind.cutoff(now).span();
     let kn = t.knob(&ck);
     let changed = now != index(ty.v);
     match rolled.iter_mut().find(|r| r.0 == ck) {
@@ -1459,6 +1503,45 @@ fn pair_filter(
     }
 }
 
+/// L'accord et la note du Resonator vont ensemble en Musical : l'accord tire
+/// (ou celui qui est la, s'il peut bouger) devient celui de la gamme sur cette
+/// note ; verrouille, c'est la note qui reste.
+fn pair_chord(cands: &[Cand], t: &Track, s: &Settings, ctx: &Ctx, rolled: &mut Vec<(String, f64)>) {
+    use crate::house::Kind::Resonator;
+    let of = |p: usize| move |c: &&Cand| c.law == Law::House { kind: Resonator, p };
+    for note in cands.iter().filter(of(0)) {
+        let Some((g, _)) = crate::model::split_pkey(&note.key) else {
+            continue;
+        };
+        let ck = crate::model::pkey(g, 1);
+        let Some(chord) = cands.iter().filter(of(1)).find(|c| c.key == ck) else {
+            continue;
+        };
+        let to = |k: &str| rolled.iter().position(|r| r.0 == k);
+        let (n, c) = (to(&note.key), to(&ck));
+        if n.is_none() && c.is_none() {
+            continue;
+        }
+        let raw = |p: usize, i: Option<usize>, x: &Cand| {
+            Resonator.value(p, i.map_or(x.v, |i| rolled[i].1))
+        };
+        let (midi, want) = (raw(0, n, note).round() as i32, raw(1, c, chord));
+        let kn = t.knob(&ck);
+        let Some(fits) = crate::rollfx::chord_for(midi, want, ctx) else {
+            continue;
+        };
+        if kn.narrowed() || (fits as f64 - want).abs() < 1e-6 {
+            continue;
+        }
+        let v = Resonator.norm(1, fits as f64);
+        match c {
+            Some(i) => rolled[i].1 = v,
+            None if eligible(chord, t, s) => rolled.push((ck, v)),
+            None => rolled.retain(|r| r.0 != note.key),
+        }
+    }
+}
+
 /// Un tirage entier : les boutons de la portee (le nombre, l'intensite, le
 /// mode, le menu de chacun), les pas, les points des formes, le pad.
 /// `fx_only` : seulement la zone Effects (l'axe B tire seul).
@@ -1471,6 +1554,9 @@ pub fn plan(w: &World, t: &Track, s: &Settings, ctx: &Ctx, rng: &mut Rng, fx_onl
         .collect();
     let mut rolled = roll_knobs(&cands, t, s, ctx, rng);
     pair_filter(&cands, t, s, ctx, rng, &mut rolled);
+    if s.kind == RollKind::Musical {
+        pair_chord(&cands, t, s, ctx, &mut rolled);
+    }
     let mut out = Plan::default();
     let mut by_shape: BTreeMap<usize, Vec<(ShapeK, f64)>> = BTreeMap::new();
     for (k, v) in rolled {
@@ -1486,7 +1572,13 @@ pub fn plan(w: &World, t: &Track, s: &Settings, ctx: &Ctx, rng: &mut Rng, fx_onl
     for (n, sh) in &w.shapes {
         let mut s2 = sh.clone();
         for (sk, v) in by_shape.get(n).into_iter().flatten() {
-            shape_apply(&mut s2, *sk, *v);
+            match sk {
+                ShapeK::Speed => {
+                    let kn = t.knob(&key::shape(*n, *sk));
+                    roll_pace(&mut s2, *v, &kn, s, ctx, rng);
+                }
+                _ => shape_apply(&mut s2, *sk, *v),
+            }
         }
         if points && t.knob(&key::points(*n)).rolls(true) {
             roll_points(&mut s2, s, rng);
@@ -1496,7 +1588,7 @@ pub fn plan(w: &World, t: &Track, s: &Settings, ctx: &Ctx, rng: &mut Rng, fx_onl
         }
     }
     if s.scope_on(Area::Seq, Some(Sub::Steps)) {
-        out.steps = roll_steps(&w.lanes, s, rng);
+        out.steps = roll_steps(&w.lanes, s, ctx, rng);
     }
     if let Some(p) = &w.pad {
         out.pad = roll_pad(p, t, s, ctx, rng);
@@ -1610,8 +1702,16 @@ pub enum Op {
     Intensity(f64),
     Count(usize),
     Mode(Mode),
-    Preset(Preset),
     LockTouched,
+    /// Un caractere choisi ; son intensite (choisi ou non) ; ses reglages
+    /// d'origine.
+    Kind(RollKind),
+    KindAmount(RollKind, f64),
+    KindReset(RollKind),
+    /// Les effets neufs du caractere present : poses ou non, combien (0 :
+    /// aucun).
+    FxOn,
+    FxCount(usize),
     /// La pastille d'un axe, ou sa carte.
     Axis(crate::roll::AxisOp),
 }
@@ -1624,7 +1724,7 @@ pub enum Changed {
     Settings,
 }
 
-pub fn apply(op: &Op, t: &mut Track, s: &mut Settings) -> Changed {
+pub fn apply(op: &Op, t: &mut Track, s: &mut RollSets) -> Changed {
     match op {
         Op::Include { key, default_in } => {
             let on = t.knob(key).included(*default_in);
@@ -1688,8 +1788,27 @@ pub fn apply(op: &Op, t: &mut Track, s: &mut Settings) -> Changed {
             s.mode = *m;
             Changed::Settings
         }
-        Op::Preset(p) => {
-            p.apply(s);
+        Op::Kind(k) => {
+            s.choose(*k);
+            Changed::Settings
+        }
+        Op::KindAmount(k, v) => {
+            s.set_intensity(*k, *v);
+            Changed::Settings
+        }
+        Op::KindReset(k) => {
+            s.reset(*k);
+            Changed::Settings
+        }
+        Op::FxOn => {
+            s.fx_on = !s.fx_on;
+            Changed::Settings
+        }
+        Op::FxCount(n) => {
+            s.fx_on = *n > 0;
+            if *n > 0 {
+                s.batch = (*n).min(crate::batch::MAX);
+            }
             Changed::Settings
         }
         Op::LockTouched => {
@@ -1760,6 +1879,28 @@ pub struct Snap {
     pub bypassed: Vec<String>,
 }
 
+impl Snap {
+    /// Des effets ont change de GUID (`(avant, apres)` : un lot revenu,
+    /// [`Batches::renamed`]) : l'instantane parle des memes.
+    pub fn rename(&mut self, list: &[(String, String)]) {
+        for (old, new) in list {
+            let mine = |k: &String| split_pkey(k).is_some_and(|(g, _)| g == old);
+            let keys: Vec<String> = self.vals.keys().filter(|k| mine(k)).cloned().collect();
+            for k in keys {
+                if let (Some(v), Some((_, p))) = (self.vals.remove(&k), split_pkey(&k)) {
+                    self.vals.insert(pkey(new, p), v);
+                }
+            }
+            for g in self.order.iter_mut().chain(&mut self.bypassed) {
+                if g == old {
+                    *g = new.clone();
+                }
+            }
+            self.model = self.model.replace(old.as_str(), new);
+        }
+    }
+}
+
 /// Un tirage de l'histoire : son numero, ce qu'il a laisse.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -1768,6 +1909,22 @@ pub struct Entry {
     /// Les niveaux qu'un tirage parti d'ici peut avoir : ceux du dernier son
     /// fait a la main ([`History::band`]).
     pub band: Option<Band>,
+    /// Le caractere qui l'a fait ; aucun : un etat fait a la main (« start »).
+    pub kind: Option<RollKind>,
+    /// Le lot d'effets qu'il avait pose (« + 4 FX ») : y revenir le ramene.
+    pub lot: Option<Vec<Tile>>,
+}
+
+impl Entry {
+    fn hand(n: u32, snap: Snap) -> Entry {
+        Entry {
+            n,
+            snap,
+            band: None,
+            kind: None,
+            lot: None,
+        }
+    }
 }
 
 /// Les derniers tirages d'une piste. Revenir a l'un d'eux reecrit son
@@ -1781,14 +1938,14 @@ pub struct History {
     /// Celui ou l'on est.
     pub cur: usize,
     next: u32,
-    /// Le depart de Variation et de Musical ([`Home`]).
+    /// Le depart de Variation ([`Home`]).
     pub home: Option<Home>,
     /// Le tirage en cours part de celui-ci (son numero).
     from: u32,
 }
 
 /// LE DEPART : le tirage (ou le son fait a la main) autour duquel Variation
-/// et Musical tournent.
+/// tourne.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Home {
     /// Son numero dans l'histoire (elle le garde).
@@ -1804,11 +1961,7 @@ impl History {
     pub fn push(&mut self, before: Option<Snap>, after: Snap) {
         if self.entries.is_empty() {
             if let Some(b) = before {
-                self.entries.push(Entry {
-                    n: self.next,
-                    snap: b,
-                    band: None,
-                });
+                self.entries.push(Entry::hand(self.next, b));
                 self.next += 1;
             }
         } else {
@@ -1818,9 +1971,8 @@ impl History {
         let from = self.entries.iter().find(|e| e.n == self.from);
         let band = from.and_then(|e| e.band);
         self.entries.push(Entry {
-            n: self.next,
-            snap: after,
             band,
+            ..Entry::hand(self.next, after)
         });
         self.next += 1;
         self.cur = self.entries.len() - 1;
@@ -1865,11 +2017,7 @@ impl History {
                         self.next = 0;
                     }
                     self.entries.truncate(self.cur + 1);
-                    self.entries.push(Entry {
-                        n: self.next,
-                        snap: now.clone(),
-                        band: None,
-                    });
+                    self.entries.push(Entry::hand(self.next, now.clone()));
                     self.next += 1;
                     self.cur = self.entries.len() - 1;
                 }
@@ -1910,6 +2058,13 @@ impl History {
         self.push(None, after);
     }
 
+    /// Qui a fait le dernier tirage, et le lot d'effets qu'il laisse.
+    pub fn sign(&mut self, kind: RollKind, lot: Option<Vec<Tile>>) {
+        if let Some(e) = self.entries.get_mut(self.cur) {
+            (e.kind, e.lot) = (Some(kind), lot);
+        }
+    }
+
     /// Le dernier tirage a ete corrige (ses effets) : ce qu'il laisse.
     pub fn amend(&mut self, after: Snap) {
         if let Some(h) = self.home.as_mut() {
@@ -1918,6 +2073,38 @@ impl History {
         if let Some(e) = self.entries.get_mut(self.cur) {
             e.snap = after;
         }
+    }
+
+    /// Le tirage `i` parle desormais des memes effets sous leur GUID present.
+    pub fn put(&mut self, i: usize, snap: Snap) {
+        if let Some(e) = self.entries.get_mut(i) {
+            e.snap = snap;
+        }
+    }
+
+    /// CE QU'UN RETOUR AU TIRAGE `i` FAIT DU LOT PRESENT (`live`) : le lot
+    /// qui etait la alors ; aucun : il reste. Un lot pose a la main (le de
+    /// des effets) a sa propre histoire : seul un lot de ROLL y touche.
+    pub fn lot_back(&self, i: usize, b: &Batches, live: &[Tile]) -> Option<Vec<Tile>> {
+        let e = self.entries.get(i)?;
+        let rolled = |t: &Tile| {
+            let lots = self.entries.iter().filter_map(|e| e.lot.as_ref());
+            lots.flatten().any(|x| x.uid == t.uid)
+        };
+        if e.lot.is_none() && !live.iter().any(rolled) {
+            return None;
+        }
+        let want = b.lot_in(&e.snap.order);
+        (!crate::batch::same(&want, live)).then_some(want)
+    }
+
+    /// Les effets de lots que l'histoire peut ramener ([`Batches::pin`]).
+    pub fn pins(&self, b: &Batches) -> BTreeSet<u32> {
+        let lots = self.entries.iter().flat_map(|e| {
+            let made = e.lot.clone().unwrap_or_default();
+            made.into_iter().chain(b.lot_in(&e.snap.order))
+        });
+        lots.map(|t| t.uid).collect()
     }
 
     /// Le tirage courant devient le depart (un clic dans l'histoire).
