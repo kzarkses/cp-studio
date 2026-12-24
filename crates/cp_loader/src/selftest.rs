@@ -2751,6 +2751,12 @@ impl SelfTest {
                 act("batch");
                 let st = out();
                 self.say(st.starts_with("batch OK"), format!("Lots d'effets : {st}"));
+                act("laws");
+                let st = out();
+                self.say(
+                    st.starts_with("laws OK"),
+                    format!("La course de nos curseurs est celle de REAPER : {st}"),
+                );
                 act("kinds");
                 let st = out();
                 self.say(

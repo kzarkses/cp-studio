@@ -74,6 +74,7 @@ impl App {
             "ampsrc" => self.fxc_selftest_ampsrc(),
             "batch" => self.fxc_selftest_batch(),
             "kinds" => self.fxc_selftest_kinds(),
+            "laws" => self.fxc_selftest_laws(),
             "chordpad" => self.fxc_selftest_chords(),
             "run" => self.fxc_selftest_run(),
             "state" => format!("state {}", self.fxc_state_line()),
@@ -1671,6 +1672,73 @@ impl App {
             if ok { "OK" } else { "FAIL" },
             list.join(" "),
             names.join(",")
+        )
+    }
+
+    /// LA COURSE DE CHAQUE CURSEUR A NOUS EST CELLE DE REAPER : son defaut
+    /// normalise, et la valeur de deux positions, dans tous les effets maison
+    /// et le sequenceur, contre [`cp_fxc::jsfx::Slider`]. Rien ne se dessine.
+    fn fxc_selftest_laws(&mut self) -> String {
+        use cp_fxc::jsfx::Shape;
+        let r = self.r;
+        let all = || (0..r.xc_track_count()).filter_map(|i| r.xc_track_index(i));
+        let sel: Vec<Tk> = all()
+            .filter(|o| r.xc_track_value(*o, "I_SELECTED") > 0.0)
+            .collect();
+        let Some(t) = r.xc_insert_track_end() else {
+            return "laws FAIL no track".into();
+        };
+        r.xc_set_track_name(t, TRACK);
+        let (mut n, mut bad) = (0, Vec::new());
+        let mut check = |title: &str, add: &str, sl: &[cp_fxc::jsfx::Slider]| {
+            let Some(fx) = r.xc_fx_add(t, add, None) else {
+                bad.push(format!("{title}:absent"));
+                return;
+            };
+            for (p, s) in sl.iter().enumerate() {
+                // (Un vu-metre bouge seul ; une loi inconnue ne se dit pas.)
+                if s.shape == Shape::Other || s.label.contains("(meter)") {
+                    continue;
+                }
+                n += 1;
+                let (got, want) = (r.xc_get(t, fx, p), s.norm_default().unwrap_or(-1.0));
+                if (got - want).abs() > 2e-3 {
+                    bad.push(format!("{title}.{p}:{got:.4}/{want:.4}"));
+                }
+                if s.shape != Shape::Lin {
+                    continue;
+                }
+                let was = got;
+                for v in [0.2, 0.7] {
+                    r.xc_set(t, fx, p, v);
+                    let (got, want) = (r.xc_get_raw(t, fx, p).0, s.value(v).unwrap_or(-1.0));
+                    if (got - want).abs() > 1e-3 * (s.hi - s.lo) {
+                        bad.push(format!("{title}.{p}@{v}:{got:.3}/{want:.3}"));
+                    }
+                }
+                r.xc_set(t, fx, p, was);
+            }
+            r.xc_fx_delete(t, fx);
+        };
+        for k in cp_fxc::house::ALL {
+            let add = format!("JS:CP FX Constellation/{}", k.spec().file);
+            check(k.spec().title, &add, k.sliders());
+        }
+        let seq = crate::fxc_sync::own_sliders(crate::fxc_sync::JS_SEQ);
+        check("Seq", cp_fxc::slots::seq::ADD, seq);
+        // La piste part (40005 : les pistes choisies), le choix revient.
+        for o in all() {
+            r.xc_set_track_value(o, "I_SELECTED", (o == t) as u8 as f64);
+        }
+        r.main_on_command(40005);
+        for o in sel {
+            r.xc_set_track_value(o, "I_SELECTED", 1.0);
+        }
+        format!(
+            "laws {} sliders={n} bad={} {}",
+            if bad.is_empty() { "OK" } else { "FAIL" },
+            bad.len(),
+            bad.join(" ")
         )
     }
 
