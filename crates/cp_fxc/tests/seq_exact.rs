@@ -1036,7 +1036,7 @@ fn the_hits_play_as_they_are_rendered() {
         eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
         return;
     };
-    let mut g = Lcg(0x51_ab_c0de);
+    let mut g = Lcg(0x51ab_c0de);
     let mut n = 0;
     for k in 0..80 {
         let mut p = random_pattern(&mut g);
