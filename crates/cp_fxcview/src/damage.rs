@@ -13,8 +13,8 @@ use crate::{Ctl, R, View};
 /// Au-dela de cette part de la fenetre, repeindre tout coute moins cher que
 /// de decouper.
 const FULL_SHARE: f32 = 0.45;
-/// Au-dela de ce nombre de rectangles, on les reunit.
-const MAX_RECTS: usize = 10;
+/// Au-dela de ce nombre de rectangles, on reunit les plus proches.
+const MAX_RECTS: usize = 12;
 
 impl View {
     /// Les rectangles a repeindre depuis la derniere image (`None` : tout).
@@ -95,15 +95,11 @@ impl View {
         if costly > FULL_SHARE * area {
             return None;
         }
-        let rects = merge(rects);
-        if rects.len() > MAX_RECTS {
-            let bb = rects.iter().skip(1).fold(rects[0], |a, b| union(a, *b));
-            if bb.w * bb.h > FULL_SHARE * area && !inner(&bb) {
-                return None;
-            }
-            return Some(vec![bb]);
-        }
-        Some(rects)
+        // Des boutons modules aux quatre coins : reunir les voisins, jamais
+        // tout d'un coup (un seul rectangle, c'etait toute la fenetre).
+        let rects = gather(merge(rects), MAX_RECTS);
+        let costly: f32 = rects.iter().filter(|r| !inner(r)).map(|r| r.w * r.h).sum();
+        (costly <= FULL_SHARE * area).then_some(rects)
     }
 
     /// Un calque par-dessus les elements (la pastille portee, la zone tiree,
@@ -218,6 +214,79 @@ fn merge(mut rs: Vec<R>) -> Vec<R> {
     }
 }
 
+/// Au plus `n` rectangles qui couvrent tout ce que `rs` couvre : a chaque
+/// tour, les deux dont l'union repeint le moins de surface en trop.
+fn gather(mut rs: Vec<R>, n: usize) -> Vec<R> {
+    // Beaucoup : les voisins dans l'ordre de la vue d'abord (il suit les
+    // panneaux), le reste coute le carre du nombre.
+    while rs.len() > 4 * n {
+        rs = merge(rs.chunks(2).map(|c| union(c[0], c[c.len() - 1])).collect());
+    }
+    while rs.len() > n {
+        let mut best = (f32::MAX, 0, 1);
+        for i in 0..rs.len() {
+            for j in i + 1..rs.len() {
+                let (a, b) = (rs[i], rs[j]);
+                let u = union(a, b);
+                let more = u.w * u.h - a.w * a.h - b.w * b.h;
+                if more < best.0 {
+                    best = (more, i, j);
+                }
+            }
+        }
+        let b = rs.swap_remove(best.2);
+        rs[best.1] = union(rs[best.1], b);
+        rs = merge(rs);
+    }
+    rs
+}
+
 fn touch(a: R, b: R) -> bool {
     a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h && b.y <= a.y + a.h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Des boutons epars : peu de rectangles, qui couvrent tout, et une
+    /// petite part de la fenetre (une image entiere coutait 6 ms au lieu de
+    /// 2 des que onze boutons bougeaient).
+    #[test]
+    fn des_boutons_epars_ne_repeignent_pas_la_fenetre() {
+        let (w, h) = (1300.0f32, 760.0f32);
+        for n in [11usize, 24, 60, 200] {
+            let rs: Vec<R> = (0..n)
+                .map(|k| {
+                    let (a, b) = (
+                        (k * 379 % 997) as f32 / 997.0,
+                        (k * 613 % 991) as f32 / 991.0,
+                    );
+                    // Quatre panneaux dans les coins, comme la WorkStation.
+                    let (px, py) = ((k % 2) as f32 * 0.8, (k / 2 % 2) as f32 * 0.75);
+                    R::new((px + a * 0.17) * w, (py + b * 0.2) * h, 28.0, 28.0)
+                })
+                .collect();
+            let out = gather(merge(rs.clone()), MAX_RECTS);
+            assert!(out.len() <= MAX_RECTS, "{n} : {}", out.len());
+            for r in &rs {
+                assert!(
+                    out.iter().any(|o| r.x >= o.x - 0.01
+                        && r.y >= o.y - 0.01
+                        && r.right() <= o.right() + 0.01
+                        && r.bottom() <= o.bottom() + 0.01),
+                    "{n} : un bouton hors de tout"
+                );
+            }
+            let sum: f32 = out.iter().map(|r| r.w * r.h).sum();
+            assert!(sum < 0.2 * w * h, "{n} : {:.0} %", 100.0 * sum / (w * h));
+        }
+    }
+
+    #[test]
+    fn rien_ou_peu_ne_change_pas() {
+        assert!(gather(Vec::new(), MAX_RECTS).is_empty());
+        let one = vec![R::new(1.0, 2.0, 3.0, 4.0)];
+        assert_eq!(gather(one.clone(), MAX_RECTS), one);
+    }
 }
