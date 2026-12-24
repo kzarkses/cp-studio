@@ -275,7 +275,7 @@ impl Reaper {
     /// Un raccourci declare « global » dans REAPER (la section 102 de
     /// `reaper-kb.ini`) part AVANT les crochets clavier : aucune de nos vues
     /// ne le voyait (Ctrl+Z dans l'editeur annulait un pas du projet). REAPER
-    /// demande avant (`hwnd_info`, question 1) si la fenetre le veut : `f`
+    /// demande avant (`hwnd_info`, questions 0 et 1) si la fenetre le veut : `f`
     /// rend vrai pour garder la touche, qui suit alors le chemin de toujours.
     /// Le message n'est donne que depuis la 7.23 : avant, rien n'est pose.
     pub fn register_global_keys(&self, f: fn(&Msg) -> bool) -> bool {
@@ -318,9 +318,13 @@ static GLOBAL_FN: OnceLock<fn(&Msg) -> bool> = OnceLock::new();
 
 /// `int callback(HWND, INT_PTR info_type, const MSG *msg)` : 1 = laisser de
 /// cote le raccourci global (« default accelerator processing used
-/// instead »), 0 = rien a dire.
+/// instead »), 0 = rien a dire. Deux questions, selon la portee du raccourci :
+/// 1 = « faut-il traiter les raccourcis globaux ici ? » ; 0 = « est-ce un
+/// champ de texte ? », la SEULE que REAPER 7.75 pose pour un raccourci
+/// « Global » simple (mesure ; les champs de texte y echappent). Une vue qui
+/// prend la touche se dit donc champ de texte, pour cette touche.
 unsafe extern "C" fn info_trampoline(_: *mut c_void, kind: isize, msg: *const Msg) -> i32 {
-    if kind != 1 || msg.is_null() {
+    if !matches!(kind, 0 | 1) || msg.is_null() {
         return 0;
     }
     // SAFETY: REAPER passe le MSG qu'il traite, valide le temps de l'appel.

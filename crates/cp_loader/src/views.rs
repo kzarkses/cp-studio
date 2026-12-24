@@ -18,8 +18,8 @@
 //!   touche qui vise alors REAPER nous revient quand meme si le DERNIER CLIC
 //!   etait chez nous (crochet souris du fil principal) et que le focus n'est pas
 //!   dans un champ de texte ;
-//! - une touche que l'utilisateur a declaree GLOBALE dans REAPER (Ctrl+Z chez
-//!   Cedric) partait avant ce crochet, sans nous : REAPER demande d'abord
+//! - une touche que l'utilisateur a declaree GLOBALE dans REAPER (Ctrl+Z dans
+//!   sa configuration) partait avant ce crochet, sans nous : REAPER demande d'abord
 //!   (`hwnd_info`) si la fenetre la veut. La vue y repond en la prenant ; ce
 //!   qu'elle ne prend pas reste global.
 
