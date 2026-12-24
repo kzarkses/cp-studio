@@ -435,10 +435,6 @@ pub enum Act {
     /// puis un pas d'annulation a la fin.
     AudioLive,
     AudioCommit(&'static str),
-    /// Une case MIDI : sa nouvelle longueur (noires).
-    CellLen(f64),
-    /// Une case MIDI : le debut de sa boucle (noires ; 0 : tout le clip).
-    CellLoop(f64),
     /// Une case MIDI : le menu des longueurs, sous la puce.
     LenMenu {
         x: f32,

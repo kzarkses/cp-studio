@@ -926,7 +926,7 @@ impl App {
                 // Ce qu'on tire s'ecrit a l'image, la fin du geste tout de
                 // suite.
                 Act::CellLive | Act::AudioLive => self.ed.put = true,
-                Act::CellCommit(_) | Act::CellLen(_) | Act::CellLoop(_) => self.ed_cell_commit(),
+                Act::CellCommit(_) => self.ed_cell_commit(),
                 Act::CellName { .. }
                 | Act::Pick { .. }
                 | Act::CellColor { .. }
@@ -2080,9 +2080,9 @@ impl App {
                         _ => ed.set_cell_len(ed.bar_qn() * 4.0),
                     };
                     // (Sans l'ecoute : l'auto-test est muet.)
-                    let acts = acts.into_iter().filter(|a| {
-                        matches!(a, Act::Commit(_) | Act::CellCommit(_) | Act::CellLen(_))
-                    });
+                    let acts = acts
+                        .into_iter()
+                        .filter(|a| matches!(a, Act::Commit(_) | Act::CellCommit(_)));
                     self.ed_act(acts.collect());
                     out.push(state(self));
                 }
