@@ -4182,6 +4182,16 @@ impl SelfTest {
                 if st.hook { "pose" } else { "REFUSE" }
             ),
         );
+        match cp_audio::place::placed() {
+            Some(p) => self.say(
+                p.ok && p.blocks > 50 && p.on_first * 100 <= p.blocks,
+                format!(
+                    "fil audio loin du coeur 0 : {} blocs sur {} y sont tombes ({} processeurs sur {})",
+                    p.on_first, p.blocks, p.kept.0, p.kept.1
+                ),
+            ),
+            None => self.say(true, "fil audio : rien a placer sur ce PC".into()),
+        }
         self.say(
             st.calls > 50,
             format!(

@@ -76,6 +76,13 @@ coupe jamais le son. Le module le pilote par `HostApi::audio` (ABI 2) avec des
 entiers a generation (clips, voix) : 0 n'est jamais valide, un handle perime est
 refuse. Changer le moteur = reinstaller le chargeur, REAPER ferme.
 
+LE FIL AUDIO SE TIENT LOIN DU COEUR 0 (`cp_audio::place`, `cp_sys::cores`) :
+Windows y met les interruptions, et le pilote NVIDIA l'y bloquait jusqu'a 2 ms
+(mesure le 2026-12-24 ; un bloc de 64 dure 1,45 ms). Le crochet place son propre
+fil a son premier bloc, un fil neuf se place a son tour ; une preference de
+Windows 10 (« CPU sets »), rien sur un PC de moins de quatre coeurs. Le journal
+le dit (« fil audio ... : loin du coeur 0 »).
+
 ## 3. Les regles non negociables
 
 1. **`unsafe` n'existe que dans `cp_sys`.** Les autres crates le refusent a la

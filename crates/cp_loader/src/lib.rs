@@ -873,6 +873,34 @@ fn check_fault(before: bool, what: &str) {
     }
 }
 
+/// Dit au journal, une fois par fil audio (une seconde environ apres son
+/// premier bloc), s'il se tient loin du premier coeur.
+fn say_audio_thread() {
+    static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let Some(p) = cp_audio::place::placed().filter(|p| p.blocks > 500) else {
+        return;
+    };
+    if SAID.swap(p.thread, std::sync::atomic::Ordering::Relaxed) == p.thread {
+        return;
+    }
+    log(
+        if p.ok { LOG_INFO } else { LOG_WARN },
+        &format!(
+            "fil audio {} : {} ({} processeurs sur {}) ; {} blocs, {} sur le coeur 0",
+            p.thread,
+            if p.ok {
+                "loin du coeur 0"
+            } else {
+                "Windows REFUSE de le placer"
+            },
+            p.kept.0,
+            p.kept.1,
+            p.blocks,
+            p.on_first
+        ),
+    );
+}
+
 fn on_timer() {
     let now = Instant::now();
     let due = {
@@ -885,6 +913,7 @@ fn on_timer() {
     };
     if due {
         reload(false);
+        say_audio_thread();
     }
     audio((), |a| a.poll());
     let ticks = TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -958,6 +987,20 @@ fn status_text() -> String {
             st.busy_renders,
             st.dropped_commands
         );
+        if let Some(p) = cp_audio::place::placed() {
+            s += &format!(
+                "  audio thread: {} ({} of {} processors), {} blocks, {} on core 0\n",
+                if p.ok {
+                    "away from core 0"
+                } else {
+                    "NOT placed"
+                },
+                p.kept.0,
+                p.kept.1,
+                p.blocks,
+                p.on_first
+            );
+        }
         s += &format!(
             "  audio load: {:.3} % of the audio thread, {} voices, {} clips ({:.1} MB), {} decoding\n",
             st.load_percent(),

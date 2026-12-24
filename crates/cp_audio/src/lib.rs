@@ -17,6 +17,7 @@ pub mod decode;
 pub mod feed;
 pub mod midirec;
 pub mod peaks;
+pub mod place;
 pub mod record;
 pub mod stream;
 pub mod stretch;
@@ -211,6 +212,7 @@ static CLOCK_PUB: OnceLock<Arc<cp_engine::extclock::Published>> = OnceLock::new(
 
 fn on_audio(is_post: bool, frames: i32, srate: f64) {
     if !is_post {
+        place::on_block();
         capture::on_block(frames);
     }
     let Some(core) = HOOK_CORE.get() else { return };
@@ -355,6 +357,7 @@ impl AudioHost {
         let _ = CLOCK_PUB.set(ck.publication());
         let _ = CLOCK.set(std::sync::Mutex::new(ck));
         if let Some(r) = &reaper {
+            place::prepare();
             let _ = MIDI_IN.set(cp_sys::midi_in::MidiInputs::new(r));
             if HOOK_CORE.set(ctl.core().clone()).is_ok() {
                 hook = AudioHook::register(r, on_audio);
