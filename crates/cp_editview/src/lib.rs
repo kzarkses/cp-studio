@@ -23,12 +23,14 @@ mod draw;
 mod hold;
 pub mod keys;
 pub mod palette;
+mod panel;
 #[cfg(test)]
 mod tests;
 
 pub use cp_roll;
 pub use palette::{Cat, Glyph, Op, Palette};
 
+use cp_roll::feel::{Adsr, Feel};
 use cp_roll::{MIN_LEN, Note, Roll, Scale, note_name};
 use cp_ui::{Button, Ev, Mods, vk};
 
@@ -163,6 +165,9 @@ pub struct Midi {
     /// `loop_a..loop_b` tourne.
     pub loop_a: f64,
     pub loop_b: f64,
+    /// Le jeu des notes. Une case : vivant (elle le garde, il sonne). Un
+    /// item : un apercu, « Apply » l'ecrit dans les notes.
+    pub feel: Feel,
 }
 
 impl Midi {
@@ -209,6 +214,12 @@ pub struct Audio {
     pub pitch: f64,
     pub rate: f64,
     pub reverse: bool,
+    /// -1 (gauche) .. 1 (droite).
+    pub pan: f64,
+    /// Le fondu de la boucle, en noires (une case).
+    pub xfade: f64,
+    /// L'enveloppe d'une case, en secondes.
+    pub env: Option<Adsr>,
     /// La forme d'onde : (min, max) par colonne sur `pk.0 .. pk.1` noires.
     pub peaks: Vec<(f32, f32)>,
     pub pk: (f64, f64, usize),
@@ -224,6 +235,27 @@ pub struct Cell {
     pub src_qn: f64,
     /// Vrai : la region boucle ; faux : elle joue une fois par passe.
     pub looped: bool,
+    /// Comment elle suit le tempo : 0 Repitch, 1 Stretch, 2 sans.
+    pub tempo: u8,
+    /// Le tempo de la source (trouve ou declare), et s'il est declare.
+    pub src_bpm: Option<f64>,
+    pub bpm_set: bool,
+}
+
+/// Ce que la section Clip montre d'une case de la Session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CellInfo {
+    /// Le nom donne au clip (vide : aucun, la vue montre celui par defaut).
+    pub named: String,
+    /// La couleur a l'ecran (celle du clip, sinon celle de sa piste).
+    pub color: (u8, u8, u8),
+    /// Sa longueur en mesures, et sa signature (`None` : celle du projet).
+    pub bars: f64,
+    pub sig: Option<(u32, u32)>,
+    /// Vrai : elle entre en phase ; faux : elle part de son debut.
+    pub phase: bool,
+    /// Vrai : elle joue une fois et se tait.
+    pub once: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -314,6 +346,27 @@ pub enum Hit {
     DockHandle,
 }
 
+/// Les listes que la vue fait ouvrir ([`Act::Pick`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// Ce qu'on montre : couleurs, rangs, lane, Hear, le temps de l'item.
+    Eye,
+    /// Un choix d'un outil de MAKE (son rang dans le panneau).
+    Make(u8),
+}
+
+/// Une ligne d'une liste.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choice {
+    pub text: String,
+    /// Cochee.
+    pub on: bool,
+    /// Un titre de groupe (ne se choisit pas).
+    pub head: bool,
+    /// La liste reste ouverte apres le clic (une case a cocher).
+    pub stay: bool,
+}
+
 /// Ce que le module doit faire.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
@@ -365,6 +418,43 @@ pub enum Act {
     },
     AudioReverse,
     AudioNormalize,
+    /// Une case MIDI : l'appelant ecrit TOUT ce que la vue en tient (notes,
+    /// chances, longueur, boucle, FEEL, gamme, et de [`Ed::info`] : phase et
+    /// « une fois »). `CellLive` pendant un geste, sans pas d'annulation ;
+    /// `CellCommit` a la fin, en un pas.
+    CellLive,
+    CellCommit(&'static str),
+    /// Un choix du panneau ou de la barre : l'appelant montre
+    /// [`Ed::pick_list`] sous ce point, puis rend le rang choisi a
+    /// [`Ed::pick`].
+    Pick {
+        what: Pick,
+        x: f32,
+        y: f32,
+    },
+    /// La section Clip : taper un nom, le menu des couleurs, celui des
+    /// signatures, sous leur bouton.
+    CellName {
+        x: f32,
+        y: f32,
+    },
+    CellColor {
+        x: f32,
+        y: f32,
+    },
+    CellSig {
+        x: f32,
+        y: f32,
+    },
+    /// Une case audio : comment elle suit le tempo ([`Cell::tempo`]), le
+    /// tempo declare de sa source (`None` : le rechercher).
+    CellTempo(u8),
+    CellBpm(Option<f64>),
+    /// Le cadenas : l'editeur garde ce clip quoi qu'on choisisse ailleurs.
+    Lock(bool),
+    /// L'etat du panneau (la section ouverte, sa largeur, l'epingle) a
+    /// change : l'appelant le garde ([`Ed::panel_text`]).
+    PanelKeep,
     /// La saisie pas a pas : ecouter (ou plus) les claviers MIDI.
     StepListen(bool),
     /// La poignee de la vue est tiree : passer le glisser a REAPER.
@@ -671,6 +761,10 @@ pub struct Ed {
     /// (la grille, le magnetisme, la quantification aussi), la vue bornee a
     /// l'item ; sinon la timeline du projet.
     pub isolate: bool,
+    /// Une case ouverte : ce que montre la section Clip (`None` : un item).
+    pub info: Option<CellInfo>,
+    /// Le cadenas est ferme.
+    pub lock: bool,
 }
 
 /// La hauteur d'un rang par defaut, et ses bornes (px a 96 DPI).
@@ -744,6 +838,8 @@ impl Ed {
             bend_note: None,
             dock: cp_ui::handle::DockTabs::new("Editor"),
             isolate: false,
+            info: None,
+            lock: false,
         }
     }
 

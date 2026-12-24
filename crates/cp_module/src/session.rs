@@ -2044,6 +2044,7 @@ impl App {
     /// par passe (la region, a son taux). Un pas d'annulation.
     fn ses_write_arrange(&mut self, log: Vec<cp_session::Played>) {
         let r = self.r;
+        let qpb = self.ses.ses.qpb();
         r.undo_begin();
         let mut n = 0;
         for p in log {
@@ -2057,7 +2058,7 @@ impl App {
                         continue;
                     };
                     let notes: Vec<cp_sys::items::EdNote> =
-                        cp_session::unfold(&p.clip, p.from, p.span, dur)
+                        cp_session::unfold(&p.clip, qpb, p.from, p.span, dur)
                             .into_iter()
                             .map(|x| cp_sys::items::EdNote {
                                 qn0: p.start_b + x.start,

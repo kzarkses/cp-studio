@@ -408,7 +408,7 @@ pub(crate) enum Back {
     Cells(Vec<(String, usize, Clip)>),
     /// Un clip remplace (piste, scene, le clip) par une prise ou une copie
     /// (son numero) : il revient tant qu'elle est la.
-    Under(String, usize, Clip, u64),
+    Under(String, usize, Box<Clip>, u64),
     /// Une scene supprimee : sa place, ses clips, son nom et sa couleur, et
     /// combien de scenes il y avait.
     Scene(usize, Vec<(String, Clip)>, Option<SceneMeta>, usize),
@@ -1723,7 +1723,7 @@ impl Session {
         match old {
             Some(o) => {
                 let id = self.clip_at(&guid, scene).map_or(0, |c| c.id);
-                self.remember(Back::Under(guid, scene, o, id));
+                self.remember(Back::Under(guid, scene, Box::new(o), id));
                 self.say(format!("Replaced by {name} (Ctrl+Z: the old clip)"));
             }
             None => self.say(format!("Captured into {name}")),
@@ -2297,7 +2297,7 @@ impl Session {
                     Undone::Cells
                 }
                 Back::Under(g, s, c, _) => {
-                    self.cells.insert((g, s), c);
+                    self.cells.insert((g, s), *c);
                     Undone::Cells
                 }
                 Back::Scene(at, row, meta, n) => {
@@ -2732,7 +2732,7 @@ impl Session {
             let id = self.fresh_id();
             c.id = id;
             if let Some(old) = self.cells.insert((gb.clone(), to.1), c) {
-                self.remember(Back::Under(gb, to.1, old, id));
+                self.remember(Back::Under(gb, to.1, Box::new(old), id));
             }
             // Une case remplacee pendant qu'elle joue ou attend : sa colonne
             // se tait (ce qui sonnait n'est plus dans la grille).
@@ -3050,9 +3050,12 @@ impl Session {
 
 /// Les notes que joue un clip pendant `dur` noires, a partir de la position
 /// `from` (la premiere passe jusqu'a la fin de la zone qui boucle, puis la
-/// zone), en noires depuis son lancement. Une note coupee par la fin.
-pub fn unfold(c: &Clip, from: f64, span: (f64, f64), dur: f64) -> Vec<Note> {
+/// zone), en noires depuis son lancement. Une note coupee par la fin. Les
+/// memes notes que la lane ([`Clip::played`]) : l'arrangement sonne comme la
+/// case. Une case qui joue une fois s'arrete a la fin de sa passe.
+pub fn unfold(c: &Clip, qpb: f64, from: f64, span: (f64, f64), dur: f64) -> Vec<Note> {
     let (a, b) = span;
+    let notes = c.played(qpb);
     let mut out = Vec::new();
     let mut u = 0.0;
     let mut p = from;
@@ -3061,14 +3064,14 @@ pub fn unfold(c: &Clip, from: f64, span: (f64, f64), dur: f64) -> Vec<Note> {
         guard += 1;
         let seg = (b - p).max(0.0);
         if seg <= 1e-9 {
-            if b - a <= 1e-9 {
+            if b - a <= 1e-9 || c.once {
                 break;
             }
             p = a;
             continue;
         }
-        for n in c.notes() {
-            if n.mute || n.start < p - 1e-9 || n.start >= b - 1e-9 {
+        for n in &notes {
+            if n.start < p - 1e-9 || n.start >= b - 1e-9 {
                 continue;
             }
             let s = u + (n.start - p);
@@ -3086,6 +3089,9 @@ pub fn unfold(c: &Clip, from: f64, span: (f64, f64), dur: f64) -> Vec<Note> {
             }
         }
         u += seg;
+        if c.once {
+            break;
+        }
         p = a;
     }
     out.sort_by(|x, y| x.start.total_cmp(&y.start));
@@ -3099,14 +3105,14 @@ pub fn lane_clip(c: &Clip, qpb: f64) -> LaneClip {
     LaneClip {
         id: c.id,
         notes: c
-            .notes()
+            .played(qpb)
             .iter()
-            .filter(|n| n.start < len && !n.mute)
+            .filter(|n| n.start < len)
             .map(|n| (n.start, n.len, n.chan, n.pitch, n.vel, n.prob))
             .collect(),
         len,
         brace: c.span(qpb),
-        looped: true,
+        looped: !c.once,
     }
 }
 

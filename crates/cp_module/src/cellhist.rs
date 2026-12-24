@@ -17,6 +17,11 @@ pub(crate) struct CellState {
     bars: f64,
     loop_a: f64,
     loop_b: f64,
+    sig: Option<(u32, u32)>,
+    phase_lock: bool,
+    once: bool,
+    feel: cp_editview::cp_roll::feel::Feel,
+    scale: Option<cp_editview::cp_roll::Scale>,
 }
 
 impl CellState {
@@ -26,6 +31,11 @@ impl CellState {
             bars: c.bars,
             loop_a: c.loop_a,
             loop_b: c.loop_b,
+            sig: c.sig,
+            phase_lock: c.phase_lock,
+            once: c.once,
+            feel: c.feel,
+            scale: c.scale,
         }
     }
 
@@ -40,6 +50,11 @@ impl CellState {
         c.bars = self.bars;
         c.loop_a = self.loop_a;
         c.loop_b = self.loop_b;
+        c.sig = self.sig;
+        c.phase_lock = self.phase_lock;
+        c.once = self.once;
+        c.feel = self.feel;
+        c.scale = self.scale;
     }
 
     pub fn is_audio(&self) -> bool {

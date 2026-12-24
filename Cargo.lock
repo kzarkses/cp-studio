@@ -199,6 +199,9 @@ dependencies = [
 [[package]]
 name = "cp_session"
 version = "0.1.0"
+dependencies = [
+ "cp_roll",
+]
 
 [[package]]
 name = "cp_sessionview"

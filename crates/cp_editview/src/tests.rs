@@ -684,7 +684,7 @@ fn le_clip_audio() {
             reverse: false,
             peaks: Vec::new(),
             pk: (0.0, 0.0, 0),
-            cell: None,
+            ..Audio::default()
         },
         true,
     );
@@ -834,6 +834,7 @@ fn une_case_audio_de_la_session() {
             cell: Some(Cell {
                 src_qn: 32.0,
                 looped: true,
+                ..Cell::default()
             }),
             ..Audio::default()
         },

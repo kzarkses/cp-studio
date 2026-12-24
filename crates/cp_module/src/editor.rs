@@ -247,7 +247,7 @@ impl App {
         let r = self.r;
         let qpb = self.ses.ses.qpb();
         let len = clip.len_beats(qpb);
-        let roll = Roll::from_notes(clip.notes().iter().map(|n| {
+        let mut roll = Roll::from_notes(clip.notes().iter().map(|n| {
             (
                 n.start,
                 n.len.max(1e-3),
@@ -258,6 +258,7 @@ impl App {
                 n.mute,
             )
         }));
+        roll.scale = clip.scale;
         // Les numeros de la vue suivent l'ordre lu (1, 2, ...) : la
         // probabilite de chaque note y est rangee.
         let probs: HashMap<u64, u8> = clip
@@ -291,6 +292,7 @@ impl App {
                 probs,
                 loop_a: clip.loop_a,
                 loop_b: clip.loop_b,
+                feel: clip.feel,
             },
             fresh,
         );
@@ -551,6 +553,7 @@ impl App {
                 cell: Some(Cell {
                     src_qn: 0.0,
                     looped: true,
+                    ..Cell::default()
                 }),
                 ..Audio::default()
             },
@@ -634,6 +637,7 @@ impl App {
             au.cell = Some(Cell {
                 src_qn: want.3,
                 looped: want.4,
+                ..Cell::default()
             });
             if new_scale {
                 au.peaks.clear();
@@ -861,7 +865,7 @@ impl App {
                     reverse,
                     peaks,
                     pk,
-                    cell: None,
+                    ..Audio::default()
                 },
                 fresh,
             );
@@ -1043,6 +1047,18 @@ impl App {
         {
             match a {
                 Act::Commit(label) => self.ed_commit(label),
+                // Le panneau de gauche : la vue les demande, le module les
+                // branche.
+                Act::CellLive
+                | Act::CellCommit(_)
+                | Act::CellName { .. }
+                | Act::Pick { .. }
+                | Act::CellColor { .. }
+                | Act::CellSig { .. }
+                | Act::CellTempo(_)
+                | Act::CellBpm(_)
+                | Act::Lock(_)
+                | Act::PanelKeep => {}
                 // Une case a son propre temps : son curseur reste dans
                 // l'editeur (celui de REAPER, et la lecture, ne bougent pas).
                 Act::Seek(q) if self.ed.ed.item().is_some_and(|g| parse_cell(g).is_some()) => {
