@@ -42,18 +42,18 @@ struct Geo {
     r0: f32,
 }
 
+/// La taille des lettres autour d'une spirale de rayon `r` (a 100 %).
+fn letter(r: f32) -> f32 {
+    (r / 18.0).clamp(11.0, 20.0)
+}
+
 fn geo(r: IRect, s: f32) -> Geo {
     let (w, h) = (r.w as f32, r.h as f32);
     let low = h < 190.0 * s;
     let dy = if low { 0.0 } else { 6.0 };
     let rad = (w * 0.5).min(h * 0.5 - dy * s) - 16.0 * s;
     // En grand, les lettres sont plus hautes : elles doivent tenir aussi.
-    let rad = if rad > 214.0 * s {
-        rad - 14.0 * s
-    } else {
-        rad.min(200.0 * s)
-    };
-    let rad = rad.max(10.0);
+    let rad = (rad - (letter(rad / s) - 11.0) * 1.3 * s).max(10.0);
     // Basse, les lettres montent a la hauteur du nom de la vue : la spirale
     // se pousse a droite.
     let side = (78.0 * s + rad * 0.5).min(w - rad - 20.0 * s);
@@ -160,7 +160,6 @@ impl NotesView {
             return;
         }
         let g = geo(r, s);
-        let big = g.r > 200.0 * s;
         {
             let mut px = p.cv.pixels();
             let lw = s.max(1.0);
@@ -191,7 +190,7 @@ impl NotesView {
         let top = self.ch.iter().copied().fold(0.0f32, f32::max);
         // Au silence, les lettres s'eteignent avec le son.
         let live = (top * 250.0).min(1.0);
-        let fs = if big { 18.0 } else { 11.0 };
+        let fs = letter(g.r / s);
         if g.r > 40.0 * s {
             for (k, n) in NOTES.iter().enumerate() {
                 let v = (self.ch[k] / top.max(1e-6)).clamp(0.0, 1.0) * live;

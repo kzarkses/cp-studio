@@ -1156,3 +1156,26 @@ fn cost_of_a_frame() {
         t0.elapsed().as_secs_f64() * 1e3 / n
     );
 }
+
+/// La lumiere garde sa presence quand la surface grandit : la part de pixels
+/// nettement allumes, d'un petit panneau au plein ecran.
+#[test]
+fn light_keeps_its_presence_in_large() {
+    let share = |k: Kind, w: f32, h: f32, s: f32| {
+        let mut b = Bench::new(w, h, s, &[0]);
+        b.v.set_full(true);
+        b.v.set_text(&format!("scope1|full={}", k.name().to_lowercase()));
+        let b = b.play();
+        // Plus clair que le fond et que ses reperes.
+        let lit = |p: &&u32| (0..3).any(|c| (**p >> (8 * c)) & 255 > 84);
+        b.s.px.iter().filter(lit).count() as f32 / b.s.px.len() as f32
+    };
+    for k in [Kind::Goniometer, Kind::Field, Kind::Notes] {
+        let small = share(k, 480.0, 300.0, 1.0);
+        for (w, h, s) in [(2160.0, 1215.0, 1.5), (1920.0, 1080.0, 1.0)] {
+            let big = share(k, w, h, s);
+            println!("{} : {small:.4} -> {big:.4}", k.name());
+            assert!(big > small * 0.7, "{k:?} s'eteint : {small} -> {big}");
+        }
+    }
+}

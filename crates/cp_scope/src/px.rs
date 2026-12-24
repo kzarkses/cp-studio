@@ -1024,7 +1024,7 @@ mod tests {
             for sh in [0, 8, 16, 24] {
                 let ch = |p: u32| (p >> sh) & 255;
                 assert_eq!(ch(add(a, b)), (ch(a) + ch(b)).min(255));
-                assert_eq!(ch(scale(a, k)), ch(a) * k >> 8);
+                assert_eq!(ch(scale(a, k)), (ch(a) * k) >> 8);
                 let m = (ch(a) * (256 - k) + ch(b) * k + 128) >> 8;
                 assert_eq!(ch(mix(a, b, k)), m);
             }

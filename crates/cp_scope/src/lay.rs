@@ -250,8 +250,8 @@ impl Lay {
                     i if i >= n => 1.0,
                     i => c[i - 1] / end,
                 };
-                for i in 0..n {
-                    l.cells[i] = (i, cell(k(i), k(i + 1), 0.0, 1.0));
+                for (i, c) in l.cells[..n].iter_mut().enumerate() {
+                    *c = (i, cell(k(i), k(i + 1), 0.0, 1.0));
                 }
                 l.n = n;
                 for i in 1..n {

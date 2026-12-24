@@ -118,7 +118,7 @@ impl Terrain {
             let i0 = (xa - r.x) as usize;
             let i1 = (xb - r.x) as usize;
             let ink = if e.note { self.cols[j] } else { one };
-            let lw = (z * 1.8).clamp(0.6, 2.0) * s;
+            let lw = (z * 1.8).clamp(0.6, 2.0) * p.u;
             let al = (0.12 + z * z).clamp(0.0, 1.0);
             c.stroke(&mut px, xa, xb, lw, ink, al, Some(&self.hor[i0..i1]));
             for (x, v) in self.hor[i0..i1].iter_mut().enumerate() {

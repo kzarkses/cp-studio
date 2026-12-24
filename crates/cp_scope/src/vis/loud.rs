@@ -12,7 +12,7 @@ use crate::tone::Txt;
 
 /// Ce que montre la courbe (pas de 10 ms).
 const SPAN: f32 = 560.0;
-/// Sous ce niveau, « -inf ».
+/// Sous ce niveau, « −inf ».
 const NOTHING: f32 = -90.0;
 
 #[derive(Debug, Default)]
@@ -139,7 +139,7 @@ impl Loud {
                 x0: x0 + 0.5,
                 dx: 1.0,
             };
-            c.stroke(&mut px, r.x, r.right(), 1.5 * s, i.c, 1.0, None);
+            c.stroke(&mut px, r.x, r.right(), 1.5 * p.u, i.c, 1.0, None);
         }
         let y = ty.round();
         p.cv.dash_h(x0, x0 + r.w as f32, y, 4.0 * s, 4.0 * s, p.k.hi.fade(0.55));

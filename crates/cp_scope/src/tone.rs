@@ -121,10 +121,10 @@ impl Txt {
         self
     }
 
-    /// Une valeur en dB, avec son signe : « -inf », « −13.6 », « +0.4 ».
+    /// Une valeur en dB, avec son signe : « −inf », « −13.6 », « +0.4 ».
     pub fn db(mut self, v: f32, floor: f32) -> Txt {
         if v <= floor {
-            return self.add("-inf");
+            return self.add("−inf");
         }
         let v = (v * 10.0).round() / 10.0;
         let s = if v > 0.0 {
@@ -215,7 +215,7 @@ mod tests {
         assert_eq!(t(Txt::new().db(-13.64, -90.0)), "−13.6");
         assert_eq!(t(Txt::new().db(0.44, -90.0)), "+0.4");
         assert_eq!(t(Txt::new().db(-0.04, -90.0)), "0.0");
-        assert_eq!(t(Txt::new().db(-120.0, -90.0)), "-inf");
+        assert_eq!(t(Txt::new().db(-120.0, -90.0)), "−inf");
         assert_eq!(t(Txt::new().hz(194.2)), "194 Hz");
         assert_eq!(t(Txt::new().hz(1234.0)), "1.23 kHz");
         assert_eq!(t(Txt::new().hz(12_340.0)), "12.3 kHz");

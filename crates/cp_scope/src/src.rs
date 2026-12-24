@@ -72,7 +72,7 @@ impl Biquad {
 /// La ponderation K, recalculee depuis ses deux filtres analogiques : elle
 /// vaut a toute frequence d'echantillonnage.
 fn k_filters(sr: f64) -> [Biquad; 2] {
-    let k = (PI * 1681.974_450_955_53 / sr).tan();
+    let k = (PI * 1_681.974_450_955_53 / sr).tan();
     let q = 0.707_175_236_955_42;
     let vh = 10f64.powf(3.999_843_853_973_35 / 20.0);
     let vb = vh.powf(0.499_666_774_154_542);
@@ -757,7 +757,7 @@ pub(crate) mod tests {
         ] {
             let x = sine(sr, hz, 1.0, std::f64::consts::FRAC_PI_4, 0.5);
             let top = x.iter().fold(0.0f32, |a, v| a.max(v.abs()));
-            assert!((top - 0.7071).abs() < 1e-3);
+            assert!((top - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3);
             let mut s = Source::new();
             // Une montee douce : pas de clic au debut.
             let n = x.len();

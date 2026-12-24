@@ -160,9 +160,9 @@ impl Spectrum {
                 }
                 let x0 = r.x as f32 + 0.5 * dx;
                 let c = Curve { y: &pk, x0, dx };
-                c.stroke(&mut px, r.x, r.right(), s, i.c, 0.42 * seen[k], None);
+                c.stroke(&mut px, r.x, r.right(), p.u, i.c, 0.42 * seen[k], None);
                 let c = Curve { y: &ys[k], x0, dx };
-                c.stroke(&mut px, r.x, r.right(), 1.6 * s, i.c, seen[k], None);
+                c.stroke(&mut px, r.x, r.right(), 1.6 * p.u, i.c, seen[k], None);
             }
         }
         scale(p, r.x, r.w, r.y, r.h);

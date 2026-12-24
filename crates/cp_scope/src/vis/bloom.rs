@@ -69,8 +69,8 @@ impl Bloom {
     }
 
     pub fn advance(&mut self, e: &Env, w: i32, h: i32) -> bool {
-        let cw = w as f32 / e.s;
-        let k = PART.min(MAX_W / cw) / e.s;
+        let cw = w as f32 / e.u;
+        let k = PART.min(MAX_W / cw) / e.u;
         self.t
             .resize((w as f32 * k).round() as i32, (h as f32 * k).round() as i32);
         if e.fresh {

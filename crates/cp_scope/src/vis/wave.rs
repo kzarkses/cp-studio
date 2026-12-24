@@ -109,7 +109,7 @@ impl WaveView {
         for x in 0..n {
             let mut c = [0u32; 2];
             for (k, i) in e.on.iter().take(2).enumerate() {
-                if let Some((lo, hi, past)) = column(i.src, self.bar, x, n, s) {
+                if let Some((lo, hi, past)) = column(i.src, self.bar, x, n, p.u) {
                     let t = (mid - hi.clamp(-1.2, 1.2) * a).round() as i32;
                     let b = (mid - lo.clamp(-1.2, 1.2) * a).round() as i32;
                     self.cols.top[k][x] = t;
@@ -130,9 +130,7 @@ impl WaveView {
             // Le milieu, puis l'onde.
             let my = mid.round() as i32;
             self.cols.draw(&mut px, r.x, r.y + top, my);
-            for v in &mut self.cols.c[0] {
-                *v = grid;
-            }
+            self.cols.c[0].fill(grid);
             self.cols.draw(&mut px, r.x, my, my + hair);
             for (x, v) in self.cols.c[0].iter_mut().enumerate() {
                 *v = if line(x) { grid } else { bg };
