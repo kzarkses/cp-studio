@@ -34,7 +34,6 @@ use cp_sys::module::{HostRef, key_event};
 use cp_sys::reaper::Reaper;
 use cp_sys::ui::{self, MenuEntry, MenuItem};
 use cp_sys::win::{self, Hwnd, WinMsg};
-use cp_ui::handle::{HANDLE_DRAG_PX, Press};
 use cp_ui::pop::{KeyRoute, Out, Pop, TrackRow};
 use cp_ui::{Button, Ev, Theme, vk};
 
@@ -145,7 +144,6 @@ pub(crate) struct ScpPart {
     snd: feed::Feeds,
     tap: tap::Taps,
     /// Un appui sur l'onglet de la vue : le glisser part au-dela d'un pas.
-    grab: Option<(f32, f32)>,
     last_frame: Instant,
     ticks: u32,
     probe: test::Probe,
@@ -169,7 +167,6 @@ impl ScpPart {
             project: None,
             snd: feed::Feeds::new(),
             tap: tap::Taps::default(),
-            grab: None,
             last_frame: Instant::now(),
             ticks: 0,
             probe: test::Probe::default(),
@@ -573,7 +570,6 @@ impl App {
     /// La fenetre n'est plus : plus de prise, plus de lecture des pistes.
     fn scp_gone(&mut self) {
         self.scp.win = None;
-        self.scp.grab = None;
         self.scp.snd.follow(&[], self.r.xc_gmem(ring::GMEM));
         self.scp_taps_sync();
     }
@@ -615,7 +611,6 @@ impl App {
                 pane: Pane::new(h, self.reaper_theme(scale)),
                 top: true,
             });
-            self.scp.grab = None;
             self.scp.view.set_full(true);
             ui::set_focus(h);
         } else if let Some(f) = self.scp.full.take() {
@@ -791,80 +786,6 @@ impl App {
     // Les gestes
     // -----------------------------------------------------------------------
 
-    /// Les onglets du docker : ils sont au module, pas a la vue (elle les
-    /// dessine). Vrai : l'evenement est a eux.
-    fn scp_tabs(&mut self, ev: &Ev) -> bool {
-        if self.scp.full.is_some() || self.scp.view.pop.is_some() {
-            return false;
-        }
-        let Some(w) = &self.scp.win else {
-            return false;
-        };
-        let (hwnd, s) = (w.hwnd, w.pane.theme.scale);
-        let rc = ui::client_rect(hwnd);
-        let (cw, ch) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
-        let held = self.scp.view.holding();
-        let v = &mut self.scp.view;
-        match *ev {
-            Ev::Move { x, y, .. } => {
-                if let Some((x0, y0)) = self.scp.grab {
-                    if (x - x0).hypot(y - y0) > HANDLE_DRAG_PX * s {
-                        self.scp.grab = None;
-                        self.dock_grab(hwnd);
-                    }
-                    return true;
-                }
-                if held {
-                    return false;
-                }
-                if v.dock.track(cw, ch, s, x, y) {
-                    v.mark();
-                }
-                if v.dock.at(cw, ch, s, x, y).is_none() {
-                    return false;
-                }
-                v.mouse = (x, y);
-                // Rien de dessous n'est survole.
-                self.scp_give(&Ev::Leave);
-                true
-            }
-            Ev::Down { x, y, b, .. } if !held => {
-                if v.dock.at(cw, ch, s, x, y).is_none() {
-                    return false;
-                }
-                v.mark();
-                if b == Button::Right {
-                    self.scp_place_menu(x, y);
-                    return true;
-                }
-                match v.dock.down(b, cw, ch, s, x, y) {
-                    Some(Press::Switch(i)) => self.dock_switch(hwnd, i),
-                    Some(Press::Grab) => self.scp.grab = Some((x, y)),
-                    // Armee : elle se fait au lacher sur la meme cible.
-                    Some(Press::Close(_)) | None => {}
-                }
-                true
-            }
-            Ev::Up { x, y, b, .. } => {
-                if v.dock.armed_by(b) {
-                    v.mark();
-                    if let Some(i) = v.dock.release(b, cw, ch, s, x, y) {
-                        self.dock_close(hwnd, i);
-                    }
-                    return true;
-                }
-                b == Button::Left && self.scp.grab.take().is_some()
-            }
-            Ev::Leave => {
-                if v.dock.leave() {
-                    v.mark();
-                }
-                false
-            }
-            _ => false,
-        }
-    }
-
     /// La liste entiere des pistes, ouverte par le module : son choix lui
     /// revient. Vrai : l'evenement etait pour elle.
     fn scp_list(&mut self, ev: &Ev) -> bool {
@@ -947,7 +868,7 @@ impl App {
     }
 
     pub(crate) fn scp_feed(&mut self, ev: Ev) {
-        if !self.scp_tabs(&ev) && !self.scp_list(&ev) {
+        if !self.scp_list(&ev) {
             self.scp_give(&ev);
         }
         self.scp_kick();
@@ -963,6 +884,21 @@ impl App {
             Act::Keep => self.scp_save_view(),
             Act::PlaceMenu { x, y } => self.scp_place_menu(x, y),
             Act::PlacePick(id) => self.scp_place_pick(id),
+            Act::DockGrab => {
+                if let Some(h) = self.scp.win.as_ref().map(|w| w.hwnd) {
+                    self.dock_grab(h);
+                }
+            }
+            Act::DockSwitch(i) => {
+                if let Some(h) = self.scp.win.as_ref().map(|w| w.hwnd) {
+                    self.dock_switch(h, i);
+                }
+            }
+            Act::DockClose(i) => {
+                if let Some(h) = self.scp.win.as_ref().map(|w| w.hwnd) {
+                    self.dock_close(h, i);
+                }
+            }
             Act::ResetLoudness => {
                 let p = &mut self.scp;
                 for w in &p.watch {
@@ -1188,8 +1124,8 @@ impl App {
             }
             msg::ERASEBKGND => Some(1),
             msg::SETCURSOR if (m.lp & 0xFFFF) == 1 => {
-                let (x, y) = Self::mouse_over(hwnd)?;
-                ui::set_pointer(self.scp_cursor(x, y));
+                Self::mouse_over(hwnd)?;
+                ui::set_pointer(self.scp.view.cursor());
                 Some(1)
             }
             msg::MOUSEMOVE => {
@@ -1325,19 +1261,6 @@ impl App {
             }
             _ => None,
         }
-    }
-
-    fn scp_cursor(&self, x: f32, y: f32) -> cp_ui::Pointer {
-        let p = &self.scp;
-        if let (None, None, Some(w)) = (&p.full, &p.view.pop, &p.win) {
-            let rc = ui::client_rect(w.hwnd);
-            let (cw, ch) = ((rc.right - rc.left) as f32, (rc.bottom - rc.top) as f32);
-            let s = w.pane.theme.scale;
-            if !p.view.holding() && p.view.dock.at(cw, ch, s, x, y).is_some() {
-                return p.view.dock.pointer(cw, ch, s, x, y);
-            }
-        }
-        p.view.cursor()
     }
 }
 
