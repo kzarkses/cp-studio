@@ -40,6 +40,7 @@ pub(crate) mod key;
 mod mix;
 mod paint;
 mod pattern;
+mod takes;
 mod test;
 
 use key::POP_KEY;
@@ -81,6 +82,8 @@ pub(crate) struct AudioCache {
     files: HashMap<String, AudioEntry>,
     /// (clip, debut, fin, tempo en millioniemes) -> la version cuite.
     baked: HashMap<(u32, i64, i64, i64), AudioEntry>,
+    /// Les deux sons du decompte (un temps, le premier), une fois ecrits.
+    click: Option<[String; 2]>,
 }
 
 /// Le moteur du chargeur, tel que la Session le demande.
@@ -306,6 +309,12 @@ impl Engine for Eng<'_> {
             srate: if e.srate > 1.0 { e.srate } else { src.srate },
             file_bpm: None,
         })
+    }
+    fn take_max(&self) -> i64 {
+        takes::TAKE_MAX
+    }
+    fn click(&mut self, at: i64, accent: bool) -> Option<u32> {
+        self.click_at(at, accent)
     }
     fn save_take(&mut self, clip: u32, name: &str) -> Option<String> {
         let dir = self
@@ -934,6 +943,7 @@ impl App {
         };
         let fpb = srate * 60.0 / (bpm.max(1.0) * rate);
         let qpb = num as f64 * 4.0 / den.max(1) as f64;
+        self.ses.ses.unit = 4.0 / den.max(1) as f64;
         self.ses_with(|s, e| s.sync_clock(e, now, qn, fpb, qpb, playing));
     }
 
@@ -965,7 +975,9 @@ impl App {
             self.ses.view.mark();
         }
         self.ses_clock();
+        self.ses_click_warm();
         self.ses_with(|s, e| s.tick(e));
+        self.ses_live_len();
         self.ses_hush();
         // Arrange Rec fini (le transport s'est arrete) : ce qui a joue
         // s'ecrit dans l'arrangement.
@@ -1258,6 +1270,7 @@ impl App {
                 self.ses.ses.dirty += 1;
             }
             Act::QuantMenu { x, y } => self.ses_quant_menu(x, y),
+            Act::InMenu { x, y } => self.ses_in_menu(x, y),
             Act::RecMenu { x, y } => self.ses_rec_menu(x, y),
             Act::Overdub(col) => {
                 let col = if self
@@ -1706,13 +1719,16 @@ impl App {
     }
 
     /// Ouvre une case dans l'editeur ; une case vide recoit un clip MIDI de
-    /// la longueur de Rec.
+    /// la longueur de Rec (quatre mesures quand elle est sur Free).
     fn ses_open_cell(&mut self, col: usize, scene: usize) {
         if self.ses.ses.cols.get(col).is_none_or(|c| c.held) {
             return;
         }
         if self.ses.ses.clip(col, scene).is_none() {
-            let bars = self.ses.ses.rec_bars.max(1) as f64;
+            let bars = match self.ses.ses.rec_bars {
+                0 => 4.0,
+                n => n as f64,
+            };
             self.ses.ses.new_midi(col, scene, bars);
         }
         self.ses.ses.sel = (col, scene);
@@ -2680,22 +2696,6 @@ impl App {
         }
     }
 
-    fn ses_rec_menu(&mut self, x: f32, y: f32) {
-        let cur = self.ses.ses.rec_bars;
-        let opts = [1u32, 2, 4, 8, 16];
-        let labels: Vec<String> = opts.iter().map(|b| format!("{b} bar(s)")).collect();
-        let items: Vec<Option<MenuItem<'_>>> = labels
-            .iter()
-            .enumerate()
-            .map(|(i, l)| Some(item(i as u32 + 1, l, cur == opts[i], true)))
-            .collect();
-        let k = self.ses_menu(x, y, &items);
-        if k > 0 {
-            self.ses.ses.rec_bars = opts[(k - 1) as usize];
-            self.ses.ses.dirty += 1;
-        }
-    }
-
     fn ses_auto_menu(&mut self, col: usize, x: f32, y: f32) {
         let Some(g) = self.ses_guid(col) else { return };
         let r = self.r;
@@ -2823,6 +2823,11 @@ impl App {
         let lines = [
             "Right click, C, or a track's color line: colors",
             "Cell, left strip: launch / stop / record (armed track)",
+            "Space: stop the last thing you launched, start it again",
+            "Ctrl+Space: REAPER's transport, always",
+            "Q: when a launched clip starts",
+            "In: bars counted before a take (0: the next bar)",
+            "Rec: how long a take lasts (Free: until you click again)",
             "Cell: click to edit, drag to move (Ctrl: copy), Alt+click: erase",
             "Drag a cell out of the window: into the arrangement",
             "Scene, click: launch the row (Ctrl: keep the others)",
@@ -3398,6 +3403,11 @@ impl App {
         }
         if let Some(what) = prev.strip_prefix("win ") {
             let out = self.ses_win_selftest(what);
+            r.ext_set(SECTION, "selftest_session", &out, false);
+            return;
+        }
+        if let Some(step) = prev.strip_prefix("take ") {
+            let out = self.ses_take_selftest(step);
             r.ext_set(SECTION, "selftest_session", &out, false);
             return;
         }

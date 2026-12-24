@@ -151,6 +151,10 @@ pub struct Clip {
     /// Verrou de phase : la case entre la ou en serait une boucle lancee au
     /// temps zero ; sinon elle part de son debut.
     pub phase_lock: bool,
+    /// La noire de la grille ou ce clip a son debut (une prise peut partir de
+    /// n'importe quelle mesure) : sa phase verrouillee compte d'ici, sinon
+    /// elle le ferait tourner par rapport a ce qui jouait quand on l'a pris.
+    pub phase: f64,
     pub kind: Kind,
 }
 
@@ -165,6 +169,7 @@ impl Clip {
             loop_a: 0.0,
             loop_b: 0.0,
             phase_lock: false,
+            phase: 0.0,
             kind: Kind::Midi(notes),
         }
     }
@@ -183,6 +188,7 @@ impl Clip {
             loop_a: 0.0,
             loop_b: 0.0,
             phase_lock: false,
+            phase: 0.0,
             kind: Kind::Audio(Audio {
                 path: path.to_string(),
                 offs: 0.0,
@@ -327,6 +333,9 @@ impl Clip {
         if self.phase_lock {
             kv("launch", "sync");
         }
+        if self.phase > 1e-9 {
+            kv("phase", &num(self.phase));
+        }
         match &self.kind {
             Kind::Midi(notes) => {
                 let mut s = String::new();
@@ -468,6 +477,7 @@ impl Clip {
             loop_a: f("loop_a").unwrap_or(0.0),
             loop_b: f("loop_b").unwrap_or(0.0),
             phase_lock: get.get("launch").map(String::as_str) == Some("sync"),
+            phase: f("phase").unwrap_or(0.0).max(0.0),
             kind,
         })
     }

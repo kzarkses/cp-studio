@@ -20,8 +20,8 @@ pub use clip::{
     color_rgb,
 };
 pub use session::{
-    AudioSrc, AudioView, CellState, ColRun, Column, Engine, Hush, Input, LaneClip, Motion, Play,
-    Played, RecLive, RecPoll, SceneMeta, Session, Take, TrackInfo, Undone, unfold,
+    AudioSrc, AudioView, CellClock, CellState, ColRun, Column, Engine, Hush, Input, LaneClip,
+    Motion, Play, Played, RecLive, RecPoll, SceneMeta, Session, Take, TrackInfo, Undone, unfold,
 };
 pub use time::{ClockMode, Quant, Timeline};
 
@@ -62,9 +62,11 @@ impl Session {
             }
         }
         let cfg = format!(
-            "v=1|q={}|rec={}|clock={}|scenes={}|next={}",
+            "v=1|q={}|rec={}|in={}|click={}|clock={}|scenes={}|next={}",
             self.q.key(),
             self.rec_bars,
+            self.in_bars,
+            u8::from(self.click),
             match self.clock {
                 ClockMode::Free => "free",
                 ClockMode::Follow => "follow",
@@ -118,6 +120,10 @@ impl Session {
         }
         self.back.clear();
         self.selection.clear();
+        // Un projet d'avant In n'en parle pas : aucun decompte, comme avant
+        // (et pas ce que le projet precedent avait).
+        self.in_bars = 0;
+        self.click = true;
         if let Some(cfg) = get("cfg") {
             for kv in cfg.split('|') {
                 let Some((k, v)) = kv.split_once('=') else {
@@ -125,7 +131,10 @@ impl Session {
                 };
                 match k {
                     "q" => self.q = Quant::of_key(v),
-                    "rec" => self.rec_bars = v.parse().unwrap_or(1).clamp(1, 64),
+                    // 0 : Free, jusqu'au second clic.
+                    "rec" => self.rec_bars = v.parse().unwrap_or(1).min(64),
+                    "in" => self.in_bars = v.parse().unwrap_or(0).min(4),
+                    "click" => self.click = v != "0",
                     "clock" => {
                         self.clock = if v == "follow" {
                             ClockMode::Follow

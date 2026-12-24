@@ -3504,13 +3504,54 @@ impl SelfTest {
                         ok("open") && ok("knob"),
                         format!("Session : un clic sur un des notres ouvre sa fenetre, un bouton s'y tourne en un pas ; {st}"),
                     ),
-                    _ => {
-                        self.say(
-                            ok("closed"),
-                            "Session : un second clic ferme la fenetre".to_string(),
-                        );
-                        return true;
-                    }
+                    _ => self.say(
+                        ok("closed"),
+                        "Session : un second clic ferme la fenetre".to_string(),
+                    ),
+                }
+                self.keys_step = s + 1;
+                self.ui_at = Some(Instant::now());
+            }
+            // Le decompte d'une prise, puis Space : (l'etape, ce qu'on
+            // attend avant elle, ce qu'elle prouve).
+            s @ 11..=17 => {
+                const STEPS: [(&str, f64, &str); 7] = [
+                    ("warm", 0.3, "les sons du decompte se preparent"),
+                    (
+                        "go",
+                        0.8,
+                        "In 1 : la prise attend une mesure, pas sa longueur",
+                    ),
+                    ("hear", 1.0, "le decompte s'entend sur son port"),
+                    ("done", 6.0, "la prise finit seule apres Rec mesures"),
+                    ("stop", 0.6, "Space sur la case editee : elle joue"),
+                    ("again", 0.6, "Space ailleurs : la derniere lancee s'arrete"),
+                    ("end", 0.6, "Space encore : elle revient, sans le transport"),
+                ];
+                let (step, wait, what) = STEPS[s as usize - 11];
+                if t < wait {
+                    return false;
+                }
+                r.ext_set(
+                    "CP_Studio",
+                    "selftest_session",
+                    &format!("take {step}"),
+                    false,
+                );
+                act("_CPSTUDIO_SESSION_SELFTEST");
+                let st = r
+                    .ext_get("CP_Studio", "selftest_session")
+                    .unwrap_or_default();
+                let ok = |k: &str| st.split_whitespace().any(|w| w == format!("{k}=1"));
+                self.say(ok("ok"), format!("Session : {what} ; {st}"));
+                if step == "hear" {
+                    self.say(
+                        ok("master"),
+                        "Session : le clic du decompte ne passe pas par le master".to_string(),
+                    );
+                }
+                if s == 17 {
+                    return true;
                 }
                 self.keys_step = s + 1;
                 self.ui_at = Some(Instant::now());

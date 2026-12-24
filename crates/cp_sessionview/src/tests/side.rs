@@ -105,6 +105,7 @@ fn la_barre_tient_a_toutes_les_largeurs() {
                 for t in [
                     Tool::Clock,
                     Tool::Quant,
+                    Tool::In,
                     Tool::Rec,
                     Tool::Overdub,
                     Tool::StopAll,

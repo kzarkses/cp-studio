@@ -43,6 +43,11 @@ impl App {
         }
     }
 
+    /// Ce que la fenetre principale lie a cette touche (rien : libre).
+    pub(crate) fn main_bind(&mut self, vk: u32, md: Mods) -> Option<Bind> {
+        self.main_keymap()?.get(vk, false, md).cloned()
+    }
+
     /// La table des touches de la fenetre principale (lue une fois).
     fn main_keymap(&mut self) -> Option<&KeyMap> {
         if self.main_keys.is_none() {

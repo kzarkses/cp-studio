@@ -39,7 +39,8 @@ pub struct Bar {
 fn width(t: Tool) -> f32 {
     match t {
         Tool::Quant => 54.0,
-        Tool::Rec => 46.0,
+        Tool::In => 38.0,
+        Tool::Rec => 52.0,
         Tool::Clock => 50.0,
         _ => ICON,
     }
@@ -55,7 +56,7 @@ impl View {
             Tool::Capture,
             Tool::Panic,
         ];
-        let mut set = vec![Tool::Quant, Tool::Rec, Tool::Clock];
+        let mut set = vec![Tool::Quant, Tool::In, Tool::Rec, Tool::Clock];
         let mut b = Bar::default();
         // A droite : « ... », et le retour a l'arrangement quand la Session
         // tient des pistes.
@@ -80,6 +81,7 @@ impl View {
             (Tool::Capture, AIR),
             (Tool::Clock, 0.0),
             (Tool::Overdub, 0.0),
+            (Tool::In, 0.0),
             (Tool::Rec, 0.0),
             (Tool::ArrangeRec, 0.0),
             (Tool::Quant, 0.0),
@@ -170,7 +172,8 @@ impl View {
                     ClockMode::Follow => "Follow".to_string(),
                 }),
                 Tool::Quant => Some(format!("Q {}", ses.q.label())),
-                Tool::Rec => Some(format!("Rec {}", ses.rec_bars)),
+                Tool::In => Some(format!("In {}", ses.in_bars)),
+                Tool::Rec => Some(format!("Rec {}", ses.rec_label())),
                 _ => None,
             };
             let bg = if hot {

@@ -73,7 +73,9 @@ frontière tombe à l'échantillon, même si le fil principal s'arrête.
   plus arrêtée.
 - ✅ La capture d'une scène : rien ne se relance, rien n'est écrasé.
 - ✅ La prise MIDI et la prise audio :
-  - Rec : N mesures ;
+  - Rec : la longueur (1 à 32 mesures, ou Free : jusqu'au second clic) ;
+  - In : l'attente (0 à 4 mesures, un clic la compte), à part de Rec ;
+  - une prise part toujours sur une mesure, quelle que soit Q ;
   - la colonne s'arrête au début de la prise, à la même frontière ;
   - le clip tourne en phase à la fin de la prise ;
   - recliquer annule la prise ou la finit (arrondie à la mesure).

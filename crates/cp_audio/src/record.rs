@@ -152,10 +152,13 @@ impl Recorder {
         id
     }
 
-    /// La prise s'arrete au temps `at` du moteur (exclu).
+    /// La prise s'arrete au temps `at` du moteur (exclu). Avant son depart,
+    /// elle est annulee : finie tout de suite, vide (sinon elle tenait son
+    /// entree jusqu'au bout du decompte, et une autre piste etait refusee).
     pub fn stop(&mut self, id: u32, at: i64) {
         if let Some(r) = self.recs.iter_mut().find(|r| r.id == id) {
-            r.stop = Some(at.max(r.start));
+            r.start = r.start.min(at);
+            r.stop = Some(at);
         }
     }
 
@@ -337,6 +340,21 @@ mod tests {
 #[cfg(test)]
 mod more {
     use super::*;
+
+    #[test]
+    fn une_prise_annulee_avant_son_depart_rend_son_entree() {
+        let ring = RecRing::new();
+        let mut rec = Recorder::new(ring.clone());
+        let id = rec.start(50_000, 300);
+        let x = [0.5; 256];
+        ring.push_block(0, &x, None);
+        assert!(rec.drain().is_empty());
+        rec.stop(id, 200);
+        ring.push_block(256, &x, None);
+        ring.push_block(512, &x, None);
+        assert_eq!(rec.drain(), vec![(id, Take::Done(Vec::new()))]);
+        assert_eq!(rec.active(), 0);
+    }
 
     /// Aucun bloc encore : une prise arretee n'est pas finie (elle l'etait,
     /// vide, par un debordement).

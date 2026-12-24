@@ -3892,7 +3892,8 @@ impl Ed {
         // Le transport et la vue, sans item aussi.
         let main = |c: u32| Some(vec![Act::Main(c)]);
         match cmd {
-            40016 => return main(40044), // Transport : lecture/arret
+            // Lecture/arret : la case ouverte, sinon le transport.
+            40016 => return Some(vec![Act::Play]),
             1140 => return main(1007),   // lecture
             1142 => return main(1016),   // arret
             40017 => return main(40073), // lecture/pause
