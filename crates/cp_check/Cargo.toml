@@ -1,0 +1,19 @@
+[package]
+name = "cp_check"
+description = "Audio Check : quel pilote bloque la carte son, et la mettre a l'abri sur un autre coeur"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cp_gfx = { path = "../cp_gfx" }
+cp_sys = { path = "../cp_sys" }
+cp_ui = { path = "../cp_ui" }
+
+[[bin]]
+name = "audio_check"
+path = "src/main.rs"
+
+[lints]
+workspace = true

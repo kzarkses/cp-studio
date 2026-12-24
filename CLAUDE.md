@@ -51,11 +51,12 @@ preuves : `reference/bilan_2026-12-19.md`.
 | `cp_source_clap` | « CP Source.clap » : `cp_source` en plugin CLAP (instrument stereo) par la porte `cp_sys::clap` ; 168 reglages (128 du son, « Mod Table », « Depth 1..32 », « A On », « A..C FM From », « A..C FM Type »), l'etat CPSRC4 (la table de la modulation dedans) ; teste par le faux hote `Bench`, installe par `cargo xtask source` |
 | `cp_theme` | Le theme de REAPER lu tel quel, sans Windows : zip, DEFLATE, PNG (identique a WIC sur 3473 icones), images a bord rose (`Nine`), vignettes d'etats (`Frames`), images par echelle (`150/`, `200/`) |
 | `cp_setup` | le paquet d'installation « CP Studio Setup.exe » : REAPER portable, la suite et les reglages de ce PC en UN fichier a double-cliquer (blocs LZMS de Windows au bout du programme) ; les chemins, la carte son et les projets absents s'adaptent, les mots de passe restent ici ; n'emporte que la configuration, ce qui est a nous, et les dependances REELLES du reste (`used` : suivies depuis les touches, menus, macros, modeles et le registre de ReaPack) |
+| `cp_check` | « Audio Check.exe », un programme a part, pour n'importe quel PC (Windows 10, droits d'administrateur) : il ecoute les coeurs 20 s (`cp_sys::ktrace`, une session ETW a lui), dit quel pilote bloque celui de la carte son (`judge`, pur), et deplace les interruptions de son controleur sur un coeur calme (`cp_sys::irq`, le reglage documente de Windows, effet au redemarrage, Undo rend celui d'avant). Planches `%TEMP%\audio_check_*.png` ; `--example read_etl` relit une trace deja prise |
 | `cp_hot` | le rechargement a chaud : surveiller, copier, charger, passer l'etat |
 | `cp_loader` | `reaper_cp_studio.dll`, la petite DLL FIXE que REAPER charge au demarrage |
 | `cp_module` | `cp_module.dll`, tout le code de CP Studio, recharge a chaud |
 | `cp_fixture` | un module minuscule pour tester le rechargement |
-| `xtask` | `cargo xtask check / module / install / source / reaper-test / bundle` |
+| `xtask` | `cargo xtask check / module / install / source / reaper-test / bundle / audio-check` |
 
 Le chargeur tient TOUT ce que REAPER et Windows connaissent (battement,
 actions, classe de fenetre, fenetres) et le transmet au module courant. Les

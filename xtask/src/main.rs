@@ -20,6 +20,8 @@
 //!   sans les mots de passe : voir `cp_setup`), et le pose dans `dossier`
 //!   (`target/bundle` sinon). Personnel : jamais dans le depot. REAPER doit
 //!   etre ferme (ses reglages ne s'ecrivent qu'a sa fermeture).
+//! - `audio-check [dossier]` : fait « Audio Check.exe » (voir `cp_check`), un
+//!   seul fichier, pour n'importe quel PC (`target/bundle` sinon).
 //!
 //! Dossier de REAPER : `%APPDATA%\REAPER`, ou `CP_REAPER_RESOURCE` s'il est
 //! defini (installation portable).
@@ -272,6 +274,30 @@ fn bundle() -> ExitCode {
     }
 }
 
+fn audio_check() -> ExitCode {
+    let dir = env::args_os()
+        .nth(2)
+        .map_or_else(|| root().join("target").join("bundle"), PathBuf::from);
+    if !cargo(&["build", "-q", "--release", "-p", "cp_check"]) {
+        return ExitCode::FAILURE;
+    }
+    let built = root()
+        .join("target")
+        .join("release")
+        .join("audio_check.exe");
+    let dst = dir.join("Audio Check.exe");
+    match fs::create_dir_all(&dir).and_then(|()| fs::copy(&built, &dst)) {
+        Ok(n) => {
+            println!("{} ({} Ko)", dst.display(), n / 1024);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{} : {e}", dst.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn reaper_running() -> bool {
     Command::new("tasklist")
         .args(["/FI", "IMAGENAME eq reaper.exe", "/NH"])
@@ -517,9 +543,10 @@ fn main() -> ExitCode {
         Some("source") => source(),
         Some("reaper-test") => reaper_test(),
         Some("bundle") => bundle(),
+        Some("audio-check") => audio_check(),
         _ => {
             eprintln!(
-                "usage : cargo xtask <check | module | install | source | reaper-test | bundle>"
+                "usage : cargo xtask <check | module | install | source | reaper-test | bundle | audio-check>"
             );
             ExitCode::FAILURE
         }
