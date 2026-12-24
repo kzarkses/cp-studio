@@ -30,21 +30,13 @@ use cp_fxc::rollfx;
 use cp_fxc::rollkind::RollKind;
 use cp_fxc::rollsafe::Safe;
 
+#[allow(dead_code)] // le passe-haut est aux clics
+mod ear;
+use ear::eelrun;
+
 const SR: f64 = 48000.0;
 /// La duree de chaque son (secondes).
 const LONG: f64 = 1.6;
-
-fn eelrun() -> Option<PathBuf> {
-    let p = match std::env::var_os("EELRUN") {
-        Some(p) => PathBuf::from(p),
-        None => std::env::temp_dir().join("cp_eel_real").join("eelrun.exe"),
-    };
-    let there = p.is_file();
-    if !there {
-        println!("eelrun absent (tools/eel_real/build.cmd) : cet essai ne juge rien");
-    }
-    there.then_some(p)
-}
 
 /// Les fichiers d'un essai ; ils s'effacent un par un, meme s'il echoue.
 struct Files(Vec<PathBuf>);
@@ -69,7 +61,8 @@ fn play(exe: &PathBuf, k: Kind, v: &[f64], x: &[f64]) -> Vec<f64> {
     let at = |ext: &str| std::env::temp_dir().join(format!("{tag}.{ext}"));
     let f = Files(vec![at("jsfx"), at("in"), at("out"), at("txt")]);
     // (L'ecran de l'effet demande REAPER : il ne s'entend pas.)
-    let text = k.text().split("\n@gfx").next().unwrap_or_default();
+    let text = cp_fxc::key::inline(k.text());
+    let text = text.split("\n@gfx").next().unwrap_or_default();
     std::fs::write(&f.0[0], text).unwrap();
     let bytes: Vec<u8> = x
         .iter()
