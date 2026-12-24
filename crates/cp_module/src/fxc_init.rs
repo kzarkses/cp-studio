@@ -550,7 +550,7 @@ mod tests {
     #[test]
     fn our_jsfx_go_back_to_the_defaults_written_in_their_text() {
         let seq_sl = own_sliders(JS_SEQ);
-        assert_eq!(seq_sl.len(), 250);
+        assert_eq!(seq_sl.len(), 256);
         let def = |sl: &[cp_fxc::jsfx::Slider], p: usize| sl[p].def;
         assert!(init::seq_writes(seq_sl, &|p| def(seq_sl, p)).is_empty());
         // Un pattern joue : une longueur, un pas, la gamme.

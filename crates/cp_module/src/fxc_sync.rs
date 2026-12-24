@@ -695,7 +695,11 @@ impl App {
         self.fxc.seq = chain.find(FxKind::Seq).map(|fx| {
             let prev = self.fxc.seq.take();
             let f = full || prev.is_none();
-            self.fxc_read_js(t, fx, false, f, prev.as_ref(), &SEQ_OUTS)
+            let mut j = self.fxc_read_js(t, fx, false, f, prev.as_ref(), &SEQ_OUTS);
+            if f {
+                self.fxc_seq_shared(&mut j);
+            }
+            j
         });
         // CP Source : ses reglages (0..1) au battement (ses sorties a chaque
         // image) et le nom de son son.
@@ -946,12 +950,16 @@ impl App {
         if let Some(fx) = self.fxc.chain.find(FxKind::Seq) {
             let prev = self.fxc.seq.take();
             let full = prev.is_none();
-            let j = self.fxc_read_js(t, fx, false, full, prev.as_ref(), &SEQ_OUTS);
+            let mut j = self.fxc_read_js(t, fx, false, full, prev.as_ref(), &SEQ_OUTS);
+            if full {
+                self.fxc_seq_shared(&mut j);
+            }
             // La tete de la ligne CHORDS glisse, au pixel.
             if prev.is_some_and(|p| self.fxc.view.chord_moves(&p, &j)) {
                 self.fxc.view.mark();
             }
             self.fxc.seq = Some(j);
+            self.chords_frame();
         }
         if let Some(fx) = self.fxc.chain.find(FxKind::Notes) {
             let prev = self.fxc.notes.take();
@@ -1029,7 +1037,8 @@ impl App {
             }
             FxKind::Seq => {
                 let prev = self.fxc.seq.take();
-                let j = self.fxc_read_js(t, fx, false, true, prev.as_ref(), &SEQ_OUTS);
+                let mut j = self.fxc_read_js(t, fx, false, true, prev.as_ref(), &SEQ_OUTS);
+                self.fxc_seq_shared(&mut j);
                 self.fxc_src_feed(221, j.r(seq::MOD_OUT[0]));
                 self.fxc_src_feed(222, j.r(seq::MOD_OUT[1]));
                 self.fxc.seq = Some(j);
@@ -2229,6 +2238,9 @@ impl App {
                 }
                 self.fxc.view.mark();
             }
+        }
+        if self.fxc.ticks % 30 == 0 && !down {
+            self.chords_scan();
         }
         self.fxc_read_values(full);
         // Un Sound Gen sur la piste ou la WorkStation vient d'arriver : la

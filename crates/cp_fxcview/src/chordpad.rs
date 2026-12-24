@@ -570,6 +570,11 @@ impl View {
             P::Rec => self.play.rec = !self.play.rec,
             P::Roll => {
                 self.play.sel = None;
+                // Les premiers accords : on veut les entendre.
+                if p.list.is_empty() && !self.play.on {
+                    self.pending
+                        .push(Act::Click(Ctl::Play(P::On), Mods::default()));
+                }
                 return Some(Some(Act::Click(Ctl::Chord(C::Roll), Mods::default())));
             }
             P::Take(i) => {

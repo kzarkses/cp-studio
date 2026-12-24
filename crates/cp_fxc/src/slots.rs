@@ -684,11 +684,17 @@ pub mod seq {
     /// -1 : aucune), la file des pads (son compte ; huit accords et leur
     /// force), ce que l'accord tenu fait sonner (version, compte, notes), et
     /// l'histoire des appuis (son compte ; accord, place, qui, force).
+    /// Un pad negatif, -1 - i, montre l'accord i de la suite comme elle le
+    /// joue ; l'histoire le dit [`BY_CELL`].
     pub const Z_FOLLOW: usize = 5;
     pub const Z_HELD: usize = 4;
     pub const Z_PADS: usize = 160;
     pub const Z_NOTES: usize = 200;
     pub const Z_HITS: usize = 220;
+    /// Qui a joue, dans l'histoire : un pad de la fenetre, un accord de la
+    /// ligne qu'on ecoute ; sinon la touche MIDI.
+    pub const BY_PAD: f64 = -1.0;
+    pub const BY_CELL: f64 = -3.0;
     /// La demande « tout effacer » : seize patterns a leurs defauts, un seul
     /// defini, le premier (`pt_resetall` du JSFX).
     pub const OP_RESET: u32 = 6;

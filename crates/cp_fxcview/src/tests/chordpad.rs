@@ -233,6 +233,10 @@ fn every_size_holds_together() {
                 if floats(a) && floats(b) {
                     continue;
                 }
+                // Le petit carre de ROLL, sur son bouton.
+                if matches!(a, Ctl::RollPick(_)) || matches!(b, Ctl::RollPick(_)) {
+                    continue;
+                }
                 let x = ra.right().min(rb.right()) - ra.x.max(rb.x);
                 let y = ra.bottom().min(rb.bottom()) - ra.y.max(rb.y);
                 assert!(x <= 1.0 || y <= 1.0, "{w} : {a:?} {ra:?} sur {b:?} {rb:?}");

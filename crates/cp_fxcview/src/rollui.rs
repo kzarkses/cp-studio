@@ -38,10 +38,16 @@ use crate::{Act, Ctl, Data, Drag, FxRow, Guids, Js, ModRow, PadF, R, View};
 // Les cles des boutons
 // ---------------------------------------------------------------------------
 
-/// Les boutons du sequenceur que ROLL tire : SWING, TRANSP, et MUT, DICE,
-/// LO, HI (ou la densite) de chaque voie.
+/// Comment les accords partent : gratte, tenue, velocite.
+const CHORD_KNOBS: std::ops::RangeInclusive<usize> = 251..=253;
+
+/// Les boutons du sequenceur que ROLL tire : SWING, TRANSP, MUT, DICE, LO,
+/// HI (ou la densite) de chaque voie, et ceux des accords.
 pub fn seq_knob(p: usize) -> bool {
-    p == 4 || p == 9 || ((20..218).contains(&p) && (18..=21).contains(&((p - 20) % 22)))
+    p == 4
+        || p == 9
+        || CHORD_KNOBS.contains(&p)
+        || ((20..218).contains(&p) && (18..=21).contains(&((p - 20) % 22)))
 }
 
 /// Le bouton du pad d'un reglage du pad ; aucun : ROLL ne le tire pas (le
@@ -244,6 +250,10 @@ fn seq_world(j: &Js, knobs: &mut Vec<Cand>, lanes: &mut Vec<Lane>) {
                 abs: false,
             },
         ));
+    }
+    // Les accords eteints ne se tirent pas : on ne les entend pas.
+    if j.has(*CHORD_KNOBS.end()) && crate::chordpad::flags(j) & cp_fxc::slots::seq::PLAYER_ON != 0 {
+        knobs.extend(CHORD_KNOBS.map(|p| knob(p, Law::Cont)));
     }
     for (l, lane) in LANES.iter().enumerate() {
         let b = lane_base(l);
@@ -2008,6 +2018,7 @@ fn knob_names(b: &B, d: &Data, m: &KnobMenu) -> (String, String, String) {
         Some((Area::Fx, _)) => row_of(d.fx, &m.key).map_or("Effect".into(), |r| r.name.clone()),
         Some((Area::Src, Some(s))) => format!("Source · {}", s.label()),
         Some((Area::Seq, _)) => match rollall::key::parse(&m.key) {
+            Some(rollall::key::Key::Seq(p)) if CHORD_KNOBS.contains(&p) => "Chords".into(),
             Some(rollall::key::Key::Seq(p)) if p >= 20 => {
                 format!("Seq {}", LANES[((p - 20) / 22).min(8)].name)
             }

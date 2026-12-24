@@ -144,6 +144,8 @@ pub(crate) struct CPart {
     pub(crate) batches: BTreeMap<String, cp_fxc::batch::Batches>,
     pub(crate) batch_pool: Vec<String>,
     pub(crate) batch_at: (Option<usize>, usize),
+    /// CHORDS (`fxc_chords.rs`) : la piste Global, ce qui sonne, REC.
+    pub(crate) chords: crate::fxc_chords::Chords,
     /// La piste et l'instant du dernier tirage, tant qu'aucun geste n'a
     /// suivi : CP Source ne dit ses valeurs neuves qu'un bloc plus tard.
     pub(crate) roll_at: Option<(String, Instant)>,
@@ -354,6 +356,7 @@ impl CPart {
             batches: BTreeMap::new(),
             batch_pool: Vec::new(),
             batch_at: (None, 0),
+            chords: Default::default(),
             roll_at: None,
             roll_sounds: BTreeMap::new(),
             links_dirty: false,
@@ -959,6 +962,7 @@ impl App {
             },
             hist: p.hist.get(&p.guid),
             batch: p.batch_at,
+            chords: p.chords.data(&p.guid),
         };
         view.layout(&d, &th, w, h);
         self.fxc.view = view;
@@ -1309,10 +1313,11 @@ impl App {
                 }
                 // Le glisser commun : un pattern porte hors de la fenetre
                 // allume la case de la Session ou il tomberait.
-                if let Some(k) = self.fxc.view.pattern_carry() {
+                if let Some((ks, take)) = self.fxc.view.pattern_carry() {
+                    let ks = ks.to_vec();
                     let (sx, sy) = ui::client_to_screen(hwnd, x as i32, y as i32);
                     let track = self.fxc.guid.clone();
-                    self.carry_move(crate::carry::Payload::Pattern { track, k }, sx, sy);
+                    self.carry_move(crate::carry::Payload::Pattern { track, ks, take }, sx, sy);
                 } else if self.carrying_pattern() {
                     self.carry_cancel();
                 }
@@ -1363,19 +1368,19 @@ impl App {
                     msg::RBUTTONUP => Button::Right,
                     _ => Button::Middle,
                 };
-                let pattern = self.fxc.view.pattern_carry();
+                let pattern = self.fxc.view.pattern_carry().map(|(k, t)| (k.to_vec(), t));
                 self.fxc_feed(Ev::Up { x, y, b, mods: md });
                 // Un pattern lache : la vue dessous le prend (une case de la
-                // Session) ; lache dans la fenetre, il ne part pas ; ailleurs,
-                // on dit ou le poser.
-                if pattern.is_some() {
+                // Session, une piste de l'arrangement) ; lache dans la
+                // fenetre, il ne part pas ; ailleurs, on dit ou le poser.
+                if let Some((ks, take)) = pattern {
                     let (sx, sy) = ui::cursor_pos();
                     if !self.carry_drop(sx, sy) {
                         self.carry_cancel();
-                        if !ui::is_within(hwnd, ui::window_at(sx, sy)) {
-                            self.fxc_say(
-                                "Drop the pattern on the Session (or right-click it: Send to Session)",
-                            );
+                        if !ui::is_within(hwnd, ui::window_at(sx, sy))
+                            && self.chords_drop(&ks, take, md.shift).is_none()
+                        {
+                            self.fxc_say("Drop it on a track or in the Session");
                         }
                     }
                 }

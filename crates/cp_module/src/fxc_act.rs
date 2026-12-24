@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 
-use cp_fxc::chords::Prog;
 use cp_fxc::model::{MAX_SOURCES, Nav, PState, Pad, Track, pkey, split_pkey};
 use cp_fxc::preset::{Preset, Snapshot, file_name, next_snapshot_name};
 use cp_fxc::roll::{self, AXES, Settings};
@@ -113,7 +112,7 @@ pub(crate) fn encode_view(v: &View) -> String {
     let mut ls = v.layouts.clone();
     ls[v.layout_class.min(2)] = v.layout.clone();
     format!(
-        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} trail={} jumps={} snap={} osc={} seqopen={} patch={} ppos={} pexp={} bigtool={} biggrid={} bigsnap={} bigroot={}",
+        "layout0={} layout1={} layout2={} tab={} rack={} fold={} vals={} kb={} trail={} jumps={} snap={} osc={} seqopen={} patch={} ppos={} pexp={} bigtool={} biggrid={} bigsnap={} bigroot={} chlen={} chtake={}",
         ls[0].to_text(),
         ls[1].to_text(),
         ls[2].to_text(),
@@ -133,7 +132,9 @@ pub(crate) fn encode_view(v: &View) -> String {
         (v.big.tool == cp_fxcview::big::Tool::Brush) as u8,
         v.big.grid,
         v.big.snap,
-        v.big.root
+        v.big.root,
+        v.play.len,
+        v.play.take.chords as u8 | (v.play.take.looped as u8) << 1
     )
 }
 
@@ -253,7 +254,12 @@ pub(crate) fn decode_view(t: &str, v: &mut View) {
             // Une disposition par classe de taille (l'ancienne cle unique
             // « layout » est d'avant le design : ignoree).
             "layout0" | "layout1" | "layout2" => {
-                if let Some(l) = cp_ui::layout::Layout::from_text(val) {
+                if let Some(mut l) = cp_ui::layout::Layout::from_text(val) {
+                    // Une disposition d'avant CHORDS : son onglet, sans rien
+                    // deplacer.
+                    if !t.contains("chlen=") {
+                        l.slip("chords", "seq");
+                    }
                     let i = (k.as_bytes()[6] - b'0') as usize;
                     v.layouts[i.min(2)] = l;
                 }
@@ -281,6 +287,15 @@ pub(crate) fn decode_view(t: &str, v: &mut View) {
             "biggrid" => v.big.grid = (n as u8).min(cp_fxcview::big::GRIDS.len() as u8 - 1),
             "bigsnap" => v.big.snap = (n as u8).min(cp_fxcview::big::SNAPS - 1),
             "bigroot" => v.big.root = (n as u8).min(11),
+            "chlen" => v.play.len = (n as u8).min(2),
+            // Bit 0 les accords, bit 1 la boucle ; l'un des deux, toujours.
+            "chtake" => {
+                let b = n as u8 & 3;
+                v.play.take = cp_fxc::seqclip::Take {
+                    chords: b != 2,
+                    looped: b & 2 != 0,
+                };
+            }
             _ => {}
         }
     }
@@ -608,6 +623,8 @@ impl App {
             }
             Act::Step(c, k, v) => self.fxc_step(c, k, v),
             Act::Chords(p) => self.fxc_chords_put(&p),
+            Act::SeqRaw(l) => self.fxc_seq_raw(&l),
+            Act::Hear(h) => self.chords_hear(h),
             Act::Note(n, on) => self.fxc_key_gesture(n, on),
             Act::ReorderFx(g, before) => self.fxc_reorder(&g, before.as_deref()),
             Act::CopyFx(g, before) => self.fxc_copy_fx(&g, before.as_deref()),
@@ -815,6 +832,12 @@ impl App {
                     g("Modulate", "Drag a dot onto a knob"),
                     g("Remove", "Alt+click"),
                     g("Roll one axis", "Right-click the axis"),
+                    MenuEntry::Sep,
+                    MenuEntry::off("Chords"),
+                    g("Hear a chord", "Hold its pad, or a MIDI key"),
+                    g("Write it", "Drag the pad into the line"),
+                    g("Several patterns in a clip", "Ctrl+click their numbers"),
+                    g("Arrange it", "Drag Clip onto a track or a Session slot"),
                     MenuEntry::Sep,
                     MenuEntry::off("Batch of FX"),
                     g("How many, knobs, keep", "Right-click the dice"),
@@ -1169,6 +1192,7 @@ impl App {
             Ctl::SeqPattern(k) => self.fxc_seq_request(1, k as u32),
             Ctl::SeqRoll(l) => self.fxc_seq_roll(1 << l),
             Ctl::SeqRollAll => self.fxc_seq_roll(511),
+            Ctl::Play(c) => self.chords_click(c),
             Ctl::Chord(C::Roll) => self.fxc_chords_roll(),
             Ctl::Chord(C::OpenHarmony) => self.fxc_chords_open(),
             Ctl::KbFold => {
@@ -2030,58 +2054,81 @@ impl App {
             Ctl::AmpPreset => self.amp_preset_menu(x, y),
             Ctl::SeqLane(l) => self.fxc_lane_menu(l, x, y),
             Ctl::SeqPattern(k) => {
-                // « Send to Session » : la colonne de la piste et ses cases
-                // libres (la grille se lit si la Session est fermee).
-                let track = self.fxc.guid.clone();
-                let slots = self.ses_free_slots(&track);
-                let send =
-                    match &slots {
-                        Some((_, free)) => {
-                            let mut v = vec![MenuEntry::item(10, "Next free slot"), MenuEntry::Sep];
-                            v.extend(free.iter().map(|&s| {
-                                MenuEntry::item(100 + s as u32, format!("Scene {}", s + 1))
-                            }));
-                            MenuEntry::Sub("Send to Session".into(), v)
-                        }
-                        None => MenuEntry::off("Send to Session (no Session column)"),
-                    };
-                let e = vec![
+                let take = cp_fxc::seqclip::Take {
+                    chords: false,
+                    looped: true,
+                };
+                let head = vec![
                     MenuEntry::off(format!("Pattern {}", k + 1)),
                     MenuEntry::item(1, "Copy to the current pattern"),
                     MenuEntry::item(2, "Clear"),
                     MenuEntry::Sep,
-                    send,
                 ];
-                let id = self.fxc_popup(x, y, &e);
-                match id {
+                match self.fxc_clip_menu(head, &[k], take, x, y) {
                     1 => {
                         let cur = self.fxc.seq.as_ref().map_or(0, |j| j.r(219) as u32);
                         self.fxc_seq_request(2, (k as u32) * 16 + cur);
                     }
                     2 => self.fxc_seq_request(3, k as u32),
-                    10.. => {
-                        if let Some((col, free)) = slots {
-                            let scene = if id >= 100 {
-                                Some((id - 100) as usize)
-                            } else {
-                                free.first().copied()
-                            };
-                            if let Some(scene) = scene {
-                                match self.ses_put_pattern(&track, k, col, scene) {
-                                    Ok(m) => {
-                                        self.ses_say(m.clone());
-                                        self.fxc_say(m);
-                                    }
-                                    Err(m) => self.fxc_say(m),
-                                }
-                            }
-                        }
-                    }
                     _ => {}
                 }
             }
+            Ctl::Play(cp_fxcview::chordpad::P::Clip) => {
+                let (ks, take) = (self.fxc.view.play_clip(), self.fxc.view.play.take);
+                let head = vec![MenuEntry::off(cp_fxc::seqclip::clip_name(&ks))];
+                self.fxc_clip_menu(head, &ks, take, x, y);
+            }
             _ => {}
         }
+    }
+
+    /// Le menu d'un clip a envoyer (des patterns du sequenceur), sous
+    /// `head` : la colonne de la piste et ses cases libres (la grille se lit
+    /// si la Session est fermee), ou le curseur d'edition. Rend un choix de
+    /// `head` (1..9), 0 sinon.
+    fn fxc_clip_menu(
+        &mut self,
+        mut head: Vec<MenuEntry>,
+        ks: &[u8],
+        take: cp_fxc::seqclip::Take,
+        x: f32,
+        y: f32,
+    ) -> u32 {
+        let track = self.fxc.guid.clone();
+        let slots = self.ses_free_slots(&track);
+        head.push(match &slots {
+            Some((_, free)) => {
+                let mut v = vec![MenuEntry::item(10, "Next free slot"), MenuEntry::Sep];
+                v.extend(
+                    free.iter()
+                        .map(|&s| MenuEntry::item(100 + s as u32, format!("Scene {}", s + 1))),
+                );
+                MenuEntry::Sub("Send to Session".into(), v)
+            }
+            None => MenuEntry::off("Send to Session (no Session column)"),
+        });
+        head.push(MenuEntry::item(11, "Insert at the edit cursor"));
+        let id = self.fxc_popup(x, y, &head).max(0) as u32;
+        if id == 11 {
+            let q = self.r.time_to_qn(self.r.cursor_position());
+            self.chords_insert(ks, take, &track, q);
+        } else if let (10.., Some((col, free))) = (id, slots) {
+            let scene = if id >= 100 {
+                Some((id - 100) as usize)
+            } else {
+                free.first().copied()
+            };
+            if let Some(scene) = scene {
+                match self.ses_put_pattern(&track, ks, take, col, scene) {
+                    Ok(m) => {
+                        self.ses_say(m.clone());
+                        self.fxc_say(m);
+                    }
+                    Err(m) => self.fxc_say(m),
+                }
+            }
+        }
+        if id < 10 { id } else { 0 }
     }
 
     fn fxc_fx_menu(&mut self, g: &str, x: f32, y: f32) {
@@ -2742,7 +2789,7 @@ impl App {
     // Les effets internes : CP Source, le sequenceur, le JSFX des notes
     // -----------------------------------------------------------------------
 
-    fn fxc_js(&self, panel: u8) -> Option<(Tk, usize)> {
+    pub(crate) fn fxc_js(&self, panel: u8) -> Option<(Tk, usize)> {
         let t = self.fxc_t()?;
         if panel == panels::SRC {
             return Some((t, self.fxc_source_fx()?));
@@ -2785,6 +2832,7 @@ impl App {
             return;
         }
         if panel == SEQ {
+            let (t, fx) = self.fxc_seq_home(p).unwrap_or((t, fx));
             let (_, lo, hi) = r.xc_get_raw(t, fx, p);
             if hi - lo >= 2.0 {
                 r.xc_set_raw(t, fx, p, (lo + v * (hi - lo)).round().clamp(lo, hi));
@@ -2868,7 +2916,8 @@ impl App {
             self.fxc_read_values(true);
             return;
         }
-        let Some((t, fx)) = self.fxc_js(panel) else {
+        // La tonalite des accords peut etre celle de la piste Global.
+        let Some((t, fx)) = self.fxc_seq_home(p) else {
             return;
         };
         let cur = self.r.xc_get_raw(t, fx, p).0.round() as i64;
@@ -3051,7 +3100,7 @@ impl App {
 
     /// Le sequenceur, apres le clavier (le MIDI du clavier passe par ses
     /// modes Keys), avant le JSFX Notes et l'instrument.
-    fn fxc_seq_add(&mut self) {
+    pub(crate) fn fxc_seq_add(&mut self) {
         let Some(t) = self.fxc_t() else { return };
         if self.fxc.chain.find(FxKind::Seq).is_some() {
             return;
@@ -3128,62 +3177,6 @@ impl App {
             Err(e) => self.fxc_say(format!("the sequencer stays: {e}")),
         }
         self.fxc_read_values(true);
-    }
-
-    /// La suite d'accords du pattern courant (la ligne CHORDS) : ce qui
-    /// change s'ecrit, REAPER en fait un pas d'annulation.
-    fn fxc_chords_put(&mut self, p: &Prog) {
-        use cp_fxc::seqclip::{Pattern, at};
-        let Some((t, fx)) = self.fxc_js(SEQ) else {
-            return;
-        };
-        let r = self.r;
-        let Some(j) = self.fxc.seq.as_mut().filter(|j| chordui::has_chords(j)) else {
-            return;
-        };
-        for (i, v) in p.values().into_iter().enumerate() {
-            let s = Pattern::param_of(at::CHORDS + i);
-            if (j.raw[s] - v).abs() > 0.5 {
-                r.xc_set_raw(t, fx, s, v);
-                j.raw[s] = v;
-            }
-        }
-        self.fxc.view.mark();
-    }
-
-    /// Le de de la ligne : d'autres accords de la gamme, leurs durees
-    /// restent.
-    fn fxc_chords_roll(&mut self) {
-        let Some(j) = self.fxc.seq.as_ref() else {
-            return;
-        };
-        let (key, mut p) = (chordui::key_of(j), chordui::prog_of(j));
-        let rng = &mut self.fxc.rng;
-        p.list = cp_fxc::chords::rolled(&key, &p.list, || rng.f());
-        p.on = true;
-        self.fxc_chords_put(&p);
-        self.fxc_count("seq_chords_roll");
-    }
-
-    /// La tonique ou la gamme vient de changer : un accord altere garde son
-    /// ecart a la tonique.
-    fn fxc_chords_rekey(&mut self, was: &cp_fxc::chords::Key) {
-        let Some(j) = self.fxc.seq.as_ref() else {
-            return;
-        };
-        let (now, mut p) = (chordui::key_of(j), chordui::prog_of(j));
-        if now != *was {
-            p.list = cp_fxc::chords::rekey(&p.list, was, &now);
-            self.fxc_chords_put(&p);
-        }
-    }
-
-    /// La boucle, telle qu'elle est ecrite, dans CP Harmony.
-    fn fxc_chords_open(&mut self) {
-        if let Some(j) = self.fxc.seq.as_ref() {
-            let mel = cp_fxc::seqclip::melody(&chordui::pattern_of(j));
-            self.hmy_take_melody(mel);
-        }
     }
 
     /// Une requete de pattern : `nonce·4096 + op·256 + arg`.
@@ -3322,6 +3315,7 @@ impl App {
             None => Vec::new(),
         };
         let t0 = std::time::Instant::now();
+        let role = self.chords_role(t);
         // Le texte de la piste, lu avant le fondu, porte son volume.
         let vol = crate::fxc_soft::fade_out(&r, t);
         let ok = r.xc_set_chunk(t, &cp_fxc::chain::with_chain(&chunk, &inner));
@@ -3331,6 +3325,7 @@ impl App {
         if !ok {
             return false;
         }
+        self.chords_keep_role(t, role);
         for k in PRESET_KEYS {
             let v = p
                 .exts

@@ -73,6 +73,7 @@ impl App {
             "blank" => self.fxc_selftest_blank(),
             "ampsrc" => self.fxc_selftest_ampsrc(),
             "batch" => self.fxc_selftest_batch(),
+            "chordpad" => self.fxc_selftest_chords(),
             "run" => self.fxc_selftest_run(),
             "state" => format!("state {}", self.fxc_state_line()),
             "clean" => self.fxc_selftest_clean(),
@@ -1118,10 +1119,11 @@ impl App {
         click(self, Ctl::SeqAdd);
         self.fxc_sync_tick(false);
         let fx = self.fxc.chain.find(FxKind::Seq);
-        out.push(("sliders", fx.is_some_and(|f| r.xc_param_count(t, f) >= 250)));
+        out.push(("sliders", fx.is_some_and(|f| r.xc_param_count(t, f) >= 256)));
         let prog = Prog {
             on: true,
             follow: Follow::Key,
+            hands: 0,
             list: vec![
                 Chord::new(0, TRI, 16),
                 Chord::new(5, SEV, 8),
@@ -1136,8 +1138,8 @@ impl App {
         let read = |a: &App| {
             let f = fx?;
             let j = cp_fxcview::Js {
-                raw: (0..250).map(|i| r.xc_get_raw(t, f, i).0).collect(),
-                norm: vec![0.0; 250],
+                raw: (0..256).map(|i| r.xc_get_raw(t, f, i).0).collect(),
+                norm: vec![0.0; 256],
                 enabled: true,
             };
             let same = a.fxc.seq.as_ref().map(chordui::prog_of)?;
@@ -1175,6 +1177,175 @@ impl App {
             mouse as u8,
             swing.0,
             swing.1
+        )
+    }
+
+    /// CHORDS sur deux pistes neuves : un pad tenu et lache, REC, un accord de
+    /// la ligne qu'on ecoute, la piste Global suivie et editee depuis une
+    /// autre, le clip dans l'arrangement.
+    fn fxc_selftest_chords(&mut self) -> String {
+        use cp_fxc::chords::{Chord, Col, TRI};
+        use cp_fxc::seqclip::{Pattern, Take, at};
+        use cp_fxc::slots::seq;
+        use cp_fxcview::chordpad::{Hear, P};
+        use cp_fxcview::chordui;
+        let r = self.r;
+        let prev = (self.fxc.tk, self.fxc.guid.clone(), self.fxc.locked);
+        if self.fxc.win.is_none() {
+            self.fxc_open();
+        }
+        let patch = std::mem::replace(&mut self.fxc.view.patch.on, false);
+        let layout = self.fxc.view.layout.clone();
+        let rec = std::mem::replace(&mut self.fxc.view.play.rec, false);
+        self.fxc.locked = true;
+        let click = |a: &mut App, c: P| a.fxc_act(Act::Click(Ctl::Play(c), Mods::default()));
+        let fresh = |a: &mut App| {
+            let t = r.xc_insert_track_end()?;
+            r.xc_set_track_name(t, TRACK);
+            let g = r.xc_guid(t).unwrap_or_default();
+            a.fxc_arrive(Some(t), g.clone());
+            Some((t, g))
+        };
+        let raw = |t: Tk, p: usize| {
+            let fx = r.xc_fx_find(t, seq::ADD)?;
+            Some(r.xc_get_raw(t, fx, p).0)
+        };
+        let zone = |t: Tk| raw(t, seq::ZONE).map_or(0, |v| v.round().max(0.0) as usize);
+        // Une image, et ce que le fil audio a dit.
+        let see = |a: &mut App, held: Option<Chord>| {
+            selftest_wait(|| {
+                let g = r.xc_gmem(seq::GMEM);
+                let z = a.fxc.tk.map_or(0, zone);
+                let v = g.map_or(-1.0, |g| g.read(seq::zone(z) + seq::Z_HELD));
+                v == held.map_or(0.0, |c| c.pack() + 1.0)
+            });
+            a.chords_frame();
+            a.fxc.view.mark_full();
+            a.fxc_render(true);
+            a.fxc.chords.held == held && a.fxc.chords.notes.is_empty() == held.is_none()
+        };
+        let list = |a: &App| -> Vec<(u8, u8)> {
+            let p = a.fxc.seq.as_ref().map(chordui::prog_of);
+            p.map_or(Vec::new(), |p| p.list.iter().map(|c| (c.d, c.n)).collect())
+        };
+        let mut out: Vec<(&str, bool)> = Vec::new();
+        let Some((ta, ga)) = fresh(self) else {
+            return "chordpad FAIL no track".into();
+        };
+        click(self, P::Start);
+        self.fxc.view.show_panel("chords");
+        out.push((
+            "start",
+            raw(ta, seq::PLAYER) == Some(1.0) && raw(ta, 0) == Some(0.0),
+        ));
+        out.push(("zone", selftest_wait(|| zone(ta) > 0)));
+        out.push(("quiet", see(self, None)));
+        let pads = self
+            .fxc
+            .seq
+            .as_ref()
+            .map(|j| chordui::key_of(j).pads(Col::Triad).to_vec())
+            .unwrap_or_default();
+        let (Some(c0), Some(c5)) = (pads.first().copied(), pads.get(5).copied()) else {
+            return "chordpad FAIL no pads".into();
+        };
+        self.fxc_act(Act::Hear(Hear::Hold(c0)));
+        out.push(("hold", see(self, Some(c0))));
+        self.fxc_act(Act::Hear(Hear::Off));
+        out.push(("off", see(self, None)));
+        // REC, a l'arret : l'un apres l'autre, de la duree choisie.
+        self.fxc.view.play.rec = true;
+        for c in [c0, c5] {
+            self.fxc_act(Act::Hear(Hear::Hold(c)));
+            see(self, Some(c));
+            self.fxc_act(Act::Hear(Hear::Off));
+            see(self, None);
+        }
+        let n = cp_fxcview::chordpad::LENS[usize::from(self.fxc.view.play.len)];
+        out.push(("rec", list(self) == [(c0.d, n), (c5.d, n)]));
+        // Un accord de la ligne : on l'entend, il ne s'ecrit pas.
+        self.fxc_act(Act::Hear(Hear::Cell(1)));
+        out.push(("cell", see(self, Some(c5.long(n)))));
+        self.fxc_act(Act::Hear(Hear::Off));
+        out.push(("once", see(self, None) && list(self).len() == 2));
+        self.fxc.view.play.rec = false;
+        // GLOBAL : une autre piste la suit, la montre, l'edite.
+        click(self, P::Global);
+        out.push((
+            "global",
+            self.fxc
+                .chords
+                .global
+                .as_ref()
+                .is_some_and(|g| g.guid == ga),
+        ));
+        let mut item = false;
+        if let Some((tb, gb)) = fresh(self) {
+            click(self, P::Start);
+            selftest_wait(|| zone(tb) > 0);
+            let own = list(self).is_empty();
+            click(self, P::From(true));
+            out.push(("follow", own && list(self) == [(c0.d, n), (c5.d, n)]));
+            let to = r
+                .xc_gmem(seq::GMEM)
+                .map_or(-1.0, |g| g.read(seq::zone(zone(tb)) + seq::Z_FOLLOW));
+            out.push(("told", to == zone(ta) as f64 && zone(ta) != zone(tb)));
+            let mut p = self
+                .fxc
+                .seq
+                .as_ref()
+                .map(chordui::prog_of)
+                .unwrap_or_default();
+            p.list.push(Chord::new(3, TRI, 8));
+            self.fxc_act(Act::Chords(Box::new(p)));
+            let count = Pattern::param_of(at::CHORDS + 2);
+            out.push((
+                "edit",
+                raw(ta, count) == Some(3.0) && raw(tb, count) == Some(0.0),
+            ));
+            // Le clip : les accords suivis, un item, sur la piste d'a cote ;
+            // sur la sienne, ses accords se taisent.
+            let take = Take {
+                chords: true,
+                looped: false,
+            };
+            let want = self
+                .chords_clip(&gb, &[0], take)
+                .map_or(0, |c| c.notes.len());
+            let got = self
+                .chords_insert(&[0], take, &ga, 0.0)
+                .and_then(|i| r.ed_notes(&i))
+                .map_or(0, |v| v.len());
+            item = want >= 9 && got == want;
+            out.push(("yields", {
+                self.chords_insert(&[0], take, &gb, 0.0);
+                raw(tb, seq::PLAYER) == Some(4.0) && raw(ta, seq::PLAYER) == Some(3.0)
+            }));
+            click(self, P::From(false));
+            out.push(("own", list(self).is_empty()));
+            for o in (0..r.xc_track_count()).filter_map(|i| r.xc_track_index(i)) {
+                r.xc_set_track_value(o, "I_SELECTED", (o == ta || o == tb) as u8 as f64);
+            }
+        }
+        out.push(("item", item));
+        self.fxc.dirty_at = None;
+        self.fxc.view.patch.on = patch;
+        self.fxc.view.layout = layout;
+        self.fxc.view.play.rec = rec;
+        self.fxc_arrive(prev.0, prev.1);
+        self.fxc.locked = prev.2;
+        r.main_on_command(40005);
+        self.chords_scan();
+        self.fxc_sync_tick(false);
+        let ok = out.iter().all(|o| o.1) && self.fxc.chords.global.is_none();
+        let list: Vec<String> = out
+            .iter()
+            .map(|(k, v)| format!("{k}={}", *v as u8))
+            .collect();
+        format!(
+            "chordpad {} {}",
+            if ok { "OK" } else { "FAIL" },
+            list.join(" ")
         )
     }
 

@@ -8,7 +8,7 @@
 //! (`View::landing`). Le menu d'une puce de pattern (« Send to Session ▸ »)
 //! passe par [`App::ses_free_slots`] et [`App::ses_put_pattern`].
 
-use cp_fxc::seqclip::{self, Pattern};
+use cp_fxc::seqclip::{self, Pattern, Take};
 use cp_fxc::slots::{FxKind, fx_kind};
 use cp_session::{Clip, Note};
 use cp_sessionview::Incoming;
@@ -43,9 +43,10 @@ impl App {
     /// Une charge au-dessus de la Session (point de sa fenetre) : la case ou
     /// elle arriverait s'eclaire, la pastille le dit.
     pub(crate) fn ses_carry_over(&mut self, p: &Payload, x: f32, y: f32) {
-        let Payload::Pattern { track, k } = p else {
+        let Payload::Pattern { track, ks, .. } = p else {
             return;
         };
+        let what = seqclip::clip_name(ks);
         let th = self.ses_theme();
         let home = self.ses_home(track);
         let cell = self.ses.view.landing(&self.ses.ses, &th, x, y, home);
@@ -57,9 +58,9 @@ impl App {
                     .cols
                     .get(c)
                     .map_or("", |c| c.track.name.as_str());
-                format!("Pattern {} \u{2192} {name} \u{00b7} {}", k + 1, s + 1)
+                format!("{what} \u{2192} {name} \u{00b7} {}", s + 1)
             }
-            None => format!("Pattern {}", k + 1),
+            None => what,
         };
         let inc = Incoming { x, y, label, cell };
         if self.ses.view.incoming.as_ref() != Some(&inc) {
@@ -79,13 +80,13 @@ impl App {
     /// Le lacher (point de la fenetre) : le pattern devient un clip dans la
     /// case montree. Vrai : la Session l'a pris (meme pour dire non).
     pub(crate) fn ses_carry_drop(&mut self, p: Payload, x: f32, y: f32) -> bool {
-        let Payload::Pattern { track, k } = p else {
+        let Payload::Pattern { track, ks, take } = p else {
             return false;
         };
         let th = self.ses_theme();
         let home = self.ses_home(&track);
         match self.ses.view.landing(&self.ses.ses, &th, x, y, home) {
-            Some((col, scene)) => match self.ses_put_pattern(&track, k, col, scene) {
+            Some((col, scene)) => match self.ses_put_pattern(&track, &ks, take, col, scene) {
                 Ok(m) | Err(m) => self.ses_say(m),
             },
             None => self.ses_say("Drop the pattern on a Session column"),
@@ -112,7 +113,7 @@ impl App {
     /// joue : le pattern courant par ses curseurs (ce qui joue a l'instant),
     /// les autres par ses donnees `@serialize` (le bloc `<JS_SER` de la
     /// chaine : une extension ne lit pas la memoire d'un JSFX).
-    fn ses_seq_pattern(&self, t: Tk, k: usize) -> Result<(Pattern, u8), String> {
+    pub(crate) fn ses_seq_pattern(&self, t: Tk, k: usize) -> Result<(Pattern, u8), String> {
         let r = self.r;
         let fx = (0..r.xc_fx_count(t))
             .find(|&i| fx_kind(&r.xc_fx_name(t, i)) == FxKind::Seq)
@@ -142,28 +143,25 @@ impl App {
             .ok_or_else(empty)
     }
 
-    /// Le pattern `k` (0-base) du sequenceur de la piste `track` devient un
-    /// clip MIDI dans la case libre (col, scene) : les notes d'un tour, sa
-    /// longueur, nomme « Pattern N ». Rend ce qu'il faut dire (pose ou non) :
-    /// l'appelant le dit dans sa vue.
+    /// Des patterns (0-base) du sequenceur de la piste `track` deviennent un
+    /// clip MIDI dans la case libre (col, scene) : leurs notes et leur
+    /// longueur (`chords_clip`), nomme « Pattern N ». Rend ce qu'il faut dire
+    /// (pose ou non) : l'appelant le dit dans sa vue.
     pub(crate) fn ses_put_pattern(
         &mut self,
         track: &str,
-        k: u8,
+        ks: &[u8],
+        take: Take,
         col: usize,
         scene: usize,
     ) -> Result<String, String> {
         let r = self.r;
-        let t = r
-            .xc_track(track)
-            .ok_or_else(|| "The pattern's track is gone".to_string())?;
-        let (pat, chan) = self.ses_seq_pattern(t, k as usize)?;
+        let out = self.chords_clip(track, ks, take)?;
         if self.ses.ses.cols.get(col).is_none_or(|c| c.held)
             || self.ses.ses.clip(col, scene).is_some()
         {
             return Err("That slot is not free".into());
         }
-        let out = seqclip::render(&pat, chan);
         // La mesure du projet (la Session ne l'a peut-etre pas encore lue).
         let (_, (num, den), _) = r.measure_at(r.cursor_position());
         let qpb = num.max(1) as f64 * 4.0 / den.max(1) as f64;
@@ -183,7 +181,7 @@ impl App {
         let count = notes.len();
         let id = self.ses.ses.fresh_id();
         let mut c = Clip::midi(id, out.beats / qpb, notes);
-        c.name = format!("Pattern {}", k + 1);
+        c.name = seqclip::clip_name(ks);
         self.ses.ses.put(col, scene, c);
         self.ses.ses.sel = (col, scene);
         let th = self.ses_theme();
@@ -199,9 +197,15 @@ impl App {
             self.ses_save_now();
         }
         self.ses.view.mark();
+        let to = self.ses_guid(col).unwrap_or_default();
+        let hush = if take.chords && self.chords_yield(track, &to) {
+            " \u{00b7} CHORDS off here: the clip plays them"
+        } else {
+            ""
+        };
         Ok(format!(
-            "Pattern {} \u{2192} {name} \u{00b7} scene {} ({count} notes)",
-            k + 1,
+            "{} \u{2192} {name} \u{00b7} scene {} ({count} notes){hush}",
+            seqclip::clip_name(ks),
             scene + 1
         ))
     }

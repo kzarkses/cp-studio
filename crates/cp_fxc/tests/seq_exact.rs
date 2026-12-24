@@ -1164,6 +1164,74 @@ fn a_held_pad_plays_its_chord() {
     assert_eq!(said[&(z + seq::Z_HELD)], 0.0 + pad.pack() + 1.0);
 }
 
+/// Un accord de la ligne qu'on ecoute sonne comme elle le joue, ses mains et
+/// son renversement compris ; un rang qui n'y est pas ne joue rien.
+#[test]
+fn a_chosen_chord_is_heard_as_the_line_plays_it() {
+    let Some(exe) = eelrun() else {
+        eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
+        return;
+    };
+    let mut list = vec![
+        Chord::new(0, 0, 16),
+        Chord::new(5, 1, 16),
+        Chord::new(2, 0, 16).at_inv(Some(2)),
+        Chord::new(6, 0, 16),
+    ];
+    list[3].spr = Some(cp_fxc::chords::Spread::Wide);
+    let prog = Prog {
+        on: true,
+        follow: Follow::Key,
+        list,
+        hands: 0,
+    };
+    let (mut p, _, key) = loop_of(&mut Lcg(9), &prog);
+    let h = Hands::default();
+    p.set_hands(&h);
+    let z = seq::zone(2);
+    let voices = key.voices(&prog.list, &h);
+    let mut lines = play_lines(&p, 12000.0, SB as u32, true);
+    lines.push(format!("run {}", 4 * SB));
+    let mut want = Vec::new();
+    let mut count = 0;
+    for i in [2usize, 0, 3, 7, 1] {
+        for (v, f) in [(-1.0 - i as f64, 0.8), (-1.0, 0.0)] {
+            let k = z + seq::Z_PADS + 2 + 2 * (count & 7);
+            count += 1;
+            lines.push(format!("gmem {k} {v} {f}"));
+            lines.push(format!("gmem {} {count}", z + seq::Z_PADS));
+            lines.push(format!("run {}", 4 * SB));
+        }
+        if let Some(c) = prog.list.get(i) {
+            let mut n = key.played(c, &voices[i], &h, 0);
+            n.sort_unstable();
+            want.push(n);
+        }
+    }
+    lines.push(format!(
+        "gprint {} {}",
+        z + seq::Z_HITS,
+        z + seq::Z_HITS + 6
+    ));
+    lines.push("sent".into());
+    let text = eel(&exe, "cells", &lines);
+    let notes = notes_of(&text);
+    let mut got: Vec<Vec<u8>> = Vec::new();
+    let mut last = -1;
+    for n in &notes {
+        if n.on != last {
+            got.push(Vec::new());
+            last = n.on;
+        }
+        got.last_mut().unwrap().push(n.pitch);
+    }
+    got.iter_mut().for_each(|g| g.sort_unstable());
+    assert_eq!(got, want);
+    assert!(notes.iter().all(|n| n.off.is_some()));
+    let by = format!("gmem {} = {}", z + seq::Z_HITS + 6, seq::BY_CELL);
+    assert!(text.lines().any(|l| l.trim() == by), "{by}");
+}
+
 /// Les douze touches donnent les douze pads, dans chaque gamme et chaque
 /// colonne.
 #[test]

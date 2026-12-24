@@ -134,11 +134,16 @@ pub fn lane(l: usize) -> Option<(f64, f64)> {
 
 /// Un bouton du sequenceur (son curseur) : LO et HI d'une voie dans ses
 /// bornes sures, la densite de TRIG au moins a 40 %, MUT peu (elle change
-/// les pas toute seule), une octave de transposition.
+/// les pas toute seule), une octave de transposition ; la tenue et la force
+/// des accords.
 pub fn seq(p: usize) -> Safe {
     use crate::seqclip::{GATE, OCT, TRIG, VEL};
-    if p == 9 {
-        return Safe::Range(0.25, 0.75);
+    match p {
+        9 => return Safe::Range(0.25, 0.75),
+        // Les accords : leur tenue et leur force s'entendent toujours.
+        252 => return Safe::Range(0.35, 1.0),
+        253 => return Safe::Range(0.45, 1.0),
+        _ => {}
     }
     let Some(q) = p.checked_sub(20).filter(|q| *q < 9 * 22) else {
         return Safe::Free;

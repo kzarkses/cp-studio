@@ -47,6 +47,7 @@ mod fxc;
 mod fxc_act;
 mod fxc_batch;
 mod fxc_capture;
+mod fxc_chords;
 mod fxc_convert;
 mod fxc_init;
 mod fxc_mods;

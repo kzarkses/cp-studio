@@ -27,8 +27,13 @@ use crate::App;
 pub(crate) enum Payload {
     /// Des effets du catalogue du navigateur (leurs rangs).
     Plugins(Vec<usize>),
-    /// Un pattern du sequenceur : la piste (GUID), son numero (0..15).
-    Pattern { track: String, k: u8 },
+    /// Des patterns du sequenceur, bout a bout : la piste (GUID), leurs
+    /// numeros (0..15), ce que le clip en prend.
+    Pattern {
+        track: String,
+        ks: Vec<u8>,
+        take: cp_fxc::seqclip::Take,
+    },
 }
 
 /// Une vue qui peut recevoir.

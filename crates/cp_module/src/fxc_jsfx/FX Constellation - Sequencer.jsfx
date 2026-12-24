@@ -1187,14 +1187,30 @@ function pd_tell(id, v, o, f) local(z c k p) (
   gmem[zp + 220] = c + 1;
 );
 
-function pd_apply(e) local(o) (
+// Une demande negative montre l'accord -v - 1 de la suite : ses notes sont
+// celles qu'il y joue. Rend l'accord, ou -1 s'il n'y est plus.
+function pd_chord(v, pb, tr) local(i) (
+  i = v < 0 ? -v - 1 : -1;
+  i >= ch_n ? -1 : (
+    i >= 0 ? ( v = CHV[i]; );
+    ch_unpack(v, 16);
+    i >= 0 ? (
+      memcpy(VOB + 16 * 8, VOB + i * 8, 8);
+      cv_play(16, tr);
+    ) : cv_one(16, pb, tr);
+    v;
+  );
+);
+
+function pd_apply(e) local(o v) (
   o = max(0, min(e[0], samplesblock - 1));
   e[3] > 0 ? (
-    ch_unpack(e[2], 16);
-    cv_one(16, VOB + 17 * 8, cp_tr);
-    cp_id = e[1]; cp_hold = e[2];
-    cp_strike(o, 16, e[3], -1);
-    pd_tell(e[1], e[2], o, e[3]);
+    v = pd_chord(e[2], VOB + 17 * 8, cp_tr);
+    v >= 0 ? (
+      cp_id = e[1]; cp_hold = v;
+      cp_strike(o, 16, e[3], -1);
+      pd_tell(e[1], v, o, e[3]);
+    );
   ) : (cp_hold >= 0 && e[1] == cp_id) ? (
     cp_kill(o);
     cp_hold = -1; cp_id = -2; ch_i = -1;
@@ -1215,9 +1231,8 @@ function pd_arp(o, id, v, f) local(k n e b) (
       k += 1;
     );
     ACN[0] = 0; cp_hold = -1; cp_id = -2; ch_i = -1;
+    f > 0 ? ( v = pd_chord(v, VOB + 17 * 8, 0); v < 0 ? ( f = 0; ); );
     f > 0 ? (
-      ch_unpack(v, 16);
-      cv_one(16, VOB + 17 * 8, 0);
       memcpy(VOB + 17 * 8, VOB + 16 * 8, 8);
       b = VOP + 16 * 10; k = 1;
       loop(b[0],
@@ -1239,14 +1254,16 @@ function pd_push(o, id, v, f) local(e) (
   );
 );
 
-// Ce que la fenetre demande : une file de huit, son compte en dernier.
+// Ce que la fenetre demande : une file de huit, son compte en dernier. Qui
+// appuie : -1 un pad, -3 un accord de la ligne qu'on ecoute (REC l'ignore).
 function pd_take() local(c k) (
   c = gmem[zp + 160];
   c < zp_pad ? ( zp_pad = c; );
   c > zp_pad + 8 ? ( zp_pad = c - 8; );
   while (zp_pad < c) (
     k = zp + 162 + (zp_pad & 7) * 2;
-    pd_push(0, -1, gmem[k], gmem[k + 1]);
+    gmem[k + 1] > 0 ? ( zp_id = gmem[k] < 0 ? -3 : -1; );
+    pd_push(0, zp_id, gmem[k], gmem[k + 1]);
     zp_pad += 1;
   );
 );

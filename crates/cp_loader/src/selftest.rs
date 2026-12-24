@@ -2742,6 +2742,9 @@ impl SelfTest {
                 act("ampsrc");
                 let st = out();
                 self.say(st.starts_with("ampsrc OK"), format!("AMP, CHORDS : {st}"));
+                act("chordpad");
+                let st = out();
+                self.say(st.starts_with("chordpad OK"), format!("CHORDS : {st}"));
                 act("batch");
                 let st = out();
                 self.say(st.starts_with("batch OK"), format!("Lots d'effets : {st}"));
