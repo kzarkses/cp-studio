@@ -11,6 +11,7 @@ use cp_ui::{Button, Ev, IconCache, Mods, Theme};
 
 use super::*;
 
+mod side;
 mod sidechain;
 
 /// Un moteur qui accepte tout et ne joue rien.
@@ -909,8 +910,11 @@ fn back_to_arrangement_s_allume_quand_la_session_tient_des_pistes() {
     let mut b = Bench::new(620, 300);
     b.draw(&mut v, &ses, &strips, 0);
     let th = Theme::dark(1.0);
-    let at = center(&v, &ses, &th, Hit::Tool(Tool::BackToArrange));
-    let idle = b.s.get(at.0 as i32, at.1 as i32);
+    let shown = |v: &View, ses: &Session| {
+        let l = v.layout(&th, 620.0, 300.0);
+        v.tools(ses, &l).iter().any(|t| t.0 == Tool::BackToArrange)
+    };
+    assert!(!shown(&v, &ses), "rien a rendre : il ne parait pas");
     assert_eq!(
         v.label(&ses, &strips, Hit::Tool(Tool::BackToArrange))
             .as_deref(),
@@ -922,8 +926,8 @@ fn back_to_arrangement_s_allume_quand_la_session_tient_des_pistes() {
         plays: vec![],
     });
     b.shot(&mut v, &ses, &strips, 0, "15_arrangement_tu");
-    let lit = b.s.get(at.0 as i32, at.1 as i32);
-    assert_ne!(idle, lit, "le bouton ne change pas");
+    assert!(shown(&v, &ses));
+    center(&v, &ses, &th, Hit::Tool(Tool::BackToArrange));
     assert!(
         v.label(&ses, &strips, Hit::Tool(Tool::BackToArrange))
             .is_some_and(|t| t.contains("1 track(s)"))

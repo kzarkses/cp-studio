@@ -31,6 +31,8 @@ mod osc;
 mod patch;
 mod roll;
 mod seqpats;
+mod solo;
+mod topbar;
 
 struct Bench {
     s: Surface,

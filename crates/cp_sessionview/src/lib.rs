@@ -11,6 +11,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
+pub mod bar;
 pub mod dev;
 mod draw;
 pub mod ear;
@@ -38,12 +39,15 @@ pub enum Tool {
     Capture,
     ArrangeRec,
     BackToArrange,
-    Help,
+    /// « ... » : ce qui ne tient pas dans la barre, et la vue.
+    More,
 }
 
 /// Les parties d'une tranche de mixage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
+    /// Le nom du master, a la place d'une entree.
+    Title,
     Input,
     MidiOut,
     /// Un endroit vide de la tranche : un clic choisit la piste.
@@ -97,6 +101,8 @@ pub enum Hit {
     Pop(u32),
     Tool(Tool),
     Header(usize),
+    /// La ligne de couleur en haut d'une colonne : un clic la choisit.
+    Tint(usize),
     Arm(usize),
     /// Une case : `strip` = sa bande gauche (lancer, arreter, enregistrer).
     Cell {
@@ -121,6 +127,8 @@ pub enum Hit {
 /// Une tranche de mixage, lue de REAPER par le module.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Strip {
+    /// Celle du master : la derniere, sous les scenes.
+    pub master: bool,
     /// Le volume (gain lineaire, 1 = 0 dB).
     pub vol: f64,
     /// -1..1.
@@ -180,6 +188,14 @@ pub enum Land {
     Send { dest: usize },
     /// Ca tournerait en rond.
     Loop { dest: usize },
+}
+
+/// Ce qu'on colore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paint {
+    Track(usize),
+    Cell { col: usize, scene: usize },
+    Scene(usize),
 }
 
 /// Ce que le module doit faire.
@@ -482,6 +498,21 @@ pub enum Act {
     /// La croix d'un onglet du docker (ou le bouton du milieu sur lui) :
     /// fermer sa vue.
     DockClose(usize),
+    /// « ... » : ce que la barre ne montre pas, le master, les couleurs.
+    MoreMenu {
+        x: f32,
+        y: f32,
+    },
+    MasterMenu {
+        x: f32,
+        y: f32,
+    },
+    /// La palette, sous la souris.
+    Colors {
+        what: Paint,
+        x: f32,
+        y: f32,
+    },
     /// Le menu de la vue (ou elle vit), sous la souris.
     ViewMenu {
         x: f32,
@@ -491,6 +522,8 @@ pub enum Act {
 
 /// Les boutons a droite du fader, de haut en bas.
 pub const FADER_BUTTONS: [Part; 5] = [Part::Arm, Part::Monitor, Part::Mute, Part::Solo, Part::Auto];
+/// Ceux du master.
+pub const MASTER_BUTTONS: [Part; 2] = [Part::Mute, Part::Auto];
 
 /// Les mesures de la maquette (a 96 DPI).
 pub mod geo {
@@ -499,7 +532,11 @@ pub mod geo {
     pub const GUTTER: f32 = 26.0;
     /// La gouttiere quand une scene a un nom.
     pub const GUTTER_NAMED: f32 = 96.0;
+    /// Avec le master dessous.
+    pub const MASTER_W: f32 = 78.0;
     pub const COL_W: f32 = 108.0;
+    /// La prise de la ligne de couleur d'une colonne.
+    pub const TINT: f32 = 7.0;
     pub const GAP: f32 = 3.0;
     pub const CELL_H: f32 = 30.0;
     pub const STRIP_W: f32 = 18.0;
@@ -877,7 +914,31 @@ impl View {
             }
             _ => None,
         }
-        .filter(|(c, _)| ses.cols.get(*c).is_some_and(|k| !k.held))
+        .filter(|(c, _)| Some(*c) == self.master_col() || ses.cols.get(*c).is_some_and(|k| !k.held))
+    }
+
+    /// Le rang de la tranche du master, s'il est montre.
+    pub fn master_col(&self) -> Option<usize> {
+        self.shapes.iter().rposition(|g| g.master)
+    }
+
+    /// Le x d'une tranche : le master vit sous les scenes.
+    pub(crate) fn strip_x(&self, l: &Layout, col: usize) -> Option<f32> {
+        if Some(col) == self.master_col() {
+            return Some(0.0);
+        }
+        self.col_x(l, col)
+    }
+
+    /// La mise en page vue d'une tranche : la largeur du master est a lui.
+    pub(crate) fn strip_layout(&self, l: &Layout, col: usize) -> Layout {
+        if Some(col) != self.master_col() {
+            return *l;
+        }
+        Layout {
+            col_w: l.gutter - l.gap,
+            ..*l
+        }
     }
 
     pub fn layout(&self, th: &Theme, w: f32, h: f32) -> Layout {
@@ -903,9 +964,17 @@ impl View {
         let stop_y = scroll_y - k(geo::STOP_H);
         let cell_h = k(self.cell_h);
         let grid_h = (stop_y - grid_y).max(0.0);
-        let col_w = k(self.col_w);
         let gap = k(geo::GAP);
         let gutter = k(self.gutter_w);
+        let mut col_w = k(self.col_w);
+        // Une vue etroite montre des colonnes entieres : la largeur voulue
+        // s'ajuste un peu, aucune piste n'est coupee au bord.
+        let room = w - gutter;
+        let n = (room / (col_w + gap)).round().max(1.0);
+        let tracks = self.shapes.iter().filter(|g| !g.master).count();
+        if n <= 5.0 && tracks as f32 >= n {
+            col_w = (room / n).floor() - gap;
+        }
         let cols_vis = (((w - gutter) / (col_w + gap)).floor() as usize).max(1);
         let rows_vis = ((grid_h / cell_h).floor() as usize).max(1);
         Layout {
@@ -936,7 +1005,9 @@ impl View {
             return None;
         }
         let k = col - self.scroll_col;
-        (k < l.cols_vis + 1).then_some(l.gutter + k as f32 * (l.col_w + l.gap))
+        let x = l.gutter + k as f32 * (l.col_w + l.gap);
+        // (Un filet de colonne au bord n'est pas une colonne.)
+        (k <= l.cols_vis && (k == 0 || x < l.w - (8.0 * l.s))).then_some(x)
     }
 
     pub fn row_y(&self, l: &Layout, scene: usize) -> Option<f32> {
@@ -946,31 +1017,6 @@ impl View {
         let k = scene - self.scroll_row;
         let y = l.grid_y + k as f32 * l.cell_h;
         (y < l.stop_y).then_some(y)
-    }
-
-    /// Les boutons de la barre d'outils : (bouton, x, largeur).
-    pub fn tools(&self, l: &Layout) -> Vec<(Tool, f32, f32)> {
-        let s = l.s;
-        let b = (24.0 * s).round();
-        let wide = (56.0 * s).round();
-        let mut x = (6.0 * s).round();
-        let mut v = Vec::new();
-        for (t, w) in [
-            (Tool::Clock, wide),
-            (Tool::Quant, wide),
-            (Tool::Rec, wide),
-            (Tool::Overdub, b),
-            (Tool::StopAll, b),
-            (Tool::Panic, b),
-            (Tool::Capture, b),
-            (Tool::ArrangeRec, b),
-            (Tool::BackToArrange, b),
-        ] {
-            v.push((t, x, w));
-            x += w + (4.0 * s).round();
-        }
-        v.push((Tool::Help, l.w - b - (6.0 * s).round(), b));
-        v
     }
 
     /// Ce qui est sous le point (x, y).
@@ -983,7 +1029,7 @@ impl View {
         }
         if y < l.header_y {
             let by = (2.0 * l.s).round();
-            for (t, tx, tw) in self.tools(&l) {
+            for (t, tx, tw) in self.tools(ses, &l) {
                 if x >= tx && x < tx + tw && y >= by {
                     return Hit::Tool(t);
                 }
@@ -1017,10 +1063,12 @@ impl View {
             None
         };
         if y >= l.mixer_y {
-            let Some(c) = col.filter(|&c| c < ncols) else {
+            let master = self.master_col().filter(|_| x < l.gutter - l.gap);
+            let Some(c) = master.or(col.filter(|&c| c < ncols)) else {
                 return Hit::None;
             };
-            let cx = self.col_x(&l, c).unwrap_or(0.0);
+            let cx = self.strip_x(&l, c).unwrap_or(0.0);
+            let l = self.strip_layout(&l, c);
             return self.strip_hit(&l, c, x - cx, y - l.mixer_y);
         }
         if y < l.grid_y {
@@ -1028,7 +1076,10 @@ impl View {
                 Some(c) if c < ncols => {
                     let cx = self.col_x(&l, c).unwrap_or(0.0);
                     let r = (7.0 * l.s).round();
-                    if x > cx + l.col_w - 2.0 * r - (4.0 * l.s) {
+                    let held = ses.cols[c].held;
+                    if !held && y < l.header_y + (geo::TINT * l.s).round() {
+                        Hit::Tint(c)
+                    } else if x > cx + l.col_w - 2.0 * r - (4.0 * l.s) {
                         Hit::Arm(c)
                     } else {
                         Hit::Header(c)
@@ -1091,7 +1142,7 @@ impl View {
                         "Back to Arrangement: {n} track(s) silenced by the Session get their items back"
                     ),
                 },
-                Tool::Help => "Keys and gestures".into(),
+                Tool::More => "More".into(),
             },
             Hit::Header(c) => {
                 let col = ses.cols.get(c)?;
@@ -1106,6 +1157,7 @@ impl View {
                     }
                 }
             }
+            Hit::Tint(_) => "Track color".into(),
             Hit::Arm(_) => "Arm (Ctrl+Alt: only this column)".into(),
             Hit::Cell { col, scene, strip } => {
                 let st = ses.state(col, scene);
@@ -1157,6 +1209,7 @@ impl View {
             Hit::Ghost => "A new track".into(),
             Hit::Seam => "Drag: mixer height · double-click: default".into(),
             Hit::Strip(c, p) => match p {
+                Part::Title => "Master · right-click: menu".into(),
                 Part::Input => "Input".into(),
                 Part::MidiOut => "MIDI hardware output".into(),
                 Part::Body => return None,
@@ -1518,6 +1571,15 @@ impl View {
                 Hit::Cell { col, scene, .. } => Some(Act::CellMenu { col, scene, x, y }),
                 Hit::Scene(scene) => Some(Act::SceneMenu { scene, x, y }),
                 Hit::Header(col) => Some(Act::HeaderMenu { col, x, y }),
+                Hit::Tint(col) => Some(Act::Colors {
+                    what: Paint::Track(col),
+                    x,
+                    y,
+                }),
+                Hit::Strip(_, Part::Title) => Some(Act::MasterMenu { x, y }),
+                Hit::Strip(col, Part::Body) if Some(col) == self.master_col() => {
+                    Some(Act::MasterMenu { x, y })
+                }
                 Hit::Strip(col, Part::Auto) => Some(Act::AutoMenu { col, x, y }),
                 Hit::Strip(
                     col,
@@ -1563,7 +1625,7 @@ impl View {
                 Tool::Capture => Act::Capture,
                 Tool::ArrangeRec => Act::ArrangeRec,
                 Tool::BackToArrange => Act::BackToArrange,
-                Tool::Help => Act::Help { x, y: l.header_y },
+                Tool::More => Act::MoreMenu { x, y: l.header_y },
             }),
             Hit::Cell { col, scene, strip } => {
                 if strip {
@@ -1630,6 +1692,11 @@ impl View {
                 }
                 Some(Act::Select { col, scene })
             }
+            Hit::Tint(col) => Some(Act::Colors {
+                what: Paint::Track(col),
+                x,
+                y: l.header_y + (geo::TINT * l.s).round(),
+            }),
             Hit::Header(col) => {
                 if dbl {
                     self.drag = None;
@@ -1686,7 +1753,7 @@ impl View {
                 match p {
                     Part::Input => Some(Act::InputMenu { col, x, y }),
                     Part::MidiOut => Some(Act::MidiOutMenu { col, x, y }),
-                    Part::Body => Some(if mods.ctrl {
+                    Part::Body | Part::Title => Some(if mods.ctrl {
                         Act::ToggleTrack(col)
                     } else {
                         Act::SelectTrack(col)
@@ -2098,7 +2165,7 @@ impl View {
                     return None;
                 }
                 let to = match self.hit(ses, th, x, l.header_y + 1.0) {
-                    Hit::Header(c) | Hit::Arm(c) => c,
+                    Hit::Header(c) | Hit::Tint(c) | Hit::Arm(c) => c,
                     Hit::Ghost => ses.cols.len().saturating_sub(1),
                     _ => return None,
                 };
@@ -2243,7 +2310,7 @@ impl View {
     /// colonne : son en-tete, ses cases, sa tranche.
     pub fn col_under(&self, ses: &Session, th: &Theme, x: f32, y: f32) -> Option<usize> {
         let c = match self.hit(ses, th, x, y) {
-            Hit::Header(c) | Hit::Arm(c) | Hit::StopCol(c) | Hit::Strip(c, _) => c,
+            Hit::Header(c) | Hit::Tint(c) | Hit::Arm(c) | Hit::StopCol(c) | Hit::Strip(c, _) => c,
             Hit::Cell { col, .. } => col,
             _ => return None,
         };
@@ -2283,6 +2350,26 @@ impl View {
             return None;
         }
         Some((col, first_free(ses, col, scene)))
+    }
+
+    /// Ce que la touche C colore : ce qui est sous la souris (une case vide :
+    /// sa piste).
+    pub fn paint_under(&self, ses: &Session) -> Option<Paint> {
+        let track = |c: usize| {
+            let there = ses.cols.get(c).is_some_and(|k| !k.held);
+            there.then_some(Paint::Track(c))
+        };
+        match self.hover {
+            Hit::Cell { col, scene, .. } if ses.clip(col, scene).is_some() => {
+                Some(Paint::Cell { col, scene })
+            }
+            Hit::Cell { col, .. } => track(col),
+            Hit::Header(c) | Hit::Tint(c) | Hit::Arm(c) | Hit::StopCol(c) | Hit::Strip(c, _) => {
+                track(c)
+            }
+            Hit::Scene(s) => Some(Paint::Scene(s)),
+            _ => None,
+        }
     }
 
     /// Le clavier de l'ancienne Session. `None` : pas a elle (REAPER garde
@@ -2327,6 +2414,12 @@ impl View {
             DELETE => Some(Act::EraseSel),
             ESCAPE => Some(Act::Select { col: c, scene: s }),
             0x43 if m.ctrl && !m.shift => Some(Act::Copy),
+            // La touche C de REAPER (les couleurs) : ici, ce qui est sous la
+            // souris ; rien dessous, elle reste a REAPER.
+            0x43 if !(m.ctrl || m.shift || m.alt || m.win) => {
+                let (x, y) = self.mouse;
+                (self.paint_under(ses)).map(|what| Act::Colors { what, x, y })
+            }
             0x56 if m.ctrl && !m.shift => Some(Act::Paste),
             0x44 if m.ctrl && !m.shift => Some(Act::Duplicate),
             0x49 if m.ctrl && !m.shift => Some(Act::InsertScene(s + 1)),

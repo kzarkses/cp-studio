@@ -15,7 +15,10 @@ pub mod session;
 mod tests;
 pub mod time;
 
-pub use clip::{Audio, COLORS, Clip, Kind, Note, TempoMode, TempoWhy};
+pub use clip::{
+    Audio, Clip, Kind, Note, PALETTE, TempoMode, TempoWhy, color_chip, color_id, color_ok,
+    color_rgb,
+};
 pub use session::{
     AudioSrc, AudioView, CellState, ColRun, Column, Engine, Hush, Input, LaneClip, Motion, Play,
     Played, RecLive, RecPoll, SceneMeta, Session, Take, TrackInfo, Undone, unfold,
@@ -106,7 +109,7 @@ impl Session {
                 let Ok(s) = s.parse::<usize>() else { continue };
                 let m = session::SceneMeta {
                     name: n.unwrap_or("").trim().to_string(),
-                    color: c.parse::<u8>().ok().filter(|c| (1..=8).contains(c)),
+                    color: c.parse::<u8>().ok().filter(|c| color_ok(*c)),
                 };
                 if !m.name.is_empty() || m.color.is_some() {
                     self.scene_meta.insert(s, m);

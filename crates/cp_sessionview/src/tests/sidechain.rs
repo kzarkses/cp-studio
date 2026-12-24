@@ -10,7 +10,7 @@ use super::*;
 use crate::ear::{self, Bar, Heard, KeySet};
 
 /// Le theme de la maquette (celui de la machine de l'utilisateur).
-fn mock() -> Theme {
+pub(super) fn mock() -> Theme {
     Theme::reaper(1.0, &|k| {
         Some(match k {
             "genlist_bg" => (0x32, 0x32, 0x32),
@@ -25,7 +25,7 @@ fn mock() -> Theme {
     })
 }
 
-fn ours(kind: Kind, vals: [f64; 3]) -> FxRow {
+pub(super) fn ours(kind: Kind, vals: [f64; 3]) -> FxRow {
     let mut dials = dev::dials(kind, &|p| kind.norm_default(p));
     for (d, v) in dials.iter_mut().zip(vals) {
         d.v = v;
@@ -59,7 +59,7 @@ const KICK: Color = Color {
 };
 
 /// Les quatre pistes de la maquette : Kick, Bass, Keys, Hats.
-fn world(e: &mut Null) -> (Session, Vec<Strip>) {
+pub(super) fn world(e: &mut Null) -> (Session, Vec<Strip>) {
     let mut s = Session::new();
     let t = |g: &str, n: &str, c| track(g, n, Input::Midi(-1), Some(c));
     s.set_tracks(
@@ -147,13 +147,13 @@ fn world(e: &mut Null) -> (Session, Vec<Strip>) {
     (s, strips)
 }
 
-fn bench(w: i32, h: i32) -> Bench {
+pub(super) fn bench(w: i32, h: i32) -> Bench {
     let mut b = Bench::new(w, h);
     b.th = mock();
     b
 }
 
-fn ready(b: &mut Bench) -> (Null, Session, Vec<Strip>, View) {
+pub(super) fn ready(b: &mut Bench) -> (Null, Session, Vec<Strip>, View) {
     let mut e = Null { now: 0 };
     let (ses, strips) = world(&mut e);
     let mut v = View::new();

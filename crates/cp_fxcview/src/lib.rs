@@ -26,6 +26,7 @@ pub mod chordui;
 mod damage;
 mod devdisp;
 pub mod device;
+pub use device::solo_size;
 mod draw;
 pub mod kindui;
 pub mod modpop;
@@ -83,7 +84,7 @@ use cp_ui::{Button, Ev, Mods, Theme, vk};
 
 use crate::patch::ZONES;
 
-pub use build::{Item, Look, Ring, note_name};
+pub use build::{Item, Look, Ring, live_of, note_name};
 
 /// Un rectangle de la vue.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1303,6 +1304,8 @@ pub struct View {
     /// Les devices maison du panneau Effects (le choisi, la poignee tiree,
     /// leurs affichages).
     pub dev: device::Devs,
+    /// Un effet maison seul dans sa fenetre ([`View::solo`]).
+    pub(crate) solo: bool,
 }
 
 /// Les pistes dont la vue retient la voie ouverte.
@@ -1315,6 +1318,15 @@ impl Default for View {
 }
 
 impl View {
+    /// La vue d'UN effet maison dans sa fenetre (`device::solo`) : son
+    /// affichage, ses boutons, rien de la WorkStation autour.
+    pub fn solo() -> View {
+        View {
+            solo: true,
+            ..View::new()
+        }
+    }
+
     pub fn new() -> View {
         View {
             dock: DockTabs::new("FX Constellation"),
@@ -1388,6 +1400,7 @@ impl View {
             pats: seqpats::Pats::default(),
             play: chordpad::PadUi::default(),
             dev: device::Devs::default(),
+            solo: false,
         }
     }
 
@@ -2284,6 +2297,14 @@ impl View {
             self.cancel();
         }
         let c = self.hit(x, y);
+        // Un effet seul : le clic droit ouvre son menu, partout.
+        if self.solo && b == Button::Right {
+            let c = match c {
+                Ctl::FxSet(k, _) => Ctl::Knob(k),
+                c => c,
+            };
+            return Some(Act::Menu(c, x, y));
+        }
         // La fenetre d'un accord, ouverte : elle garde l'appui ou se ferme.
         if let Some(a) = self.chord_veil(&c, b) {
             return a;
@@ -3155,8 +3176,12 @@ impl View {
                 } else if let Some(a) = self.key_back(&ctl) {
                     Some(a)
                 } else {
-                    // Un clic sur un bouton module : sa fenetre.
-                    self.modpop_click(&ctl);
+                    // Un clic sur un bouton module : sa fenetre (un effet
+                    // seul n'en a pas : ses modulations se reglent dans la
+                    // WorkStation).
+                    if !self.solo {
+                        self.modpop_click(&ctl);
+                    }
                     None
                 }
             }

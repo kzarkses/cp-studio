@@ -299,6 +299,15 @@ fn resolve(slot: i32, chain: &Chain, ctx: &Ctx, plan: &mut Plan) -> Option<Resol
     }
 }
 
+/// Ou se lit la sortie d'une source sur cette chaine : (effet, curseur).
+/// Aucun : elle n'y est pas, ou elle arrive par un CC.
+pub fn output_of(slot: i32, chain: &Chain) -> Option<(usize, usize)> {
+    match resolve(slot, chain, &Ctx::default(), &mut Plan::default())?.src {
+        LSrc::Fx { fx, param } => Some((fx, param)),
+        LSrc::Midi { .. } => None,
+    }
+}
+
 /// Le neutre d'un lien : sa polarite propre, sinon celle de la source.
 fn link_center(r: &Resolved, pol: Option<crate::slots::Pol>) -> f64 {
     pol.map_or(r.center, |p| p.center())

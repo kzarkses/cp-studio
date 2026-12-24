@@ -13,6 +13,7 @@
 //! - les infobulles se cachent sur un clic ou quand la souris quitte leur
 //!   vue ([`crate::tip::police`]).
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use cp_sys::ui;
@@ -37,6 +38,8 @@ enum V {
     Ed,
     Gt,
     Br,
+    /// La fenetre d'un effet, par son rang.
+    Fx(usize),
 }
 
 const ALL: [V; 8] = [V::Ses, V::Fxc, V::Fxb, V::Smp, V::Hmy, V::Ed, V::Gt, V::Br];
@@ -45,8 +48,8 @@ const ALL: [V; 8] = [V::Ses, V::Fxc, V::Fxb, V::Smp, V::Hmy, V::Ed, V::Gt, V::Br
 pub(crate) struct PopWatch {
     /// Un bouton de la souris etait tenu au battement d'avant.
     down: bool,
-    /// Par vue : depuis quand la souris est loin de son menu.
-    far: [Option<Instant>; 8],
+    /// Par fenetre : depuis quand la souris est loin de son menu.
+    far: BTreeMap<isize, Instant>,
 }
 
 /// Un clic bien hors de toute vue : le popover qui le recoit se ferme.
@@ -79,6 +82,10 @@ impl App {
             V::Ed => Some((self.ed.win.as_ref()?.hwnd, self.ed.ph.pop.as_mut()?)),
             V::Gt => Some((self.gt.win.as_ref()?.hwnd, self.gt.ph.pop.as_mut()?)),
             V::Br => Some((self.view.as_ref()?.hwnd, self.bph.pop.as_mut()?)),
+            V::Fx(i) => {
+                let w = self.fxw.list.get_mut(i)?;
+                Some((w.hwnd, w.view.pop.as_mut()?))
+            }
         }
     }
 
@@ -93,6 +100,7 @@ impl App {
             V::Ed => self.ed_feed(ev),
             V::Gt => self.gtab_feed(ev),
             V::Br => self.feed(ev),
+            V::Fx(i) => self.fxw_feed(i, ev),
         }
     }
 
@@ -131,6 +139,10 @@ impl App {
                 self.browser.mark();
                 self.want_frames();
             }
+            V::Fx(i) => {
+                self.fxw.list[i].view.mark();
+                self.fxw_kick(i);
+            }
         }
     }
 
@@ -143,9 +155,10 @@ impl App {
         let (cx, cy) = ui::cursor_pos();
         let under = ui::window_at(cx, cy);
         crate::tip::police(click, under);
-        for (i, v) in ALL.into_iter().enumerate() {
+        let was = std::mem::take(&mut self.pw.far);
+        let fx = (0..self.fxw.list.len()).map(V::Fx);
+        for v in ALL.into_iter().chain(fx) {
             let Some((h, pop)) = self.pw_pop(v) else {
-                self.pw.far[i] = None;
                 continue;
             };
             let opened = pop.tick();
@@ -160,13 +173,13 @@ impl App {
                     dist(b, (cx - ox) as f32, (cy - oy) as f32) > FAR
                 });
             if far {
-                let since = *self.pw.far[i].get_or_insert_with(Instant::now);
+                let since = was.get(&h.0).copied().unwrap_or_else(Instant::now);
                 close |= since.elapsed().as_secs_f64() >= FAR_S;
-            } else {
-                self.pw.far[i] = None;
+                if !close {
+                    self.pw.far.insert(h.0, since);
+                }
             }
             if close {
-                self.pw.far[i] = None;
                 self.pw_feed(v, outside());
             } else if opened {
                 self.pw_redraw(v);

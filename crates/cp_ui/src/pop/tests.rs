@@ -502,3 +502,38 @@ fn a_finder_filters_as_you_type_and_picks() {
     p.layout(&th, &mut t, 500.0, 400.0);
     assert_eq!(tap(&mut p, Hit::Found(2)), Some(Out::Pick(99)));
 }
+
+#[test]
+fn a_menu_holds_swatches() {
+    let th = Theme::dark(1.0);
+    let mut t = text();
+    let e = vec![
+        Entry::item(1, "Rename"),
+        Entry::Colors {
+            base: 200,
+            colors: vec![(200, 40, 40); 24],
+            cols: 8,
+            on: Some(3),
+        },
+        Entry::item(2, "No color"),
+    ];
+    let mut p = Pop::menu(0, e, 20.0, 20.0);
+    p.layout(&th, &mut t, 400.0, 300.0);
+    // Trois rangees de huit, entre les deux choix, dans le menu.
+    let (a, b, z) = (
+        rect(&p, Hit::Swatch(200)),
+        rect(&p, Hit::Swatch(207)),
+        rect(&p, Hit::Swatch(223)),
+    );
+    let (top, low) = (rect(&p, Hit::Item(0, 0)), rect(&p, Hit::Item(0, 2)));
+    assert!(a.y == b.y && z.y > a.y && a.y >= top.bottom() && z.bottom() <= low.y);
+    let body = p.bounds().unwrap();
+    assert!(b.right() < body.right() && a.x > body.x);
+    draw(&p, &th, &mut t, 400, 300);
+    // Un clic rend son numero ; entre deux pastilles, rien.
+    p.event(&down(z.x + 4.0, z.cy()));
+    assert_eq!(p.event(&up(z.x + 4.0, z.cy())), Some(Out::Pick(223)));
+    let gap = a.right() + 2.0;
+    p.event(&down(gap, a.cy()));
+    assert_eq!(p.event(&up(gap, a.cy())), None);
+}

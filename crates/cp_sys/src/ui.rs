@@ -802,6 +802,13 @@ pub enum MenuEntry {
     Sep,
     /// Un sous-menu.
     Sub(String, Vec<MenuEntry>),
+    /// Des pastilles de couleur, huit par rangee : le choix `base` + leur
+    /// rang. `on` : celle d'aujourd'hui.
+    Colors {
+        base: u32,
+        colors: Vec<(u8, u8, u8)>,
+        on: Option<usize>,
+    },
 }
 
 impl MenuEntry {
@@ -818,6 +825,12 @@ impl MenuEntry {
             } => Entry::check(*id, text.clone(), *checked).enabled(*enabled),
             MenuEntry::Sep => Entry::Sep,
             MenuEntry::Sub(t, v) => Entry::sub(t.clone(), v.iter().map(|e| e.to_pop()).collect()),
+            MenuEntry::Colors { base, colors, on } => Entry::Colors {
+                base: *base,
+                colors: colors.clone(),
+                cols: 8,
+                on: *on,
+            },
         }
     }
 
@@ -826,6 +839,10 @@ impl MenuEntry {
         entries.iter().find_map(|e| match e {
             MenuEntry::Item { id: i, text, .. } if *i == id => Some(text.clone()),
             MenuEntry::Sub(_, v) => MenuEntry::text_of(v, id),
+            MenuEntry::Colors { base, colors, .. } => {
+                let c = colors.get(id.checked_sub(*base)? as usize)?;
+                Some(format!("{c:?}"))
+            }
             _ => None,
         })
     }

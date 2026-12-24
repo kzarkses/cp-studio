@@ -61,7 +61,7 @@ impl Reaper {
         )
     }
 
-    fn fb_master(&self) -> Option<P> {
+    pub(crate) fn fb_master(&self) -> Option<P> {
         type F = unsafe extern "C" fn(P) -> P;
         let f: F = self.fb(c"GetMasterTrack")?;
         // SAFETY: projet nul = courant.

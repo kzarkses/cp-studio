@@ -20,7 +20,7 @@
 
 use cp_fxc::model::pkey;
 use cp_fxc::slots::FxKind;
-use cp_fxc::srcamp::{self, Knobs, Stage, Tempo};
+use cp_fxc::srcamp::{self, Knobs, Stage};
 use cp_fxc::srcmod::AMP_KEY;
 use cp_fxcview::Ctl;
 use cp_fxcview::panels::SRC;
@@ -28,6 +28,7 @@ use cp_shape::Shape;
 use cp_sys::ui::MenuEntry;
 
 use crate::App;
+use crate::fxwin::tempo_of;
 
 impl App {
     /// Relit l'ampli dessine de la piste montree, son preset de depart et le
@@ -55,11 +56,7 @@ impl App {
             self.fxc.amp_preset = preset;
             changed = true;
         }
-        let (num, den, bpm) = r.time_sig_at(0.0);
-        let tempo = Tempo {
-            bpm: bpm.max(1.0),
-            bar: cp_shape::Clock::bar_of(num as f64, den as f64),
-        };
+        let tempo = tempo_of(&r);
         if tempo != self.fxc.amp_tempo {
             self.fxc.amp_tempo = tempo;
             changed = true;

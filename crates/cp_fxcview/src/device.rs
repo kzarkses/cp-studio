@@ -39,6 +39,11 @@ use crate::build::{
 use crate::devdisp::{self, In, MAXP};
 use crate::{Ctl, Data, FxRow, ParamRow, Pin, R, View};
 
+mod solo;
+
+pub(crate) use solo::page as solo_page;
+pub use solo::solo_size;
+
 /// L'etat des devices dans la vue.
 #[derive(Debug, Default)]
 pub struct Devs {
@@ -913,7 +918,11 @@ fn knob(b: &mut B, v: &View, d: &Data, m: &M, dv: &Dev, j: usize, r: R, hit: boo
             dim: !dv.f.enabled || !hit,
             face: crate::osc::Face::Dial,
         },
-        &param_tip(d, row, &ps, standby),
+        &if v.solo {
+            solo::tip(d, row, &ps)
+        } else {
+            param_tip(d, row, &ps, standby)
+        },
     );
 }
 

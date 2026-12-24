@@ -3453,7 +3453,57 @@ impl SelfTest {
                     "Session : la source pousse notre effet et le reglage du tiers qui la suit"
                         .to_string(),
                 );
-                return true;
+                self.keys_step = 8;
+                self.ui_at = Some(Instant::now());
+            }
+            // La fenetre d'un effet maison : ouverte, tournee, fermee (elle
+            // s'ouvre et se ferme au battement : un pas de temps entre deux).
+            s @ 8..=10 => {
+                if t < 0.5 {
+                    return false;
+                }
+                let step = ["a", "b", "c"][s as usize - 8];
+                r.ext_set(
+                    "CP_Studio",
+                    "selftest_session",
+                    &format!("win {step} {}", self.key_args),
+                    false,
+                );
+                act("_CPSTUDIO_SESSION_SELFTEST");
+                let st = r
+                    .ext_get("CP_Studio", "selftest_session")
+                    .unwrap_or_default();
+                let ok = |k: &str| st.split_whitespace().any(|w| w == format!("{k}=1"));
+                match s {
+                    8 => {
+                        self.say(
+                            ok("theirs"),
+                            format!("Session : un clic sur un effet tiers ouvre la fenetre de REAPER ; {st}"),
+                        );
+                        self.say(
+                            ok("master"),
+                            "Session : le master se regle, et se cache".to_string(),
+                        );
+                        self.say(
+                            ok("color"),
+                            "Session : une piste et une scene se colorent, un seul Ctrl+Z"
+                                .to_string(),
+                        );
+                    }
+                    9 => self.say(
+                        ok("open") && ok("knob"),
+                        format!("Session : un clic sur un des notres ouvre sa fenetre, un bouton s'y tourne en un pas ; {st}"),
+                    ),
+                    _ => {
+                        self.say(
+                            ok("closed"),
+                            "Session : un second clic ferme la fenetre".to_string(),
+                        );
+                        return true;
+                    }
+                }
+                self.keys_step = s + 1;
+                self.ui_at = Some(Instant::now());
             }
             _ => return true,
         }

@@ -124,6 +124,17 @@ impl Reaper {
     /// Les pistes du projet, d'un seul passage. `fx` : avec leurs effets
     /// (les tranches de mixage).
     pub fn session_tracks(&self, fx: bool) -> Vec<SessTrack> {
+        self.s_read(self.s_tracks(), fx)
+    }
+
+    /// Le master, lu comme une piste (son GUID : [`crate::fxb::MASTER`]).
+    pub fn session_master(&self, fx: bool) -> Option<SessTrack> {
+        let mut t = self.s_read(vec![self.fb_master()?], fx).pop()?;
+        t.guid = crate::fxb::MASTER.into();
+        Some(t)
+    }
+
+    fn s_read(&self, tracks: Vec<P>, fx: bool) -> Vec<SessTrack> {
         type Peak = unsafe extern "C" fn(P, i32) -> f64;
         type Instr = unsafe extern "C" fn(P) -> i32;
         type FxCount = unsafe extern "C" fn(P) -> i32;
@@ -135,7 +146,7 @@ impl Reaper {
         let fc = self.sf::<FxCount>(c"TrackFX_GetCount");
         let fname = self.sf::<FxName>(c"TrackFX_GetFXName");
         let fen = self.sf::<FxEn>(c"TrackFX_GetEnabled");
-        self.s_tracks()
+        tracks
             .into_iter()
             .enumerate()
             .map(|(i, tr)| {
@@ -249,18 +260,22 @@ impl Reaper {
         (newest, out)
     }
 
-    /// Les cretes seules (GUID, gauche, droite), piste par piste : ce que les
+    /// Les cretes seules (GUID, gauche, droite), piste par piste, le master en
+    /// dernier : ce que les
     /// vumetres lisent a chaque image.
     pub fn session_peaks(&self) -> Vec<(String, [f32; 2])> {
         type Peak = unsafe extern "C" fn(P, i32) -> f64;
         let Some(peak) = self.sf::<Peak>(c"Track_GetPeakInfo") else {
             return Vec::new();
         };
+        let master = (self.fb_master()).map(|m| (m, crate::fxb::MASTER.to_string()));
         self.s_tracks()
             .into_iter()
-            .map(|tr| {
+            .map(|tr| (tr, self.s_str(tr, "GUID").unwrap_or_default()))
+            .chain(master)
+            .map(|(tr, guid)| {
                 (
-                    self.s_str(tr, "GUID").unwrap_or_default(),
+                    guid,
                     // SAFETY: piste vivante (prise a l'instant) ; canaux 0 et 1.
                     unsafe { [peak(tr, 0) as f32, peak(tr, 1) as f32] },
                 )

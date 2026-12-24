@@ -26,6 +26,7 @@ use cp_fxc::key::{self, Field};
 use cp_sessionview::ear::{self, Bar, Follow, Heard, KeyEdit, KeySet, Span};
 use cp_sessionview::route::{self, Arrive, Room};
 use cp_sessionview::{Ears, FxRow, Hit, KeyRow, Part, SendRow, db_of, dev, vol_of};
+use cp_sys::fxb::MASTER;
 use cp_sys::fxc::Tk;
 use cp_sys::reaper::Reaper;
 use cp_sys::sess::SessTrack;
@@ -168,7 +169,7 @@ fn feeds(r: &Reaper, ws: &[Wire], cols: &[Option<Tk>]) -> Vec<Vec<usize>> {
 /// Un des notres ? Par son nom de REAPER ; renomme dans la chaine, par son
 /// fichier. (Le titre seul ne suffit pas : bien des tiers s'appellent
 /// « Compressor ».)
-fn kind_of(r: &Reaper, t: Tk, fx: usize, short: &str) -> Option<Kind> {
+pub(crate) fn kind_of(r: &Reaper, t: Tk, fx: usize, short: &str) -> Option<Kind> {
     if short.starts_with("CP - ") {
         return Kind::of_name(short);
     }
@@ -636,9 +637,7 @@ impl App {
         let ws = wires(&r);
         let sc = r.state_count();
         let folds = self.ses_folds().clone();
-        let guids: Vec<String> = (self.ses.ses.cols.iter())
-            .map(|c| c.track.guid.clone())
-            .collect();
+        let guids = self.ses_strip_guids();
         let tks: Vec<Option<Tk>> = guids.iter().map(|g| r.xc_track(g)).collect();
         self.ses.feeds = feeds(&r, &ws, &tks);
         let mut seen = std::mem::take(&mut self.ses.follow);
@@ -657,6 +656,8 @@ impl App {
                 let id = r.xc_fx_guid(t, fx).unwrap_or_default();
                 let kind = kind_of(&r, t, fx, &name);
                 let ears = match kind {
+                    // Aucun envoi n'arrive au master : rien a ecouter.
+                    _ if g == MASTER => Ears::None,
                     Some(k) if key::hears(k) => Ears::House,
                     Some(_) => Ears::None,
                     None if r.xc_fx_io(t, fx).is_some_and(|io| io.0 >= 4) => Ears::Pins,

@@ -22,10 +22,11 @@ use cp_abi::{
 use cp_gfx::IRect;
 use cp_session::clip::{LENGTHS, length_label};
 use cp_session::{
-    AudioSrc, COLORS, CellState, Clip, ClockMode, Engine, Hush, Input, Kind, LaneClip, Motion,
-    Quant, RecPoll, Session, TempoMode, TrackInfo, Undone,
+    AudioSrc, CellState, Clip, ClockMode, Engine, Hush, Input, Kind, LaneClip, Motion, Quant,
+    RecPoll, Session, TempoMode, TrackInfo, Undone,
 };
-use cp_sessionview::{Act, Hit, Strip, View, geo};
+use cp_sessionview::{Act, Hit, Paint, Strip, View, geo};
+use cp_sys::fxb::MASTER;
 use cp_sys::module::{AudioLoad, HostRef, key_event};
 use cp_sys::reaper::Reaper;
 use cp_sys::sess::{SessTrack, input_label, midi_out_label};
@@ -35,9 +36,11 @@ use cp_ui::pop::Pop;
 
 use crate::ask::Ask;
 
-mod key;
+pub(crate) mod key;
 mod mix;
+mod paint;
 mod pattern;
+mod test;
 
 use key::POP_KEY;
 
@@ -518,6 +521,8 @@ pub(crate) struct SPart {
     /// L'entree de chaque colonne (`I_RECINPUT`), le dernier message MIDI
     /// lu de l'historique de REAPER, l'heure de la derniere retombee.
     in_raw: Vec<i32>,
+    /// Le master se montre, sous les scenes (garde).
+    pub master: bool,
     midi_seq: i32,
     midi_t: Instant,
     /// Les departs deja vus (piste, frame, clip) : un depart neuf reprend la
@@ -558,6 +563,7 @@ impl SPart {
             place,
             cache: AudioCache::default(),
             strips: Vec::new(),
+            master: r.ext_get(SECTION, "ses_master").as_deref() != Some("0"),
             strip_fx: Vec::new(),
             at: Vec::new(),
             feeds: Vec::new(),
@@ -762,14 +768,16 @@ impl App {
     /// Les tranches, dans l'ordre des colonnes. `fx` : leurs effets aussi
     /// (d'office quand les colonnes ont change).
     fn ses_strips(&mut self, fx: bool) {
-        let cols = &self.ses.ses.cols;
-        let same = self.ses.at.len() == cols.len()
-            && (cols.iter().zip(&self.ses.at)).all(|(c, a)| self.r.xc_track(&c.track.guid) == a.t);
+        let guids = self.ses_strip_guids();
+        let same = self.ses.at.len() == guids.len()
+            && (guids.iter().zip(&self.ses.at)).all(|(g, a)| self.r.xc_track(g) == a.t);
         let fx = fx || !same;
+        let master = self.ses.master.then(|| self.r.session_master(fx)).flatten();
         let tr: HashMap<String, SessTrack> = self
             .r
             .session_tracks(fx)
             .into_iter()
+            .chain(master)
             .map(|t| (t.guid.clone(), t))
             .collect();
         // Les effets d'abord : les envois disent lequel les ecoute.
@@ -783,21 +791,37 @@ impl App {
                 }),
             }
         }
-        let mut strips = Vec::with_capacity(self.ses.ses.cols.len());
-        let mut ins = Vec::with_capacity(self.ses.ses.cols.len());
-        for (i, c) in self.ses.ses.cols.iter().enumerate() {
-            let Some(t) = tr.get(&c.track.guid) else {
+        let mut strips = Vec::with_capacity(guids.len());
+        let mut ins = Vec::with_capacity(guids.len());
+        for (i, g) in guids.iter().enumerate() {
+            let Some(t) = tr.get(g) else {
                 strips.push(Strip::default());
                 ins.push(-1);
                 continue;
             };
-            ins.push(t.input);
             let old = self.ses.strips.get(i);
+            if g == MASTER {
+                ins.push(-1);
+                strips.push(Strip {
+                    master: true,
+                    vol: t.vol,
+                    pan: t.pan,
+                    mute: t.mute,
+                    auto: t.auto,
+                    meter: t.peak,
+                    selected: t.selected,
+                    fx: old.map(|s| s.fx.clone()).unwrap_or_default(),
+                    ..Strip::default()
+                });
+                continue;
+            }
+            ins.push(t.input);
             // Les envois : ou ils vont, leur niveau, l'effet qui les ecoute.
-            let sends = (self.r.xc_track(&c.track.guid))
+            let sends = (self.r.xc_track(g))
                 .map(|tk| self.ses_send_rows(tk))
                 .unwrap_or_default();
             strips.push(Strip {
+                master: false,
                 sends,
                 vol: t.vol,
                 pan: t.pan,
@@ -982,7 +1006,7 @@ impl App {
         }
         // Les tranches : les vumetres a chaque battement, les effets moins
         // souvent.
-        let fx = self.ses.ticks % 15 == 0 || self.ses.strips.len() != self.ses.ses.cols.len();
+        let fx = self.ses.ticks % 15 == 0 || self.ses.strips.len() != self.ses_strip_guids().len();
         self.ses_strips(fx);
         self.ses_edit_guard();
         self.ses_midi_act();
@@ -1048,11 +1072,11 @@ impl App {
         self.ses_midi_act();
         let peaks: HashMap<String, [f32; 2]> = self.r.session_peaks().into_iter().collect();
         let mut changed = false;
-        for (i, c) in self.ses.ses.cols.iter().enumerate() {
+        for (i, g) in self.ses_strip_guids().iter().enumerate() {
             let Some(st) = self.ses.strips.get_mut(i) else {
                 break;
             };
-            let m = peaks.get(&c.track.guid).copied().unwrap_or([0.0; 2]);
+            let m = peaks.get(g).copied().unwrap_or([0.0; 2]);
             if m != st.meter {
                 st.meter = m;
                 changed = true;
@@ -1192,10 +1216,12 @@ impl App {
             Act::CellMenu { col, scene, x, y } => self.ses_cell_menu(col, scene, x, y),
             Act::HeaderMenu { col, x, y } => self.ses_header_menu(col, x, y),
             Act::SelectTrack(col) => {
-                if let Some(c) = self.ses.ses.cols.get(col) {
-                    r.select_only_track(&c.track.guid.clone());
+                if let Some(g) = self.ses_strip_guids().get(col) {
+                    r.select_only_track(g);
                 }
-                self.ses.ses.sel.0 = col;
+                if col < self.ses.ses.cols.len() {
+                    self.ses.ses.sel.0 = col;
+                }
             }
             Act::ToggleTrack(col) => {
                 if let Some(t) = self.ses_tk(col) {
@@ -1261,6 +1287,9 @@ impl App {
             Act::ArrangeRec => self.ses_arrange_rec(),
             Act::BackToArrange => self.ses_back_to_arrange(),
             Act::Help { x, y } => self.ses_help(x, y),
+            Act::MoreMenu { x, y } => self.ses_more_menu(x, y),
+            Act::MasterMenu { x, y } => self.ses_master_menu(x, y),
+            Act::Colors { what, x, y } => self.ses_color_menu(what, x, y),
             Act::NewTrack => {
                 self.ses_new_track(None);
                 self.ses_refresh_tracks();
@@ -1324,17 +1353,18 @@ impl App {
                 }
             }
             Act::SceneMenu { scene, x, y } => {
-                let items = [
-                    Some(item(5, "Rename the scene", false, true)),
-                    Some(item(6, "Scene color", false, true)),
+                let mut e =
+                    ui::flat_to_tree(&[Some(item(5, "Rename the scene", false, true)), None]);
+                e.extend(self.ses_color_rows(Paint::Scene(scene)));
+                e.extend(ui::flat_to_tree(&[
                     None,
                     Some(item(1, "Insert a scene above", false, true)),
                     Some(item(2, "Insert a scene below", false, true)),
                     Some(item(3, "Duplicate the scene", false, true)),
                     None,
                     Some(item(4, "Delete the scene", false, true)),
-                ];
-                let a = match self.ses_menu(x, y, &items) {
+                ]));
+                let a = match self.ses_tree(x, y, &e) {
                     1 => Some(Act::InsertScene(scene)),
                     2 => Some(Act::InsertScene(scene + 1)),
                     3 => Some(Act::DuplicateScene(scene)),
@@ -1347,27 +1377,10 @@ impl App {
                         }
                         None
                     }
-                    6 => {
-                        let cur = self.ses.ses.scene_color(scene);
-                        let mut items: Vec<Option<MenuItem<'_>>> = COLORS
-                            .iter()
-                            .enumerate()
-                            .map(|(i, (n, _))| {
-                                Some(item(i as u32 + 1, n, cur == Some(i as u8 + 1), true))
-                            })
-                            .collect();
-                        items.push(None);
-                        items.push(Some(item(100, "No color", cur.is_none(), true)));
-                        let c = self.ses_menu(x, y, &items);
-                        if c > 0 {
-                            self.ses
-                                .ses
-                                .set_scene_color(scene, (c <= 8).then_some(c as u8));
-                            self.ses.view.mark();
-                        }
+                    k => {
+                        self.ses_color_pick(Paint::Scene(scene), k);
                         None
                     }
-                    _ => None,
                 };
                 if let Some(a) = a {
                     self.ses_act(a);
@@ -1550,6 +1563,7 @@ impl App {
         {
             Hit::Cell { col, .. }
             | Hit::Header(col)
+            | Hit::Tint(col)
             | Hit::Arm(col)
             | Hit::StopCol(col)
             | Hit::Strip(col, _) => col,
@@ -1605,8 +1619,17 @@ impl App {
     }
 
     fn ses_guid(&self, col: usize) -> Option<String> {
+        if self.ses.master && col == self.ses.ses.cols.len() {
+            return Some(MASTER.into());
+        }
         let c = self.ses.ses.cols.get(col)?;
         (!c.held).then(|| c.track.guid.clone())
+    }
+
+    /// Les pistes des tranches : celles des colonnes, puis le master.
+    fn ses_strip_guids(&self) -> Vec<String> {
+        let cols = self.ses.ses.cols.iter().map(|c| c.track.guid.clone());
+        cols.chain(self.ses.master.then(|| MASTER.into())).collect()
     }
 
     fn ses_refresh_tracks(&mut self) {
@@ -2364,10 +2387,14 @@ impl App {
             Kind::Midi(_) => (TempoMode::Repitch, true),
         };
         let len_txt = format!("Length: {} bar(s)...", length_label(clip.bars));
-        let items = [
+        let mut e = ui::flat_to_tree(&[
             Some(item(1, "Edit in the Editor", false, true)),
             Some(item(2, "Rename clip...", false, true)),
-            Some(item(3, "Color...", false, true)),
+            None,
+        ]);
+        e.extend(self.ses_color_rows(Paint::Cell { col, scene }));
+        e.extend(ui::flat_to_tree(&[
+            None,
             Some(item(4, &len_txt, false, true)),
             Some(item(5, "Time signature...", false, true)),
             None,
@@ -2427,8 +2454,8 @@ impl App {
             None,
             Some(item(30, "Stop this track", false, true)),
             Some(item(31, "Clear cell", false, true)),
-        ];
-        let k = self.ses_menu(x, y, &items);
+        ]));
+        let k = self.ses_tree(x, y, &e);
         let mut changed = true;
         match k {
             1 => {
@@ -2439,23 +2466,6 @@ impl App {
                 if let Some(v) = self.ses_ask("Rename clip", &clip.name) {
                     if let Some(c) = self.ses.ses.clip_mut(col, scene) {
                         c.name = v.trim().to_string();
-                    }
-                }
-            }
-            3 => {
-                let mut items: Vec<Option<MenuItem<'_>>> = COLORS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (n, _))| {
-                        Some(item(i as u32 + 1, n, clip.color == Some(i as u8 + 1), true))
-                    })
-                    .collect();
-                items.push(None);
-                items.push(Some(item(100, "Track color", clip.color.is_none(), true)));
-                let c = self.ses_menu(x, y, &items);
-                if c > 0 {
-                    if let Some(cl) = self.ses.ses.clip_mut(col, scene) {
-                        cl.color = (c <= 8).then_some(c as u8);
                     }
                 }
             }
@@ -2565,7 +2575,10 @@ impl App {
                 self.ses_with(|s, e| s.overdub_cell(e, col, scene));
                 changed = false;
             }
-            _ => changed = false,
+            k => {
+                self.ses_color_pick(Paint::Cell { col, scene }, k);
+                changed = false;
+            }
         }
         if changed {
             self.ses_with(|s, e| s.clip_changed(e, col, scene));
@@ -2609,18 +2622,18 @@ impl App {
             }
             return;
         }
-        let mut items = vec![
-            Some(item(1, "Rename track...", false, true)),
-            Some(item(2, "Hide this column", false, true)),
-            None,
-        ];
+        let mut e = ui::flat_to_tree(&[Some(item(1, "Rename track...", false, true)), None]);
+        e.extend(self.ses_color_rows(Paint::Track(col)));
+        let mut items = vec![None];
         for (i, m) in Motion::ALL.iter().enumerate() {
             items.push(Some(item(10 + i as u32, m.label(), c.motion == *m, true)));
         }
         items.push(None);
+        items.push(Some(item(2, "Hide this column", false, true)));
         items.push(Some(item(3, "Show every hidden column", false, true)));
         items.push(Some(item(4, "Delete this track", false, true)));
-        let k = self.ses_menu(x, y, &items);
+        e.extend(ui::flat_to_tree(&items));
+        let k = self.ses_tree(x, y, &e);
         let r = self.r;
         match k {
             1 => self.ses_rename_track(col),
@@ -2649,7 +2662,7 @@ impl App {
                 }
                 self.ses.ses.dirty += 1;
             }
-            _ => {}
+            k => self.ses_color_pick(Paint::Track(col), k),
         }
     }
 
@@ -2793,7 +2806,10 @@ impl App {
         ];
         let r = self.r;
         match self.ses_menu(x, y, &items) {
-            1 => r.track_fx_show(&g, fx as i32),
+            1 => match self.dev_now(col, shown) {
+                Some((_, d)) if d.kind.is_some() => self.fxw_show(&g, &d.id),
+                _ => r.track_fx_show(&g, fx as i32),
+            },
             2 => return self.ses_fx_bypass(col, shown),
             3 => return self.ses_fx_remove(col, shown),
             4 => r.track_fx_chain(&g),
@@ -2805,6 +2821,7 @@ impl App {
 
     fn ses_help(&mut self, x: f32, y: f32) {
         let lines = [
+            "Right click, C, or a track's color line: colors",
             "Cell, left strip: launch / stop / record (armed track)",
             "Cell: click to edit, drag to move (Ctrl: copy), Alt+click: erase",
             "Drag a cell out of the window: into the arrangement",
@@ -3376,6 +3393,11 @@ impl App {
         }
         if let Some(what) = prev.strip_prefix("key ") {
             let out = self.ses_key_selftest(what);
+            r.ext_set(SECTION, "selftest_session", &out, false);
+            return;
+        }
+        if let Some(what) = prev.strip_prefix("win ") {
+            let out = self.ses_win_selftest(what);
             r.ext_set(SECTION, "selftest_session", &out, false);
             return;
         }

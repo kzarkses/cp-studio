@@ -2,13 +2,13 @@
 
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color, hex, rgb};
-use cp_session::{CellState, ClockMode, Kind, Session};
+use cp_session::{CellState, Kind, Session};
 use cp_ui::paint::rrect;
 use cp_ui::tokens::{Role, shift};
 use cp_ui::{Icon, IconCache, Theme, Tokens};
 
 use crate::strip::track_color;
-use crate::{Drag, Hit, Land, Layout, Strip, Tool, View};
+use crate::{Drag, Hit, Land, Layout, Strip, View};
 
 /// Les couleurs d'etat de la Session.
 pub struct Ink;
@@ -47,6 +47,8 @@ impl View {
         self.set_strips(strips);
         self.gutter_w = if ses.scene_meta.values().any(|m| !m.name.is_empty()) {
             crate::geo::GUTTER_NAMED
+        } else if self.master_col().is_some() {
+            crate::geo::MASTER_W
         } else {
             crate::geo::GUTTER
         };
@@ -89,132 +91,6 @@ impl View {
         }
     }
 
-    fn draw_toolbar(
-        &self,
-        cv: &mut Canvas<'_>,
-        text: &mut TextCache,
-        icons: &mut IconCache,
-        th: &Theme,
-        ses: &Session,
-        l: &Layout,
-        t: f64,
-    ) {
-        let s = l.s;
-        cv.fill_rect(0.0, 0.0, l.w, l.header_y, th.bar);
-        cv.fill_rect(0.0, l.header_y - 1.0, l.w, 1.0, th.seam);
-        let by = (3.0 * s).round();
-        let bh = l.header_y - 2.0 * by;
-        let r = (4.0 * s).round();
-        let isz = (14.0 * s).round() as u16;
-        let font = th.font_small();
-        let any_rec = ses.cols.iter().any(|c| c.run.rec.is_some());
-        let any_dub = ses.cols.iter().any(|c| c.run.dub.is_some());
-        for (tool, x, bw) in self.tools(l) {
-            let hov = self.hover == Hit::Tool(tool);
-            let on = match tool {
-                Tool::Clock => ses.clock == ClockMode::Follow,
-                Tool::Overdub => any_dub,
-                Tool::ArrangeRec => ses.arr_rec,
-                // Des pistes tues par la Session : le retour est possible.
-                Tool::BackToArrange => !ses.hushed.is_empty(),
-                _ => false,
-            };
-            let bg = if on {
-                th.sel
-            } else if hov {
-                th.hover
-            } else {
-                th.bar
-            };
-            cv.fill_round_rect(x, by, bw, bh, r, bg);
-            let ic = |c: Color| c;
-            let fg = if on { th.text } else { th.text_dim };
-            match tool {
-                Tool::Clock => {
-                    let label = match ses.clock {
-                        ClockMode::Free => "Free",
-                        ClockMode::Follow => "Follow",
-                    };
-                    text.draw_in(cv, font, x, by, bw, bh, label, fg, Align::Center);
-                }
-                Tool::Quant => {
-                    text.draw_in(
-                        cv,
-                        font,
-                        x,
-                        by,
-                        bw,
-                        bh,
-                        &format!("Q {}", ses.q.label()),
-                        fg,
-                        Align::Center,
-                    );
-                }
-                Tool::Rec => {
-                    text.draw_in(
-                        cv,
-                        font,
-                        x,
-                        by,
-                        bw,
-                        bh,
-                        &format!("Rec {}", ses.rec_bars),
-                        fg,
-                        Align::Center,
-                    );
-                }
-                _ => {
-                    let (icon, c) = match tool {
-                        Tool::Overdub => {
-                            (Icon::CirclePlus, if any_dub { hex(Ink::DUB) } else { fg })
-                        }
-                        Tool::StopAll => (Icon::Stop, fg),
-                        Tool::Panic => (Icon::Zap, fg),
-                        Tool::Capture => (Icon::Camera, fg),
-                        Tool::ArrangeRec => (
-                            Icon::Circle,
-                            if any_rec && (t * 2.0).fract() < 0.5 {
-                                hex(Ink::REC)
-                            } else {
-                                fg
-                            },
-                        ),
-                        Tool::BackToArrange => (
-                            Icon::Reverse,
-                            if ses.hushed.is_empty() {
-                                fg
-                            } else {
-                                hex(Ink::QUEUE)
-                            },
-                        ),
-                        _ => (Icon::Help, fg),
-                    };
-                    let ix = x + (bw - isz as f32) * 0.5;
-                    let iy = by + (bh - isz as f32) * 0.5;
-                    icons.draw(cv, icon, ix, iy, isz, ic(c), false);
-                }
-            }
-        }
-        // Le tempo, a droite des boutons.
-        let tx = self
-            .tools(l)
-            .iter()
-            .find(|t| t.0 == Tool::BackToArrange)
-            .map_or(0.0, |t| t.1 + t.2 + (10.0 * s).round());
-        let bpm = format!("{:.1} BPM", ses.bpm);
-        text.draw_in(
-            cv,
-            th.font_small(),
-            tx,
-            by,
-            (90.0 * s).round(),
-            bh,
-            &bpm,
-            th.text_faint,
-            Align::Left,
-        );
-    }
-
     fn draw_headers(
         &self,
         cv: &mut Canvas<'_>,
@@ -237,7 +113,8 @@ impl View {
             }
             // La piste choisie dans REAPER s'eclaire (comme sa tranche).
             let sel = strips.get(i).is_some_and(|st| st.selected);
-            let hov = self.hover == Hit::Header(i);
+            let tint = self.hover == Hit::Tint(i);
+            let hov = tint || self.hover == Hit::Header(i);
             let up = if sel {
                 12
             } else if hov {
@@ -255,7 +132,9 @@ impl View {
             } else {
                 tk.c.dim_line
             };
-            cv.fill_rect(x, y, l.col_w, (3.0 * s).round(), line);
+            // (Sous la souris, elle s'epaissit : un clic la choisit.)
+            let thick = if tint { crate::geo::TINT } else { 3.0 };
+            cv.fill_rect(x, y, l.col_w, (thick * s).round(), line);
             let name = if c.held { "—" } else { c.track.name.as_str() };
             let pad = (6.0 * s).round();
             let r = (5.0 * s).round();
@@ -347,8 +226,8 @@ impl View {
             // Sa couleur : un trait au bord et le triangle teinte.
             let col = ses
                 .scene_color(scene)
-                .and_then(|c| cp_session::COLORS.get(c as usize - 1))
-                .map(|c| rgb(c.1.0, c.1.1, c.1.2));
+                .and_then(cp_session::color_rgb)
+                .map(|(r, g, b)| rgb(r, g, b));
             if let Some(c) = col {
                 cv.fill_rect(0.0, y + 1.0, (3.0 * s).round(), l.cell_h - 2.0, c);
             }

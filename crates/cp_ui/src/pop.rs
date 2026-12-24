@@ -84,6 +84,15 @@ pub enum Entry {
         icon: Option<Icon>,
         entries: Vec<Entry>,
     },
+    /// Des pastilles de couleur, a meme le menu : un clic rend `base` + le
+    /// rang de la pastille (`Pick`).
+    Colors {
+        base: u32,
+        colors: Vec<(u8, u8, u8)>,
+        cols: usize,
+        /// Celle d'aujourd'hui.
+        on: Option<usize>,
+    },
 }
 
 /// Un choix de menu.
@@ -911,6 +920,15 @@ impl Pop {
                     lv.rows = rows.iter().map(|r| r.shift(y).with_x(x)).collect();
                     self.bodies.push(lv.r);
                     for (k, r) in lv.rows.iter().enumerate() {
+                        if let Entry::Colors {
+                            base, colors, cols, ..
+                        } = &lv.entries[k]
+                        {
+                            for i in 0..colors.len() {
+                                let c = chip_rect(&tk, *r, *cols, i);
+                                self.hits.push((c, Hit::Swatch(base + i as u32)));
+                            }
+                        }
                         let pickable = match &lv.entries[k] {
                             Entry::Item(i) => i.enabled,
                             Entry::Sub { .. } => true,
@@ -1441,6 +1459,9 @@ impl Pop {
                 if !self.armed && !self.moved {
                     return None;
                 }
+                if let Hit::Swatch(id) = h {
+                    return Some(Out::Pick(id));
+                }
                 let Hit::Item(li, k) = h else { return None };
                 match levels.get(li).and_then(|l| l.entries.get(k)) {
                     Some(Entry::Item(i)) if i.enabled => Some(Out::Pick(i.id)),
@@ -1641,6 +1662,19 @@ impl Pop {
                     for (k, (e, r)) in lv.entries.iter().zip(&lv.rows).enumerate() {
                         let hot = lv.hot == Some(k) || self.hover == Hit::Item(li, k);
                         draw_entry(cv, text, icons, &p, e, *r, hot, col);
+                        if let Entry::Colors {
+                            base,
+                            colors,
+                            cols,
+                            on,
+                        } = e
+                        {
+                            for (i, &c) in colors.iter().enumerate() {
+                                let hot = self.hover == Hit::Swatch(base + i as u32);
+                                let r = chip_rect(&p.tk, *r, *cols, i);
+                                swatch(cv, &p, r, c, *on == Some(i), hot);
+                            }
+                        }
                     }
                 }
             }
@@ -1804,24 +1838,9 @@ impl Pop {
                         continue;
                     }
                     let k = id as usize - 1;
-                    let Some(&(cr, cg, cb)) = colors.get(k) else {
-                        continue;
-                    };
-                    let c = cp_gfx::rgb(cr, cg, cb);
-                    let on = *cur == Some(k);
-                    if on || hot {
-                        let g = tk.s(2.0);
-                        rrect(
-                            cv,
-                            sr.x - g,
-                            sr.y - g,
-                            sr.w + 2.0 * g,
-                            sr.h + 2.0 * g,
-                            tk.r.ctl + g,
-                            if on { p.bright } else { p.dim },
-                        );
+                    if let Some(&c) = colors.get(k) {
+                        swatch(cv, &p, *sr, c, *cur == Some(k), hot);
                     }
-                    rrect(cv, sr.x, sr.y, sr.w, sr.h, tk.r.ctl, c);
                 }
             }
         }
@@ -2432,6 +2451,8 @@ fn menu_size(th: &Theme, text: &mut TextCache, entries: &[Entry]) -> (f32, f32, 
             Entry::Sub { text: t, .. } => text.measure_t(f.font, t, f.track) + tk.s(24.0),
             Entry::Head(t) => text.measure_t(head_f.font, &t.to_uppercase(), head_f.track),
             Entry::Sep => 0.0,
+            // Les pastilles prennent la place des icones aussi.
+            Entry::Colors { cols, .. } => *cols as f32 * tk.s(CHIP + CHIP_GAP) - tk.s(CHIP_GAP),
         };
         wmax = wmax.max(w);
     }
@@ -2449,6 +2470,10 @@ fn menu_size(th: &Theme, text: &mut TextCache, entries: &[Entry]) -> (f32, f32, 
         let h = match e {
             Entry::Sep => tk.s(7.0),
             Entry::Head(_) => tk.s(22.0),
+            Entry::Colors { colors, cols, .. } => {
+                let n = colors.len().div_ceil((*cols).max(1)) as f32;
+                n * tk.s(CHIP + CHIP_GAP) + tk.s(CHIP_GAP)
+            }
             _ => tk.h.menu,
         };
         rows.push(R::new(pad, y, w - 2.0 * pad, h));
@@ -2748,6 +2773,42 @@ pub fn draw_tip(cv: &mut Canvas<'_>, th: &Theme, text: &mut TextCache, s: &str, 
     }
 }
 
+/// Une pastille d'un menu, l'ecart entre deux.
+const CHIP: f32 = 16.0;
+const CHIP_GAP: f32 = 5.0;
+
+/// La pastille `i` d'une rangee `r` de couleurs.
+fn chip_rect(tk: &Tokens, r: R, cols: usize, i: usize) -> R {
+    let cols = cols.max(1);
+    let (z, step) = (tk.s(CHIP), tk.s(CHIP + CHIP_GAP));
+    R::new(
+        r.x + tk.inset.pop_item_x + (i % cols) as f32 * step,
+        r.y + tk.s(CHIP_GAP) + (i / cols) as f32 * step,
+        z,
+        z,
+    )
+}
+
+/// Une pastille de couleur : cerclee si c'est celle d'aujourd'hui, ou sous
+/// la souris.
+fn swatch(cv: &mut Canvas<'_>, p: &Pal, r: R, (cr, cg, cb): (u8, u8, u8), on: bool, hot: bool) {
+    let rad = p.tk.r.ctl;
+    if on || hot {
+        let g = p.tk.s(2.0);
+        let ring = if on { p.bright } else { p.dim };
+        rrect(
+            cv,
+            r.x - g,
+            r.y - g,
+            r.w + 2.0 * g,
+            r.h + 2.0 * g,
+            rad + g,
+            ring,
+        );
+    }
+    rrect(cv, r.x, r.y, r.w, r.h, rad, cp_gfx::rgb(cr, cg, cb));
+}
+
 /// Le corps d'un popover : le fond d'un panneau, son bord, 6 px.
 fn body(cv: &mut Canvas<'_>, p: &Pal, r: R) {
     let rad = p.tk.r.panel;
@@ -2785,6 +2846,8 @@ fn draw_entry(
     let ix = tk.inset.pop_item_x;
     let isz = tk.icon.lg as f32;
     match e {
+        // Dessinees par le menu (il sait laquelle est sous la souris).
+        Entry::Colors { .. } => {}
         Entry::Sep => cv.fill_rect(
             r.x + tk.s(4.0),
             r.cy().round(),

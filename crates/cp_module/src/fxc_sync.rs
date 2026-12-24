@@ -777,7 +777,6 @@ impl App {
                 _ => None,
             })
             .collect();
-        let now = std::time::Instant::now();
         let text_tick = full || self.fxc.ticks % 10 == 0;
         let all = full || self.fxc.ticks % 30 == 0;
         let dests: std::collections::HashSet<(usize, usize)> = self
@@ -803,32 +802,10 @@ impl App {
             let device = devices.contains(row.guid.as_str());
             if device && !row.meters.is_empty() {
                 let kind = cp_fxc::house::Kind::of_name(&row.name);
-                let label = |i: usize| kind.and_then(|k| k.slider(i)).map(|s| s.label.as_str());
-                let mut vals: Vec<(usize, f64)> = row
-                    .meters
-                    .iter()
-                    .map(|(i, _)| (*i, r.xc_get_raw(t, fx, *i).0))
-                    .collect();
-                // Le compteur « Alive » arrete depuis 400 ms : le DSP ne
-                // tourne plus, ses vu-metres reviennent au repos.
-                let alive = vals
-                    .iter()
-                    .find(|(i, _)| label(*i).is_some_and(|l| l.contains("Alive")))
-                    .map(|(_, v)| *v);
-                if let Some(a) = alive {
-                    let e = self.fxc.alive.entry(row.guid.clone()).or_insert((a, now));
-                    if e.0 != a {
-                        *e = (a, now);
-                    }
-                    if now.duration_since(e.1) > std::time::Duration::from_millis(400) {
-                        for (i, v) in vals.iter_mut() {
-                            if let Some(s) = kind.and_then(|k| k.slider(*i)) {
-                                if !s.label.contains("Alive") {
-                                    *v = s.def;
-                                }
-                            }
-                        }
-                    }
+                let mut seen = self.fxc.alive.get(&row.guid).copied();
+                let vals = crate::fxwin::read_meters(&r, (t, fx), kind, &row.meters, &mut seen);
+                if let Some(e) = seen {
+                    self.fxc.alive.insert(row.guid.clone(), e);
                 }
                 if vals != row.meters {
                     row.meters = vals;

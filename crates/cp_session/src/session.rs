@@ -275,7 +275,7 @@ pub struct Take {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SceneMeta {
     pub name: String,
-    /// 1..8 (voir [`crate::COLORS`]), `None` : aucune.
+    /// Son numero ([`crate::color_rgb`]), `None` : aucune.
     pub color: Option<u8>,
 }
 
@@ -2605,7 +2605,7 @@ impl Session {
             .filter(|n| !n.is_empty())
     }
 
-    /// La couleur d'une scene (1..8, voir [`crate::COLORS`]).
+    /// La couleur d'une scene (son numero : [`crate::color_rgb`]).
     pub fn scene_color(&self, s: usize) -> Option<u8> {
         self.scene_meta.get(&s).and_then(|m| m.color)
     }
@@ -2629,7 +2629,7 @@ impl Session {
     /// Colore une scene (rien : aucune couleur).
     pub fn set_scene_color(&mut self, s: usize, color: Option<u8>) {
         let m = self.scene_meta.entry(s).or_default();
-        m.color = color.filter(|c| (1..=8).contains(c));
+        m.color = color.filter(|c| crate::color_ok(*c));
         if m.is_empty() {
             self.scene_meta.remove(&s);
         }

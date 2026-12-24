@@ -23,7 +23,8 @@ use cp_ui::{Icon, IconCache, Theme, Tokens};
 
 use crate::draw::Ink;
 use crate::{
-    Drag, Ears, FADER_BUTTONS, FxRow, Hit, KeyRow, Land, Layout, Part, Strip, View, db_of, dev, geo,
+    Drag, Ears, FADER_BUTTONS, FxRow, Hit, KeyRow, Land, Layout, MASTER_BUTTONS, Part, Strip, View,
+    db_of, dev, geo,
 };
 
 /// Ce que la geometrie retient d'un effet.
@@ -40,6 +41,7 @@ pub(crate) struct Dev {
 /// Ce que la geometrie retient d'une tranche.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Shape {
+    pub(crate) master: bool,
     pub(crate) devs: Vec<Dev>,
     pub(crate) sends: usize,
     pub(crate) feeds: Vec<usize>,
@@ -48,6 +50,7 @@ pub(crate) struct Shape {
 impl Shape {
     pub(crate) fn of(st: &Strip) -> Shape {
         Shape {
+            master: st.master,
             devs: st
                 .fx
                 .iter()
@@ -154,12 +157,12 @@ impl View {
     /// s'ouvre a cote) : x, y, largeur, hauteur.
     pub fn dev_rect(&self, th: &Theme, col: usize, fx: usize) -> Option<(f32, f32, f32, f32)> {
         let l = self.layout(th, self.size.0, self.size.1);
-        let x = self.col_x(&l, col)? + (geo::PAD * l.s).round();
+        let x = self.strip_x(&l, col)? + (geo::PAD * l.s).round();
         let (_, y, h) = self
             .strip_rows(&l, col)
             .into_iter()
             .find(|r| r.0 == Part::Fx(fx))?;
-        Some((x, l.mixer_y + y, self.inner(&l), h))
+        Some((x, l.mixer_y + y, self.inner(&self.strip_layout(&l, col)), h))
     }
 
     /// La largeur utile d'une tranche.
@@ -208,7 +211,9 @@ impl View {
         let px = |v: f32| (v * s).round();
         let mut y = px(4.0);
         // L'entree a gauche, la sortie MIDI a droite.
-        let mut v = vec![(Part::Input, y, px(16.0))];
+        let master = Some(col) == self.master_col();
+        let head = if master { Part::Title } else { Part::Input };
+        let mut v = vec![(head, y, px(16.0))];
         y += px(16.0) + px(4.0);
         let tail = px(22.0);
         let split = px(geo::SPLIT);
@@ -247,7 +252,8 @@ impl View {
         for k in 0..shown {
             v.push((Part::Send(k), y + k as f32 * pitch, row));
         }
-        if rows > 0 {
+        // (Le master n'envoie rien.)
+        if rows > 0 && !master {
             let at = shown as f32 * pitch;
             v.push((Part::SendEmpty, y + at, row));
             let rest = snd_px - at - row;
@@ -267,6 +273,7 @@ impl View {
     pub(crate) fn strip_hit(&self, l: &Layout, col: usize, x: f32, y: f32) -> Hit {
         let s = l.s;
         let px = |v: f32| (v * s).round();
+        let master = Some(col) == self.master_col();
         for (p, py, ph) in self.strip_rows(l, col) {
             if y < py || y >= py + ph {
                 continue;
@@ -276,16 +283,14 @@ impl View {
                 Part::Fx(k) => self.dev_part(l, col, k, x - px(geo::PAD), y - py, ph),
                 Part::SendRest => Part::SendEmpty,
                 // A droite du pan, sous les boutons du fader : la sortie.
-                Part::Pan if x >= l.col_w - px(geo::BTN_W + 4.0) => Part::Out,
+                Part::Pan if x >= l.col_w - px(geo::BTN_W + 4.0) && !master => Part::Out,
                 Part::Fader => {
-                    let f = FaderGeo::of(l, ph);
+                    let buttons = self.fader_buttons(col);
+                    let f = FaderGeo::of(l, ph, buttons.len());
                     if x >= f.bx {
-                        match (0..FADER_BUTTONS.len())
-                            .find(|k| f.button(*k).is_some_and(|by| y - py < by + f.bh + f.gap))
-                        {
-                            Some(k) => FADER_BUTTONS[k],
-                            None => Part::Body,
-                        }
+                        let at = (0..buttons.len())
+                            .find(|k| f.button(*k).is_some_and(|by| y - py < by + f.bh + f.gap));
+                        at.map_or(Part::Body, |k| buttons[k])
                     } else if x < f.gx - px(10.0) || x >= f.mx + f.mw + px(3.0) {
                         // Le fader se prend sur sa glissiere ; a cote, c'est
                         // vide (un clic choisit la piste).
@@ -299,6 +304,15 @@ impl View {
             return Hit::Strip(col, p);
         }
         Hit::Strip(col, Part::Body)
+    }
+
+    /// Les boutons a droite d'un fader.
+    fn fader_buttons(&self, col: usize) -> &'static [Part] {
+        if Some(col) == self.master_col() {
+            &MASTER_BUTTONS
+        } else {
+            &FADER_BUTTONS
+        }
     }
 
     /// Ou commence la sortie MIDI, sur la ligne de l'entree.
@@ -390,14 +404,19 @@ impl View {
         let moving = self
             .fx_drag()
             .and_then(|_| self.fx_target(ses, th, self.mouse.0, self.mouse.1));
-        for (i, c) in ses.cols.iter().enumerate() {
-            let Some(x) = self.col_x(l, i) else { continue };
-            if x > l.w {
-                break;
-            }
-            if c.held {
+        let master = self.master_col();
+        if master.is_some() {
+            cv.fill_rect(0.0, l.mixer_y, l.gutter - l.gap, l.mixer_h, tk.c.bg);
+        }
+        for i in (0..ses.cols.len()).chain(master) {
+            let Some(x) = self.strip_x(l, i) else {
+                continue;
+            };
+            if x > l.w || ses.cols.get(i).is_some_and(|c| c.held) {
                 continue;
             }
+            let own = self.strip_layout(l, i);
+            let l = &own;
             let st = strips.get(i).unwrap_or(&empty);
             if st.selected {
                 cv.fill_rect(x, l.mixer_y, l.col_w, l.mixer_h, shift(tk.c.bg, 6));
@@ -410,7 +429,7 @@ impl View {
                 col: i,
                 st,
                 cable,
-                armed: c.track.armed,
+                armed: ses.cols.get(i).is_some_and(|c| c.track.armed),
             };
             d.draw(cv, text, icons, th);
             // Un effet porte : un trait a la place ou il arriverait.
@@ -471,13 +490,13 @@ pub(crate) struct FaderGeo {
 }
 
 impl FaderGeo {
-    fn of(l: &Layout, h: f32) -> FaderGeo {
+    fn of(l: &Layout, h: f32, buttons: usize) -> FaderGeo {
         let px = |v: f32| (v * l.s).round();
         let bw = px(geo::BTN_W);
         let bx = l.col_w - bw - px(6.0);
         let gap = px(2.0);
-        let n = FADER_BUTTONS.len() as f32;
-        // Les cinq boutons tiennent des que la place le permet.
+        let n = buttons as f32;
+        // Les boutons tiennent des que la place le permet.
         let bh = ((h - gap * (n - 1.0)) / n)
             .floor()
             .clamp(px(15.0), px(20.0));
@@ -574,6 +593,11 @@ impl StripDraw<'_> {
         for (p, py, h) in rows {
             let y = self.l.mixer_y + py;
             match p {
+                Part::Title => {
+                    let c = if self.hot(p) { tk.c.bright } else { tk.c.text };
+                    let r = (px + self.s(5.0), y, w - self.s(8.0), h);
+                    self.put(cv, text, Role::LabelSemi, r, "Master", c, Align::Left);
+                }
                 Part::Input => self.draw_io(cv, text, icons, y, h),
                 Part::Fx(k) => {
                     if let Some(f) = self.st.fx.get(k) {
@@ -901,7 +925,14 @@ impl StripDraw<'_> {
             tk.c.text
         };
         let r = (cx - cw * 0.5 - 2.0, y + dd - 1.0, cw + 4.0, self.s(13.0));
-        self.put(cv, text, Role::Small, r, d.label, ink(c), Align::Center);
+        // Une colonne etroite : trois lettres plutot qu'un mot coupe.
+        let sf = tk.font(Role::Small);
+        let fits = text.measure_t(sf.font, d.label, sf.track) <= cw;
+        let label = match d.label.get(..3) {
+            Some(s) if !fits => s,
+            _ => d.label,
+        };
+        self.put(cv, text, Role::Small, r, label, ink(c), Align::Center);
     }
 
     /// La ligne sous l'effet : la piste ecoutee, combien, et en direct ce
@@ -1052,7 +1083,11 @@ impl StripDraw<'_> {
     fn draw_pan(&self, cv: &mut Canvas<'_>, y: f32, h: f32) {
         let tk = self.tk;
         let x = self.x + self.s(6.0);
-        let bw = self.s(geo::BTN_W + 4.0);
+        let bw = if self.st.master {
+            self.s(2.0)
+        } else {
+            self.s(geo::BTN_W + 4.0)
+        };
         let w = self.x + self.l.col_w - bw - self.s(4.0) - x;
         let cy = (y + h * 0.5).round();
         let t = self.s(3.0);
@@ -1068,6 +1103,9 @@ impl StripDraw<'_> {
             tk.c.label
         };
         rrect(cv, vx - kw * 0.5, cy - kh * 0.5, kw, kh, tk.r.cell, c);
+        if self.st.master {
+            return;
+        }
         // La sortie : une prise a droite (on la porte).
         let hot = self.hot(Part::Out) || self.v.route_drag() == Some(self.col);
         let ox = self.x + self.l.col_w - self.s(6.0) - self.s(geo::BTN_W) * 0.5;
@@ -1086,7 +1124,8 @@ impl StripDraw<'_> {
         h: f32,
     ) {
         let (tk, st) = (self.tk, self.st);
-        let g = FaderGeo::of(self.l, h);
+        let buttons = self.v.fader_buttons(self.col);
+        let g = FaderGeo::of(self.l, h, buttons.len());
         let deep = shift(tk.c.bg, -19);
         let (top, span) = (y + g.top, (g.bot - g.top).max(1.0));
         // Le vu-metre : deux voies dans une gorge.
@@ -1165,7 +1204,7 @@ impl StripDraw<'_> {
             .get(st.auto.clamp(0, 5) as usize)
             .copied()
             .unwrap_or("R");
-        for (k, part) in FADER_BUTTONS.into_iter().enumerate() {
+        for (k, &part) in buttons.iter().enumerate() {
             let Some(by) = g.button(k) else { break };
             let (bx, by) = (self.x + g.bx, y + by);
             let hot = self.hot(part);

@@ -62,6 +62,7 @@ mod fxc_srcmod;
 mod fxc_sync;
 mod fxc_test;
 mod fxquick;
+mod fxwin;
 mod grip;
 mod gtab;
 mod harmony;
@@ -540,6 +541,8 @@ pub(crate) struct App {
     smp: sampler::SmPart,
     /// FX Constellation : la piste suivie, son modele, sa fenetre.
     fxc: fxc::CPart,
+    /// Les fenetres d'effets maison (la Session les ouvre).
+    fxw: fxwin::FxWins,
     /// Le navigateur d'effets : le catalogue, sa fenetre, la chaine montree.
     fxb: fxb::FPart,
     /// L'editeur : la fenetre, l'item ouvert.
@@ -1886,6 +1889,7 @@ impl Module for App {
             cmd_fxc,
             cmd_fxc_test,
             fxc: fxc::CPart::new(&r),
+            fxw: Default::default(),
             cmd_smp,
             cmd_smp_test,
             smp: sampler::SmPart::new(&r),
@@ -2054,6 +2058,7 @@ impl Module for App {
         if let Some(h) = ch {
             app.fxc_adopt_window(h);
         }
+        app.fxw_restore();
         host.info(&format!(
             "module pret : generation {}, navigateur {} ({}), transport {}",
             host.generation(),
@@ -2097,6 +2102,7 @@ impl Module for App {
         self.ses_shutdown();
         self.fxb_shutdown();
         self.fxc_shutdown();
+        self.fxw_shutdown();
         self.smp_shutdown();
         self.hmy_shutdown();
         self.legacy_release();
@@ -2146,6 +2152,7 @@ impl Module for App {
         self.ses_tick();
         self.fxb_tick();
         self.fxc_tick();
+        self.fxw_tick();
         self.smp_tick();
         self.hmy_tick();
         self.pop_watch();
@@ -2370,6 +2377,9 @@ impl Module for App {
             return Some(r);
         }
         if let Some(r) = self.fxc_wnd(m) {
+            return Some(r);
+        }
+        if let Some(r) = self.fxw_wnd(m) {
             return Some(r);
         }
         if let Some(r) = self.smp_wnd(m) {

@@ -589,10 +589,10 @@ fn une_scene_a_un_nom_et_une_couleur() {
     let (mut s, mut e) = setup();
     s.set_scene_name(2, "  Refrain\t1 ");
     s.set_scene_color(2, Some(3));
-    s.set_scene_color(4, Some(9));
+    s.set_scene_color(4, Some(33));
     assert_eq!(s.scene_name(2), Some("Refrain 1"));
     assert_eq!(s.scene_color(2), Some(3));
-    // Une couleur hors des huit : rien.
+    // Une couleur qui n'existe pas : rien.
     assert!(!s.scene_meta.contains_key(&4));
     // Une scene inseree au-dessus : le nom descend avec la sienne.
     s.insert_scene(0);
@@ -1905,4 +1905,34 @@ fn l_overdub_d_une_case_arretee_la_lance_et_part_avec_elle() {
     c.bars = 1.0;
     s.put(0, 2, c);
     assert!(!s.overdub_cell(&mut e, 0, 2));
+}
+
+#[test]
+fn les_couleurs_gardees_et_la_palette() {
+    // Les huit d'avant ne bougent pas ; la palette vient apres.
+    assert_eq!(crate::color_rgb(1), Some((0xE0, 0x5A, 0x4F)));
+    assert_eq!(crate::color_rgb(8), Some((0xDC, 0x6C, 0xB0)));
+    assert_eq!((crate::color_rgb(0), crate::color_rgb(33)), (None, None));
+    for (i, c) in crate::PALETTE.iter().enumerate() {
+        let id = crate::color_id(i);
+        assert!(crate::color_ok(id));
+        assert_eq!(crate::color_rgb(id), Some(*c));
+        assert_eq!(crate::color_chip(id), Some(i));
+    }
+    assert_eq!(crate::color_chip(3), None);
+    // Un clip et une scene la gardent.
+    let (mut s, _) = setup();
+    let mut c = Clip::midi(7, 2.0, vec![]);
+    c.color = Some(crate::color_id(20));
+    s.put(0, 0, c);
+    s.set_scene_color(1, Some(crate::color_id(23)));
+    let saved: std::collections::HashMap<&str, String> = s.save().into_iter().collect();
+    let (mut t, _) = setup();
+    t.load(&|k| saved.get(k).cloned());
+    assert_eq!(t.scene_color(1), Some(crate::color_id(23)));
+    assert!(
+        t.cells
+            .values()
+            .any(|c| c.color == Some(crate::color_id(20)))
+    );
 }

@@ -42,14 +42,22 @@ impl App {
         }
     }
 
-    /// Un clic sur un effet : sa fenetre flottante s'ouvre, ou se ferme si
-    /// elle l'etait (la console de REAPER).
+    /// Un clic sur un effet : sa fenetre s'ouvre, ou se ferme si elle
+    /// l'etait (la console de REAPER). Un des notres : la notre
+    /// (`fxwin.rs`), avec son affichage ; un tiers : la sienne.
     pub(super) fn ses_fx_open(&mut self, col: usize, fx: usize) {
         let r = self.r;
-        if let (Some(t), Some(k)) = (self.ses_tk(col), self.ses_real_fx(col, fx)) {
-            let open = r.xc_fx_floating(t, k);
-            r.xc_fx_float(t, k, !open);
+        let Some((t, d)) = self.dev_now(col, fx) else {
+            return;
+        };
+        if d.kind.is_some() {
+            if let Some(g) = r.xc_guid(t) {
+                self.fxw_toggle(&g, &d.id);
+            }
+            return;
         }
+        let open = r.xc_fx_floating(t, d.fx);
+        r.xc_fx_float(t, d.fx, !open);
     }
 
     /// Ctrl+clic : contourner l'effet, ou le rallumer.

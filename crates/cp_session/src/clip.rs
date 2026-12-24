@@ -5,16 +5,67 @@
 use std::fmt::Write as _;
 
 /// Les couleurs des clips (1..8), celles de l'ancienne Session.
-pub const COLORS: [(&str, (u8, u8, u8)); 8] = [
-    ("Red", (0xE0, 0x5A, 0x4F)),
-    ("Orange", (0xE8, 0x8E, 0x3C)),
-    ("Yellow", (0xE3, 0xC2, 0x3D)),
-    ("Green", (0x6C, 0xC0, 0x5A)),
-    ("Teal", (0x3F, 0xB8, 0xA8)),
-    ("Blue", (0x4C, 0x8E, 0xE6)),
-    ("Violet", (0x95, 0x6C, 0xD8)),
-    ("Pink", (0xDC, 0x6C, 0xB0)),
+const FIRST: [(u8, u8, u8); 8] = [
+    (0xE0, 0x5A, 0x4F),
+    (0xE8, 0x8E, 0x3C),
+    (0xE3, 0xC2, 0x3D),
+    (0x6C, 0xC0, 0x5A),
+    (0x3F, 0xB8, 0xA8),
+    (0x4C, 0x8E, 0xE6),
+    (0x95, 0x6C, 0xD8),
+    (0xDC, 0x6C, 0xB0),
 ];
+
+/// LA palette : la meme grille pour une piste, un clip, une scene, un item
+/// (huit teintes sur trois clartes).
+pub const PALETTE: [(u8, u8, u8); 24] = [
+    (0x7A, 0x7A, 0x7A),
+    (0x9E, 0x4B, 0x4B),
+    (0xA6, 0x68, 0x3C),
+    (0x9E, 0x8E, 0x3C),
+    (0x4E, 0x8E, 0x4E),
+    (0x3C, 0x8E, 0x8E),
+    (0x3C, 0x5E, 0x9E),
+    (0x6E, 0x4B, 0x9E),
+    (0xB0, 0xB0, 0xB0),
+    (0xC2, 0x4B, 0x4B),
+    (0xD0, 0x7A, 0x2E),
+    (0xC9, 0xB2, 0x3A),
+    (0x4F, 0xB0, 0x4F),
+    (0x3F, 0xB0, 0xB0),
+    (0x3F, 0x6E, 0xC9),
+    (0x8A, 0x4B, 0xC2),
+    (0xDA, 0xDA, 0xDA),
+    (0xE8, 0x8A, 0x8A),
+    (0xF0, 0xB3, 0x6B),
+    (0xED, 0xD8, 0x7A),
+    (0x8F, 0xD9, 0x8F),
+    (0x7E, 0xD9, 0xD9),
+    (0x7E, 0x9D, 0xE8),
+    (0xB7, 0x8A, 0xE8),
+];
+
+/// Le numero garde pour la pastille `i` de la palette (les 8 premiers sont
+/// ceux des anciens projets).
+pub fn color_id(i: usize) -> u8 {
+    (FIRST.len() + 1 + i.min(PALETTE.len() - 1)) as u8
+}
+
+/// Un numero de couleur qui existe.
+pub fn color_ok(c: u8) -> bool {
+    (1..=FIRST.len() + PALETTE.len()).contains(&(c as usize))
+}
+
+/// La couleur d'un numero.
+pub fn color_rgb(c: u8) -> Option<(u8, u8, u8)> {
+    let i = (c as usize).checked_sub(1)?;
+    FIRST.iter().chain(&PALETTE).nth(i).copied()
+}
+
+/// La pastille d'un numero, s'il en est une.
+pub fn color_chip(c: u8) -> Option<usize> {
+    (c as usize).checked_sub(FIRST.len() + 1)
+}
 
 /// Une note, en noires depuis le debut du clip.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,7 +139,7 @@ pub struct Clip {
     /// L'identite (une copie en recoit une neuve).
     pub id: u64,
     pub name: String,
-    /// 1..8 (voir [`COLORS`]), `None` : la couleur de la piste.
+    /// Son numero ([`color_rgb`]), `None` : la couleur de la piste.
     pub color: Option<u8>,
     /// La passe, en mesures (des fractions jusqu'au 1/16).
     pub bars: f64,
@@ -188,8 +239,7 @@ impl Clip {
 
     /// La couleur a dessiner, si le clip en a une.
     pub fn rgb(&self) -> Option<(u8, u8, u8)> {
-        let c = self.color?;
-        COLORS.get((c as usize).checked_sub(1)?).map(|c| c.1)
+        color_rgb(self.color?)
     }
 }
 
@@ -412,7 +462,7 @@ impl Clip {
             color: get
                 .get("color")
                 .and_then(|v| v.parse::<u8>().ok())
-                .filter(|c| (1..=8).contains(c)),
+                .filter(|c| color_ok(*c)),
             bars,
             sig,
             loop_a: f("loop_a").unwrap_or(0.0),

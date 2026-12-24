@@ -162,6 +162,9 @@ impl Reaper {
 
     /// La piste d'un GUID.
     pub(crate) fn track_of(&self, guid: &str) -> Option<P> {
+        if guid == crate::fxb::MASTER {
+            return self.fb_master();
+        }
         self.tracks_raw()
             .into_iter()
             .find(|&t| self.tr_str(t, "GUID", None).as_deref() == Some(guid))
@@ -542,6 +545,9 @@ impl Reaper {
     }
 
     pub fn delete_track(&self, guid: &str) -> bool {
+        if guid == crate::fxb::MASTER {
+            return false;
+        }
         type Del = unsafe extern "C" fn(P);
         let (Some(tr), Some(f)) = (self.track_of(guid), self.tf::<Del>(c"DeleteTrack")) else {
             return false;

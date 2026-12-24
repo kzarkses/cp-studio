@@ -633,6 +633,19 @@ pub(crate) struct B<'a> {
     pub dy: f32,
 }
 
+impl<'a> B<'a> {
+    /// Un constructeur sans element.
+    pub fn bare(th: &'a Theme) -> B<'a> {
+        B {
+            items: Vec::new(),
+            th,
+            tk: Tokens::of(th),
+            clip: None,
+            dy: 0.0,
+        }
+    }
+}
+
 impl B<'_> {
     pub fn s(&self, v: f32) -> f32 {
         self.th.s(v)
@@ -1031,7 +1044,7 @@ pub(crate) fn ws_body(v: &View, w: f32, h: f32) -> R {
 pub(crate) fn ws_bars(v: &View, w: f32, h: f32) -> (f32, f32) {
     let s = |x: f32| (x * v.scale).round();
     let row = s(32.0);
-    let bar_h = s(6.0) + if w < s(640.0) { 2.0 * row } else { row };
+    let bar_h = s(6.0) + if w < s(820.0) { 2.0 * row } else { row };
     let foot = if v.dock.shown {
         v.dock.bounds(w, h, v.scale).3 + s(4.0)
     } else {
@@ -1067,6 +1080,11 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
     let tk = b.tk;
     let mut content = [0.0f32; ZONES];
     b.panel(R::new(0.0, 0.0, w, h), Shade::Zone);
+    // Un effet seul dans sa fenetre (la Session l'ouvre) : lui, rien d'autre.
+    if v.solo {
+        crate::device::solo_page(&mut b, v, d, w, h);
+        return (b.items, content);
+    }
     let (bar_h, foot) = ws_bars(v, w, h);
     let (row, two) = (tk.h.bar, bar_h > b.s(40.0));
     command_bar(&mut b, v, d, w, row, two);
@@ -1418,7 +1436,7 @@ fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, row: f32, two: bool) {
     let gap = tk.sp.x6;
     let mut y = b.s(6.0) + (row - ch) / 2.0;
     let mut x = b.s(8.0);
-    let narrow = w < b.s(1000.0);
+    let narrow = w < b.s(1100.0);
     if !narrow {
         let t = "WorkStation";
         let tw0 = tk.text_w(F::Title, t).ceil();
@@ -1459,8 +1477,23 @@ fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, row: f32, two: bool) {
         }
     });
     let pad = tk.inset.field_x;
+    // Pas la place de tout : le nom de la piste cede d'abord la sienne (le
+    // verrou et le preset le suivent ; sur une seule rangee, les
+    // instantanes, le morph et les cinq gestes aussi).
+    let (pmax, smax) = if narrow {
+        (130.0, 100.0)
+    } else {
+        (220.0, 160.0)
+    };
+    let tools = 5.0 * (sq + tk.sp.x4) + b.s(20.0);
+    let morph = d.morph.map_or(0.0, |_| b.s(24.0) + gap);
+    let mut after = 2.0 * (sq + gap) + tk.sp.x4 + b.s(40.0 + pmax + 8.0);
+    if !two {
+        after += gap + b.s(40.0 + smax) + sq + gap + tools + morph;
+    }
+    let most = (w - x - after).clamp(b.s(60.0), b.s(200.0));
     let fw = (tk.text_w(F::Body, &name) + 2.0 * pad + 2.0)
-        .clamp(b.s(60.0), b.s(200.0))
+        .clamp(b.s(60.0), most)
         .ceil();
     b.panel(R::new(x, y, fw, ch), Shade::Group);
     b.text(
@@ -1505,12 +1538,11 @@ fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, row: f32, two: bool) {
     } else {
         d.preset.to_string()
     };
-    let pw = field_w(
-        &ptxt,
-        d.modified,
-        if narrow { b.s(130.0) } else { b.s(220.0) },
-    );
-    let gw = chev * 2.0 + pw + if live { sq } else { 0.0 };
+    let pw = field_w(&ptxt, d.modified, b.s(pmax));
+    let ends = chev * 2.0 + if live { sq } else { 0.0 };
+    // Dans une vue ancree, le nom prend ce qui reste de la rangee.
+    let pw = pw.min((w - b.s(8.0) - x - ends).floor().max(b.s(40.0)));
+    let gw = ends + pw;
     b.panel(R::new(x, y, gw, ch), Shade::Group);
     b.icon_btn(
         R::new(x, y, chev, ch),
@@ -1559,12 +1591,20 @@ fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, row: f32, two: bool) {
     );
     x += gw + gap;
     // Les instantanes du preset : ‹ son nom › capturer.
-    let sw = field_w(
-        &d.snapshot_label,
-        false,
-        if narrow { b.s(100.0) } else { b.s(160.0) },
-    );
+    let sw = field_w(&d.snapshot_label, false, b.s(smax));
+    let sw = if two {
+        let room = w - b.s(16.0) - 2.0 * chev - sq - gap - tools - morph;
+        sw.min(room.floor().max(b.s(40.0)))
+    } else {
+        sw
+    };
     let gw = chev * 2.0 + sw + sq;
+    // Pas la place au bout de la premiere rangee : au debut de la seconde,
+    // devant les gestes.
+    let top = y;
+    if two && x + gw + morph > w - b.s(8.0) {
+        (x, y) = (b.s(8.0), y + row);
+    }
     b.panel(R::new(x, y, gw, ch), Shade::Group);
     b.icon_btn(
         R::new(x, y, chev, ch),
@@ -1602,7 +1642,13 @@ fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, row: f32, two: bool) {
     );
     x += gw + gap;
     if let Some(m) = d.morph {
-        let mw = b.s(100.0);
+        // (Devant les cinq gestes de droite quand ils sont sur sa rangee.)
+        let right = if two && y == top {
+            w - b.s(8.0)
+        } else {
+            w - b.s(8.0) - tools - gap
+        };
+        let mw = (right - x).clamp(b.s(24.0), b.s(100.0));
         b.push(
             R::new(x, y + b.s(8.0), mw, ch - b.s(16.0)),
             Ctl::Morph,
@@ -1617,9 +1663,7 @@ fn command_bar(b: &mut B, v: &View, d: &Data, w: f32, row: f32, two: bool) {
     }
     // A droite (la maquette) : les gestes sur le fond des groupes, 4 px
     // entre eux ; les reglages et l'aide sans fond.
-    if two {
-        y += row;
-    }
+    let y = if two { top + row } else { top };
     let ig = tk.sp.x4;
     let mut rx = bar_tools(b, w, y, ch);
     rx -= sq + ig;
@@ -2917,7 +2961,7 @@ fn pad_rides(d: &Data, key: &str, ps: &PState) -> bool {
 /// Ce qu'un parametre mene joue a l'instant, calcule du modele (la loi du
 /// module, `fxc_live`) : la base, et ce qu'y ajoutent les sources (leurs
 /// montants modules compris) ou le pad.
-pub(crate) fn live_of(d: &Data, key: &str, ps: &PState) -> f64 {
+pub fn live_of(d: &Data, key: &str, ps: &PState) -> f64 {
     let pad = &d.t.pad;
     let g = pad.gesture_range;
     if ps.srcs.is_empty() {
@@ -3361,7 +3405,11 @@ fn rack(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let labels: &[&str] = &["Mods", "Links"];
     let sel = if v.rack_tab == 2 { 1 } else { 0 };
     let tips: &[&str] = &["The modulators of this track", "Every link of this track"];
-    let ws = b.seg_widths(labels, F::LabelSemi, 12.0);
+    let mut ws = b.seg_widths(labels, F::LabelSemi, 12.0);
+    // Un panneau etroit : le choix se resserre devant les deux boutons.
+    if ws.iter().sum::<f32>() > row.w - 2.0 * (bh + tk.sp.x4) {
+        ws = b.seg_widths(labels, F::LabelSemi, 6.0);
+    }
     let parts: Vec<(Option<Icon>, &str)> = labels.iter().map(|l| (None, *l)).collect();
     b.seg_at(
         row.x,
