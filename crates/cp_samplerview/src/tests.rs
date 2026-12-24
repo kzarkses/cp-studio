@@ -193,6 +193,7 @@ fn empty_infos() -> Vec<PadInfo<'static>> {
 fn data<'a>(k: &'a Kit, infos: &'a [PadInfo<'a>], sel: usize) -> Data<'a> {
     Data {
         track: Some("Drums"),
+        pinned: false,
         pads: infos,
         sel,
         pad: &k.pads[sel],
@@ -245,6 +246,7 @@ fn planche_sans_kit() {
     let pad = Pad::new(0);
     let d = Data {
         track: None,
+        pinned: false,
         pads: &infos,
         sel: 0,
         pad: &pad,
@@ -281,6 +283,7 @@ fn les_kits_d_usine_sans_kit() {
     let pad = Pad::new(0);
     let mut d = Data {
         track: None,
+        pinned: false,
         pads: &infos,
         sel: 0,
         pad: &pad,
@@ -812,6 +815,7 @@ fn les_infobulles() {
     );
     assert_eq!(first_line(tip_at(l.chips[Chip::Choke.rank()])), "Choke: 1");
     assert_eq!(first_line(tip_at(l.name)), "Drums");
+    assert!(first_line(tip_at(l.pin)).starts_with("Pin: "));
     assert_eq!(first_line(tip_at(l.help)), "Keys and gestures");
     // Loin de tout : rien.
     assert_eq!(tip_at(R::new(l.w - 4.0, l.h - 4.0, 1.0, 1.0)), None);
@@ -1051,7 +1055,36 @@ fn bars_fit(l: &Layout) {
         assert_eq!(b.save.right(), b.group.right());
     }
     assert!(k.group.right() < p.group.x, "KIT puis PAD");
-    assert!(l.name.right() <= k.group.x);
+    assert!(l.name.right() <= l.pin.x && l.pin.right() <= k.group.x);
+    assert!(l.pin.w >= 18.0 && l.track.right() <= l.pin.x);
+}
+
+/// L'epingle bascule ; le nom ouvre la liste des kits.
+#[test]
+fn l_epingle_et_le_nom() {
+    let k = kit();
+    let infos = infos(&k);
+    let mut d = data(&k, &infos, 0);
+    let th = Theme::dark(1.0);
+    let mut v = View::new();
+    let mut b = Bench::new(960, 440);
+    b.draw(&mut v, &d);
+    let l = *v.layout();
+    let mut click = |r: R| {
+        let (x, y) = center(r);
+        v.event(&d, &th, &down(x, y, Button::Left, false))
+    };
+    assert_eq!(click(l.pin), [Act::Pin]);
+    assert!(matches!(click(l.name)[..], [Act::TrackMenu { .. }]));
+    d.pinned = true;
+    b.shot(&mut v, &d, "11_pinned");
+    assert_eq!(*v.layout(), l, "rien ne bouge quand on epingle");
+    // Sans kit : rien a epingler.
+    d.track = None;
+    d.pinned = false;
+    v.mark();
+    b.draw(&mut v, &d);
+    assert_eq!(v.layout().pin.w, 0.0);
 }
 
 #[test]

@@ -9,7 +9,8 @@
 //!   piste garde le kit (`P_EXT:CPS_SAMPLER`).
 //! - La vue suit la piste choisie (la derniere montree si aucune ne l'est).
 //!   Deposer un son sur un pad d'une piste sans kit pose le kit (une piste
-//!   neuve s'il n'y a pas de piste choisie).
+//!   neuve s'il n'y a pas de piste choisie). L'epingle la retient sur un kit
+//!   (gardee dans le projet) : on travaille ailleurs, le kit reste.
 //!
 //! - Les presets (un kit entier, ou les reglages d'un pad) : la barre du
 //!   haut, `sampler_presets.rs`.
@@ -49,6 +50,8 @@ mod presets;
 
 const TITLE: &str = "Sampler";
 const IDENT: &str = "cp_studio_sampler";
+/// Ce que le projet garde : la piste epinglee.
+const PROJ: &str = "CP_Sampler";
 /// L'instrument, ecrit dans `Effects/CP_Studio/` au premier battement.
 pub(crate) const JSFX: &str = include_str!("cp_sampler.jsfx");
 static INSTALLED: AtomicBool = AtomicBool::new(false);
@@ -101,6 +104,8 @@ pub(crate) struct SmPart {
     pub place: Place,
     /// La piste montree (GUID) et la place de son effet.
     track: Option<String>,
+    /// Elle est epinglee.
+    pinned: bool,
     fx: Option<usize>,
     kit: Kit,
     sel: usize,
@@ -143,6 +148,7 @@ impl SmPart {
             win: None,
             place,
             track: None,
+            pinned: false,
             fx: None,
             kit: Kit::new(0),
             sel: 0,
@@ -347,7 +353,16 @@ impl App {
     /// La piste choisie a change : son kit se relit.
     fn smp_follow(&mut self) {
         let r = self.r;
-        let sel = r.xc_selected().and_then(|t| r.xc_guid(t));
+        // Une piste epinglee puis effacee : on suit la selection, et
+        // « Annuler » qui la rend rend aussi l'epingle.
+        let pin = r
+            .proj_ext_get(PROJ, "pin")
+            .filter(|g| r.xc_track(g).is_some());
+        if self.smp.pinned != pin.is_some() {
+            self.smp.pinned = pin.is_some();
+            self.smp.view.mark();
+        }
+        let sel = pin.or_else(|| r.xc_selected().and_then(|t| r.xc_guid(t)));
         let want = match sel {
             Some(g) if g != "MASTER" => Some(g),
             _ => self.smp.track.clone(),
@@ -361,6 +376,51 @@ impl App {
             let fx = self.smp_find_fx(t);
             if fx != self.smp.fx {
                 self.smp_reload();
+            }
+        }
+    }
+
+    /// Epingle la piste, ou rend la vue a la piste choisie.
+    fn smp_pin(&mut self, g: Option<&str>) {
+        self.r.proj_ext_set(PROJ, "pin", g.unwrap_or(""));
+        self.smp_follow();
+        self.smp.view.mark();
+    }
+
+    /// Les kits du projet : en choisir un l'epingle.
+    fn smp_track_menu(&mut self, x: f32, y: f32) {
+        let r = self.r;
+        let kits: Vec<(String, String)> = r
+            .session_tracks(false)
+            .into_iter()
+            .filter(|t| {
+                r.xc_track(&t.guid)
+                    .is_some_and(|k| self.smp_find_fx(k).is_some())
+            })
+            .map(|t| (t.guid, t.name))
+            .collect();
+        let mut e: Vec<Option<MenuItem<'_>>> = kits
+            .iter()
+            .zip(1..)
+            .map(|((g, n), id)| {
+                let on = self.smp.track.as_ref() == Some(g);
+                let n = if n.is_empty() { "Track" } else { n };
+                Some(item(id, n, on, true))
+            })
+            .collect();
+        if !e.is_empty() {
+            e.push(None);
+        }
+        let follow = u32::MAX;
+        let text = "Follow the selected track";
+        e.push(Some(item(follow, text, !self.smp.pinned, true)));
+        match self.smp_menu(x, y, &e) {
+            0 => {}
+            id if id == follow => self.smp_pin(None),
+            id => {
+                if let Some((g, _)) = kits.get(id as usize - 1) {
+                    self.smp_pin(Some(g));
+                }
             }
         }
     }
@@ -775,6 +835,11 @@ impl App {
                 }
             }
             Act::Help { x, y } => self.smp_help(x, y),
+            Act::Pin => {
+                let g = self.smp.track.clone().filter(|_| !self.smp.pinned);
+                self.smp_pin(g.as_deref());
+            }
+            Act::TrackMenu { x, y } => self.smp_track_menu(x, y),
             Act::Browse { pad, dir } => self.smp_browse(pad, dir),
             Act::LoadKit(i) => {
                 if let Some(&(name, _)) = self.smp.kits().get(i) {
@@ -927,6 +992,7 @@ impl App {
 
     fn smp_help(&mut self, x: f32, y: f32) {
         let lines = [
+            "Pin: stay on this kit whatever track you select",
             "Pad: play it (hold for held pads)",
             "Drag a pad onto another: swap them (Ctrl: copy)",
             "Alt+click a pad: clear it",
@@ -1245,6 +1311,7 @@ impl App {
             .then_some(outs.last_pos);
         let d = Data {
             track: track_name.as_deref(),
+            pinned: self.smp.pinned,
             pads: &infos,
             sel,
             pad,
@@ -1287,6 +1354,7 @@ impl App {
                 .and_then(|w| w.peaks.as_deref());
             let d = Data {
                 track: None,
+                pinned: false,
                 pads: &infos,
                 sel: *sel,
                 pad,
@@ -1324,6 +1392,7 @@ impl App {
             let infos = shown.infos(kit, outs, waves, exists);
             let d = Data {
                 track: track.as_deref(),
+                pinned: self.smp.pinned,
                 pads: &infos,
                 sel: *sel,
                 pad: &kit.pads[*sel],

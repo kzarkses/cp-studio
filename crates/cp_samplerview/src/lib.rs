@@ -87,6 +87,8 @@ pub struct Data<'a> {
     /// Le nom de la piste du kit ; `None` : la piste choisie n'a pas encore
     /// de kit.
     pub track: Option<&'a str>,
+    /// La vue reste sur cette piste, quelle que soit celle qu'on choisit.
+    pub pinned: bool,
     /// Les 16 pads.
     pub pads: &'a [PadInfo<'a>],
     /// Le pad choisi.
@@ -156,6 +158,13 @@ pub enum Act {
         y: f32,
     },
     Help {
+        x: f32,
+        y: f32,
+    },
+    /// L'epingle : rester sur cette piste, ou suivre la piste choisie.
+    Pin,
+    /// Le nom de la piste : la liste des kits du projet.
+    TrackMenu {
         x: f32,
         y: f32,
     },
@@ -340,6 +349,7 @@ pub enum Hit {
     None,
     /// Le nom du kit, dans l'en-tete.
     Track,
+    Pin,
     Help,
     Pad(usize),
     /// L'onde, loin des poignees.
@@ -365,6 +375,8 @@ pub struct Layout {
     pub w: f32,
     pub h: f32,
     pub header: R,
+    /// L'epingle, apres le nom de la piste (sans kit : aucune).
+    pub pin: R,
     pub help: R,
     /// Le tambour et le nom de la piste.
     pub track: R,
@@ -481,6 +493,7 @@ impl Layout {
             help: head.help,
             track: head.track,
             name: head.name,
+            pin: head.pin,
             bars: head.bars,
             grid,
             pad,
@@ -723,7 +736,9 @@ impl View {
                     return Hit::Preset(lv, p);
                 }
             }
-            return if l.track.has(x, y) {
+            return if l.pin.has(x, y) {
+                Hit::Pin
+            } else if l.track.has(x, y) {
                 Hit::Track
             } else {
                 Hit::None
@@ -1008,7 +1023,12 @@ impl View {
                     }]
                 }
             },
-            Hit::None | Hit::Track | Hit::Wave | Hit::DockHandle => Vec::new(),
+            Hit::Pin => vec![Act::Pin],
+            Hit::Track => vec![Act::TrackMenu {
+                x: self.lay.track.x + 9.0 * self.lay.s,
+                y: self.lay.track.bottom(),
+            }],
+            Hit::None | Hit::Wave | Hit::DockHandle => Vec::new(),
         }
     }
 
@@ -1199,9 +1219,15 @@ impl View {
         Some(match self.hover {
             Hit::None | Hit::Wave => return None,
             Hit::Track => match d.track {
-                Some(t) => t.to_string(),
+                Some(t) => format!("{t}\nClick: the kits of this project"),
                 None => "No kit\nDrop a sound on a pad, or pick a drum kit".into(),
             },
+            Hit::Pin => if d.pinned {
+                "Pinned: it stays on this kit \u{00b7} click: follow the selected track"
+            } else {
+                "Pin: stay on this kit whatever track you select"
+            }
+            .into(),
             Hit::Help => "Keys and gestures".into(),
             Hit::Pad(i) => pad_tip(d, i),
             Hit::Knob(p) => format!(

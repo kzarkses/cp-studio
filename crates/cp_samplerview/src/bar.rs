@@ -57,6 +57,7 @@ pub(crate) struct Head {
     pub track: R,
     /// La place du nom de la piste.
     pub name: R,
+    pub pin: R,
     /// KIT puis PAD ([`Level`]).
     pub bars: [PresetBar; 2],
 }
@@ -88,7 +89,12 @@ pub(crate) fn head(th: &Theme, w: f32, d: &Data) -> Head {
     // Le tambour : 9 px, 16 px, 8 px.
     let x0 = tk.s(9.0) + tk.s(16.0) + tk.s(8.0);
     let right = help.x - tk.s(8.0);
-    let avail = (right - x0).max(0.0);
+    let pin_w = if d.track.is_some() || d.pinned {
+        ch
+    } else {
+        0.0
+    };
+    let avail = (right - x0 - pin_w).max(0.0);
     let chev = tk.s(20.0);
     let sq = ch;
     let gap = tk.s(12.0);
@@ -157,7 +163,8 @@ pub(crate) fn head(th: &Theme, w: f32, d: &Data) -> Head {
         },
         hh,
     );
-    let mut x = x0 + if name_w > 0.0 { name_w + gap } else { 0.0 };
+    let pin = R::new(x0 + name_w, y, pin_w, ch);
+    let mut x = pin.right() + if name_w > 0.0 { gap } else { 0.0 };
     let mut bars = [PresetBar::default(); 2];
     for (lv, f) in [(Level::Kit, kf), (Level::Pad, pf)] {
         let mut b = PresetBar::default();
@@ -179,6 +186,7 @@ pub(crate) fn head(th: &Theme, w: f32, d: &Data) -> Head {
         help,
         track,
         name,
+        pin,
         bars,
     }
 }
@@ -236,7 +244,21 @@ impl View {
             (d.presets.kit, d.presets.kit_modified),
             (d.presets.pad, d.presets.pad_modified),
         ];
-        let mut end = l.name.right();
+        if l.pin.w > 0.0 {
+            let (r, on, hov) = (l.pin, d.pinned, self.hover == Hit::Pin);
+            if on || hov {
+                rrect(cv, r.x, r.y, r.w, r.h, tk.r.ctl, c.raised);
+            }
+            let sz = tk.icon.sm;
+            let col = match (on, hov) {
+                (true, _) => th.accent,
+                (_, true) => c.bright,
+                _ => c.dim,
+            };
+            let at = |o: f32, w: f32| (o + (w - sz as f32) / 2.0).round();
+            icons.draw(cv, Icon::Pin, at(r.x, r.w), at(r.y, r.h), sz, col, on);
+        }
+        let mut end = l.pin.right().max(l.name.right());
         for lv in [Level::Kit, Level::Pad] {
             let b = &l.bars[lv as usize];
             let (name, modified) = names[lv as usize];
