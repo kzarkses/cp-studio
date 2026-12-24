@@ -1676,11 +1676,14 @@ impl App {
         // Ce que la lecture a fait bouger.
         let level = |a: &App, c: usize| keyed(a, c, 0).map_or(0.0, |q| q.level);
         let lev = level(self, cb);
+        let source = r.track_peak(kick);
         let moved = self.dev_now(cp, 1).and_then(|(t, d)| {
             let q = d.key?;
             let How::Follow(p) = q.how else { return None };
             Some((r.xc_get(t, d.fx, p) - q.rest).abs())
         });
+        // Sans carte son, rien n'arrive.
+        let hears = lev > 0.5 && moved.is_some_and(|m| m > 0.1);
         // Le panneau : l'oreille, puis il se ferme et elle se coupe ; le sens
         // retourne, et rendu.
         self.ses_key_open(cb, 0, false);
@@ -1724,7 +1727,7 @@ impl App {
         self.ses_act(Act::SendRemove { col: ck, k: 0 });
         let cut = sends(bass).is_empty() && set(bass, 0).is_some_and(|s| s.target == 0);
         format!(
-            "key ear={} gone={} back={} kept={} freed={} knob={} cut={} level={lev:.3} moved={:.3} | undo=« {label} » {was:.3}",
+            "key ear={} gone={} back={} kept={} freed={} knob={} cut={} hears={} mute={} source={source:.3} level={lev:.3} moved={:.3} | undo=« {label} » {was:.3}",
             bit(ear),
             bit(gone),
             bit(back),
@@ -1732,6 +1735,8 @@ impl App {
             bit(freed),
             bit(turned && undone),
             bit(cut),
+            bit(hears),
+            bit(source < 1e-4),
             moved.unwrap_or(-1.0),
         )
     }

@@ -3405,7 +3405,8 @@ impl SelfTest {
                 self.ui_at = Some(Instant::now());
             }
             7 => {
-                if t < 1.2 {
+                // La source dure une seconde : on mesure pendant.
+                if t < 0.6 {
                     return false;
                 }
                 r.ext_set(
@@ -3440,10 +3441,10 @@ impl SelfTest {
                     ok("knob"),
                     "Session : un bouton d'un mini-appareil tourne en un seul pas".to_string(),
                 );
-                // Le son (il demande la carte son) : au journal.
+                // Le son : il demande la carte son (rien n'arrive sans elle).
                 self.say(
-                    true,
-                    "Session (mesure) : level = ou en est la cle, moved = ce que ReaEQ a bouge"
+                    ok("hears") || ok("mute"),
+                    "Session : la source pousse notre effet et le reglage du tiers qui la suit"
                         .to_string(),
                 );
                 return true;
