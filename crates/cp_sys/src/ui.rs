@@ -1213,6 +1213,23 @@ pub fn resend_size(h: Hwnd) {
     unsafe { SendMessageW2(h.raw(), WM_SIZE, kind, lp) };
 }
 
+/// Tire la souris dans `h`, du point `a` au point `b` (ses coordonnees), par
+/// messages : la vraie souris ne bouge pas.
+pub fn drag_in(h: Hwnd, a: (i32, i32), b: (i32, i32)) {
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_LBUTTONDOWN: u32 = 0x0201;
+    const WM_LBUTTONUP: u32 = 0x0202;
+    let lp = |p: (i32, i32)| (((p.1 as isize) & 0xFFFF) << 16) | ((p.0 as isize) & 0xFFFF);
+    for (msg, wp, p) in [
+        (WM_LBUTTONDOWN, 1, a),
+        (WM_MOUSEMOVE, 1, b),
+        (WM_LBUTTONUP, 0, b),
+    ] {
+        // SAFETY: messages standard, sans pointeur ; fil principal.
+        unsafe { SendMessageW2(h.raw(), msg, wp, lp(p)) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

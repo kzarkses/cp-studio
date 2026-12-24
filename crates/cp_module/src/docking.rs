@@ -9,7 +9,8 @@
 //! - le glisser : tirer l'onglet de la vue montre des zones de depot (une
 //!   image par-dessus la fenetre de REAPER, cp_sys::overlay) ; au lacher, la
 //!   vue va dans le docker de la zone (Dock_UpdateDockID, DockWindowRemove,
-//!   DockWindowAddEx : mesure du 2026-11-23) ;
+//!   DockWindowAddEx : mesure du 2026-11-23). Le milieu d'un docker ajoute un
+//!   onglet, ses bouts le coupent en deux (docksplit.rs) ;
 //! - la croix d'un onglet (ou le bouton du milieu sur lui) : sa vue se ferme
 //!   par le chemin de son icone dans CP Transport (`tab_close_op`), qui la
 //!   montre fermee et la rouvre d'un clic.
@@ -29,6 +30,12 @@ use cp_sys::win::{Hwnd, Rect, WinMsg};
 use cp_ui::handle::{Corner, DockTabs};
 
 use crate::App;
+use crate::docksplit::{self, Drop, Prefs, Shown, Zone};
+
+/// « Docker: Show in bottom of main window » ; a gauche, en haut et a droite
+/// suivent, dans l'ordre des places de REAPER. L'action prend le docker de la
+/// fenetre qui a le clavier.
+const SHOW_IN: i32 = 41598;
 
 /// Les vues qui ont nos onglets, dans l'ordre des onglets : le nom de
 /// l'onglet (celui de son icone dans CP Transport) et sa cle de docker (la
@@ -77,19 +84,15 @@ pub(crate) struct Group {
     pub cp_only: bool,
 }
 
-/// Une zone de depot : son rectangle dans l'image, et son docker.
-#[derive(Clone, Copy, Debug)]
-struct Zone {
-    r: Rect,
-    dock: i32,
-}
-
 /// Un onglet tire.
 pub(crate) struct DockDrag {
     view: Hwnd,
     name: &'static str,
     ident: &'static str,
     from: Option<i32>,
+    /// Les dockers a l'ecran au moment de tirer.
+    boxes: Vec<Shown>,
+    prefs: Prefs,
     zones: Vec<Zone>,
     hot: Option<usize>,
     /// Le coin haut-gauche de l'image (ecran) et sa taille.
@@ -102,44 +105,36 @@ pub(crate) struct DockDrag {
     t0: std::time::Instant,
 }
 
-/// Le docker a prendre pour chaque bord (0 en bas, 1 a gauche, 2 en haut,
-/// 3 a droite) : celui qui tient deja des fenetres, sinon le premier qui a
-/// cette place.
-fn pick_dock(positions: &[(i32, i32)], used: &[i32], pos: i32) -> Option<i32> {
-    let mut of_pos = positions.iter().filter(|p| p.1 == pos).map(|p| p.0);
-    let all: Vec<i32> = of_pos.by_ref().collect();
-    all.iter()
-        .copied()
-        .find(|d| used.contains(d))
-        .or_else(|| all.first().copied())
+/// Une vue vient de couper une zone : les parts a donner sur son bord.
+pub(crate) struct Cut {
+    view: Hwnd,
+    pos: i32,
+    /// Les longueurs d'avant, sans elle ; sa place ; celle qu'elle coupe.
+    lens: Vec<i32>,
+    at: usize,
+    near: usize,
 }
 
-/// Les zones de depot dans une image de `w` x `h` a l'echelle `s` : une
-/// bande par bord ; `docks` : le docker de chaque bord (None : pas de zone).
-fn zone_rects(w: i32, h: i32, s: f32, docks: [Option<i32>; 4]) -> Vec<Zone> {
-    let side = ((w as f32 * 0.16).min(260.0 * s)).round() as i32;
-    let band = ((h as f32 * 0.2).min(200.0 * s)).round() as i32;
-    let rc = |l, t, r, b| Rect {
-        left: l,
-        top: t,
-        right: r,
-        bottom: b,
-    };
-    // Dans l'ordre des places de REAPER : bas, gauche, haut, droite.
-    let rects = [
-        rc(side, h - band, w - side, h),
-        rc(0, 0, side, h),
-        rc(side, 0, w - side, band),
-        rc(w - side, 0, w, h),
-    ];
-    rects
-        .iter()
-        .zip(docks)
-        .filter_map(|(r, d)| d.map(|dock| Zone { r: *r, dock }))
-        .collect()
+/// Un cadre pointille et son fond, dans une image de largeur `w`.
+fn paint_box(px: &mut [u32], (w, h): (i32, i32), s: f32, r: &Rect, line: u32, fill: u32) {
+    let border = (2.0 * s).round().max(1.0) as i32;
+    let dash = (8.0 * s).round().max(2.0) as i32;
+    let gap = (6.0 * s).round().max(2.0) as i32;
+    let m = (4.0 * s).round() as i32;
+    let (l, t) = (r.left.max(0) + m, r.top.max(0) + m);
+    let (r, b) = (r.right.min(w) - m, r.bottom.min(h) - m);
+    for y in t..b {
+        for x in l..r {
+            let side = x < l + border || x >= r - border;
+            let edge = side || y < t + border || y >= b - border;
+            let on = edge && (if side { y } else { x } % (dash + gap)) < dash;
+            px[(y * w + x) as usize] = if on { line } else { fill };
+        }
+    }
 }
 
-/// L'image des zones (pixels premultiplies), `hot` eclairee.
+/// L'image des zones (pixels premultiplies) : ou elles se visent, et par
+/// dessus la place que la vue prendra (`hot`).
 fn paint_zones(
     w: i32,
     h: i32,
@@ -149,35 +144,12 @@ fn paint_zones(
     accent: cp_gfx::Color,
 ) -> Vec<u32> {
     let mut px = vec![0u32; (w.max(0) * h.max(0)) as usize];
-    let border = (2.0 * s).round().max(1.0) as i32;
-    let dash = (8.0 * s).round().max(2.0) as i32;
-    let gap = (6.0 * s).round().max(2.0) as i32;
-    let line = accent.with_alpha(190).premul();
-    for (i, z) in zones.iter().enumerate() {
-        let fill = accent
-            .with_alpha(if hot == Some(i) { 72 } else { 16 })
-            .premul();
-        let (l, t, r, b) = (
-            z.r.left.max(0),
-            z.r.top.max(0),
-            z.r.right.min(w),
-            z.r.bottom.min(h),
-        );
-        let m = (4.0 * s).round() as i32;
-        let (l, t, r, b) = (l + m, t + m, r - m, b - m);
-        for y in t..b {
-            let row = (y * w) as usize;
-            for x in l..r {
-                let edge = x < l + border || x >= r - border || y < t + border || y >= b - border;
-                let along = if x < l + border || x >= r - border {
-                    y
-                } else {
-                    x
-                };
-                let on = edge && (along % (dash + gap)) < dash;
-                px[row + x as usize] = if on { line } else { fill };
-            }
-        }
+    let c = |a| accent.with_alpha(a).premul();
+    for z in zones {
+        paint_box(&mut px, (w, h), s, &z.hit, c(110), c(14));
+    }
+    if let Some(z) = hot.and_then(|i| zones.get(i)) {
+        paint_box(&mut px, (w, h), s, &z.show, c(230), c(84));
     }
     px
 }
@@ -397,23 +369,20 @@ impl App {
         let (w, h) = (cr.right - cr.left, cr.bottom - cr.top);
         let origin = ui::client_to_screen(main, 0, 0);
         let s = ui::dpi(main) as f32 / 96.0;
-        // Les dockers de chaque bord : ceux qui tiennent deja des fenetres
-        // d'abord.
-        let positions: Vec<(i32, i32)> = (0..16)
-            .map(|d| (d, self.r.dock_position(d)))
-            .filter(|p| (0..=3).contains(&p.1))
-            .collect();
-        let mut used: Vec<i32> = self
-            .docked_windows()
-            .into_iter()
-            .filter_map(|h| self.r.dock_of(h))
-            .collect();
-        used.sort_unstable();
-        used.dedup();
         let from = self.r.dock_of(view);
-        let docks =
-            [0, 1, 2, 3].map(|p| pick_dock(&positions, &used, p).filter(|d| Some(*d) != from));
-        let zones = zone_rects(w, h, s, docks);
+        let (boxes, used) = self.dock_boxes(view);
+        let prefs = Prefs::parse(
+            &self
+                .r
+                .ini_file()
+                .and_then(|p| std::fs::read(p).ok())
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default(),
+        );
+        let zones = docksplit::zones(w, h, s, &boxes, &|pos, at| {
+            let at_pos = |d| self.r.dock_position(d);
+            docksplit::plan(&boxes, &used, pos, at, &prefs, &at_pos, &[]).is_some()
+        });
         let th = self.reaper_theme(s);
         // Le fantome : l'onglet tire, sous la souris.
         let tw = cp_ui::handle::tab_w(v.name, s) as i32;
@@ -467,6 +436,8 @@ impl App {
             name: v.name,
             ident: v.ident,
             from,
+            boxes,
+            prefs,
             zones,
             hot: None,
             origin,
@@ -488,10 +459,7 @@ impl App {
             g.move_to(cx + 14, cy + 10);
         }
         let (x, y) = (cx - d.origin.0, cy - d.origin.1);
-        let hot = d
-            .zones
-            .iter()
-            .position(|z| x >= z.r.left && x < z.r.right && y >= z.r.top && y < z.r.bottom);
+        let hot = docksplit::zone_at(&d.zones, x, y);
         if hot != d.hot {
             d.hot = hot;
             let px = paint_zones(d.size.0, d.size.1, d.scale, &d.zones, hot, d.accent);
@@ -509,22 +477,17 @@ impl App {
         if let Some((x, y)) = drop {
             self.dock_drag_move(x, y);
         }
-        let Some(d) = self.ddrag.take() else { return };
+        let Some(mut d) = self.ddrag.take() else {
+            return;
+        };
         if ui::capture_window() == d.view {
             ui::release_capture();
         }
-        let target = if drop.is_some() {
-            d.hot.and_then(|i| d.zones.get(i)).map(|z| z.dock)
-        } else {
-            None
-        };
-        drop_overlays(d.overlay, d.ghost);
+        let target = drop.and(d.hot).and_then(|i| d.zones.get(i)).map(|z| z.drop);
+        drop_overlays(d.overlay.take(), d.ghost.take());
         match target {
-            Some(t) if Some(t) != d.from => {
-                let title = ui::window_text(d.view);
-                self.r.dock_set_target(d.ident, t);
-                self.r.dock_remove(d.view);
-                self.r.dock_add(d.view, &title, d.ident);
+            Some(Drop::Join(t)) if Some(t) != d.from => {
+                self.dock_move(d.view, d.ident, t);
                 self.r.dock_activate(d.view);
                 self.host.info(&format!(
                     "onglet : « {} » va du docker {:?} au docker {t} (place {})",
@@ -533,12 +496,203 @@ impl App {
                     self.r.dock_position(t)
                 ));
             }
+            Some(Drop::Place { pos, at, near }) => self.dock_place(&d, pos, at, near),
             _ => self
                 .host
                 .info(&format!("onglet : « {} » lache sans depot", d.name)),
         }
         self.grip_tick();
         self.dock_tabs_tick();
+    }
+
+    /// Les dockers a l'ecran (dans la fenetre de REAPER, celui des barres
+    /// d'outils a part), et tous ceux qui tiennent une fenetre. `view` : la
+    /// vue tiree.
+    fn dock_boxes(&self, view: Hwnd) -> (Vec<Shown>, Vec<i32>) {
+        let main = self.r.main_hwnd();
+        let refs = self.view_refs();
+        let (mut out, mut used): (Vec<Shown>, Vec<i32>) = (Vec::new(), Vec::new());
+        let mut seen: Vec<i32> = Vec::new();
+        for host in self.docked_windows() {
+            // La boite d'un docker : elle tient sa bande d'onglets. REAPER
+            // cree d'avance celles des dockers vides (mesure du 2026-12-25).
+            let kids = ui::children(host);
+            let tabs = |h: &Hwnd| ui::class_name(*h) == "WDLTabCtrl";
+            let Some(dock) = self.r.dock_of(host) else {
+                continue;
+            };
+            if seen.contains(&dock) || !kids.iter().any(tabs) {
+                continue;
+            }
+            seen.push(dock);
+            let kids: Vec<Hwnd> = kids.into_iter().filter(|h| !tabs(h)).collect();
+            if kids.is_empty() {
+                continue;
+            }
+            used.push(dock);
+            let pos = self.r.dock_position(dock);
+            if ui::parent(host) != main
+                || dock == docksplit::TOOLBARS
+                || !(0..=3).contains(&pos)
+                || !ui::is_visible(host)
+            {
+                continue;
+            }
+            out.push(Shown {
+                host,
+                dock,
+                pos,
+                r: ui::rect_in(host, main),
+                ours: kids.iter().all(|k| refs.iter().any(|r| r.hwnd == *k)),
+                own: kids.contains(&view),
+                alone: kids.len() == 1,
+            });
+        }
+        (out, used)
+    }
+
+    /// Une vue change de docker.
+    fn dock_move(&self, view: Hwnd, ident: &str, to: i32) {
+        let title = ui::window_text(view);
+        self.r.dock_set_target(ident, to);
+        self.r.dock_remove(view);
+        self.r.dock_add(view, &title, ident);
+    }
+
+    /// Le docker de `view` va sur le bord `pos`.
+    fn dock_side(&self, view: Hwnd, pos: i32) {
+        if self.r.dock_of(view).map(|d| self.r.dock_position(d)) == Some(pos) {
+            return;
+        }
+        let before = ui::focus();
+        ui::set_focus(view);
+        self.r.main_on_command(SHOW_IN + pos);
+        if before.0 != 0 && before != view {
+            ui::set_focus(before);
+        }
+    }
+
+    /// La vue tiree prend un docker a elle sur le bord `pos`, a la place
+    /// `at`, sur la moitie de la voisine `near`.
+    fn dock_place(&mut self, d: &DockDrag, pos: i32, at: usize, near: usize) {
+        let at_pos = |d| self.r.dock_position(d);
+        let was = docksplit::side(&d.boxes, pos);
+        let mut banned: Vec<i32> = Vec::new();
+        // L'ordre de REAPER ne se lit que de reaper.ini, ecrit a sa sortie :
+        // s'il a change depuis, le docker choisi tombe a cote ; un autre,
+        // alors.
+        for _ in 0..4 {
+            // (Ce qui a bouge au tour d'avant.)
+            let (boxes, used) = self.dock_boxes(d.view);
+            let Some(plan) = docksplit::plan(&boxes, &used, pos, at, &d.prefs, &at_pos, &banned)
+            else {
+                break;
+            };
+            let refs = self.view_refs();
+            // La vue tiree d'abord : elle laisse son docker.
+            let mut mine = 0;
+            for (from, to) in &plan {
+                if from.is_none() {
+                    mine = *to;
+                    if self.r.dock_of(d.view) != Some(*to) {
+                        self.dock_move(d.view, d.ident, *to);
+                    }
+                    self.dock_side(d.view, pos);
+                    self.r.dock_activate(d.view);
+                }
+            }
+            for (from, to) in &plan {
+                if from.is_none() || *from == Some(*to) {
+                    continue;
+                }
+                let group: Vec<ViewRef> = refs
+                    .iter()
+                    .filter(|r| r.hwnd != d.view && self.r.dock_of(r.hwnd) == *from)
+                    .copied()
+                    .collect();
+                let shown = group.iter().find(|r| ui::is_visible(r.hwnd)).copied();
+                for v in &group {
+                    self.dock_move(v.hwnd, v.ident, *to);
+                }
+                if let Some(v) = shown.or(group.first().copied()) {
+                    self.dock_side(v.hwnd, pos);
+                    self.r.dock_activate(v.hwnd);
+                }
+            }
+            let order: Vec<i32> = plan.iter().map(|p| p.1).collect();
+            let now = self.dock_line(d.view, pos);
+            let ok = now.iter().map(|b| b.dock).eq(order.iter().copied());
+            self.host.info(&format!(
+                "onglet : « {} » va du docker {:?} au docker {mine}, place {pos}, rang {at} : {}",
+                d.name,
+                d.from,
+                if ok {
+                    format!("{order:?}")
+                } else {
+                    let now: Vec<i32> = now.iter().map(|b| b.dock).collect();
+                    format!("{order:?} attendu, {now:?} a l'ecran")
+                }
+            ));
+            if ok {
+                break;
+            }
+            banned.push(mine);
+        }
+        let lens: Vec<i32> = was.iter().map(|b| b.span().1 - b.span().0).collect();
+        let cut = Cut {
+            view: d.view,
+            pos,
+            lens,
+            at,
+            near,
+        };
+        self.dock_share(&cut);
+        self.dcut = Some(cut);
+    }
+
+    /// Les dockers du bord `pos`, dans l'ordre de l'ecran.
+    fn dock_line(&self, view: Hwnd, pos: i32) -> Vec<Shown> {
+        let mut v = self.dock_boxes(view).0;
+        v.retain(|b| b.pos == pos);
+        v.sort_by_key(Shown::span);
+        v
+    }
+
+    /// Chaque docker du bord prend sa part (`docksplit::shares`) : la
+    /// separation se tire comme a la souris, REAPER la retient.
+    fn dock_share(&self, cut: &Cut) {
+        let Cut { view, pos, .. } = *cut;
+        let n = cut.lens.len() + 1;
+        for _ in 0..2 {
+            for k in 0..n - 1 {
+                // Le bord de la boite se prend a quelques pixels de sa fin.
+                for grab in [3, 5, 2, 7] {
+                    let line = self.dock_line(view, pos);
+                    if line.len() != n {
+                        return;
+                    }
+                    let start = line[0].span().0;
+                    let total = line[n - 1].span().1 - start;
+                    let want: i32 = docksplit::shares(&cut.lens, cut.at, cut.near, total)[..=k]
+                        .iter()
+                        .sum();
+                    let (a, z) = line[k].span();
+                    let by = start + want - z;
+                    if by.abs() <= 3 {
+                        break;
+                    }
+                    let r = line[k].r;
+                    let (w, h) = (r.right - r.left, r.bottom - r.top);
+                    let at = z - a - grab;
+                    let (p, q) = if docksplit::stacks(pos) {
+                        ((w / 2, at), (w / 2, at + by))
+                    } else {
+                        ((at, h / 2), (at + by, h / 2))
+                    };
+                    ui::drag_in(line[k].host, p, q);
+                }
+            }
+        }
     }
 
     /// Les messages de la vue tiree, pendant le glisser (la souris est a
@@ -573,6 +727,13 @@ impl App {
     /// n'est plus tenu) finit le glisser la ou est la souris. L'auto-test
     /// n'a pas de vraie souris : il lache par message (10 s au plus).
     pub(crate) fn dock_drag_tick(&mut self) {
+        // Les parts d'une coupe, une fois encore quand REAPER a fini sa mise
+        // en page (rien ne bouge si elles sont deja la).
+        if self.ddrag.is_none() && !ui::mouse_held() {
+            if let Some(cut) = self.dcut.take() {
+                self.dock_share(&cut);
+            }
+        }
         let Some(d) = &self.ddrag else { return };
         let stale = d.t0.elapsed().as_secs() >= 10;
         if crate::gtab::selftest() {
@@ -650,22 +811,28 @@ mod tests {
     }
 
     #[test]
-    fn un_bord_prend_le_docker_qui_tient_deja_des_fenetres() {
-        // 0 et 1 en bas, 6 et 7 a gauche, 2 a droite ; 7 tient le Browser.
-        let pos = [(0, 0), (1, 0), (2, 3), (6, 1), (7, 1)];
-        assert_eq!(pick_dock(&pos, &[1, 7], 1), Some(7));
-        assert_eq!(pick_dock(&pos, &[1, 7], 0), Some(1));
-        assert_eq!(pick_dock(&pos, &[], 0), Some(0));
-        assert_eq!(pick_dock(&pos, &[], 2), None);
-        // Pas de docker en haut : pas de zone en haut.
-        let z = zone_rects(2000, 1000, 1.0, [Some(1), Some(7), None, Some(2)]);
-        assert_eq!(z.len(), 3);
-        assert_eq!((z[1].r.left, z[1].r.right), (0, 260));
-        assert_eq!(z[0].r.bottom, 1000);
-        // L'image : la zone eclairee est plus opaque que les autres.
-        let px = paint_zones(2000, 1000, 1.0, &z, Some(1), cp_gfx::Color::WHITE);
+    fn la_place_a_prendre_s_eclaire() {
+        let b = [Shown {
+            host: Hwnd(0),
+            dock: 2,
+            pos: 3,
+            r: Rect {
+                left: 1600,
+                top: 0,
+                right: 2000,
+                bottom: 1000,
+            },
+            ours: true,
+            own: false,
+            alone: true,
+        }];
+        let z = docksplit::zones(2000, 1000, 1.0, &b, &|_, _| true);
+        let hot = docksplit::zone_at(&z, 1800, 950);
+        let px = paint_zones(2000, 1000, 1.0, &z, hot, cp_gfx::Color::WHITE);
         let a = |x: i32, y: i32| px[(y * 2000 + x) as usize] >> 24;
-        assert!(a(100, 500) > a(1900, 500) && a(1900, 500) > 0);
-        assert_eq!(a(1000, 500), 0);
+        // La moitie du bas, entiere ; le haut reste discret.
+        assert!(a(1800, 520) > 60 && a(1800, 980) > 60);
+        assert!(a(1800, 100) > 0 && a(1800, 100) < 30);
+        assert_eq!(a(800, 500), 0);
     }
 }

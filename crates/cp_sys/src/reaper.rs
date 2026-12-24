@@ -225,6 +225,24 @@ impl Reaper {
         }
     }
 
+    /// Le fichier reaper.ini de cette session.
+    pub fn ini_file(&self) -> Option<PathBuf> {
+        let p = self.get_func(c"get_ini_file");
+        if p.is_null() {
+            return None;
+        }
+        // SAFETY: const char* get_ini_file() ; chaine UTF-8 tenue par REAPER.
+        let f: unsafe extern "C" fn() -> *const c_char = unsafe { std::mem::transmute(p) };
+        // SAFETY: appel sans argument.
+        let s = unsafe { f() };
+        if s.is_null() {
+            return None;
+        }
+        // SAFETY: chaine terminee par zero, tenue par REAPER.
+        let s = unsafe { CStr::from_ptr(s) };
+        Some(PathBuf::from(s.to_string_lossy().into_owned()))
+    }
+
     /// Le dossier de ressources de REAPER (celui qui contient UserPlugins).
     pub fn resource_path(&self) -> Option<PathBuf> {
         let p = self.get_func(c"GetResourcePath");

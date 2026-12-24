@@ -41,6 +41,7 @@ mod cellhist;
 mod clocksync;
 mod color;
 mod docking;
+mod docksplit;
 mod editor;
 mod frame;
 mod fxb;
@@ -584,6 +585,8 @@ pub(crate) struct App {
     ticks: u32,
     /// Un onglet tire (docking.rs) : les zones de depot sont a l'ecran.
     ddrag: Option<docking::DockDrag>,
+    /// La derniere coupe d'une zone, a verifier au battement suivant.
+    dcut: Option<docking::Cut>,
     /// La petite poignee de REAPER masquee (grip.rs) : le battement de la
     /// derniere remise en page, et les lignes de journal deja ecrites.
     grip_relayout: u32,
@@ -1947,6 +1950,7 @@ impl Module for App {
             ops: Vec::new(),
             ticks: 0,
             ddrag: None,
+            dcut: None,
             grip_relayout: 0,
             grip_logs: 0,
             show_perf: false,
