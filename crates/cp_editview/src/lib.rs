@@ -1326,6 +1326,7 @@ impl Ed {
         self.drag = None;
         self.mark();
         self.pan.hov = None;
+        self.pan.beat = None;
         if fresh {
             self.pan.wheel = None;
             self.pan.kept = None;

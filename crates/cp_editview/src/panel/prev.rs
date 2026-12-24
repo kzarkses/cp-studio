@@ -4,7 +4,7 @@
 //!   jouent, passees par [`Feel::play`] ; les notes ecrites restent en
 //!   transparence la ou elles different.
 //! - Un apercu : ce que donnerait un outil de MAKE arme, une operation de
-//!   Time survolee, ou FEEL sur un item (rien n'y joue avant « Apply »). Les
+//!   Time survolee, un rythme de BEATS survole, ou FEEL sur un item (rien n'y joue avant « Apply »). Les
 //!   notes qu'il remplacerait s'effacent, les siennes sont en pointilles.
 //!
 //! Tout se calcule une fois par changement (une empreinte des notes et des
@@ -13,6 +13,7 @@
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
+use cp_roll::beats::{BEATS, Map, Place};
 use cp_roll::feel::Ev;
 use cp_roll::make::{Around, Made, Tool};
 use cp_roll::{MIN_LEN, Note, Roll};
@@ -120,7 +121,8 @@ impl Ed {
         let m = self.midi()?;
         let op = self.pan.hov;
         let make = self.make_on();
-        if m.feel.is_off() && op.is_none() && !make {
+        let beat = self.pan.beat;
+        if m.feel.is_off() && op.is_none() && beat.is_none() && !make {
             return None;
         }
         let mut h = std::hash::DefaultHasher::new();
@@ -138,6 +140,13 @@ impl Ed {
         m.feel.to_text().hash(&mut h);
         m.roll.scale.map(|s| (s.root, s.kind)).hash(&mut h);
         op.map(|o| o as u8).hash(&mut h);
+        if beat.is_some() {
+            (beat, self.pan.parts, &self.row_names).hash(&mut h);
+            self.range
+                .map(|r| (r.0.to_bits(), r.1.to_bits()))
+                .hash(&mut h);
+            self.bar_qn().to_bits().hash(&mut h);
+        }
         if make {
             format!("{:?}", self.pan.make).hash(&mut h);
         }
@@ -172,8 +181,11 @@ impl Ed {
                         Some((a.min(n.pitch), b.max(n.pitch)))
                     });
             }
-            // D'autres hauteurs : elles se montrent.
-            if h.span.is_some() && h.span != self.heard.span && !self.frozen() {
+            // D'autres hauteurs : elles se montrent (un rythme survole ne
+            // deplace pas la vue ; pose, si).
+            if self.pan.beat.is_some() {
+                h.span = self.heard.span;
+            } else if h.span.is_some() && h.span != self.heard.span && !self.frozen() {
                 self.want_span = h.span;
             }
             self.heard = h;
@@ -202,6 +214,9 @@ impl Ed {
     /// Ce que l'apercu demande donnerait sur les notes d'aujourd'hui.
     pub(crate) fn preview(&self) -> Option<Prev> {
         let m = self.midi()?;
+        if let Some(b) = self.pan.beat {
+            return self.beat_prev(m, b);
+        }
         let acts = m.roll.acting();
         if acts.is_empty() {
             return None;
@@ -244,6 +259,115 @@ impl Ed {
             out,
             ramp,
         })
+    }
+
+    /// Le rythme `i` pose sur le clip : ce qu'il ecrit, ce qu'il remplace ;
+    /// rien s'il y est deja.
+    fn beat_prev(&self, m: &Midi, i: u16) -> Option<Prev> {
+        let b = BEATS.get(i as usize)?;
+        let (from, to) = match self.range {
+            Some((a, b)) if b.min(m.qn1) > a.max(m.qn0) + 1e-6 => (a.max(m.qn0), b.min(m.qn1)),
+            _ => (m.qn0, m.qn1),
+        };
+        let at = Place {
+            from,
+            to,
+            bar: self.bar_qn(),
+            origin: if m.cell { m.qn0 } else { self.origin() },
+        };
+        let map = Map::of(&self.row_names);
+        let parts = self.pan.parts;
+        let laid = b.lay(&at, &map, parts);
+        let acts: Vec<Note> = m
+            .roll
+            .notes
+            .iter()
+            .filter(|n| b.takes(&at, &map, parts, &laid, n.qn0, n.pitch))
+            .copied()
+            .collect();
+        let near = |a: f64, b: f64| (a - b).abs() < 2e-3;
+        let same = acts.len() == laid.len()
+            && laid.iter().all(|l| {
+                acts.iter().any(|n| {
+                    near(n.qn0, l.q) && near(n.len, l.len) && (n.pitch, n.vel) == (l.pitch, l.vel)
+                })
+            });
+        if same {
+            return None;
+        }
+        let raw: Vec<Made> = laid
+            .iter()
+            .map(|l| Made {
+                n: Note {
+                    qn0: l.q,
+                    len: l.len,
+                    pitch: l.pitch,
+                    vel: l.vel,
+                    chan: self.last_chan,
+                    id: 0,
+                    sel: false,
+                    mute: false,
+                    src: 0,
+                    anchor: l.q,
+                },
+                of: 0,
+            })
+            .collect();
+        let mut out: Vec<Note> = raw.iter().map(|m| m.n).collect();
+        if m.cell && !m.feel.is_off() {
+            out = self.through(m, &out);
+        }
+        Some(Prev {
+            dim: acts.iter().map(|n| n.id).collect(),
+            acts,
+            raw,
+            out,
+            ramp: None,
+        })
+    }
+
+    /// Un clic sur un rythme : il s'ecrit, en un pas d'annulation, a la
+    /// place des memes sons ; le suivant prendra la sienne.
+    pub(crate) fn apply_beat(&mut self, i: u16) -> Vec<Act> {
+        let Some(p) = self.midi().and_then(|m| self.beat_prev(m, i)) else {
+            return Vec::new();
+        };
+        let Some(m) = self.midi_mut() else {
+            return Vec::new();
+        };
+        let born = m.roll.put_made(&p.acts, &p.raw);
+        for (id, _) in born {
+            if let Some(n) = m.roll.get_mut(id) {
+                n.sel = false;
+            }
+        }
+        self.pan.placed = self.notes_mark().map(|h| (i, h));
+        let ps = || p.raw.iter().map(|m| m.n.pitch);
+        self.want_span = ps().min().zip(ps().max());
+        self.notes_done("Beat")
+    }
+
+    /// Le rythme dont les notes sont encore telles qu'il les a posees.
+    pub(crate) fn beat_lit(&self) -> Option<u16> {
+        let (i, h) = self.pan.placed?;
+        (self.notes_mark() == Some(h)).then_some(i)
+    }
+
+    /// Une empreinte des notes, sans leurs numeros (un clip relu garde la
+    /// sienne).
+    fn notes_mark(&self) -> Option<u64> {
+        let m = self.midi()?;
+        let mut h = std::hash::DefaultHasher::new();
+        m.item.hash(&mut h);
+        let mut v: Vec<(i64, i32, i32)> = m
+            .roll
+            .notes
+            .iter()
+            .map(|n| ((n.qn0 * 100.0).round() as i64, n.pitch, n.vel))
+            .collect();
+        v.sort_unstable();
+        v.hash(&mut h);
+        Some(h.finish())
     }
 
     fn time_op(&self, op: TimeOp, acts: &[Note]) -> Vec<Made> {

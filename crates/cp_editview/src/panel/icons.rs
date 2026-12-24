@@ -59,6 +59,10 @@ pub fn section(s: Sec) -> &'static str {
         }
         Sec::Sound => "M11 5L6 9H3v6h3l5 4zM16 9a5 5 0 0 1 0 6M19.4 18.4a9 9 0 0 0 0-12.8",
         Sec::Amp => "M2 20L7 4l4 7h6l5 9",
+        // Un tambour et ses baguettes.
+        Sec::Beats => {
+            "M2 3l8 5.5M22 3l-8 5.5M22 10.5a10 4.5 0 1 1-20 0 10 4.5 0 0 1 20 0zM2 10.5v6.5a10 4.5 0 0 0 20 0v-6.5M7.5 14.5v6.4M16.5 14.5v6.4"
+        }
     }
 }
 

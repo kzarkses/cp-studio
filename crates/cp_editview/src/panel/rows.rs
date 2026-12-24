@@ -2,6 +2,7 @@
 //! boutons ronds, toutes sur la meme grille. Aucun dessin ici : la meme
 //! description sert a dessiner, a viser et a savoir si le panneau a change.
 
+use cp_roll::beats::{KINDS, PARTS, of_kind};
 use cp_roll::make::{Strum, TOOLS, Tool};
 use cp_roll::{ArpMode, CHORDS, note_name};
 
@@ -46,6 +47,8 @@ pub(crate) enum Cell {
     Name(String),
     /// Ce que l'outil fait, en petit.
     Pic(Vec<(f32, f32, f32)>, bool),
+    /// Un rythme de BEATS : son dessin et son nom ; allume, il est pose.
+    Beat(u16, bool),
     Env,
 }
 
@@ -98,7 +101,7 @@ impl Btn {
         self
     }
 
-    fn on(mut self, on: bool) -> Btn {
+    pub fn on(mut self, on: bool) -> Btn {
         self.on = on;
         self
     }
@@ -299,6 +302,7 @@ impl Ed {
             (Sec::Make, _) => self.sec_make(&mut out, cw, c.tight),
             (Sec::Sound, _) => self.sec_sound(&mut out, cw, c.tight),
             (Sec::Amp, _) => self.sec_amp(&mut out, c.tight),
+            (Sec::Beats, _) => self.sec_beats(&mut out, cw, c.h / self.scale.max(0.5), c.tight),
         }
         out
     }
@@ -570,6 +574,69 @@ impl Ed {
                 ),
             ],
         )));
+    }
+
+    /// BEATS : la famille, les groupes de sons, puis ses rythmes dessines.
+    fn sec_beats(&self, out: &mut Rows, cw: f32, ch: f32, t: bool) {
+        let r = &mut out.rows;
+        let per = match cw {
+            w if w >= 340.0 => KINDS.len(),
+            w if w >= 185.0 => 4,
+            w if w >= 145.0 => 3,
+            _ => 2,
+        };
+        let all: Vec<u8> = (0..KINDS.len() as u8).collect();
+        for (n, l) in all.chunks(per).enumerate() {
+            let mut v = btns(
+                l.iter()
+                    .map(|&k| {
+                        let b = Btn::pan(Pb::Kind(k), KINDS[k as usize]);
+                        b.held(k == self.pan.kind)
+                    })
+                    .collect(),
+            );
+            // Un mot long prend plus de place.
+            for (c, &k) in v.cols.iter_mut().zip(l) {
+                *c = W::Fr(KINDS[k as usize].len() as f32 + 2.5);
+            }
+            r.push(if n > 0 { tight(v) } else { v });
+        }
+        let wide = if cw >= 300.0 {
+            3
+        } else if cw >= 145.0 {
+            2
+        } else {
+            1
+        };
+        let lit = self.beat_lit();
+        let ids: Vec<u16> = of_kind(self.pan.kind).map(|i| i as u16).collect();
+        // Une fenetre basse : des dessins plus bas, que tout y tienne.
+        let two = cw < 150.0;
+        let lines = ids.len().div_ceil(wide) as f32;
+        let rest = KINDS.len().div_ceil(per) + if two { 2 } else { 1 };
+        let used = head(t) + 2.0 * pad(t) + rest as f32 * (LINE + 4.0) + 4.0;
+        let high = ((ch - used) / lines - 4.0).floor().clamp(34.0, 48.0);
+        for (n, l) in ids.chunks(wide).enumerate() {
+            let mut v = row(
+                eq(wide),
+                l.iter().map(|&i| Cell::Beat(i, lit == Some(i))).collect(),
+            );
+            v.h = high;
+            r.push(if n > 0 { tight(v) } else { v });
+        }
+        // Ce qu'on pose.
+        let parts: Vec<Btn> = PARTS
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let on = self.pan.parts & (1 << i) != 0;
+                Btn::pan(Pb::Part(i as u8), name).on(on)
+            })
+            .collect();
+        for (n, l) in parts.chunks(if two { 2 } else { 4 }).enumerate() {
+            let v = btns(l.to_vec());
+            r.push(if n > 0 { tight(v) } else { v });
+        }
     }
 
     fn sec_sound(&self, out: &mut Rows, cw: f32, t: bool) {

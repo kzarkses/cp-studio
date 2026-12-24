@@ -18,6 +18,7 @@ mod touch;
 use std::time::{Duration, Instant};
 
 use cp_gfx::Color;
+use cp_roll::beats::{ALL_PARTS, KINDS};
 use cp_roll::feel::Adsr;
 use cp_roll::make::{Make, Tool};
 use cp_ui::Theme;
@@ -57,6 +58,7 @@ pub enum Sec {
     Make,
     Sound,
     Amp,
+    Beats,
 }
 
 impl Sec {
@@ -65,7 +67,14 @@ impl Sec {
         if audio {
             &[Sec::Clip, Sec::Sound, Sec::Amp, Sec::Time]
         } else {
-            &[Sec::Clip, Sec::Feel, Sec::Notes, Sec::Time, Sec::Make]
+            &[
+                Sec::Clip,
+                Sec::Feel,
+                Sec::Notes,
+                Sec::Time,
+                Sec::Make,
+                Sec::Beats,
+            ]
         }
     }
 
@@ -78,12 +87,13 @@ impl Sec {
             Sec::Make => "Make",
             Sec::Sound => "Sound",
             Sec::Amp => "Amp",
+            Sec::Beats => "Beats",
         }
     }
 
     fn of_name(s: &str) -> Option<Sec> {
         use Sec::*;
-        [Clip, Feel, Notes, Time, Make, Sound, Amp]
+        [Clip, Feel, Notes, Time, Make, Sound, Amp, Beats]
             .into_iter()
             .find(|x| x.name().eq_ignore_ascii_case(s.trim()))
     }
@@ -98,6 +108,7 @@ impl Sec {
             Sec::Make => "Make \u{00b7} build notes from the selected ones",
             Sec::Sound => "Sound \u{00b7} gain, pitch, pan",
             Sec::Amp => "Amp \u{00b7} envelope and fades",
+            Sec::Beats => "Beats \u{00b7} ready drum patterns",
         }
     }
 }
@@ -158,6 +169,10 @@ pub enum Pb {
     Apply,
     /// Un point de la rampe, dans la lane (0 le debut, 1 la courbe, 2 la fin).
     Ramp(u8),
+    // Beats : une famille, un groupe de sons, un rythme.
+    Kind(u8),
+    Part(u8),
+    Beat(u16),
     // Amp.
     Power,
     Env(EnvPt),
@@ -198,6 +213,13 @@ pub(crate) struct Panel {
     pub ends: f64,
     /// L'operation de Time survolee.
     pub hov: Option<TimeOp>,
+    /// BEATS : la famille montree, les groupes de sons qu'on pose (un bit
+    /// chacun), le rythme survole, et le dernier pose avec l'empreinte des
+    /// notes qu'il a laissees (tant qu'elles y sont, son dessin est allume).
+    pub kind: u8,
+    pub parts: u8,
+    pub beat: Option<u16>,
+    pub placed: Option<(u16, u64)>,
     flash: Option<(Pb, Instant)>,
     /// Un reglage tourne a la molette, pas encore ecrit.
     pub wheel: Option<(Set, Instant)>,
@@ -214,7 +236,7 @@ pub(crate) struct Panel {
     /// Les miettes de cran d'un pave tactile.
     crumbs: f32,
     /// Ou en est le defilement de chaque section.
-    scroll: [f32; 7],
+    scroll: [f32; 8],
     /// Ce que l'ecran montre du panneau (voir [`Ed::take_damage`]).
     pub drawn: u64,
 }
@@ -233,6 +255,10 @@ impl Default for Panel {
             seed: 0,
             ends: 0.0,
             hov: None,
+            kind: 0,
+            parts: ALL_PARTS,
+            beat: None,
+            placed: None,
             flash: None,
             wheel: None,
             help: false,
@@ -241,7 +267,7 @@ impl Default for Panel {
             env_box: Default::default(),
             kept: None,
             crumbs: 0.0,
-            scroll: [0.0; 7],
+            scroll: [0.0; 8],
             drawn: 0,
         }
     }
@@ -483,13 +509,14 @@ impl Ed {
         let p = &self.pan;
         let two = |v: [Sec; 2]| format!("{},{}", v[0].name(), v[1].name()).to_lowercase();
         format!(
-            "v1;open={};pin={};w={};midi={};audio={};env={}",
+            "v1;open={};pin={};w={};midi={};audio={};env={};beats={}",
             p.open as u8,
             p.pin as u8,
             p.w,
             two(p.midi),
             two(p.audio),
-            p.env as u8
+            p.env as u8,
+            p.kind
         )
     }
 
@@ -500,6 +527,7 @@ impl Ed {
         let p = &mut self.pan;
         (p.open, p.pin, p.w) = (d.open, d.pin, d.w);
         (p.midi, p.audio, p.env) = (d.midi, d.audio, d.env);
+        p.kind = d.kind;
         self.mark();
         let mut it = s.split(';');
         if it.next() != Some("v1") {
@@ -524,6 +552,10 @@ impl Ed {
                 "midi" => p.midi = two(v, false).unwrap_or(p.midi),
                 "audio" => p.audio = two(v, true).unwrap_or(p.audio),
                 "env" => p.env = v != "0",
+                "beats" => {
+                    let k = v.parse::<u8>().unwrap_or(0);
+                    p.kind = if (k as usize) < KINDS.len() { k } else { 0 };
+                }
                 _ => {}
             }
         }

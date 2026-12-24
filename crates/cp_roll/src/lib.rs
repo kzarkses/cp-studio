@@ -17,6 +17,7 @@
 //! chaque note sait de quelle note lue elle vient (`src`) et ou le debut de
 //! celle-ci se trouve maintenant (`anchor`) ; voir [`expr`].
 
+pub mod beats;
 pub mod expr;
 pub mod feel;
 pub mod make;

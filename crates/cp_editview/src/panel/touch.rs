@@ -6,13 +6,14 @@
 
 use std::time::Instant;
 
+use cp_roll::beats::{ALL_PARTS, BEATS, KINDS, PARTS};
 use cp_roll::make::Tool;
 use cp_roll::{ArpMode, CHORDS, MIN_LEN, Note};
 use cp_ui::Mods;
 
 use super::knob::{Fam, Spec};
 use super::rows::{Cell, Lamp};
-use super::{EnvPt, FLASH, Pb, REST, Set, TimeOp, icons};
+use super::{EnvPt, FLASH, Pb, REST, Sec, Set, TimeOp, icons};
 use crate::{Act, Clip, Drag, Ed, Hit, Pick};
 
 /// La course d'un bouton rond (px a 96 DPI), et avec Maj.
@@ -646,6 +647,27 @@ impl Ed {
                 Vec::new()
             }
             Pb::Apply => self.apply_make(),
+            Pb::Kind(k) => {
+                if self.pan.kind == k {
+                    return Vec::new();
+                }
+                self.pan.kind = k;
+                self.pan.scroll[Sec::Beats as usize] = 0.0;
+                self.mark();
+                vec![Act::PanelKeep]
+            }
+            Pb::Part(i) => {
+                // Un groupe seul, encore : tous. Ctrl l'ajoute ou l'enleve.
+                let (bit, p) = (1u8 << i.min(3), self.pan.parts);
+                let to = match (m.ctrl, p == bit) {
+                    (true, _) => p ^ bit,
+                    (_, true) => ALL_PARTS,
+                    _ => bit,
+                };
+                self.pan.parts = if to == 0 { ALL_PARTS } else { to };
+                Vec::new()
+            }
+            Pb::Beat(i) => self.apply_beat(i),
             Pb::Power => {
                 let kept = self.pan.kept;
                 let Some(a) = self.audio_mut() else {
@@ -1082,6 +1104,14 @@ impl Ed {
             self.pan.hov = op;
             self.dirty = true;
         }
+        let beat = match h {
+            Hit::Pan(Pb::Beat(i)) => Some(i),
+            _ => None,
+        };
+        if beat != self.pan.beat {
+            self.pan.beat = beat;
+            self.dirty = true;
+        }
     }
 
     /// Le curseur de souris sur le panneau.
@@ -1199,6 +1229,33 @@ impl Ed {
                 "Pick a tool first"
             }
             .into(),
+            Pb::Kind(k) => match KINDS.get(k as usize)? {
+                &"Fills" => "Fills, for the last bar".into(),
+                n => format!("{n} beats"),
+            },
+            Pb::Part(i) => {
+                let bit = 1u8 << i.min(3);
+                let name = PARTS[i.min(3) as usize].to_lowercase();
+                if self.pan.parts == bit {
+                    "Place every sound".into()
+                } else {
+                    format!("Place only the {name} \u{00b7} Ctrl + click: one more, one less")
+                }
+            }
+            Pb::Beat(i) => {
+                let b = BEATS.get(i as usize)?;
+                let on = match (b.is_fill(), self.range.is_some()) {
+                    (true, _) => "on the last bar",
+                    (_, true) => "on the range",
+                    _ => "on the whole clip",
+                };
+                let tempo = if b.is_fill() {
+                    String::new()
+                } else {
+                    format!(" \u{00b7} {}\u{2013}{} BPM", b.bpm.0, b.bpm.1)
+                };
+                format!("{}{tempo}\nClick: place it {on}", b.name)
+            }
             Pb::Ramp(1) => "Bend the ramp".into(),
             Pb::Ramp(_) => format!("Force {:.0}", self.val(ramp_set_of(b))),
             Pb::Power => if self.audio().is_some_and(|a| a.env.is_some()) {

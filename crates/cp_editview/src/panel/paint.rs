@@ -4,6 +4,7 @@
 
 use cp_gfx::text::{Align, Font, TextCache};
 use cp_gfx::{Canvas, Color, Path, rgb};
+use cp_roll::beats::BEATS;
 use cp_roll::feel::Adsr;
 use cp_ui::tokens::{Role, Tokens, luma, shift};
 use cp_ui::{IconCache, Theme, paint};
@@ -166,6 +167,54 @@ impl<'a, 'c> Pen<'a, 'c> {
     pub fn bold(&self) -> Font {
         self.k.t.font(Role::LabelSemi).font
     }
+}
+
+/// Un rythme : ses coups, une ligne par son (les cymbales en haut, la grosse
+/// caisse en bas), et son nom.
+fn draw_beat(pen: &mut Pen<'_, '_>, i: u16, on: bool, hov: bool, r: R4) {
+    let Some(b) = BEATS.get(i as usize) else {
+        return;
+    };
+    let k = pen.k;
+    let btn = Btn::new(Hit::None, "").on(on);
+    let (bg, fg) = pen.btn_ink(&btn, hov);
+    paint::rrect(pen.cv, r.0, r.1, r.2, r.3, k.t.r.ctl, bg);
+    let nh = pen.px(15.0);
+    let (px, py) = (pen.px(6.0), pen.px(5.0));
+    let (x, y) = (r.0 + px, r.1 + py);
+    let (w, h) = (r.2 - 2.0 * px, r.3 - nh - py);
+    let taps = b.taps();
+    let mut lines: Vec<u8> = taps.iter().map(|t| t.drum.line()).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    let lh = (h / lines.len().max(1) as f32).min(pen.px(6.0));
+    let top = y + ((h - lh * lines.len() as f32) * 0.5).floor();
+    let all = b.bars as f32 * 4.0;
+    let c = if on { k.on_tint } else { k.tint };
+    for t in &taps {
+        let n = lines.iter().position(|l| *l == t.drum.line()).unwrap_or(0);
+        let x0 = x + t.q as f32 / all * w;
+        let tw = (t.len as f32 / all * w - 1.0).max(1.5 * pen.s);
+        // Un coup doux est plus pale.
+        let al = 0.25 + 0.75 * (t.vel as f32 / 120.0).powi(2);
+        let y0 = (top + n as f32 * lh).round();
+        let y1 = (top + (n + 1) as f32 * lh).round() - 1.0;
+        pen.cv
+            .fill_rect(x0, y0, tw, (y1 - y0).max(1.0), bg.mix(c, al));
+    }
+    let f = pen.k.t.font(Role::LabelSemi).font;
+    let nr = (r.0 + pen.px(3.0), r.1 + r.3 - nh, r.2 - pen.px(6.0), nh);
+    pen.text.draw_in_line(
+        pen.cv,
+        f,
+        nr.0,
+        nr.1,
+        nr.2,
+        nr.3 - pen.px(2.0),
+        b.name,
+        fg,
+        Align::Center,
+    );
 }
 
 /// Un point du cadran (270 degres, l'ecart en bas).
@@ -431,6 +480,12 @@ impl Ed {
                         c,
                         Align::Left,
                     );
+                }
+            }
+            Cell::Beat(i, on) => {
+                let hov = put(Hit::Pan(Pb::Beat(*i)), r);
+                if live {
+                    draw_beat(pen, *i, *on, hov, r);
                 }
             }
             Cell::Pic(v, on) => {
