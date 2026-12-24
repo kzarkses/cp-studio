@@ -61,7 +61,7 @@ pub struct Ev {
 }
 
 /// Un hasard toujours pareil, 0..1.
-fn hash01(a: u32, b: u32) -> f64 {
+pub(crate) fn hash01(a: u32, b: u32) -> f64 {
     let mut x =
         a.wrapping_add(1).wrapping_mul(374_761_393) ^ b.wrapping_add(1).wrapping_mul(668_265_263);
     x = (x ^ (x >> 13)).wrapping_mul(1_274_126_177);

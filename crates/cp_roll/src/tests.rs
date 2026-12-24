@@ -317,3 +317,43 @@ fn l_euclide_ne_double_pas_la_note_choisie() {
     let at: Vec<f64> = r.notes.iter().map(|n| n.qn0).collect();
     assert_eq!(at, vec![0.0, 0.75, 1.5]);
 }
+
+/// Le presse-papiers passe d'un clip a l'autre ; ses notes n'y prennent pas
+/// l'expression de celles qui ont leur numero.
+#[test]
+fn coller_dans_un_autre_clip() {
+    let mut a = Roll::from_notes([
+        (4.0, 1.0, 60, 2, 90, true, false),
+        (5.0, 0.5, 64, 3, 80, true, false),
+    ]);
+    assert_eq!(a.copy(), 2);
+    let mut b = Roll::from_notes([(0.0, 1.0, 40, 0, 100, false, false)]);
+    b.give_clip(a.take_clip());
+    assert!(b.has_clip() && !a.has_clip());
+    let ids = b.paste_ids(8.0);
+    assert_eq!(ids.len(), 2);
+    let n = *b.get(ids[1]).unwrap();
+    assert_eq!((n.qn0, n.pitch, n.chan, n.vel), (9.0, 64, 3, 80));
+    assert!(n.sel && n.src == n.id && n.anchor == n.qn0);
+    // Dans le clip d'origine, la copie garde sa source.
+    let mut a = Roll::from_notes([(4.0, 1.0, 60, 2, 90, true, false)]);
+    a.copy();
+    let id = a.paste_ids(6.0)[0];
+    assert_eq!(a.get(id).unwrap().src, a.notes[0].id);
+}
+
+#[test]
+fn deux_fois_plus_long() {
+    let mut r = Roll::from_notes([
+        (16.0, 1.0, 60, 2, 90, true, false),
+        (19.0, 2.0, 64, 0, 80, false, false),
+    ]);
+    let born = r.twice(16.0, 4.0);
+    assert_eq!(born.len(), 2);
+    let n = r.get(born[1].0).unwrap();
+    assert_eq!((n.qn0, n.len, n.pitch), (23.0, 2.0, 64));
+    assert_eq!(born[1].1, r.notes[1].id);
+    // La seconde moitie est ecrite : rien ne s'ajoute.
+    assert!(r.twice(16.0, 4.0).is_empty());
+    assert_eq!(r.notes.len(), 4);
+}
