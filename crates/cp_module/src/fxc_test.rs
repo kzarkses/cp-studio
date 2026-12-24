@@ -1157,6 +1157,8 @@ impl App {
                 p != prog && p.list.iter().map(|c| c.n).eq(prog.list.iter().map(|c| c.n))
             }),
         ));
+        let motifs = self.fxc_selftest_motifs(t, fx);
+        out.push(("motifs", motifs.is_ok()));
         // La piste part, la suite du test retrouve la sienne.
         self.fxc.dirty_at = None;
         self.fxc.view.patch.on = patch;
@@ -1173,13 +1175,72 @@ impl App {
             .map(|(k, v)| format!("{k}={}", *v as u8))
             .collect();
         format!(
-            "ampsrc {} {} mouse={} mix={still:.3}/{:.3}..{:.3}",
+            "ampsrc {} {} {} mouse={} mix={still:.3}/{:.3}..{:.3}",
             if ok { "OK" } else { "FAIL" },
             list.join(" "),
+            motifs.err().unwrap_or_default(),
             mouse as u8,
             swing.0,
             swing.1
         )
+    }
+
+    /// Les motifs de base : poses sur trois voies, relus dans le sequenceur ;
+    /// le reste n'a pas bouge, la carte s'ouvre et allume celui qui joue, un
+    /// seul Ctrl+Z rend la voie d'avant.
+    fn fxc_selftest_motifs(&mut self, t: Tk, fx: Option<usize>) -> Result<(), String> {
+        use cp_fxc::seqpat::{self, Scale};
+        use cp_fxcview::seqpats::P;
+        let (r, Some(fx)) = (self.r, fx) else {
+            return Err("no sequencer".into());
+        };
+        let all = || -> Vec<f64> { (0..256).map(|p| r.xc_get_raw(t, fx, p).0).collect() };
+        let Some(j) = self.fxc.seq.as_ref() else {
+            return Err("not read".into());
+        };
+        let tonal = panels::Tonal::of(j);
+        let scale = Scale {
+            degs: tonal.degs,
+            arp: tonal.arp,
+        };
+        let inner = cp_fxc::slots::seq::INTERNAL;
+        for (lane, name) in [(1u8, "Up Down"), (0, "Tresillo"), (3, "Swell")] {
+            let list = seqpat::motifs(lane as usize, &scale);
+            let Some(at) = list.iter().position(|m| m.name == name) else {
+                return Err(format!("no {name}"));
+            };
+            let m = &list[at];
+            let was = all();
+            r.xc_undo_point("CPC test: before a pattern");
+            self.fxc_act(Act::SeqMotif(lane, Box::new(m.clone())));
+            let base = panels::lane_base(lane as usize);
+            let now = all();
+            let laid = m.is(&now[base..base + 16], now[base + 16].round() as u8);
+            let own = base..base + 17;
+            let moved = |p: usize| (was[p] - now[p]).abs() > 1e-6;
+            let rest = (0..256).any(|p| moved(p) && !own.contains(&p) && !inner.contains(&p));
+            self.fxc.view.open_motifs(lane);
+            self.fxc.view.mark_full();
+            self.fxc_render(true);
+            let tile = Ctl::SeqPats(P::Tile(at as u8));
+            let lit = self.fxc.view.items().iter().any(|i| i.ctl == tile)
+                && self.fxc.view.pats.playing() == Some(at);
+            r.xc_undo_point("CPC test: a pattern");
+            r.main_on_command(40029);
+            let back = selftest_wait(|| {
+                let v = all();
+                own.clone().all(|p| (v[p] - was[p]).abs() < 1e-6)
+            });
+            self.fxc_read_values(true);
+            self.fxc.view.shut();
+            if !(laid && !rest && lit && back) {
+                let kept = !rest;
+                return Err(format!(
+                    "{name}:laid={laid},kept={kept},lit={lit},back={back}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// CHORDS sur deux pistes neuves : un pad tenu et lache, REC, un accord de

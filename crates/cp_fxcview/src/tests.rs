@@ -30,6 +30,7 @@ mod modpop;
 mod osc;
 mod patch;
 mod roll;
+mod seqpats;
 
 struct Bench {
     s: Surface,

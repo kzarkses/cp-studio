@@ -547,6 +547,8 @@ pub enum Look {
     Roll(Box<crate::rollui::RLook>),
     /// La ligne CHORDS et ses fenetres (`chordui::CLook`).
     Chord(Box<crate::chordui::CLook>),
+    /// Les motifs de base d'une voie (`seqpats::MLook`).
+    Motif(Box<crate::seqpats::MLook>),
     /// Le panneau CHORDS (`chordpad::PLook`).
     Play(Box<crate::chordpad::PLook>),
     /// Une puce ou lacher une pastille (un lien du bouton vise) : son point,
@@ -1260,6 +1262,7 @@ pub(crate) fn build(v: &View, d: &Data, th: &Theme, w: f32, h: f32) -> (Vec<Item
     crate::modpop::overlay(&mut b, v, d, w, h);
     crate::rollui::overlay(&mut b, v, d, w, h);
     crate::chordui::overlay(&mut b, v, w, h);
+    crate::seqpats::overlay(&mut b, v, w, h);
     toast(&mut b, d, h - foot);
     value_bubble(&mut b, v, d, w, h);
     (b.items, content)

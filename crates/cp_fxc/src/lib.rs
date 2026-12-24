@@ -60,6 +60,7 @@ pub mod rollkind;
 pub mod rollmod;
 pub mod rollsafe;
 pub mod seqclip;
+pub mod seqpat;
 pub mod slots;
 pub mod srcamp;
 pub mod srcmod;

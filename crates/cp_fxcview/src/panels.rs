@@ -1206,7 +1206,8 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     // Les neuf voies (la maquette `SeqLanes`) : le nom (62 px, son chevron),
     // 6, la gouttiere des etiquettes (34 px), 6, les pas, 6, quatre petits
     // boutons de 28 px (leur nom une fois en tete de colonne, la valeur en
-    // bulle), 6, le de de 22 px ; 28 px par voie, 3 entre. Un clic sur un nom
+    // bulle), 6, le de et l'escalier des motifs de 22 px ; 28 px par voie, 3
+    // entre. Un clic sur un nom
     // ouvre sa voie en grand (170 px) : chaque valeur y a sa place, ses
     // etiquettes dans la gouttiere.
     let running = st & 1 != 0;
@@ -1215,7 +1216,7 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
     let kk = tk.h.row;
     let dw = tk.h.md;
     let cg = tk.sp.x6;
-    let rw = cg + 4.0 * kk + cg + dw;
+    let rw = cg + 4.0 * kk + cg + 2.0 * dw + tk.sp.x2;
     let rh = tk.h.row;
     let lead = lw + cg + gw + cg;
     let sw = (r.w - lead - rw).max(b.s(160.0));
@@ -1555,6 +1556,17 @@ pub(crate) fn sequencer(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
             cp_ui::Icon::Dices,
             false,
             "Roll this lane now, by its DICE amount (MUT re-rolls at every loop)",
+        );
+        b.icon_btn(
+            R::new(dx + dw + tk.sp.x2, ly + (rh - dw) / 2.0, dw, dw),
+            Ctl::SeqPats(crate::seqpats::P::Open(l as u8)),
+            cp_ui::Icon::ShapeSteps,
+            v.pats.lane == Some(l as u8),
+            if l == PITCH {
+                "Patterns: arpeggios, basses, melodies"
+            } else {
+                "Patterns"
+            },
         );
         y += lane_h + 2.0 * tk.sp.x2 + tk.sp.x3;
     }

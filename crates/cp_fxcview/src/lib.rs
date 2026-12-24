@@ -35,6 +35,7 @@ pub mod patch;
 mod patch_build;
 mod patch_draw;
 pub mod rollui;
+pub mod seqpats;
 pub mod shapes;
 mod source;
 mod start;
@@ -738,6 +739,8 @@ pub enum Ctl {
     SeqRail(u8),
     SeqRoll(u8),
     SeqRollAll,
+    /// Les motifs de base d'une voie (`seqpats`).
+    SeqPats(seqpats::P),
     /// La ligne CHORDS et ses fenetres (`chordui`).
     Chord(chordui::C),
     /// Le panneau CHORDS (`chordpad`).
@@ -904,6 +907,8 @@ pub enum Act {
     ShapeDraw(i32, Box<cp_shape::Shape>, bool),
     /// La suite d'accords du pattern courant devient celle-ci.
     Chords(Box<cp_fxc::chords::Prog>),
+    /// Un motif de base pose sur une voie : ses pas, sa longueur.
+    SeqMotif(u8, Box<cp_fxc::seqpat::Motif>),
     /// Le rythme en coups du pattern courant devient celui-ci ; `true` : la
     /// fin d'un geste, le pas d'annulation (sinon une ecriture du geste en
     /// cours, que le son suit).
@@ -1292,6 +1297,7 @@ pub struct View {
     pub(crate) roll: rollui::RollUi,
     /// La ligne CHORDS du sequenceur.
     pub chord: chordui::ChordUi,
+    pub pats: seqpats::Pats,
     /// Le panneau CHORDS.
     pub play: chordpad::PadUi,
     /// Les devices maison du panneau Effects (le choisi, la poignee tiree,
@@ -1379,6 +1385,7 @@ impl View {
             amp: amp::AmpView::default(),
             roll: rollui::RollUi::default(),
             chord: chordui::ChordUi::default(),
+            pats: seqpats::Pats::default(),
             play: chordpad::PadUi::default(),
             dev: device::Devs::default(),
         }
@@ -1476,6 +1483,7 @@ impl View {
         self.roll.menu = None;
         self.roll.settings = false;
         self.chord_close();
+        self.pats_close();
         self.carry = None;
         self.carry_hint.clear();
         self.zone_preview = None;
@@ -1716,6 +1724,7 @@ impl View {
                 self.close_mod_pop();
                 self.roll_close();
                 self.chord_close();
+                self.pats_close();
                 self.patch.find_focus = false;
             }
         }
@@ -1727,6 +1736,7 @@ impl View {
         self.modpop_prepare(d);
         self.roll_prepare(d);
         self.chord_prepare(d);
+        self.pats_prepare(d);
         self.play_prepare(d);
         let (items, content) = build::build(self, d, th, w, h);
         self.prev = std::mem::replace(&mut self.items, items);
@@ -1757,6 +1767,7 @@ impl View {
         self.modpop_after(d, th);
         self.roll_after();
         self.chord_after();
+        self.pats_after();
         let ov = self.overlay();
         self.prev_overlay = std::mem::replace(&mut self.drawn_overlay, ov);
         self.prev_dock_hot = std::mem::replace(&mut self.drawn_dock_hot, self.dock.lit());
@@ -2031,6 +2042,9 @@ impl View {
         if let Some(a) = self.chord_key(vk_code, m) {
             return a;
         }
+        if self.pats_key(vk_code) {
+            return Some(Act::Changed);
+        }
         let typing = self.typing();
         if !typing && vk_code == vk::ESCAPE && self.modpop.is_some() {
             self.close_mod_pop();
@@ -2272,6 +2286,9 @@ impl View {
         let c = self.hit(x, y);
         // La fenetre d'un accord, ouverte : elle garde l'appui ou se ferme.
         if let Some(a) = self.chord_veil(&c, b) {
+            return a;
+        }
+        if let Some(a) = self.pats_veil(&c, b) {
             return a;
         }
         // ROLL partout : ses popovers prennent l'appui ; un clic droit sur un
@@ -3279,7 +3296,7 @@ impl View {
                 if let Some(a) = self.play_click(&ctl) {
                     return a;
                 }
-                if self.source_click(&ctl) || self.seq_click(&ctl) {
+                if self.source_click(&ctl) || self.seq_click(&ctl) || self.pats_click(&ctl) {
                     self.mark();
                     return Some(Act::Changed);
                 }
@@ -3390,6 +3407,7 @@ impl View {
         // Les popovers de ROLL : rien ne defile dessous.
         if matches!(c, Ctl::RollCard(_) | Ctl::RollMenu(_) | Ctl::RollPop(_))
             || matches!(c, Ctl::Chord(k) if k.floats())
+            || matches!(c, Ctl::SeqPats(k) if k.floats())
         {
             return None;
         }

@@ -663,6 +663,7 @@ impl App {
             }
             Act::Step(c, k, v) => self.fxc_step(c, k, v),
             Act::Chords(p) => self.fxc_chords_put(&p),
+            Act::SeqMotif(l, m) => self.fxc_seq_motif(l, &m),
             Act::SeqHits(h, done) => self.chords_hits(*h, done),
             Act::Hear(h) => self.chords_hear(h),
             Act::Note(n, on) => self.fxc_key_gesture(n, on),
@@ -3110,6 +3111,7 @@ impl App {
             .clamp(1.0, 16.0) as usize;
         let mut e = vec![
             MenuEntry::off(lane.name),
+            MenuEntry::item(8, "Patterns"),
             MenuEntry::item(1, "Roll lane"),
             MenuEntry::item(2, "Reset lane"),
             MenuEntry::item(3, "Shift left"),
@@ -3137,6 +3139,10 @@ impl App {
                 self.fxc_seq_roll(1 << l);
                 return;
             }
+            8 => {
+                self.fxc.view.open_motifs(l);
+                return;
+            }
             2 => v.iter_mut().for_each(|x| *x = default),
             3 => v[..len].rotate_left(1),
             4 => v[..len].rotate_right(1),
@@ -3151,6 +3157,29 @@ impl App {
             self.r.xc_set_raw(t, fx, base + k, *x);
         }
         self.fxc_read_values(true);
+    }
+
+    /// Un motif de base sur une voie : ses seize pas et sa longueur, rien
+    /// d'autre. Seul ce qui change s'ecrit (un seul pas d'annulation, celui
+    /// que REAPER pose apres la rafale).
+    pub(crate) fn fxc_seq_motif(&mut self, l: u8, m: &cp_fxc::seqpat::Motif) {
+        let Some((t, fx)) = self.fxc_js(SEQ) else {
+            return;
+        };
+        let r = self.r;
+        let base = panels::lane_base(l as usize % LANES.len());
+        let len = (base + 16, f64::from(m.len));
+        let steps = m.vals.iter().enumerate().map(|(k, v)| (base + k, *v));
+        for (p, v) in steps.chain([len]) {
+            if (r.xc_get_raw(t, fx, p).0 - v).abs() > 1e-6 {
+                r.xc_set_raw(t, fx, p, v);
+            }
+            if let Some(x) = self.fxc.seq.as_mut().and_then(|j| j.raw.get_mut(p)) {
+                *x = v;
+            }
+        }
+        self.fxc.view.mark();
+        self.fxc_count("seq_motif");
     }
 
     /// Le sequenceur, apres le clavier (le MIDI du clavier passe par ses

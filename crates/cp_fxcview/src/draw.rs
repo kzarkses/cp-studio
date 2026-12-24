@@ -1501,6 +1501,7 @@ impl View {
             Look::Chord(l) => {
                 crate::chordui::draw(cv, text, icons, tk, r, l, self.chord.field(), hov);
             }
+            Look::Motif(l) => crate::seqpats::draw(cv, text, tk, r, l, hov),
             Look::Play(l) => crate::chordpad::draw(cv, text, icons, tk, r, l, hov),
             Look::Osc(l) => crate::osc::draw(cv, text, tk, r, l, hov),
             Look::DropChip { label, color } => {
