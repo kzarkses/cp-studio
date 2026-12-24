@@ -1232,6 +1232,18 @@ impl App {
         let Some((ta, ga)) = fresh(self) else {
             return "chordpad FAIL no track".into();
         };
+        // Une Source en Mono : elle prend ce qu'il faut de voix.
+        let poly = |a: &App| {
+            let v = a
+                .fxc_source_fx()
+                .map(|f| r.xc_get(ta, f, cp_source::p::POLY));
+            v.map_or(0, cp_source::poly_of)
+        };
+        if let Some(f) = self.fxc_source_add() {
+            r.xc_set(ta, f, cp_source::p::POLY, 0.0);
+        }
+        selftest_wait(|| poly(self) == 1);
+        let mono = poly(self) == 1;
         click(self, P::Start);
         self.fxc.view.show_panel("chords");
         out.push((
@@ -1251,6 +1263,10 @@ impl App {
         };
         self.fxc_act(Act::Hear(Hear::Hold(c0)));
         out.push(("hold", see(self, Some(c0))));
+        // On l'entend, sans l'avance de REAPER.
+        out.push(("sound", selftest_wait(|| r.track_peak(&ga) > 1e-3)));
+        out.push(("voices", mono && selftest_wait(|| poly(self) >= 5)));
+        out.push(("live", r.xc_track_value(ta, "I_PERFFLAGS") as i32 & 2 != 0));
         self.fxc_act(Act::Hear(Hear::Off));
         out.push(("off", see(self, None)));
         // REC, a l'arret : l'un apres l'autre, de la duree choisie.

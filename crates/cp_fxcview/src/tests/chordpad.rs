@@ -471,6 +471,31 @@ fn what_sounds_is_shown() {
     assert!(from(&t), "le choix se fait aussi dans le Seq");
 }
 
+/// La tete avance, un pad qu'on tire : une petite part de la fenetre se
+/// redessine.
+#[test]
+fn moving_things_repaint_little() {
+    let mut t = T::new(world_of(How::Hold));
+    let all = 1012.0 * 650.0;
+    let area = |t: &mut T| -> f32 {
+        let rs = t.v.damage().expect("pas toute la fenetre");
+        rs.iter().map(|r| r.w * r.h).sum::<f32>() / all
+    };
+    t.play(20.0);
+    t.shot("damage");
+    t.v.damage();
+    t.play(20.4);
+    let head = area(&mut t);
+    assert!(head > 0.0 && head < 0.12, "la tete : {head}");
+    let r = t.at(P::Pad(3));
+    t.ev(down(r.cx(), r.cy(), Button::Left, none()));
+    t.ev(mv(r.cx() + 40.0, r.cy(), none()));
+    t.v.damage();
+    t.ev(mv(r.cx() + 46.0, r.cy() + 3.0, none()));
+    let drag = area(&mut t);
+    assert!(drag > 0.0 && drag < 0.1, "le pad : {drag}");
+}
+
 /// Une piste sans sequenceur : un bouton.
 #[test]
 fn a_track_without_chords_offers_them() {

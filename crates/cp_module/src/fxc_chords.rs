@@ -134,15 +134,42 @@ impl App {
             }
         };
         let Some(z) = self.chords_zone() else { return };
-        self.chords_poly();
+        self.chords_ready();
         self.chords_push(z, v, f);
         self.fxc.chords.down = Some(z);
     }
 
-    /// Un accord veut plusieurs voix : une Source qui n'en a pas assez en
-    /// recoit huit, une fois par piste (la remettre en Mono reste possible).
-    fn chords_poly(&mut self) {
+    /// UNE PISTE QU'ON JOUE A LA SOURIS. En lecture, REAPER calcule les
+    /// effets en avance : ce qu'un clic demande s'entendait 219 ms plus tard
+    /// (mesure ; 31 sans l'avance), et REC le croyait au temps suivant. La
+    /// piste passe en « Prevent anticipative FX », une fois pour toutes.
+    pub(crate) fn fxc_play_live(&self, t: Tk) {
+        const FLAGS: &str = "I_PERFFLAGS";
+        const NO_AHEAD: i32 = 2;
+        let f = self.r.xc_track_value(t, FLAGS) as i32;
+        if f & NO_AHEAD == 0 {
+            self.r.xc_set_track_value(t, FLAGS, f64::from(f | NO_AHEAD));
+        }
+    }
+
+    /// La piste joue des accords a la main : ses effets se calculent en
+    /// direct, et ceux des pistes qui la suivent.
+    ///
+    /// Un accord veut aussi plusieurs voix : une Source qui n'en a pas assez
+    /// en recoit huit, une fois par piste (la remettre en Mono reste
+    /// possible).
+    fn chords_ready(&mut self) {
         use cp_source::{MAX_VOICES, p, poly_of};
+        if let Some(t) = self.fxc_t() {
+            self.fxc_play_live(t);
+        }
+        if !self.fxc.chords.followers.is_empty() {
+            for s in self.chords_seats() {
+                if s.flags & seq::PLAYER_FOLLOW != 0 {
+                    self.fxc_play_live(s.t);
+                }
+            }
+        }
         let guid = self.fxc.guid.clone();
         if !self.fxc.chords.poly.insert(guid) {
             return;
@@ -157,17 +184,18 @@ impl App {
         }
     }
 
-    /// Une image : l'accord de la ligne se tait a son heure, ce qui sonne se
-    /// lit, ce qu'on joue s'ecrit si REC est allume.
-    pub(crate) fn chords_frame(&mut self) {
-        if self
-            .fxc
-            .chords
-            .off_at
-            .is_some_and(|at| Instant::now() >= at)
-        {
+    /// L'accord de la ligne qu'on ecoute se tait a son heure.
+    pub(crate) fn chords_hush(&mut self) {
+        let at = self.fxc.chords.off_at;
+        if at.is_some_and(|at| Instant::now() >= at) {
             self.chords_hear(Hear::Off);
         }
+    }
+
+    /// Une image : ce qui sonne se lit, ce qu'on joue s'ecrit si REC est
+    /// allume.
+    pub(crate) fn chords_frame(&mut self) {
+        self.chords_hush();
         let (Some(z), Some(g)) = (self.chords_zone(), self.r.xc_gmem(seq::GMEM)) else {
             let c = &mut self.fxc.chords;
             (c.held, c.seen) = (None, None);
@@ -331,7 +359,7 @@ impl App {
                 // Sa boucle attend : on vient jouer des accords.
                 self.r.xc_set_raw(t, fx, 0, 0.0);
                 self.chords_flags(t, fx, |f| f | seq::PLAYER_ON);
-                self.chords_poly();
+                self.chords_ready();
             }
             self.fxc_read_values(true);
             self.chords_scan();
@@ -345,7 +373,7 @@ impl App {
             P::On => {
                 let on = self.chords_flags(t, fx, |f| f ^ seq::PLAYER_ON);
                 if on & seq::PLAYER_ON != 0 {
-                    self.chords_poly();
+                    self.chords_ready();
                 }
             }
             P::Col(i) => {

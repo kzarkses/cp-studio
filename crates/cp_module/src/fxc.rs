@@ -773,6 +773,7 @@ impl App {
     }
 
     pub(crate) fn fxc_close(&mut self, user: bool) {
+        self.chords_hear(cp_fxcview::chordpad::Hear::Off);
         let in_band = self.fxc_in_band();
         self.fxc_keyboard_release();
         self.fxc_capture_end();

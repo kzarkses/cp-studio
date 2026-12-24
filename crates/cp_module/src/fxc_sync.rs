@@ -2242,6 +2242,9 @@ impl App {
         if self.fxc.ticks % 30 == 0 && !down {
             self.chords_scan();
         }
+        // Une fenetre cachee n'a plus d'images : l'accord qu'on ecoute se
+        // tait quand meme.
+        self.chords_hush();
         self.fxc_read_values(full);
         // Un Sound Gen sur la piste ou la WorkStation vient d'arriver : la
         // conversion, REAPER a l'arret (un changement de chaine en jouant
@@ -2376,6 +2379,9 @@ impl App {
     /// nouvelle). CP Source en bourdon (Drone Pitch = Keys) la suit.
     pub(crate) fn fxc_key_gesture(&mut self, n: u8, on: bool) {
         if on {
+            if let Some(t) = self.fxc_tk() {
+                self.fxc_play_live(t);
+            }
             self.fxc_keyboard(Some(n));
         } else {
             self.fxc_keyboard_release();

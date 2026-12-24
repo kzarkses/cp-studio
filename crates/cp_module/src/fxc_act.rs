@@ -4340,6 +4340,29 @@ mod tests {
         assert_eq!(w.seq_focus, vec![("{C}".to_string(), 4)]);
     }
 
+    /// Une disposition d'avant CHORDS recoit son onglet juste apres le
+    /// sequenceur, sans rien montrer d'autre ; fermee depuis, elle le reste.
+    #[test]
+    fn the_chords_tab_slips_into_an_older_layout() {
+        let old = "layout0=row(0.7:tabs(source,seq,fx),0.3:tabs(mods)) tab=1 bigroot=3";
+        let mut v = View::new();
+        decode_view(old, &mut v);
+        let l = &v.layouts[0];
+        assert!(l.has("chords") && l.shows("source") && !l.shows("chords"));
+        assert!(l.to_text().contains("seq,chords,fx"), "{}", l.to_text());
+        let now = "layout0=row(0.7:tabs(source,seq,fx),0.3:tabs(mods)) chlen=2 chtake=2";
+        decode_view(now, &mut v);
+        assert!(!v.layouts[0].has("chords"));
+        assert_eq!(v.play.len, 2);
+        assert!(v.play.take.looped && !v.play.take.chords);
+        // Aller et retour ; rien de choisi vaut les accords.
+        let mut w = View::new();
+        decode_view(&encode_view(&v), &mut w);
+        assert_eq!((w.play.len, w.play.take), (2, v.play.take));
+        decode_view("chtake=0", &mut w);
+        assert!(w.play.take.chords);
+    }
+
     /// Les reglages de ROLL partout (la portee, le nombre, le mode, « Lock
     /// what I touched ») passent un redemarrage ; des reglages d'avant se
     /// relisent avec les defauts (les zones neuves eteintes).
