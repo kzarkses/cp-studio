@@ -19,6 +19,12 @@ type P = *mut c_void;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Tk(usize);
 
+impl Tk {
+    pub(crate) fn raw(self) -> usize {
+        self.0
+    }
+}
+
 /// Un envoi d'une piste.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SendInfo {
@@ -49,7 +55,7 @@ impl Reaper {
     }
 
     /// Le pointeur de la piste, s'il est toujours une piste du projet.
-    fn xp(&self, t: Tk) -> Option<P> {
+    pub(crate) fn xp(&self, t: Tk) -> Option<P> {
         type Valid = unsafe extern "C" fn(P, P, *const c_char) -> bool;
         let v: Valid = self.xf(c"ValidatePtr2")?;
         let p = t.0 as P;
@@ -106,13 +112,9 @@ impl Reaper {
     // Les effets
     // -------------------------------------------------------------------
 
+    /// Les effets de la chaine, sans la prise de Scope ([`crate::fxtap`]).
     pub fn xc_fx_count(&self, t: Tk) -> usize {
-        type F = unsafe extern "C" fn(P) -> i32;
-        match (self.xp(t), self.xf::<F>(c"TrackFX_GetCount")) {
-            // SAFETY: piste vivante.
-            (Some(p), Some(f)) => unsafe { f(p) }.max(0) as usize,
-            _ => 0,
-        }
+        self.xp(t).map_or(0, |p| self.chain_len(p).max(0) as usize)
     }
 
     /// Le nom montre (le nom donne par l'utilisateur s'il l'a renomme).
@@ -188,7 +190,7 @@ impl Reaper {
         let p = self.xp(t)?;
         let f: F = self.xf(c"TrackFX_AddByName")?;
         let c = CString::new(name).ok()?;
-        let inst = at.map_or(-1, |k| -1000 - k.min(4000) as i32);
+        let inst = self.chain_slot(p, at);
         let float = self.config_int("fxfloat_focus").filter(|&v| v != 0);
         if float.is_some() {
             self.set_config_int("fxfloat_focus", 0);
@@ -1163,9 +1165,16 @@ pub struct Gmem {
     get: P,
     i: *mut f64,
     v: *mut f64,
+    /// La lecture par bloc : une boucle EEL vers la memoire de la machine,
+    /// relue d'un coup.
+    vm: P,
+    copy: P,
+    n: *mut f64,
+    ram: Option<GRam>,
 }
 
 type GExec = unsafe extern "C" fn(P);
+type GRam = unsafe extern "C" fn(P, u32, *mut i32) -> *mut f64;
 
 /// La plus grande case de gmem, plus un.
 pub const GMEM_SIZE: usize = 1 << 25;
@@ -1222,6 +1231,13 @@ impl Reaper {
             let v = regvar(vm, c"cp_v".as_ptr());
             let put = compile(vm, c"gmem[cp_i] = cp_v;".as_ptr(), 0, 0);
             let get = compile(vm, c"cp_v = gmem[cp_i];".as_ptr(), 0, 0);
+            let n = regvar(vm, c"cp_n".as_ptr());
+            let copy = compile(
+                vm,
+                c"cp_k = 0; loop(cp_n, cp_k[] = gmem[cp_i + cp_k]; cp_k += 1;);".as_ptr(),
+                0,
+                0,
+            );
             if i.is_null() || v.is_null() || put.is_null() || get.is_null() {
                 return None;
             }
@@ -1231,6 +1247,11 @@ impl Reaper {
                 get,
                 i,
                 v,
+                vm,
+                copy,
+                n,
+                // EEL_F *NSEEL_VM_getramptr(NSEEL_VMCTX, unsigned int, int *).
+                ram: self.xf(c"NSEEL_VM_getramptr"),
             }
         };
         let g: &'static Gmem = Box::leak(Box::new(g));
@@ -1250,6 +1271,42 @@ impl Gmem {
             *self.i = i as f64;
             (self.exec)(self.get);
             *self.v
+        }
+    }
+
+    /// `out` = les cases a partir de `from`. Mesure du 24 decembre : 3200
+    /// valeurs en 0,03 ms, contre 0,26 une par une.
+    pub fn read_block(&self, from: usize, out: &mut [f64]) {
+        /// Un bloc de la memoire d'une machine (`NSEEL_RAM_ITEMSPERBLOCK`).
+        const PART: usize = 65536;
+        let ram = self
+            .ram
+            .filter(|_| !self.copy.is_null() && !self.n.is_null());
+        for (k, part) in out.chunks_mut(PART).enumerate() {
+            let at = from + k * PART;
+            if let Some(ram) = ram.filter(|_| at + part.len() <= GMEM_SIZE) {
+                // SAFETY: comme `read` ; `copy` ecrit `cp_n` cases (au plus
+                // PART) au debut de la memoire de la machine, que
+                // `getramptr` rend avec le nombre de cases valides.
+                let done = unsafe {
+                    *self.i = at as f64;
+                    *self.n = part.len() as f64;
+                    (self.exec)(self.copy);
+                    let mut valid = 0i32;
+                    let p = ram(self.vm, 0, &mut valid);
+                    let ok = !p.is_null() && valid as usize >= part.len();
+                    if ok {
+                        part.copy_from_slice(std::slice::from_raw_parts(p, part.len()));
+                    }
+                    ok
+                };
+                if done {
+                    continue;
+                }
+            }
+            for (j, v) in part.iter_mut().enumerate() {
+                *v = self.read(at + j);
+            }
         }
     }
 

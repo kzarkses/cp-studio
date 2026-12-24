@@ -158,15 +158,32 @@ impl Field {
 /// Le fichier que ces effets importent (`cp_module/src/house_jsfx`).
 pub const FILE: &str = "CP_FC_Key.jsfx-inc";
 
-/// Le texte d'un effet avec la cle DEDANS : REAPER seul sait ouvrir un
-/// `import`, l'oreille hors ligne (`eelrun`) joue ce texte-la.
+/// Le son d'un effet donne a Scope (EQ 3, la prise des pistes).
+pub const SCOPE_FILE: &str = "CP_FC_Scope.jsfx-inc";
+pub const SCOPE_TEXT: &str = include_str!("../../cp_module/src/house_jsfx/CP_FC_Scope.jsfx-inc");
+/// La fonction de REAPER (7.41) par laquelle un effet connait sa place.
+pub const PLACEMENT: &str = "get_host_placement(sc_pos, sc_fl)";
+
+/// Le texte d'un effet avec la cle et Scope DEDANS : REAPER seul sait ouvrir
+/// un `import`, l'oreille hors ligne (`eelrun`) joue ce texte-la (la, un effet
+/// n'a pas de place : Scope ne lui demande rien).
 pub fn inline(text: &str) -> String {
-    let part = include_str!("../../cp_module/src/house_jsfx/CP_FC_Key.jsfx-inc");
-    let from = part.find("\n@init\n").map_or(0, |i| i + 7);
-    if !text.contains(&format!("\nimport {FILE}")) {
-        return text.to_string();
+    let scope = SCOPE_TEXT.replace(PLACEMENT, "-9");
+    let parts = [
+        (
+            FILE,
+            include_str!("../../cp_module/src/house_jsfx/CP_FC_Key.jsfx-inc"),
+        ),
+        (SCOPE_FILE, scope.as_str()),
+    ];
+    let mut out = text.to_string();
+    for (file, part) in parts {
+        let from = part.find("\n@init\n").map_or(0, |i| i + 7);
+        if text.contains(&format!("\nimport {file}")) {
+            out = out.replacen("\n@init\n", &format!("\n@init\n{}\n", &part[from..]), 1);
+        }
     }
-    text.replacen("\n@init\n", &format!("\n@init\n{}\n", &part[from..]), 1)
+    out
 }
 
 /// Un curseur de la cle, a son libelle (d'un de NOS effets : « Key Listen »

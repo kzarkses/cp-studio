@@ -207,20 +207,16 @@ impl Reaper {
 
     /// La piste, son nom, sa couleur et ses effets.
     pub fn fx_track(&self, guid: &str) -> Option<FxTrack> {
-        type Count = unsafe extern "C" fn(P) -> i32;
         type Name = unsafe extern "C" fn(P, i32, *mut c_char, i32) -> bool;
         type En = unsafe extern "C" fn(P, i32) -> bool;
         let tr = self.fb_track(guid)?;
         let (name, color) = self.fx_track_head(guid)?;
         let mut fx = Vec::new();
-        if let (Some(c), Some(nm), Some(en)) = (
-            self.fb::<Count>(c"TrackFX_GetCount"),
+        if let (Some(nm), Some(en)) = (
             self.fb::<Name>(c"TrackFX_GetFXName"),
             self.fb::<En>(c"TrackFX_GetEnabled"),
         ) {
-            // SAFETY: piste vivante ; tampon de 512 octets.
-            let n = unsafe { c(tr) };
-            for i in 0..n {
+            for i in 0..self.chain_len(tr) {
                 let mut buf = [0u8; 512];
                 // SAFETY: idem.
                 let ok = unsafe { nm(tr, i, buf.as_mut_ptr() as *mut c_char, 512) };
@@ -254,7 +250,7 @@ impl Reaper {
         let tr = self.fb_track(guid).ok_or("track not found")?;
         let add: Add = self.fb(c"TrackFX_AddByName").ok_or("REAPER API missing")?;
         let c = CString::new(name).map_err(|e| e.to_string())?;
-        let inst = at.map_or(-1, |p| -1000 - p.min(4000) as i32);
+        let inst = self.chain_slot(tr, at);
         let float = self.config_int("fxfloat_focus").filter(|&v| v != 0);
         if float.is_some() {
             self.set_config_int("fxfloat_focus", 0);
@@ -273,12 +269,7 @@ impl Reaper {
 
     /// Le nombre d'effets d'une piste.
     pub fn fx_count(&self, guid: &str) -> i32 {
-        type Count = unsafe extern "C" fn(P) -> i32;
-        match (self.fb_track(guid), self.fb::<Count>(c"TrackFX_GetCount")) {
-            // SAFETY: piste vivante.
-            (Some(tr), Some(c)) => unsafe { c(tr) },
-            _ => 0,
-        }
+        self.fb_track(guid).map_or(0, |tr| self.chain_len(tr))
     }
 
     /// Deplace (ou copie) l'effet `from` a la place `to` (0..=n, avant

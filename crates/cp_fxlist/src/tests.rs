@@ -339,6 +339,9 @@ fn le_de_tire_sans_remise_et_sans_instrument() {
     assert!(list(&c, &st, &Src::All, "constellation").is_empty());
     assert!(is_internal("CP_Mod MIDI.jsfx"));
     assert!(is_internal("JS: CP Guitar Tab Synth"));
+    // La prise de Scope : son nom dans la chaine, son fichier.
+    assert!(is_internal("JS: CP Scope Tap"));
+    assert!(is_internal("CP_Studio/cp_scope_tap.jsfx"));
     assert!(!is_internal("VST3: kHs Delay (Kilohearts)"));
     // Une liste d'instruments : un seul.
     let inst = list(&c, &st, &Src::Instr, "");

@@ -1,0 +1,48 @@
+desc:CP Scope Tap
+//tags: analysis utility
+//author: CP Studio
+// -----------------------------------------------------------------------------
+// LA PRISE DE SCOPE : posee en fin de chaine d'une piste le temps qu'on la
+// regarde (CP Studio, `cp_module/src/scope.rs`), retiree ensuite. Le son passe
+// au bit pres, sans latence ; ses canaux 1 et 2 sont copies dans gmem quand
+// c'est cette instance qu'on demande.
+//
+// SON IDENTITE VIT EN MEMOIRE, JAMAIS DANS LE PROJET : `me` est tire a la
+// naissance de l'instance, et le curseur ne fait que la montrer. Une piste
+// dupliquee, une annulation, un projet rouvert rendent l'ancien curseur : le
+// bloc suivant le corrige. CP Studio le LIT et ne l'ecrit jamais (un parametre
+// ecrit hors d'un bloc d'annulation en cree un, 0,4 s apres).
+//
+// Une prise oubliee dans un projet n'est demandee par personne : elle ne fait
+// rien, et CP Studio la retire.
+// -----------------------------------------------------------------------------
+options:gmem=CP_Scope
+
+slider1:tap_id=0<0,16777215,1>-ID
+
+in_pin:left
+in_pin:right
+out_pin:left
+out_pin:right
+
+import CP_FC_Scope.jsfx-inc
+
+@init
+ext_noinit = 1;
+sc_init(0);
+!me ? (
+  // Un compteur commun, et l'horloge : deux instances nees au meme instant sur
+  // deux fils ne se confondent pas.
+  gmem[63] = (gmem[63] + 1) % 1000;
+  me = time_precise() * 1000;
+  me = 1 + gmem[63] + 1000 * floor((me - floor(me)) * 16000);
+);
+tap_id = me;
+
+@block
+tap_id != me ? tap_id = me;
+sc_h != (gmem[64] == me ? 64 : 0) ? sc_init(gmem[64] == me);
+sc_block(me);
+
+@sample
+sc_on ? sc_put(spl0, spl1);

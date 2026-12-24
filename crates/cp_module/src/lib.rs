@@ -76,6 +76,7 @@ mod modkey;
 mod native;
 mod popwatch;
 mod sampler;
+mod scope;
 mod screenpop;
 mod session;
 mod space;

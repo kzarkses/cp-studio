@@ -193,6 +193,13 @@ impl Reaper {
     /// La mesure qui contient l'instant `t` : (son debut en noires,
     /// signature, tempo).
     pub fn measure_at(&self, t: f64) -> (f64, (i32, i32), f64) {
+        let (_, qs, sig, bpm) = self.bar_at(t);
+        (qs, sig, bpm)
+    }
+
+    /// La mesure qui contient l'instant `t` : (son rang, son debut en noires,
+    /// signature, tempo).
+    pub fn bar_at(&self, t: f64) -> (i32, f64, (i32, i32), f64) {
         type ToBeats = unsafe extern "C" fn(P, f64, *mut i32, *mut i32, *mut f64, *mut i32) -> f64;
         type Info =
             unsafe extern "C" fn(P, i32, *mut f64, *mut f64, *mut i32, *mut i32, *mut f64) -> f64;
@@ -206,7 +213,7 @@ impl Reaper {
             )
         };
         let (Some(tb), Some(mi)) = fns else {
-            return (0.0, (4, 4), self.master_tempo());
+            return (0, 0.0, (4, 4), self.master_tempo());
         };
         let mut meas = 0i32;
         // SAFETY: sorties a nous ou nulles ; projet nul = courant.
@@ -214,7 +221,7 @@ impl Reaper {
         let (mut qs, mut qe, mut n, mut d, mut bpm) = (0f64, 0f64, 4i32, 4i32, 120f64);
         // SAFETY: idem.
         unsafe { mi(null_mut(), meas, &mut qs, &mut qe, &mut n, &mut d, &mut bpm) };
-        (qs, (n.max(1), d.max(1)), bpm)
+        (meas, qs, (n.max(1), d.max(1)), bpm)
     }
 
     /// Une piste neuve sous la piste `after` (numero 1..), nommee, avec un

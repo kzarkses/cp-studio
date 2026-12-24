@@ -1,11 +1,13 @@
 desc: CP - 3-Band EQ (FX Constellation)
 author: CP Studio
-version: 1.2
+version: 1.3
 tags: eq equalizer filter bands
 about:
   Three-band equalizer on Linkwitz-Riley crossovers: the bands add back up to
   a flat response, so at 0 dB everywhere it changes nothing you can hear.
   Built to be randomized and modulated by FX Constellation.
+
+options:gmem=CP_Scope
 
 slider1:low_db=0<-24,12,0.1>Low (dB)
 slider2:mid_db=0<-24,12,0.1>Mid (dB)
@@ -30,6 +32,7 @@ out_pin:right output
 
 import CP_FC_Key.jsfx-inc
 import CP_FC_View.jsfx-inc
+import CP_FC_Scope.jsfx-inc
 
 // cp-test: flat           aux defauts, meme niveau : la phase tourne (un passe-tout)
 // cp-test: nomix          un egaliseur a 0 dB EST son propre « dry »
@@ -51,6 +54,7 @@ import CP_FC_View.jsfx-inc
 ext_noinit = 1;
 snap = 1;
 key_init(4, 0);
+sc_init(2);
 SBUF = 0;
 memset(SBUF, 0, 40);
 
@@ -157,8 +161,11 @@ snap ? (
 snap = 0;
 j = 0; loop(36, abs(SBUF[j]) < 0.00000000000000000001 ? SBUF[j] = 0; j += 1;);
 key_block();
+// Ce qui entre, donne a Scope quand il demande cette instance-ci.
+sc_block(gmem[sc_h] > 0 ? sc_here() : 0);
 
 @sample
+sc_on ? sc_put(spl0, spl1);
 key_run ? ( key_hear() ? key_move(); );
 p1 += p1i; p2 += p2i; p3 += p3i; q1 += q1i; q2 += q2i; q3 += q3i;
 gl += gli; gm += gmi; gh += ghi;

@@ -37,6 +37,7 @@ pub mod folders;
 pub mod font;
 pub mod fxb;
 pub mod fxc;
+pub mod fxtap;
 pub mod grow;
 pub mod guard;
 pub mod host;

@@ -162,6 +162,7 @@ dependencies = [
  "cp_harmonyview",
  "cp_sampler",
  "cp_samplerview",
+ "cp_scope",
  "cp_session",
  "cp_sessionview",
  "cp_shape",

@@ -6,7 +6,22 @@
 //! intacte se reconnait a son sceau (la derniere ligne, l'empreinte du
 //! texte), ou, pour celles d'avant le sceau, a [`BEFORE_SEAL`].
 
-pub(crate) const HOUSE: [(&str, &str); 38] = [
+/// Le son d'un effet donne a Scope : EQ 3 et la prise des pistes l'importent.
+pub(crate) const SCOPE_INC: &str = "CP_FC_Scope.jsfx-inc";
+
+/// Le texte de [`SCOPE_INC`] pour CE REAPER : avant 7.41 (la version ou la
+/// place d'un effet est devenue fiable), EQ 3 ne se nomme pas. Il doit se
+/// compiler quand meme.
+pub(crate) fn scope_inc(r: &cp_sys::reaper::Reaper) -> String {
+    let src = cp_fxc::key::SCOPE_TEXT;
+    if r.app_version().is_some_and(|v| v >= (7, 41)) {
+        src.to_string()
+    } else {
+        src.replace(cp_fxc::key::PLACEMENT, "-9")
+    }
+}
+
+pub(crate) const HOUSE: [(&str, &str); 39] = [
     (
         "CP_FC_Bitcrusher.jsfx",
         include_str!("house_jsfx/CP_FC_Bitcrusher.jsfx"),
@@ -116,6 +131,7 @@ pub(crate) const HOUSE: [(&str, &str); 38] = [
         "CP_FC_RingMod.jsfx",
         include_str!("house_jsfx/CP_FC_RingMod.jsfx"),
     ),
+    (SCOPE_INC, include_str!("house_jsfx/CP_FC_Scope.jsfx-inc")),
     (
         "CP_FC_Shaper.jsfx",
         include_str!("house_jsfx/CP_FC_Shaper.jsfx"),
@@ -259,9 +275,15 @@ fn fate(old: &str, src: &str) -> Fate {
 /// Pose les effets maison qui manquent et met a jour les notres (une fois par
 /// session). Une instance qui joue garde son code jusqu'a ce que REAPER
 /// recharge l'effet.
-pub(crate) fn install(dir: &std::path::Path, host: &cp_sys::module::HostRef) {
+pub(crate) fn install(
+    dir: &std::path::Path,
+    host: &cp_sys::module::HostRef,
+    r: &cp_sys::reaper::Reaper,
+) {
     let dir = dir.join("CP FX Constellation");
+    let scope = scope_inc(r);
     for (name, src) in &HOUSE {
+        let src: &str = if *name == SCOPE_INC { &scope } else { src };
         let path = dir.join(name);
         let (text, what) = match std::fs::read(&path) {
             Ok(b) => match fate(&String::from_utf8_lossy(&b), src) {
