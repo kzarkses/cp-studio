@@ -1342,7 +1342,12 @@ impl App {
                 p != prog && p.list.iter().map(|c| c.n).eq(prog.list.iter().map(|c| c.n))
             }),
         ));
+        // La voie se juge a l'ecran : SEQ passe devant (CHORDS peut l'etre
+        // dans la disposition gardee), puis la vue revient.
+        let layout = self.fxc.view.layout.clone();
+        self.fxc.view.show_panel("seq");
         let motifs = self.fxc_selftest_motifs(t, fx);
+        self.fxc.view.layout = layout;
         out.push(("motifs", motifs.is_ok()));
         // La piste part, la suite du test retrouve la sienne.
         self.fxc.dirty_at = None;

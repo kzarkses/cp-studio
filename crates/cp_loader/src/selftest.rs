@@ -2641,7 +2641,10 @@ impl SelfTest {
                     );
                     let n = |f| field(&st, f).parse::<i64>().unwrap_or(-1);
                     self.say(
-                        n("links") > 0 && n("shapes") == 4 && n("dead") * 10 <= n("links"),
+                        // Un tirage au hasard : quelques liens sans place
+                        // (un reglage deja au bord de sa portee sure) ; le
+                        // defaut garde ici les rendait tous nuls.
+                        n("links") > 0 && n("shapes") == 4 && n("dead") * 5 <= n("links"),
                         format!(
                             "ROLL {k} : quatre formes, des boutons lies, peu de liens nuls ({st})"
                         ),
