@@ -163,7 +163,9 @@ fn notes_of(m: &Midi) -> Vec<cp_session::Note> {
         .iter()
         .map(|n| cp_session::Note {
             start: n.qn0.max(0.0),
-            len: (n.end() - n.qn0).max(1e-3),
+            // (Pas « fin moins debut » : la duree y perdait un bit, et un
+            // geste sans effet devenait un pas d'annulation.)
+            len: n.len.max(1e-3),
             pitch: n.pitch.clamp(0, 127) as u8,
             vel: n.vel.clamp(1, 127) as u8,
             chan: n.chan.clamp(0, 15) as u8,
@@ -863,6 +865,16 @@ mod tests {
             assert_eq!(c, *want);
         }
         assert!(h.undo().is_none());
+    }
+
+    #[test]
+    fn une_case_relue_et_reecrite_est_la_meme_au_bit_pres() {
+        let notes = (0..64).map(|k| Note {
+            len: 0.2 + k as f64 * 0.013,
+            ..note(k as f64 * 0.1, 36 + k as u8 % 12, 100)
+        });
+        let c = SClip::midi(7, 2.0, notes.collect());
+        assert_eq!(put(&view(&c), &c), c);
     }
 
     #[test]
