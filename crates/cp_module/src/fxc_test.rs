@@ -1696,8 +1696,10 @@ impl App {
                 return;
             };
             for (p, s) in sl.iter().enumerate() {
-                // (Un vu-metre bouge seul ; une loi inconnue ne se dit pas.)
-                if s.shape == Shape::Other || s.label.contains("(meter)") {
+                // (Un vu-metre et le canal d'accords du Seq s'ecrivent seuls, a
+                // chaque bloc ; une loi inconnue ne se dit pas.)
+                let own = ["(meter)", "Chords Channel"];
+                if s.shape == Shape::Other || own.iter().any(|o| s.label.contains(o)) {
                     continue;
                 }
                 n += 1;
