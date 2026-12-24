@@ -240,6 +240,17 @@ impl Reaper {
         }
     }
 
+    /// Une action d'items (inverser la prise, normaliser...) sur ceux-la
+    /// seuls : la selection de l'arrangement revient comme elle etait.
+    pub fn act_on_items(&self, guids: &[String], cmd: i32) {
+        let was = self.selected_item_guids();
+        self.select_items(guids, SelMode::Replace);
+        self.main_on_command(cmd);
+        if was != guids {
+            self.select_items(&was, SelMode::Replace);
+        }
+    }
+
     /// Une donnee privee d'un item (`P_EXT:<cle>`), lue ou ecrite.
     pub fn item_ext(&self, guid: &str, key: &str) -> Option<String> {
         let it = self.item_of(guid)?;
@@ -706,6 +717,8 @@ impl Reaper {
         type ActTake = unsafe extern "C" fn(P) -> P;
         type IsMidi = unsafe extern "C" fn(P, bool) -> bool;
         type TrackOf = unsafe extern "C" fn(P) -> P;
+        type GetSrc = unsafe extern "C" fn(P) -> P;
+        type Section = unsafe extern "C" fn(P, *mut f64, *mut f64, *mut bool) -> bool;
         let item = self.item_of(guid)?;
         let gi: GetVal = self.f(c"GetMediaItemInfo_Value")?;
         let gt: GetVal = self.f(c"GetMediaItemTakeInfo_Value")?;
@@ -740,6 +753,18 @@ impl Reaper {
                 .to_string_lossy()
                 .into_owned();
             let rate = gt(take, c"D_PLAYRATE".as_ptr());
+            // Une prise a l'envers est une source « section » retournee.
+            let mut reverse = false;
+            if let (Some(gs), Some(sec)) = (
+                self.f::<GetSrc>(c"GetMediaItemTake_Source"),
+                self.f::<Section>(c"PCM_Source_GetSectionInfo"),
+            ) {
+                let src = gs(take);
+                let (mut o, mut l) = (0f64, 0f64);
+                if !src.is_null() {
+                    sec(src, &mut o, &mut l, &mut reverse);
+                }
+            }
             Some(ItemInfo {
                 pos: gi(item, c"D_POSITION".as_ptr()),
                 len: gi(item, c"D_LENGTH".as_ptr()),
@@ -751,6 +776,8 @@ impl Reaper {
                 pitch: gt(take, c"D_PITCH".as_ptr()),
                 rate: if rate > 0.0 { rate } else { 1.0 },
                 offs: gt(take, c"D_STARTOFFS".as_ptr()),
+                pan: gt(take, c"D_PAN".as_ptr()),
+                reverse,
                 track,
             })
         }
@@ -1055,6 +1082,10 @@ pub struct ItemInfo {
     pub pitch: f64,
     pub rate: f64,
     pub offs: f64,
+    /// La prise active : -1 (gauche) .. 1 (droite), et si elle est a
+    /// l'envers.
+    pub pan: f64,
+    pub reverse: bool,
     /// Le GUID de la piste.
     pub track: String,
 }

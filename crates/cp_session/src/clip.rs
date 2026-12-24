@@ -296,9 +296,12 @@ impl Clip {
     }
 
     /// La zone qui boucle, en noires : l'accolade si elle tient, sinon la
-    /// passe entiere.
+    /// passe entiere. Une case « une fois » ne boucle pas : tout le clip.
     pub fn span(&self, qpb: f64) -> (f64, f64) {
         let len = self.len_beats(qpb);
+        if self.once {
+            return (0.0, len);
+        }
         let a = self.loop_a.max(0.0);
         let b = self.loop_b.min(len);
         if b > a + 1e-9 { (a, b) } else { (0.0, len) }

@@ -40,6 +40,16 @@ fn auto_colors(used: &[Option<usize>], n: usize) -> Vec<usize> {
         .collect()
 }
 
+/// Le choix `id` des rangees de couleurs : une pastille, ou aucune couleur ;
+/// `None` : ce n'est pas une couleur.
+pub(crate) fn chip_of(id: u32) -> Option<Option<usize>> {
+    match id {
+        NONE => Some(None),
+        k if (CHIP..CHIP + PALETTE.len() as u32).contains(&k) => Some(Some((k - CHIP) as usize)),
+        _ => None,
+    }
+}
+
 impl App {
     /// La pastille de `what`, et si elle n'a aucune couleur.
     fn ses_color_of(&self, what: Paint) -> (Option<usize>, bool) {
@@ -58,7 +68,7 @@ impl App {
     }
 
     /// Les rangees d'un menu qui colorent `what`.
-    pub(super) fn ses_color_rows(&self, what: Paint) -> [MenuEntry; 2] {
+    pub(crate) fn ses_color_rows(&self, what: Paint) -> [MenuEntry; 2] {
         let (on, none) = self.ses_color_of(what);
         let text = match what {
             Paint::Cell { .. } => "Track color",
@@ -83,12 +93,9 @@ impl App {
 
     /// Le choix `id` d'un menu, si c'est une couleur.
     pub(super) fn ses_color_pick(&mut self, what: Paint, id: u32) {
-        let chip = match id {
-            NONE => None,
-            k if (CHIP..CHIP + PALETTE.len() as u32).contains(&k) => Some((k - CHIP) as usize),
-            _ => return,
-        };
-        self.ses_paint(what, chip);
+        if let Some(chip) = chip_of(id) {
+            self.ses_paint(what, chip);
+        }
     }
 
     pub(super) fn ses_paint(&mut self, what: Paint, chip: Option<usize>) {

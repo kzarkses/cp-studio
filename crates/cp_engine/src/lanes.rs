@@ -306,9 +306,7 @@ impl Lane {
         }
         // Une autre boucle : les passes ne tombent plus aux memes places, la
         // note tenue garde la fin qu'elle avait.
-        let same_loop = cur.span() == clip.span()
-            && cur.looped == clip.looped
-            && (cur.len - clip.len).abs() < 1e-9;
+        let same_loop = cur.span() == clip.span() && (cur.len - clip.len).abs() < 1e-9;
         let u_now = self.u_at(f0);
         let mut k = 0;
         while k < self.nactive {

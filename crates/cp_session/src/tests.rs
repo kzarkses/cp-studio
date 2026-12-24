@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::clip::{TempoMode, bars_for, tempo_from_length, tempo_from_name};
-use crate::session::lane_clip;
+use crate::session::{Shape, lane_clip};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Call {
@@ -85,6 +85,8 @@ struct Fake {
     baked: bool,
     /// Ou en est chaque voix qui sonne (frames de la source).
     pos: HashMap<u32, f64>,
+    /// Les reglages des voix (balance, hauteur, fondus).
+    set: reglages::Sets,
 }
 
 impl Fake {
@@ -101,6 +103,7 @@ impl Fake {
             rec_stop: HashMap::new(),
             baked: false,
             pos: HashMap::new(),
+            set: Default::default(),
         }
     }
     fn take(&mut self) -> Vec<Call> {
@@ -184,13 +187,23 @@ impl Engine for Fake {
         });
         Some(v)
     }
-    fn voice_stop(&mut self, voice: u32, at: Option<i64>, _fade_s: f64) {
+    fn voice_stop(&mut self, voice: u32, at: Option<i64>, fade_s: f64) {
+        self.set.stops.push((voice, at, fade_s));
         self.calls.push(Call::VoiceStop { v: voice, at });
     }
     fn voice_keep(&mut self, voice: u32) {
         self.calls.push(Call::VoiceKeep { v: voice });
     }
-    fn voice_rate(&mut self, _voice: u32, _rate: f64) {}
+    fn voice_rate(&mut self, voice: u32, rate: f64) {
+        self.set.rates.push((voice, rate));
+    }
+    fn voice_elastic(&mut self, voice: u32, tempo: f64, shift: f64) -> bool {
+        self.set.elastic.push((voice, tempo, shift));
+        self.set.shifters
+    }
+    fn voice_shape(&mut self, voice: u32, s: &Shape, old: Option<&Shape>) {
+        self.set.shapes.push((voice, *s, old.copied()));
+    }
     fn voice_region(&mut self, voice: u32, start: i64, end: i64, looped: bool, _gain: f64) {
         self.calls.push(Call::VoiceRegion {
             v: voice,
@@ -2003,3 +2016,5 @@ fn the_panel_settings_are_kept() {
     }
     assert_eq!(Clip::from_cpc1(&a.to_cpc1(), &mut || 1).unwrap(), a);
 }
+
+mod reglages;

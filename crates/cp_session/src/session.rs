@@ -13,6 +13,9 @@ use crate::clip::{
 };
 use crate::time::{ClockMode, LATENCY_S, Quant, Timeline};
 
+mod audio;
+pub use audio::{AudioPlay, Plan, Shape};
+
 // ---------------------------------------------------------------------------
 // Le moteur, vu de la Session
 // ---------------------------------------------------------------------------
@@ -118,6 +121,28 @@ pub trait Engine {
     ) -> Option<AudioSrc> {
         None
     }
+    /// Pareil, avec sa hauteur (`shift`, un rapport).
+    fn baked(
+        &mut self,
+        src: &AudioSrc,
+        start: i64,
+        end: i64,
+        tempo: f64,
+        shift: f64,
+    ) -> Option<AudioSrc> {
+        if (shift - 1.0).abs() > 1e-9 {
+            return None;
+        }
+        self.stretched(src, start, end, tempo)
+    }
+    /// Le tempo et la hauteur d'une voix par l'etireur en direct ; faux :
+    /// plus aucun de libre.
+    fn voice_elastic(&mut self, _voice: u32, _tempo: f64, _shift: f64) -> bool {
+        false
+    }
+    /// Ce que la voix fait de sa matiere. `old` : ce qu'elle a deja (elle
+    /// sonne) ; `None` : une voix neuve, avant son depart.
+    fn voice_shape(&mut self, _voice: u32, _s: &Shape, _old: Option<&Shape>) {}
 }
 
 // ---------------------------------------------------------------------------
@@ -230,23 +255,6 @@ pub struct Play {
     pub motion_for: i64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct AudioPlay {
-    pub src: AudioSrc,
-    pub start: i64,
-    pub end: i64,
-    pub looped: bool,
-    pub gain: f64,
-    pub rate: f64,
-    /// La passe suivante d'un one-shot deja programmee (son frame).
-    pub next_pass: i64,
-    /// La voix de la passe d'avant (un one-shot qui sonne encore).
-    pub prev: Option<u32>,
-    /// Une case etiree qui joue en attendant sa version cuite : le taux
-    /// voulu.
-    pub bake: Option<f64>,
-}
-
 /// Ce que l'editeur montre d'une case audio.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioView {
@@ -254,8 +262,6 @@ pub struct AudioView {
     pub src: AudioSrc,
     /// Les noires que dure une seconde du fichier, a la vitesse de la case.
     pub qn_per_s: f64,
-    /// La voix qui joue le fichier, si la case joue.
-    pub voice: Option<u32>,
 }
 
 /// Une prise en cours.
@@ -818,10 +824,10 @@ impl Session {
     /// de nouveau (sa frontiere n'est plus au meme frame).
     fn retime(&mut self, e: &mut dyn Engine, now: i64, old_fpb: f64) {
         let fpb = self.tl.fpb;
-        let srate = e.srate();
         let tl = self.tl;
         let big = ((fpb - old_fpb) / old_fpb.max(1.0)).abs() > 1e-3;
         let mut pending = Vec::new();
+        let mut follow = Vec::new();
         for (i, c) in self.cols.iter_mut().enumerate() {
             let port = c.port;
             if let Some(p) = c.run.play.as_mut() {
@@ -831,19 +837,9 @@ impl Session {
                     p.start_f = now;
                     p.start_b = tl.beat(now);
                 }
-                let np = next_pass_end(p, fpb, now + 1);
-                let pass_s = p.len * fpb / srate.max(1.0);
-                match (&mut p.audio, p.voice) {
-                    (Some(a), Some(v)) => {
-                        if let Some(r) = rate_for_pass(a, pass_s) {
-                            a.rate = r;
-                            e.voice_rate(v, r);
-                        }
-                        if a.next_pass > i64::MIN {
-                            a.next_pass = np;
-                        }
-                    }
-                    _ => e.lane_rate(port, fpb, now),
+                match p.audio {
+                    Some(_) => follow.push(i),
+                    None => e.lane_rate(port, fpb, now),
                 }
             }
             if let Some(n) = c.run.next.as_ref() {
@@ -854,6 +850,9 @@ impl Session {
                     e.lane_rate(port, fpb, n.start_f);
                 }
             }
+        }
+        for i in follow {
+            self.audio_follow(e, i);
         }
         for (i, scene) in pending {
             self.cancel_next(e, i);
@@ -914,11 +913,8 @@ impl Session {
                     self.arr_log.push(x);
                 }
             }
-            match (&p.audio, p.voice) {
-                (Some(a), Some(v)) => {
-                    let f = a.start as f64 + (pos - p.span.0) * fpb * a.rate * a.src.srate / srate;
-                    e.voice_seek(v, f);
-                }
+            match (&mut p.audio, p.voice) {
+                (Some(a), Some(v)) => a.jump(e, v, (pos - p.span.0) * fpb / srate, now),
                 _ => {
                     if let Some(c) = self.cells.get(&(guid, p.scene)) {
                         e.lane_play(port, &lane_clip(c, qpb), pos, fpb, at);
@@ -1043,13 +1039,10 @@ impl Session {
         tf: i64,
     ) -> bool {
         let now = e.now();
-        let lat = self.lat(e);
         self.cancel_next(e, col);
         let port = self.cols[col].port;
-        let vport = self.audio_port(col);
         let qpb = self.tl.qpb;
         let fpb = self.tl.fpb;
-        let srate = e.srate().max(1.0);
         let mut play = Play {
             scene,
             clip: clip.id,
@@ -1076,8 +1069,8 @@ impl Session {
                     return false;
                 }
                 // Une case audio qui jouait se tait a la frontiere.
-                if let Some(v) = self.cols[col].run.play.as_ref().and_then(|p| p.voice) {
-                    e.voice_stop(v, Some(tf), 0.005);
+                if let Some(p) = self.cols[col].run.play.as_ref() {
+                    p.hush(e, tf);
                 }
             }
             Kind::Audio(a) => {
@@ -1092,108 +1085,18 @@ impl Session {
                     }
                     Some(Ok(s)) => s,
                 };
-                let (bpm, why) = source_tempo(&clip, &src, qpb, self.bpm);
-                let _ = why;
-                let region_s = region_seconds(a, &src);
-                let mut rate = match (a.tempo, bpm) {
-                    (TempoMode::None, _) | (_, None) => 1.0,
-                    (_, Some(b)) => self.bpm / b,
-                };
-                // La passe : la plus courte longueur qui contient la region.
-                if clip.bars <= 0.0 {
-                    let region_beats = region_s / rate * self.bpm / 60.0;
-                    clip.bars = bars_for(region_beats, clip.qpb(qpb));
-                    if let Some(c) = self.clip_mut(col, scene) {
-                        c.bars = clip.bars;
-                    }
-                    self.touch();
-                }
-                play.len = clip.len_beats(qpb);
-                play.span = (0.0, play.len);
-                let pass_s = play.len * fpb / srate;
-                let mut ap = AudioPlay {
-                    src: src.clone(),
-                    start: (a.offs * src.srate) as i64,
-                    end: if a.len > 0.0 {
-                        ((a.offs + a.len) * src.srate) as i64
-                    } else {
-                        src.frames
-                    },
-                    looped: a.looped,
-                    gain: a.gain,
-                    rate,
-                    next_pass: i64::MIN,
-                    prev: None,
-                    bake: None,
-                };
-                if a.tempo != TempoMode::None {
-                    if let Some(r) = rate_for_pass(&ap, pass_s) {
-                        rate = r;
-                        ap.rate = r;
-                    }
-                }
-                // Etiree : la version cuite si elle est prete ; sinon la case
-                // change de hauteur le temps d'une passe.
-                if a.tempo == TempoMode::Stretch && (rate - 1.0).abs() > 1e-4 {
-                    match e.stretched(&src, ap.start, ap.end, rate) {
-                        Some(st) => {
-                            ap.src = st.clone();
-                            ap.start = 0;
-                            ap.end = st.frames;
-                            ap.rate = 1.0;
-                            rate = 1.0;
-                        }
-                        None => ap.bake = Some(rate),
-                    }
-                }
-                // Un lancement tardif (dans la tolerance) entre en phase.
-                let late = (now + lat - tf).max(0);
-                let start = ap.start + (late as f64 * rate * ap.src.srate / srate) as i64;
-                let at = tf.max(now + lat);
-                let v = e.voice_play(
-                    vport,
-                    &ap.src.clone(),
-                    start.min(ap.end - 1).max(0),
-                    ap.end,
-                    ap.looped,
-                    ap.gain,
-                    rate,
-                    at,
-                );
-                let Some(v) = v else {
-                    self.say("The engine refused the sound");
+                if !self.audio_launch(e, col, &mut clip, &src, &mut play) {
                     return false;
-                };
-                play.voice = Some(v);
-                if !ap.looped {
-                    ap.next_pass = tf + (play.len * fpb).round() as i64;
                 }
-                play.audio = Some(ap);
                 // Ce qui jouait se tait a la frontiere.
-                let old = self.cols[col]
-                    .run
-                    .play
-                    .as_ref()
-                    .map(|p| (p.voice, p.audio.is_some()));
-                match old {
-                    Some((Some(ov), _)) => e.voice_stop(ov, Some(tf), 0.005),
-                    Some((None, false)) => {
+                if let Some(p) = self.cols[col].run.play.as_ref() {
+                    if p.audio.is_some() {
+                        p.hush(e, tf);
+                    } else {
                         e.lane_stop(port, tf);
                     }
-                    _ => {}
                 }
             }
-        }
-        // La case precedente d'un one-shot sonne peut-etre encore : elle
-        // aussi se tait a la frontiere.
-        if let Some(pv) = self.cols[col]
-            .run
-            .play
-            .as_ref()
-            .and_then(|p| p.audio.as_ref())
-            .and_then(|a| a.prev)
-        {
-            e.voice_stop(pv, Some(tf), 0.005);
         }
         // Un overdub sur ce qui jouait : sa derniere prise finit a la releve.
         if let Some(d) = self.cols[col].run.dub.as_mut() {
@@ -1226,13 +1129,13 @@ impl Session {
         }
         if had && c.port != 0 {
             e.lane_cancel(c.port);
-            if let Some(p) = &c.run.play {
-                if let Some(v) = p.voice {
-                    e.voice_keep(v);
-                }
-                if let Some(pv) = p.audio.as_ref().and_then(|a| a.prev) {
-                    e.voice_keep(pv);
-                }
+            if let Some((v, a)) = c
+                .run
+                .play
+                .as_ref()
+                .and_then(|p| Some((p.voice, p.audio.as_ref()?)))
+            {
+                a.keep(e, v);
             }
         }
         c.run.stop_at = None;
@@ -1531,26 +1434,16 @@ impl Session {
             if let Some(p) = run.play.as_mut() {
                 let pass = (p.len * fpb).max(1.0);
                 run.passes = ((now - p.start_f).max(0) as f64 / pass) as u32;
-                if let Some(a) = p.audio.as_mut() {
-                    // Les passes d'un one-shot ; un one-shot devenu boucle
-                    // (l'editeur) repart une fois, a sa frontiere, puis boucle.
-                    if a.next_pass > i64::MIN {
-                        // Programmee un peu avant sa frontiere.
-                        while a.next_pass <= now + (0.25 * e.srate()) as i64 && a.next_pass < limit
-                        {
-                            let at = a.next_pass.max(now + lat);
-                            if let Some(v) = e.voice_play(
-                                port, &a.src, a.start, a.end, a.looped, a.gain, a.rate, at,
-                            ) {
-                                a.prev = p.voice;
-                                p.voice = Some(v);
-                            }
-                            if a.looped {
-                                a.next_pass = i64::MIN;
-                                break;
-                            }
-                            a.next_pass += pass.round() as i64;
-                        }
+                // Les passes d'un one-shot, programmees un peu avant leur
+                // frontiere ; un one-shot devenu boucle (l'editeur) repart
+                // une fois, a sa frontiere, puis boucle.
+                while let Some(np) =
+                    p.audio.as_ref().map(|a| a.next_pass).filter(|&n| {
+                        n > i64::MIN && n <= now + (0.25 * e.srate()) as i64 && n < limit
+                    })
+                {
+                    if !Session::audio_pass(e, port, p, np.max(now + lat), pass) {
+                        break;
                     }
                 }
             }
@@ -1613,10 +1506,10 @@ impl Session {
                                 len: n.len,
                                 start_b: b,
                                 end_b: None,
-                                audio: n
-                                    .audio
-                                    .as_ref()
-                                    .map(|a| (a.start, a.end, a.src.srate, a.rate, a.looped)),
+                                audio: n.audio.as_ref().map(|a| {
+                                    let p = &a.plan;
+                                    (p.start, p.end, p.src.srate, p.speed(), p.looped)
+                                }),
                             });
                         }
                     }
@@ -1626,12 +1519,7 @@ impl Session {
                     // Deja date a la frontiere ; si l'arret s'est perdu, il
                     // part ici.
                     let at = n.as_ref().map_or(now, |n| n.start_f);
-                    if let Some(v) = old.voice {
-                        e.voice_stop(v, Some(at), 0.005);
-                    }
-                    if let Some(v) = old.audio.and_then(|a| a.prev) {
-                        e.voice_stop(v, Some(at), 0.005);
-                    }
+                    old.hush(e, at);
                 }
                 run.play = n;
                 run.stop_at = None;
@@ -1677,44 +1565,6 @@ impl Session {
         }
         let _ = (now, lat);
         self.idle_check();
-    }
-
-    /// Une case etiree qui changeait de hauteur : sa version cuite est
-    /// prete, elle la remplace a la fin de la passe.
-    fn tick_bakes(&mut self, e: &mut dyn Engine) {
-        let now = e.now();
-        let lat = self.lat(e);
-        let fpb = self.tl.fpb;
-        for i in 0..self.cols.len() {
-            let port = self.audio_port(i);
-            let run = &mut self.cols[i].run;
-            if run.next.is_some() || run.stop_at.is_some() {
-                continue;
-            }
-            let Some(p) = run.play.as_mut() else { continue };
-            let Some((rate, src, start, end, looped, gain)) = p.audio.as_ref().and_then(|a| {
-                a.bake
-                    .map(|r| (r, a.src.clone(), a.start, a.end, a.looped, a.gain))
-            }) else {
-                continue;
-            };
-            let Some(st) = e.stretched(&src, start, end, rate) else {
-                continue;
-            };
-            let at = next_pass_end(p, fpb, now + lat);
-            if let Some(v) = e.voice_play(port, &st, 0, st.frames, looped, gain, 1.0, at) {
-                if let Some(old) = p.voice {
-                    e.voice_stop(old, Some(at), 0.005);
-                }
-                p.voice = Some(v);
-                let Some(a) = p.audio.as_mut() else { continue };
-                a.src = st.clone();
-                a.start = 0;
-                a.end = st.frames;
-                a.rate = 1.0;
-                a.bake = None;
-            }
-        }
     }
 
     /// Une prise posee dans sa case : le clip qu'elle remplace (une prise
@@ -1936,8 +1786,15 @@ impl Session {
                 }
                 if !add.is_empty() {
                     if let Some(c) = self.clip_mut(i, p.scene) {
+                        let feel = c.feel;
                         if let Kind::Midi(notes) = &mut c.kind {
-                            notes.extend(add);
+                            // On range la note ECRITE : une case transposee
+                            // rejoue la hauteur qu'on a jouee, pas une de plus.
+                            notes.extend(add.into_iter().map(|n| Note {
+                                pitch: feel.written(n.pitch as i32) as u8,
+                                vel: (n.vel as i32 - feel.vel).clamp(1, 127) as u8,
+                                ..n
+                            }));
                             notes.sort_by(|a, b| a.start.total_cmp(&b.start));
                             merged = true;
                         }
@@ -1947,7 +1804,7 @@ impl Session {
             if merged {
                 let qpb = self.tl.qpb;
                 if let Some(c) = self.clip(i, p.scene).cloned() {
-                    e.lane_update(self.cols[i].port, &lane_clip(&c, qpb));
+                    e.lane_update(self.cols[i].port, &lane_live(&c, qpb));
                 }
                 self.touch();
             }
@@ -1962,11 +1819,14 @@ impl Session {
         let fpb = self.tl.fpb;
         for i in 0..self.cols.len() {
             let m = self.cols[i].motion;
-            if m == Motion::Stay {
-                continue;
-            }
             let run = &self.cols[i].run;
             let Some(p) = run.play.clone() else { continue };
+            // Une case « une fois » se tait a la fin de sa passe, si rien ne
+            // la suit.
+            let once = self.clip(i, p.scene).is_some_and(|c| c.once);
+            if m == Motion::Stay && !once {
+                continue;
+            }
             if run.next.is_some() || run.stop_at.is_some() || run.rec.is_some() {
                 continue;
             }
@@ -2015,8 +1875,11 @@ impl Session {
                     }
                 }
             };
-            let Some(t) = target else { continue };
+            let t = target.unwrap_or(cur);
             if t == cur {
+                if once {
+                    self.stop_at_frame(e, i, end);
+                }
                 continue;
             }
             if let Some(clip) = self.clip(i, t).cloned() {
@@ -2029,14 +1892,10 @@ impl Session {
     fn stop_at_frame(&mut self, e: &mut dyn Engine, col: usize, at: i64) {
         let c = &mut self.cols[col];
         if let Some(p) = &c.run.play {
-            match p.voice {
-                Some(v) => e.voice_stop(v, Some(at), 0.005),
-                None => {
-                    e.lane_stop(c.port, at);
-                }
-            }
-            if let Some(pv) = p.audio.as_ref().and_then(|a| a.prev) {
-                e.voice_stop(pv, Some(at), 0.005);
+            if p.audio.is_some() {
+                p.hush(e, at);
+            } else {
+                e.lane_stop(c.port, at);
             }
             c.run.stop_at = Some(at);
         }
@@ -2803,6 +2662,10 @@ impl Session {
     /// prend ses nouvelles notes sans relance.
     pub fn clip_changed(&mut self, e: &mut dyn Engine, col: usize, scene: usize) {
         self.touch();
+        if self.clip(col, scene).is_some_and(|c| !c.is_midi()) {
+            self.audio_apply(e, col, scene);
+            return;
+        }
         let Some(c) = self.cols.get(col) else { return };
         // Un clip MIDI qui attend sa frontiere : reprogramme avec ses
         // nouvelles notes, a la meme frontiere.
@@ -2826,12 +2689,23 @@ impl Session {
         }
         let port = c.port;
         if let Some(clip) = self.clip(col, scene).cloned() {
-            let qpb = self.tl.qpb;
-            e.lane_update(port, &lane_clip(&clip, qpb));
-            if let Some(pp) = self.cols[col].run.play.as_mut() {
-                pp.span = clip.span(qpb);
-                pp.len = clip.len_beats(qpb);
+            let (qpb, fpb) = (self.tl.qpb, self.tl.fpb);
+            let (now, at) = (e.now(), e.now() + self.lat(e));
+            let b = self.tl.beat(at);
+            e.lane_update(port, &lane_live(&clip, qpb));
+            let Some(p) = self.cols[col].run.play.as_mut() else {
+                return;
+            };
+            let (span, len) = (clip.span(qpb), clip.len_beats(qpb));
+            // « Une fois » pendant que l'accolade tourne : le clip continue
+            // d'ou il en est jusqu'a sa fin, il ne saute pas ailleurs.
+            if clip.once && p.span != span && now >= p.start_f {
+                let u = (at - p.start_f) as f64 / fpb.max(1.0);
+                let pos = crate::clip_pos(p.span, p.len, p.from, u).min(len - 1e-6);
+                e.lane_play(port, &lane_live(&clip, qpb), pos, fpb, at);
+                (p.from, p.start_f, p.start_b) = (pos, at, b);
             }
+            (p.span, p.len) = (span, len);
         }
     }
 
@@ -2849,8 +2723,6 @@ impl Session {
             return None;
         };
         let src = e.audio_src(&a.path)?.ok()?;
-        // La voix qui joue le fichier d'origine (une version cuite par
-        // l'etireur n'est pas le fichier : sa vitesse est 1).
         let playing = self
             .cols
             .get(col)?
@@ -2858,11 +2730,9 @@ impl Session {
             .play
             .as_ref()
             .filter(|p| p.scene == scene)
-            .and_then(|p| Some((p.voice?, p.audio.as_ref()?)))
-            .filter(|(_, ap)| ap.src.clip == src.clip)
-            .map(|(v, ap)| (v, ap.rate));
+            .and_then(|p| p.audio.as_ref());
         let rate = match playing {
-            Some((_, r)) => r,
+            Some(ap) => ap.plan.speed(),
             None => {
                 let (bpm, _) = source_tempo(&clip, &src, self.tl.qpb, self.bpm);
                 match (a.tempo, bpm) {
@@ -2874,86 +2744,7 @@ impl Session {
         Some(AudioView {
             src,
             qn_per_s: self.bpm / 60.0 / rate.max(1e-6),
-            voice: playing.map(|p| p.0),
         })
-    }
-
-    /// Une case audio a change (sa region, sa boucle, son gain) : sa passe
-    /// suit la region. Si elle joue, sa voix suit tout de suite, a la meme
-    /// place dans la mesure : la boucle reste calee sur la grille. Une case
-    /// etiree garde sa version cuite jusqu'a son prochain lancement.
-    pub fn audio_changed(&mut self, e: &mut dyn Engine, col: usize, scene: usize) {
-        self.touch();
-        let Some(view) = self.audio_view(e, col, scene) else {
-            return;
-        };
-        let Some(clip) = self.clip(col, scene).cloned() else {
-            return;
-        };
-        let Kind::Audio(a) = &clip.kind else { return };
-        let qpb = clip.qpb(self.tl.qpb);
-        let sr = view.src.srate.max(1.0);
-        let frames = view.src.frames.max(1);
-        let start = ((a.offs * sr) as i64).clamp(0, frames - 1);
-        let end = if a.len > 0.0 {
-            (((a.offs + a.len) * sr) as i64).clamp(start + 1, frames)
-        } else {
-            frames
-        };
-        // La passe : la plus courte longueur qui contient la region.
-        let region_b = (end - start) as f64 / sr * view.qn_per_s;
-        let bars = bars_for(region_b, qpb);
-        if let Some(c) = self.clip_mut(col, scene) {
-            c.bars = bars;
-        }
-        let Some(v) = view.voice else { return };
-        let fpb = self.tl.fpb;
-        let now = e.now();
-        let now_b = self.tl.beat(now);
-        let out_sr = e.srate().max(1.0);
-        let Some(p) = self.cols[col].run.play.as_mut() else {
-            return;
-        };
-        let Some(ap) = p.audio.as_mut() else { return };
-        // La place dans la passe, puis la passe neuve, a partir de maintenant.
-        let u = (now - p.start_f).max(0) as f64 / fpb.max(1.0);
-        let pos = crate::clip_pos(p.span, p.len, p.from, u);
-        let len = bars * qpb;
-        p.from = pos.rem_euclid(len.max(1e-9));
-        p.start_f = now;
-        p.start_b = now_b;
-        p.len = len;
-        p.span = (0.0, len);
-        let was_looped = ap.looped;
-        ap.start = start;
-        ap.end = end;
-        ap.gain = a.gain;
-        ap.looped = a.looped;
-        let here = e.voice_pos(v);
-        if here.is_some() {
-            e.voice_region(v, start, end, a.looped, a.gain);
-        }
-        // Une boucle repart a sa place dans la mesure (un saut croise, et
-        // seulement s'il en faut un).
-        if let (Some(here), true) = (here, a.looped) {
-            let spb = fpb * ap.rate * sr / out_sr;
-            let want = start as f64 + (p.from * spb).rem_euclid((end - start) as f64);
-            if (want - here).abs() > 0.01 * sr {
-                e.voice_seek(v, want);
-            }
-        }
-        let np = next_pass_end(p, fpb, now + 1);
-        if let Some(ap) = p.audio.as_mut() {
-            match (was_looped, a.looped) {
-                // Devenue one-shot : ses passes se programment.
-                (true, false) => ap.next_pass = np,
-                // Un one-shot qui sonne encore boucle sur place ; fini, il
-                // repart a la passe suivante.
-                (false, true) if here.is_some() => ap.next_pass = i64::MIN,
-                (false, false) => ap.next_pass = np,
-                _ => {}
-            }
-        }
     }
 
     /// Capture la scene : les clips qui jouent (pas ceux qu'on enregistre)
@@ -3116,6 +2907,16 @@ pub fn lane_clip(c: &Clip, qpb: f64) -> LaneClip {
     }
 }
 
+/// Le meme, pour une lane qui joue DEJA : une case « une fois » y tourne
+/// encore, c'est la Session qui date sa fin (la lane, elle, compte ses passes
+/// depuis son lancement : elle se tairait au milieu d'une passe).
+fn lane_live(c: &Clip, qpb: f64) -> LaneClip {
+    LaneClip {
+        looped: true,
+        ..lane_clip(c, qpb)
+    }
+}
+
 /// La region d'une case audio, en secondes.
 fn region_seconds(a: &crate::clip::Audio, src: &AudioSrc) -> f64 {
     let total = src.frames as f64 / src.srate.max(1.0);
@@ -3154,12 +2955,11 @@ pub fn source_tempo(c: &Clip, src: &AudioSrc, qpb: f64, project: f64) -> (Option
 
 /// Le taux qui fait remplir EXACTEMENT la passe a la region, si elle en est
 /// a 2 % pres (au-dela, c'est une queue, pas une erreur de longueur).
-fn rate_for_pass(a: &AudioPlay, pass_s: f64) -> Option<f64> {
-    let region_s = (a.end - a.start) as f64 / a.src.srate.max(1.0);
+fn rate_for_pass(region_s: f64, rate: f64, pass_s: f64) -> Option<f64> {
     if region_s <= 0.0 || pass_s <= 0.0 {
         return None;
     }
-    let played = region_s / a.rate;
+    let played = region_s / rate;
     if ((played - pass_s) / pass_s).abs() <= 0.02 {
         Some(region_s / pass_s)
     } else {

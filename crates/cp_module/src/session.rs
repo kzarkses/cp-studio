@@ -23,7 +23,7 @@ use cp_gfx::IRect;
 use cp_session::clip::{LENGTHS, length_label};
 use cp_session::{
     AudioSrc, CellState, Clip, ClockMode, Engine, Hush, Input, Kind, LaneClip, Motion, Quant,
-    RecPoll, Session, TempoMode, TrackInfo, Undone,
+    RecPoll, Session, Shape, TempoMode, TrackInfo, Undone,
 };
 use cp_sessionview::{Act, Hit, Paint, Strip, View, geo};
 use cp_sys::fxb::MASTER;
@@ -39,6 +39,7 @@ use crate::ask::Ask;
 pub(crate) mod key;
 mod mix;
 mod paint;
+pub(crate) use paint::chip_of;
 mod pattern;
 mod test;
 
@@ -79,9 +80,16 @@ struct AudioEntry {
 #[derive(Default)]
 pub(crate) struct AudioCache {
     files: HashMap<String, AudioEntry>,
-    /// (clip, debut, fin, tempo en millioniemes) -> la version cuite.
-    baked: HashMap<(u32, i64, i64, i64), AudioEntry>,
+    /// Les versions cuites, et leur ordre : un reglage qu'on tourne en laisse
+    /// une a chaque arret, les plus vieilles sont rendues.
+    baked: HashMap<BakeKey, AudioEntry>,
+    baked_order: std::collections::VecDeque<BakeKey>,
 }
+
+/// (clip, debut, fin, tempo et hauteur en millioniemes).
+type BakeKey = (u32, i64, i64, i64, i64);
+/// Les versions cuites gardees.
+const BAKED_MAX: usize = 48;
 
 /// Le moteur du chargeur, tel que la Session le demande.
 struct Eng<'a> {
@@ -208,7 +216,47 @@ impl Engine for Eng<'_> {
         }
     }
     fn voice_rate(&mut self, voice: u32, rate: f64) {
+        if (rate - 1.0).abs() > 1e-9 {
+            self.host.audio_set(voice, 19, 1.0);
+        }
         self.host.audio_set(voice, 0, rate);
+    }
+    fn voice_elastic(&mut self, voice: u32, tempo: f64, shift: f64) -> bool {
+        // Param::Tempo, Shift : le premier hors de 1 emprunte un etireur ;
+        // faux s'il n'en reste plus.
+        self.host.audio_set(voice, 21, tempo) && self.host.audio_set(voice, 22, shift)
+    }
+    fn voice_shape(&mut self, voice: u32, s: &Shape, old: Option<&Shape>) {
+        // Une voix neuve est au repos : seul ce qui en sort est envoye.
+        let rest = Shape::default();
+        let o = old.unwrap_or(&rest);
+        let set = |p: u32, v: f64| {
+            self.host.audio_set(voice, p, v);
+        };
+        if s.pan != o.pan {
+            set(2, s.pan);
+        }
+        if s.xfade != o.xfade {
+            set(23, s.xfade);
+        }
+        if s.reverse != o.reverse {
+            set(20, s.reverse as i32 as f64);
+        }
+        if old.is_none() && s.fade_in > 0.0 {
+            set(5, s.fade_in);
+        }
+        if s.env != o.env {
+            if let Some(env) = s.env {
+                // Attaque, chute, tenue, relachement (10..13), PUIS le
+                // bouton : elle s'allume deja reglee.
+                for (k, v) in env.into_iter().enumerate() {
+                    set(10 + k as u32, v);
+                }
+            }
+            if s.env.is_some() != o.env.is_some() {
+                set(9, s.env.is_some() as i32 as f64);
+            }
+        }
     }
     fn release_clip(&mut self, clip: u32) {
         self.host.audio_release(clip);
@@ -270,16 +318,37 @@ impl Engine for Eng<'_> {
             _ => RecPoll::Failed,
         }
     }
-    fn stretched(&mut self, src: &AudioSrc, start: i64, end: i64, tempo: f64) -> Option<AudioSrc> {
+    fn baked(
+        &mut self,
+        src: &AudioSrc,
+        start: i64,
+        end: i64,
+        tempo: f64,
+        shift: f64,
+    ) -> Option<AudioSrc> {
         let host = self.host;
-        let key = (src.clip, start, end, (tempo * 1e6).round() as i64);
+        let k = |v: f64| (v * 1e6).round() as i64;
+        let key = (src.clip, start, end, k(tempo), k(shift));
+        if !self.cache.baked.contains_key(&key) {
+            self.cache.baked_order.push_back(key);
+            while self.cache.baked_order.len() > BAKED_MAX {
+                // (Une voix qui joue une version rendue la garde jusqu'au
+                // bout.)
+                let old = self.cache.baked_order.pop_front();
+                if let Some(x) = old.and_then(|k| self.cache.baked.remove(&k)) {
+                    if x.clip != 0 {
+                        host.audio_release(x.clip);
+                    }
+                }
+            }
+        }
         let e = self.cache.baked.entry(key).or_default();
         if e.err.is_some() {
             return None;
         }
         if e.clip == 0 {
             if e.ticket == 0 {
-                e.ticket = host.audio_stretch(src.clip, start, end, tempo, 1.0);
+                e.ticket = host.audio_stretch(src.clip, start, end, tempo, shift);
                 if e.ticket == 0 {
                     e.err = Some("refused".into());
                     return None;
@@ -1735,68 +1804,16 @@ impl App {
         }
     }
 
-    /// Les scenes ont ete renumerotees : une case ouverte dans l'editeur
-    /// ne designe plus la bonne place, elle se ferme.
+    /// Les scenes ont ete renumerotees : la case ouverte dans l'editeur ne
+    /// designe plus la bonne place, il suit son clip.
     fn ses_scenes_moved(&mut self) {
-        if self.ses.editing.take().is_some() {
-            self.ed.ed.close();
+        if self.ses.editing.is_some() {
+            self.ed_cell_lost();
         }
         self.ses.view.mark();
     }
 
-    /// L'editeur a change la longueur d'une case MIDI (noires) : sa passe,
-    /// entendue tout de suite si elle joue. Une boucle qui finissait avec le
-    /// clip finit avec lui.
-    pub(crate) fn ses_cell_len(&mut self, guid: &str, scene: usize, beats: f64) {
-        let Some(col) = self.ses.ses.col_of(guid) else {
-            return;
-        };
-        let qpb = self.ses.ses.tl.qpb;
-        match self.ses.ses.clip_mut(col, scene) {
-            Some(c) => {
-                let old = c.len_beats(qpb);
-                c.bars = (beats / c.qpb(qpb)).max(1.0 / 16.0);
-                let len = c.len_beats(qpb);
-                if c.loop_b > c.loop_a + 1e-9 && c.loop_b >= old - 1e-9 {
-                    c.loop_b = len;
-                }
-                if c.loop_a >= len - 1e-9 {
-                    c.loop_a = 0.0;
-                    c.loop_b = 0.0;
-                }
-            }
-            None => return,
-        }
-        self.ses_with(|s, e| s.clip_changed(e, col, scene));
-        self.ses.view.mark();
-    }
-
-    /// L'editeur a pose le debut de la boucle d'une case MIDI (noires ; 0 :
-    /// tout le clip boucle) : la premiere passe joue depuis le debut, puis la
-    /// boucle tourne jusqu'a la fin du clip. Entendu des la passe suivante.
-    pub(crate) fn ses_cell_loop(&mut self, guid: &str, scene: usize, a: f64) {
-        let Some(col) = self.ses.ses.col_of(guid) else {
-            return;
-        };
-        let qpb = self.ses.ses.tl.qpb;
-        match self.ses.ses.clip_mut(col, scene) {
-            Some(c) => {
-                let len = c.len_beats(qpb);
-                if a > 1e-9 && a < len - 1e-9 {
-                    c.loop_a = a;
-                    c.loop_b = len;
-                } else {
-                    c.loop_a = 0.0;
-                    c.loop_b = 0.0;
-                }
-            }
-            None => return,
-        }
-        self.ses_with(|s, e| s.clip_changed(e, col, scene));
-        self.ses.view.mark();
-    }
-
-    /// Remet une case dans un etat d'avant (l'annulation de l'editeur) ; ce
+    /// Une case prend cet etat (un geste de l'editeur, son annulation) ; ce
     /// qui joue l'entend tout de suite.
     pub(crate) fn ses_set_cell(
         &mut self,
@@ -1810,57 +1827,6 @@ impl App {
         match self.ses.ses.clip_mut(col, scene) {
             Some(c) => state.put(c),
             None => return,
-        }
-        if state.is_audio() {
-            self.ses_with(|s, e| s.audio_changed(e, col, scene));
-        } else {
-            self.ses_with(|s, e| s.clip_changed(e, col, scene));
-        }
-        self.ses.view.mark();
-    }
-
-    /// L'editeur a change une case audio : sa region (secondes du
-    /// fichier), son gain, sa boucle. Si elle joue, sa voix suit tout de
-    /// suite.
-    pub(crate) fn ses_cell_audio(
-        &mut self,
-        guid: &str,
-        scene: usize,
-        offs: f64,
-        len: f64,
-        gain: f64,
-        looped: bool,
-    ) {
-        let Some(col) = self.ses.ses.col_of(guid) else {
-            return;
-        };
-        match self.ses.ses.clip_mut(col, scene).map(|c| &mut c.kind) {
-            Some(Kind::Audio(a)) => {
-                a.offs = offs;
-                a.len = len;
-                a.gain = gain;
-                a.looped = looped;
-            }
-            _ => return,
-        }
-        self.ses_with(|s, e| s.audio_changed(e, col, scene));
-        self.ses.view.mark();
-    }
-
-    /// L'editeur a change les notes d'une case.
-    pub(crate) fn ses_cell_notes(
-        &mut self,
-        guid: &str,
-        scene: usize,
-        notes: Vec<cp_session::Note>,
-    ) {
-        let Some(col) = self.ses.ses.col_of(guid) else {
-            return;
-        };
-        if let Some(c) = self.ses.ses.clip_mut(col, scene) {
-            c.kind = Kind::Midi(notes);
-        } else {
-            return;
         }
         self.ses_with(|s, e| s.clip_changed(e, col, scene));
         self.ses.view.mark();
@@ -1968,9 +1934,9 @@ impl App {
     /// souris (sinon celle de la colonne), au curseur d'edition cale par le
     /// magnetisme.
     fn ses_to_arrange(&mut self, col: usize, scene: usize, _copy: bool) {
-        let Some(clip) = self.ses.ses.clip(col, scene).cloned() else {
+        if self.ses.ses.clip(col, scene).is_none() {
             return;
-        };
+        }
         let r = self.r;
         let track = match r.track_under_mouse() {
             Some(t) => t,
@@ -1983,39 +1949,88 @@ impl App {
             r.position_under_mouse()
                 .unwrap_or_else(|| r.cursor_position()),
         );
+        // Une passe, telle que la case la joue.
+        let Some(p) = self.ses_with(|s, e| s.one_pass(e, col, scene)) else {
+            self.ses_say("The file is still loading");
+            return;
+        };
+        let q0 = r.time_to_qn(pos);
         r.undo_begin();
-        let ok = match &clip.kind {
-            Kind::Audio(a) => r.insert_audio_item(&track, &a.path, pos).is_some(),
-            Kind::Midi(notes) => {
-                let qpb = self.ses.ses.qpb();
-                let len = clip.len_beats(qpb);
-                let q0 = r.time_to_qn(pos);
-                let t1 = r.qn_to_time(q0 + len);
-                match r.create_midi_item_on(&track, &clip.name, pos, t1) {
-                    Some(item) => {
-                        let ns: Vec<cp_sys::items::EdNote> = notes
-                            .iter()
-                            .filter(|n| n.start < len)
-                            .map(|n| cp_sys::items::EdNote {
-                                qn0: q0 + n.start,
-                                qn1: q0 + (n.start + n.len).min(len),
-                                pitch: n.pitch as i32,
-                                chan: n.chan as i32,
-                                vel: n.vel as i32,
-                                sel: false,
-                                mute: false,
-                            })
-                            .collect();
-                        r.set_ed_notes(&item, &ns, None, "")
-                    }
-                    None => false,
-                }
-            }
+        let ok = match &p.clip.kind {
+            Kind::Audio(a) => self.ses_put_audio(&p, a, &track, q0) > 0,
+            Kind::Midi(_) => self.ses_put_midi(&p, &track, q0),
         };
         r.undo_end("CP Session: clip to the arrangement", -1);
         if !ok {
             self.ses_say("The clip could not be placed");
         }
+    }
+
+    /// Un clip MIDI joue, ecrit en un item sur `track` a partir de `q0`
+    /// (noires du projet) : deplie passe par passe, tel qu'on l'a entendu.
+    fn ses_put_midi(&self, p: &cp_session::Played, track: &str, q0: f64) -> bool {
+        let r = self.r;
+        let Some(dur) = p.end_b.map(|e| e - p.start_b) else {
+            return false;
+        };
+        let (t0, t1) = (r.qn_to_time(q0), r.qn_to_time(q0 + dur));
+        let Some(item) = r.create_midi_item_on(track, &p.clip.name, t0, t1) else {
+            return false;
+        };
+        let notes: Vec<cp_sys::items::EdNote> =
+            cp_session::unfold(&p.clip, self.ses.ses.qpb(), p.from, p.span, dur)
+                .into_iter()
+                .map(|x| cp_sys::items::EdNote {
+                    qn0: q0 + x.start,
+                    qn1: q0 + x.start + x.len,
+                    pitch: x.pitch as i32,
+                    chan: x.chan as i32,
+                    vel: x.vel as i32,
+                    sel: false,
+                    mute: false,
+                })
+                .collect();
+        r.set_ed_notes(&item, &notes, None, "")
+    }
+
+    /// Une case audio jouee, ecrite sur `track` a partir de `q0` (noires du
+    /// projet), avec tout ce qu'un item sait porter de ses reglages
+    /// ([`cp_session::arrange`]). Rend le nombre d'items.
+    fn ses_put_audio(
+        &self,
+        p: &cp_session::Played,
+        a: &cp_session::Audio,
+        track: &str,
+        q0: f64,
+    ) -> usize {
+        let r = self.r;
+        let at = |q: f64| r.qn_to_time(q0 + q);
+        let total = self
+            .ses_source_len(&a.path)
+            .or(p.audio.map(|x| x.1 as f64 / x.2.max(1.0)))
+            .unwrap_or(0.0);
+        let items: Vec<_> = cp_session::arrange::pieces(p, a, total, |x, y| at(y) - at(x))
+            .into_iter()
+            .filter_map(|x| Some((r.insert_audio_item(track, &a.path, at(x.q0))?, x)))
+            .collect();
+        // Retournes d'abord : REAPER recale le depart de la source.
+        if a.reverse && !items.is_empty() {
+            let g: Vec<String> = items.iter().map(|x| x.0.clone()).collect();
+            r.act_on_items(&g, REVERSE);
+        }
+        for (g, x) in &items {
+            let len = (at(x.q1) - at(x.q0)).min(x.max_s).max(0.001);
+            r.set_item_value(g, "D_LENGTH", len);
+            r.set_item_value(g, "D_VOL", x.vol);
+            r.set_item_value(g, "D_FADEINLEN", x.fade_in.min(len));
+            r.set_item_value(g, "D_FADEOUTLEN", x.fade_out.min(len));
+            r.set_active_take_value(g, "D_STARTOFFS", x.offs);
+            r.set_active_take_value(g, "D_PLAYRATE", x.rate);
+            r.set_active_take_value(g, "B_PPITCH", x.keep_pitch as i32 as f64);
+            r.set_active_take_value(g, "D_PITCH", x.pitch);
+            r.set_active_take_value(g, "D_PAN", x.pan);
+        }
+        items.len()
     }
 
     /// Arrange Rec : en Follow, le transport part (il enregistre si une
@@ -2043,43 +2058,15 @@ impl App {
     }
 
     /// Le journal d'Arrange Rec ecrit : un item par clip joue, sur sa piste,
-    /// la ou il a joue. Le MIDI deplie passe par passe ; l'audio, un item
-    /// par passe (la region, a son taux). Un pas d'annulation.
+    /// la ou il a joue. Un pas d'annulation.
     fn ses_write_arrange(&mut self, log: Vec<cp_session::Played>) {
         let r = self.r;
-        let qpb = self.ses.ses.qpb();
         r.undo_begin();
         let mut n = 0;
         for p in log {
-            let Some(end) = p.end_b else { continue };
-            let dur = end - p.start_b;
-            let t0 = r.qn_to_time(p.start_b);
-            let t1 = r.qn_to_time(end);
             match &p.clip.kind {
-                Kind::Midi(_) => {
-                    let Some(item) = r.create_midi_item_on(&p.track, &p.clip.name, t0, t1) else {
-                        continue;
-                    };
-                    let notes: Vec<cp_sys::items::EdNote> =
-                        cp_session::unfold(&p.clip, qpb, p.from, p.span, dur)
-                            .into_iter()
-                            .map(|x| cp_sys::items::EdNote {
-                                qn0: p.start_b + x.start,
-                                qn1: p.start_b + x.start + x.len,
-                                pitch: x.pitch as i32,
-                                chan: x.chan as i32,
-                                vel: x.vel as i32,
-                                sel: false,
-                                mute: false,
-                            })
-                            .collect();
-                    r.set_ed_notes(&item, &notes, None, "");
-                    n += 1;
-                }
+                Kind::Midi(_) => n += self.ses_put_midi(&p, &p.track, p.start_b) as usize,
                 Kind::Audio(a) => {
-                    let Some((s0, s1, sr, rate, _)) = p.audio else {
-                        continue;
-                    };
                     // Une colonne a instrument joue son audio sur sa piste de
                     // son : c'est la qu'il s'ecrit.
                     let dest = self
@@ -2090,43 +2077,7 @@ impl App {
                         .find(|c| c.track.guid == p.track)
                         .and_then(|c| c.track.sound.clone())
                         .unwrap_or_else(|| p.track.clone());
-                    let region = (s1 - s0) as f64 / sr.max(1.0) / rate.max(1e-6);
-                    // Pris en cours de passe (Arrange Rec lance pendant
-                    // qu'il jouait, un verrou de phase) : le premier morceau
-                    // part de la ou en etait la matiere.
-                    let mut k = 0.0;
-                    if p.from > 1e-6 && p.from < p.len {
-                        let lead = p.len - p.from;
-                        let q1 = (p.start_b + lead).min(end);
-                        let (a0, a1) = (t0, r.qn_to_time(q1));
-                        let off_real = r.qn_to_time(p.start_b + p.from) - t0;
-                        if let Some(item) = r.insert_audio_item(&dest, &a.path, a0) {
-                            let left = (region - off_real).max(0.001);
-                            r.set_item_value(&item, "D_LENGTH", (a1 - a0).min(left).max(0.001));
-                            r.set_active_take_value(
-                                &item,
-                                "D_STARTOFFS",
-                                s0 as f64 / sr.max(1.0) + off_real * rate,
-                            );
-                            r.set_active_take_value(&item, "D_PLAYRATE", rate);
-                            r.set_item_value(&item, "D_VOL", a.gain);
-                            n += 1;
-                        }
-                        k = lead;
-                    }
-                    while k < dur - 1e-6 {
-                        let q0 = p.start_b + k;
-                        let q1 = (q0 + p.len).min(end);
-                        let (a0, a1) = (r.qn_to_time(q0), r.qn_to_time(q1));
-                        if let Some(item) = r.insert_audio_item(&dest, &a.path, a0) {
-                            r.set_item_value(&item, "D_LENGTH", (a1 - a0).min(region).max(0.001));
-                            r.set_active_take_value(&item, "D_STARTOFFS", s0 as f64 / sr.max(1.0));
-                            r.set_active_take_value(&item, "D_PLAYRATE", rate);
-                            r.set_item_value(&item, "D_VOL", a.gain);
-                            n += 1;
-                        }
-                        k += p.len.max(1e-3);
-                    }
+                    n += self.ses_put_audio(&p, a, &dest, p.start_b);
                 }
             }
         }
@@ -2500,20 +2451,10 @@ impl App {
                 }
             }
             5 => {
-                let sigs: [(u32, u32); 7] =
-                    [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (12, 8)];
-                let labels: Vec<String> = sigs.iter().map(|(n, d)| format!("{n}/{d}")).collect();
-                let mut items: Vec<Option<MenuItem<'_>>> = vec![
-                    Some(item(100, "Follow the project", clip.sig.is_none(), true)),
-                    None,
-                ];
-                for (i, l) in labels.iter().enumerate() {
-                    items.push(Some(item(i as u32 + 1, l, clip.sig == Some(sigs[i]), true)));
-                }
-                let c = self.ses_menu(x, y, &items);
-                if c > 0 {
+                let c = self.ses_tree(x, y, &sig_rows(clip.sig));
+                if let Some(sig) = sig_of(c) {
                     if let Some(cl) = self.ses.ses.clip_mut(col, scene) {
-                        cl.sig = (c != 100).then(|| sigs[(c - 1) as usize]);
+                        cl.sig = sig;
                     }
                 }
             }
@@ -3620,6 +3561,32 @@ impl App {
             self.host.ext().is_some() as u8,
             cells.join(",")
         )
+    }
+}
+
+/// L'action de REAPER qui met la prise d'un item a l'envers (et la remet).
+pub(crate) const REVERSE: i32 = 41051;
+
+/// Les signatures qu'une case peut prendre.
+const SIGS: [(u32, u32); 7] = [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (12, 8)];
+
+/// Leur menu (le meme dans la Session et dans l'editeur).
+pub(crate) fn sig_rows(cur: Option<(u32, u32)>) -> Vec<ui::MenuEntry> {
+    use ui::MenuEntry as E;
+    let mut v = vec![E::check(100, "Follow the project", cur.is_none()), E::Sep];
+    v.extend(
+        SIGS.iter()
+            .enumerate()
+            .map(|(i, s)| E::check(i as u32 + 1, format!("{}/{}", s.0, s.1), cur == Some(*s))),
+    );
+    v
+}
+
+/// Le choix `id` de ce menu ; `None` : rien n'est choisi.
+pub(crate) fn sig_of(id: u32) -> Option<Option<(u32, u32)>> {
+    match id {
+        100 => Some(None),
+        k => Some(Some(*SIGS.get((k as usize).checked_sub(1)?)?)),
     }
 }
 

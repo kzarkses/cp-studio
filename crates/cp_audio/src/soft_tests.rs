@@ -6,6 +6,9 @@ use cp_engine::VoiceH;
 
 const SR: f64 = 48000.0;
 
+/// Des reglages poses ensemble.
+type Pose = &'static [(Param, f64)];
+
 fn block(h: &mut AudioHost, frames: usize) -> Vec<f64> {
     let mut out = vec![0.0; frames * 2];
     h.pull(0, 0.0, 2, &mut out);
@@ -80,8 +83,8 @@ fn gesture(
 #[test]
 fn ce_qui_change_en_jouant_ne_claque_pas() {
     use Param::*;
-    let adsr: &[(Param, f64)] = &[(Attack, 0.01), (Decay, 0.02), (Sustain, 0.9), (Env, 1.0)];
-    let cases: [(&str, bool, &[(Param, f64)], &[(Param, f64)]); 13] = [
+    let adsr: Pose = &[(Attack, 0.01), (Decay, 0.02), (Sustain, 0.9), (Env, 1.0)];
+    let cases: [(&str, bool, Pose, Pose); 13] = [
         ("balance", true, &[], &[(Pan, -0.9)]),
         ("gain", true, &[], &[(Gain, 0.2)]),
         (
