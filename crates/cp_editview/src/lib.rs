@@ -20,6 +20,7 @@
 //!   ([`Ed::label`]).
 
 mod draw;
+mod hold;
 pub mod keys;
 pub mod palette;
 #[cfg(test)]
@@ -617,9 +618,11 @@ pub struct Ed {
     pub scale: f32,
     /// Entendre la note qu'on touche (par la piste de l'item).
     pub hear: bool,
-    /// La hauteur d'un rang (px a 96 DPI) : elle ne change que sur demande
-    /// (Ctrl + molette, un cadrage).
+    /// La hauteur d'un rang (px a 96 DPI) : elle change sur demande (Ctrl +
+    /// molette, un cadrage), et suit la hauteur de la vue ([`hold`]).
     pub row_h: f32,
+    /// Ce que la vue montre, quelle que soit sa taille.
+    pub(crate) hold: hold::Hold,
     /// Le cadrage vertical a faire des que la hauteur de la vue est connue.
     want_fit: bool,
     /// ... ou seulement ramener les notes a l'ecran si aucune n'y est.
@@ -673,7 +676,10 @@ pub struct Ed {
 /// La hauteur d'un rang par defaut, et ses bornes (px a 96 DPI).
 pub const ROW_H: f32 = 14.0;
 const ROW_MIN: f32 = 5.0;
-const ROW_MAX: f32 = 40.0;
+const ROW_MAX: f32 = 64.0;
+/// Les bornes du zoom (px par noire a 96 DPI).
+const ZOOM_MIN: f32 = 4.0;
+const ZOOM_MAX: f32 = 1600.0;
 
 impl Default for Ed {
     fn default() -> Self {
@@ -710,6 +716,7 @@ impl Ed {
             scale: 1.0,
             hear: true,
             row_h: ROW_H,
+            hold: hold::Hold::default(),
             want_fit: true,
             want_reveal: false,
             live: None,
@@ -1332,6 +1339,11 @@ impl Ed {
             };
             let len = (b - a).max(1.0);
             self.zoom = ((w / self.scale.max(0.5)) / (len as f32 * 1.06)).clamp(6.0, 800.0);
+            if self.lay.sw <= 10.0 {
+                // La fenetre n'a pas encore de taille : ce qu'il faudra
+                // montrer, a sa premiere image.
+                self.hold.qn = len * 1.06;
+            }
             self.lay.ppq = self.zoom * self.scale;
             self.scroll = (a - len * 0.03).max(0.0);
         }
@@ -1548,7 +1560,7 @@ impl Ed {
     }
 
     fn zoom_at(&mut self, z: f32, q: f64, x: f32) {
-        self.zoom = z.clamp(4.0, 1600.0);
+        self.zoom = z.clamp(ZOOM_MIN, ZOOM_MAX);
         self.lay.ppq = self.zoom * self.scale;
         self.scroll = (q - ((x - self.lay.sx) / self.lay.ppq) as f64).max(0.0);
         self.dirty = true;
@@ -4235,7 +4247,7 @@ impl Ed {
         let (lo, hi) = self.note_span(true).unwrap_or((60, 60));
         let w = self.lay.sw.max(100.0);
         let len = (b - a).max(0.25);
-        self.zoom = ((w / self.scale.max(0.5)) / (len as f32 * 1.1)).clamp(4.0, 1600.0);
+        self.zoom = ((w / self.scale.max(0.5)) / (len as f32 * 1.1)).clamp(ZOOM_MIN, ZOOM_MAX);
         self.lay.ppq = self.zoom * self.scale;
         self.scroll = (a - len * 0.05).max(0.0);
         self.frame_rows(lo, hi);

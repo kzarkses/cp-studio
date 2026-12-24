@@ -4242,15 +4242,13 @@ impl App {
                     }
                 }
             }
-            5 => {
-                if self.fxc_confirm(&format!("Delete the preset '{cur}'?"), "Delete", true) {
-                    if let Some(a) = self.fxc_preset_path(&cur) {
-                        let _ = std::fs::remove_file(a);
-                    }
-                    self.fxc.t.preset.clear();
-                    self.fxc.preset = None;
-                    self.fxc_changed();
+            5 if self.fxc_confirm(&format!("Delete the preset '{cur}'?"), "Delete", true) => {
+                if let Some(a) = self.fxc_preset_path(&cur) {
+                    let _ = std::fs::remove_file(a);
                 }
+                self.fxc.t.preset.clear();
+                self.fxc.preset = None;
+                self.fxc_changed();
             }
             _ => {}
         }

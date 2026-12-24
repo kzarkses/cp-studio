@@ -52,10 +52,16 @@ pub struct KeyEvent {
     pub message: u32,
     pub wp: usize,
     pub lp: isize,
-    /// Vrai si elle visait une AUTRE fenetre (REAPER avait repris le focus) et
-    /// qu'elle nous revient parce que le dernier clic etait chez nous.
+    /// [`KEY_REDIRECTED`], [`KEY_GLOBAL`].
     pub redirected: u32,
 }
+
+/// Elle visait une AUTRE fenetre (REAPER avait repris le focus) et nous
+/// revient parce que le dernier clic etait chez nous.
+pub const KEY_REDIRECTED: u32 = 1;
+/// REAPER s'apprete a la prendre pour un raccourci global : ne la garder que
+/// pour en faire quelque chose, sinon la lui laisser (0).
+pub const KEY_GLOBAL: u32 = 2;
 
 /// Une vue a creer.
 #[repr(C)]

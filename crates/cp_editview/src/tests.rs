@@ -575,6 +575,18 @@ fn les_raccourcis_de_reaper() {
         "ACT 0 32060 \"f988\" \"Custom: Delete note under mouse cursor\" 40001 40002\n",
     );
     let km = KeyMap::build(&defs, ini);
+    // Retablir : Ctrl+Y aussi, que REAPER ne lie pas dans cette section (elle
+    // partait a la fenetre principale) ; `reaper-kb.ini` peut la reprendre.
+    let c = Mods { ctrl: true, ..m0() };
+    assert_eq!(km.get(0x59, false, c), Some(&Bind::Cmd(40014)));
+    let own = KeyMap::build(&defs, "KEY 9 89 40001 32060\n");
+    assert_eq!(own.get(0x59, false, c), Some(&Bind::Cmd(40001)));
+    let off = KeyMap::build(&defs, "KEY 9 89 0 32060\n");
+    assert_eq!(off.get(0x59, false, c), None);
+    assert!(KeyMap::build(&[], "").is_empty(), "sans REAPER : rien");
+    let mut v = Ed::new();
+    assert_eq!(v.command(40013), Some(vec![Act::Undo]));
+    assert_eq!(v.command(40014), Some(vec![Act::Redo]));
     assert_eq!(km.get(vk::DELETE, true, m0()), Some(&Bind::Cmd(40667)));
     assert_eq!(
         km.get(vk::UP, true, m0()),
@@ -1767,4 +1779,299 @@ fn un_kit_montre_ses_sons() {
     assert!(v.label(Hit::Key(36)).unwrap().contains("Kick 808"));
     // Le mode choisi ne bouge pas.
     assert_eq!(v.rows_pref, Rows::Fit);
+}
+
+// ---------------------------------------------------------------------------
+// Le zoom suit la taille de la fenetre
+// ---------------------------------------------------------------------------
+
+fn wheel(v: &mut Ed, dy: f32, m: Mods) {
+    let (x, y) = (v.lay.sx + v.lay.sw * 0.4, v.lay.gy + v.lay.gh * 0.4);
+    v.event(&Ev::Wheel {
+        x,
+        y,
+        dx: 0.0,
+        dy,
+        mods: m,
+    });
+}
+
+fn ctrl() -> Mods {
+    Mods { ctrl: true, ..m0() }
+}
+
+impl Bench {
+    fn size(&mut self, v: &mut Ed, w: i32, h: i32) {
+        self.s = Surface::new(w, h);
+        self.draw(v);
+    }
+}
+
+/// Ce que la vue montre : le premier rang et le dernier, la premiere noire et
+/// la derniere, en nombres reels.
+fn shown(v: &Ed) -> [f64; 4] {
+    let l = v.lay;
+    let (rh, vs) = (l.rh as f64, v.vscroll as f64);
+    [
+        vs / rh,
+        (vs + l.gh as f64) / rh,
+        v.scroll,
+        v.scroll + v.view_qn(),
+    ]
+}
+
+fn camera(v: &Ed) -> (f32, f32, f32, f64) {
+    (v.row_h, v.vscroll, v.zoom, v.scroll)
+}
+
+fn near(a: [f64; 4], b: [f64; 4]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() < 2e-3)
+}
+
+/// Une vue reglee a la main dans un docker du bas : zoomee, defilee.
+fn reglee(b: &mut Bench, w: i32, h: i32) -> Ed {
+    let mut v = riff();
+    b.size(&mut v, w, h);
+    wheel(&mut v, 3.0, ctrl());
+    wheel(
+        &mut v,
+        1.0,
+        Mods {
+            shift: true,
+            ..m0()
+        },
+    );
+    wheel(&mut v, -1.0, m0());
+    b.draw(&mut v);
+    v
+}
+
+/// Le docker s'agrandit : les memes notes, plus grandes. Une rafale de
+/// tailles ne derive pas, et le retour est exact.
+#[test]
+fn la_taille_change_les_memes_notes_restent() {
+    let mut b = Bench::new(1900, 420);
+    let mut v = reglee(&mut b, 1900, 420);
+    aller_retour(&mut b, &mut v);
+    // Dans la timeline de l'item (la vue bornee a lui) aussi.
+    v.isolate = true;
+    v.zoom = 1.0;
+    b.draw(&mut v);
+    aller_retour(&mut b, &mut v);
+}
+
+fn aller_retour(b: &mut Bench, v: &mut Ed) {
+    let (cam, see) = (camera(v), shown(v));
+    let rh = v.lay.rh;
+    b.size(v, 1900, 700);
+    assert!(near(shown(v), see), "{:?} / {see:?}", shown(v));
+    assert!(v.lay.rh > rh * 1.8, "{} -> {}", rh, v.lay.rh);
+    // Tirer le bord : des centaines de tailles, puis celle du depart.
+    let mut k = 7u32;
+    for _ in 0..400 {
+        k = k.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        let (w, h) = (900 + (k >> 8) % 1700, 380 + (k >> 20) % 420);
+        b.size(v, w as i32, h as i32);
+        assert!(near(shown(v), see), "{w}x{h} : {:?} / {see:?}", shown(v));
+    }
+    b.size(v, 1900, 420);
+    assert_eq!(camera(v), cam, "l'aller-retour est exact");
+    // Les rangs restent des pixels entiers.
+    for i in 0..v.rows.len() {
+        assert_eq!(v.row_y(i).fract(), 0.0);
+    }
+}
+
+/// Une borne touchee n'est pas un choix : le milieu reste au milieu, et la
+/// vue d'avant revient avec la place.
+#[test]
+fn une_borne_touchee_s_oublie_en_revenant() {
+    let mut b = Bench::new(1900, 420);
+    let mut v = reglee(&mut b, 1900, 420);
+    let (cam, see) = (camera(&v), shown(&v));
+    let mid = |v: &Ed| {
+        let s = shown(v);
+        (s[0] + s[1]) * 0.5
+    };
+    let m = mid(&v);
+    for h in [200, 60, 170, 2600, 1] {
+        b.size(&mut v, 1900, h);
+        assert!((ROW_MIN..=ROW_MAX).contains(&v.row_h), "{h} : {}", v.row_h);
+        if h > 100 {
+            assert!((mid(&v) - m).abs() < 0.01, "{h} : {} / {m}", mid(&v));
+        }
+    }
+    b.size(&mut v, 1900, 420);
+    assert_eq!(camera(&v), cam);
+    // Trop basse, on defile dans le temps : la hauteur d'avant revient quand
+    // meme, la ou l'on est alle.
+    b.size(&mut v, 1900, 180);
+    assert_eq!(v.row_h, ROW_MIN);
+    wheel(&mut v, 1.0, Mods { alt: true, ..m0() });
+    let left = v.scroll;
+    b.draw(&mut v);
+    b.size(&mut v, 1900, 420);
+    assert_eq!((v.row_h, v.vscroll), (cam.0, cam.1));
+    assert!(v.scroll == left && left > see[2]);
+    // ... ou dans les hauteurs : autant de rangs qu'avant, ailleurs.
+    b.size(&mut v, 1900, 180);
+    let vs = v.vscroll;
+    wheel(&mut v, 1.0, m0());
+    assert!(v.vscroll < vs);
+    b.draw(&mut v);
+    b.size(&mut v, 1900, 420);
+    assert_eq!(v.row_h, cam.0);
+    assert!(((cam.1 - v.vscroll) / v.lay.rh - 3.6).abs() < 0.1);
+}
+
+/// La molette, un cadrage et la page qui tourne changent ce qu'on montre :
+/// c'est ce qui se garde ensuite.
+#[test]
+fn zoomer_a_la_main_change_ce_qui_se_garde() {
+    let mut b = Bench::new(1900, 420);
+    let mut v = reglee(&mut b, 1900, 420);
+    b.size(&mut v, 1900, 600);
+    let was = shown(&v);
+    wheel(&mut v, -2.0, ctrl());
+    wheel(
+        &mut v,
+        -2.0,
+        Mods {
+            shift: true,
+            ..m0()
+        },
+    );
+    let see = shown(&v);
+    assert!(see[1] - see[0] > was[1] - was[0] && see[3] - see[2] > was[3] - was[2]);
+    b.draw(&mut v);
+    b.size(&mut v, 1300, 420);
+    assert!(near(shown(&v), see), "{:?} / {see:?}", shown(&v));
+    // Le cadrage : a la taille du moment, puis garde.
+    v.fit();
+    b.draw(&mut v);
+    assert!(all_notes_on_screen(&v));
+    let see = shown(&v);
+    b.size(&mut v, 1900, 640);
+    assert!(near(shown(&v), see) && all_notes_on_screen(&v));
+    // La lecture qui suit : la page tourne, la meme largeur de temps ; la
+    // taille ne la fait pas tourner.
+    v.zoom *= 4.0;
+    b.draw(&mut v);
+    v.set_playhead(Some(28.0), true);
+    let page = v.scroll;
+    assert!(page > 16.0);
+    b.draw(&mut v);
+    b.size(&mut v, 1000, 500);
+    v.set_playhead(Some(28.1), true);
+    assert_eq!(v.scroll, page);
+}
+
+/// Aucun recadrage pendant un geste : la note glissee reste sous la souris,
+/// la vue prend sa taille au lacher.
+#[test]
+fn la_taille_attend_la_fin_d_un_geste() {
+    let mut b = Bench::new(1900, 420);
+    let mut v = riff();
+    b.draw(&mut v);
+    let (rh, see) = (v.lay.rh, shown(&v));
+    let (_, x, y) = note_xy(&v, 64, 25.0);
+    down(&mut v, x, y, Button::Left, m0());
+    mv(&mut v, x, y - rh * 2.0, m0());
+    b.size(&mut v, 1900, 600);
+    assert_eq!(v.lay.rh, rh);
+    up(&mut v, x, y - rh * 2.0, Button::Left, m0());
+    b.draw(&mut v);
+    assert!(near(shown(&v), see) && v.lay.rh > rh * 1.5);
+}
+
+/// Le panneau de velocite, un autre ecran, le mode Notes d'un kit : les
+/// memes rangs et le meme temps.
+#[test]
+fn le_panneau_l_ecran_et_le_kit_gardent_la_vue() {
+    let mut b = Bench::new(1900, 420);
+    let mut v = reglee(&mut b, 1900, 420);
+    let (cam, see) = (camera(&v), shown(&v));
+    v.vel_lane = false;
+    b.draw(&mut v);
+    assert!(near(shown(&v), see) && v.row_h > cam.0);
+    v.vel_lane = true;
+    b.draw(&mut v);
+    assert_eq!(camera(&v), cam);
+    // Un ecran a 150 % : la fenetre grandit d'autant.
+    b.th.scale = 1.5;
+    b.size(&mut v, 2850, 630);
+    assert!(near(shown(&v), see), "{:?} / {see:?}", shown(&v));
+    b.th.scale = 1.0;
+    b.size(&mut v, 1900, 420);
+    assert_eq!(camera(&v), cam);
+    // Un kit : son clavier plus large mange de la largeur, pas du temps ; ses
+    // seuls rangs grandissent ensemble.
+    v.row_names = vec![(36, "Kick".into()), (38, "Snare".into())];
+    v.rows_mode = Rows::Notes;
+    v.fit();
+    b.draw(&mut v);
+    let see = shown(&v);
+    let n = v.rows.len();
+    b.size(&mut v, 1900, 700);
+    assert!(near(shown(&v), see) && v.rows.len() == n);
+}
+
+/// Un clip ouvert avant que la fenetre ait une taille : il tient dans sa
+/// largeur des la premiere image (il en remplissait la moitie).
+#[test]
+fn un_clip_ouvert_avant_la_fenetre_la_remplit() {
+    for w in [700, 1900, 2560] {
+        let mut b = Bench::new(w, 400);
+        let mut v = riff();
+        b.draw(&mut v);
+        let (a, z) = (v.x_of(16.0) - v.lay.sx, v.x_of(32.0) - v.lay.sx);
+        assert!(a > 0.0 && z < v.lay.sw && z - a > v.lay.sw * 0.9, "{w}");
+    }
+}
+
+/// Un clip audio : l'onde remplit la hauteur, le temps montre reste.
+#[test]
+fn un_clip_audio_garde_son_temps() {
+    let mut b = Bench::new(1900, 260);
+    let mut v = Ed::new();
+    v.open_audio(
+        Audio {
+            name: "Loop".into(),
+            item: "{A}".into(),
+            qn0: 0.0,
+            qn1: 8.0,
+            rate: 1.0,
+            ..Audio::default()
+        },
+        true,
+    );
+    b.draw(&mut v);
+    wheel(
+        &mut v,
+        3.0,
+        Mods {
+            shift: true,
+            ..m0()
+        },
+    );
+    b.draw(&mut v);
+    let (cam, see) = ((v.zoom, v.scroll), (v.scroll, v.view_qn()));
+    for (w, h) in [(1100, 260), (2560, 400), (1900, 700), (640, 200)] {
+        b.size(&mut v, w, h);
+        assert!((v.scroll - see.0).abs() < 1e-9 && (v.view_qn() - see.1).abs() < 1e-3);
+    }
+    b.size(&mut v, 1900, 260);
+    assert_eq!((v.zoom, v.scroll), cam);
+}
+
+/// Les planches : la meme vue dans un docker du bas, a ses vraies tailles.
+#[test]
+fn planches_des_tailles() {
+    let mut b = Bench::new(1900, 260);
+    let mut v = riff();
+    b.draw(&mut v);
+    for (w, h) in [(1900, 260), (1900, 420), (1900, 700), (2560, 400)] {
+        b.s = Surface::new(w, h);
+        b.shot(&mut v, &format!("taille_{w}x{h}"));
+    }
 }

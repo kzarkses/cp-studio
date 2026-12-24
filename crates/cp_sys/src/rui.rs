@@ -269,6 +269,29 @@ impl Reaper {
     }
 
     // -----------------------------------------------------------------------
+    // Les raccourcis GLOBAUX de REAPER
+    // -----------------------------------------------------------------------
+
+    /// Un raccourci declare « global » dans REAPER (la section 102 de
+    /// `reaper-kb.ini`) part AVANT les crochets clavier : aucune de nos vues
+    /// ne le voyait (Ctrl+Z dans l'editeur annulait un pas du projet). REAPER
+    /// demande avant (`hwnd_info`, question 1) si la fenetre le veut : `f`
+    /// rend vrai pour garder la touche, qui suit alors le chemin de toujours.
+    /// Le message n'est donne que depuis la 7.23 : avant, rien n'est pose.
+    pub fn register_global_keys(&self, f: fn(&Msg) -> bool) -> bool {
+        if self.app_version().is_none_or(|v| v < (7, 23)) || GLOBAL_FN.set(f).is_err() {
+            return false;
+        }
+        self.register_raw("hwnd_info", info_trampoline as *const () as *mut c_void)
+    }
+
+    pub fn unregister_global_keys(&self) {
+        if GLOBAL_FN.get().is_some() {
+            self.register_raw("-hwnd_info", info_trampoline as *const () as *mut c_void);
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // L'etat des actions a bascule (la coche des menus et des barres)
     // -----------------------------------------------------------------------
 
@@ -289,6 +312,23 @@ impl Reaper {
             toggle_trampoline as *const () as *mut c_void,
         );
     }
+}
+
+static GLOBAL_FN: OnceLock<fn(&Msg) -> bool> = OnceLock::new();
+
+/// `int callback(HWND, INT_PTR info_type, const MSG *msg)` : 1 = laisser de
+/// cote le raccourci global (« default accelerator processing used
+/// instead »), 0 = rien a dire.
+unsafe extern "C" fn info_trampoline(_: *mut c_void, kind: isize, msg: *const Msg) -> i32 {
+    if kind != 1 || msg.is_null() {
+        return 0;
+    }
+    // SAFETY: REAPER passe le MSG qu'il traite, valide le temps de l'appel.
+    let m = unsafe { &*msg };
+    GLOBAL_FN
+        .get()
+        .and_then(|f| guard(|| f(m)))
+        .unwrap_or(false) as i32
 }
 
 static TOGGLE_FN: OnceLock<fn(i32) -> i32> = OnceLock::new();

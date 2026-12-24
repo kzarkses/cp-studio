@@ -17,12 +17,16 @@
 //! - REAPER reprend le focus juste apres un clic dans une vue ancree : une
 //!   touche qui vise alors REAPER nous revient quand meme si le DERNIER CLIC
 //!   etait chez nous (crochet souris du fil principal) et que le focus n'est pas
-//!   dans un champ de texte.
+//!   dans un champ de texte ;
+//! - une touche que l'utilisateur a declaree GLOBALE dans REAPER (Ctrl+Z chez
+//!   Cedric) partait avant ce crochet, sans nous : REAPER demande d'abord
+//!   (`hwnd_info`) si la fenetre la veut. La vue y repond en la prenant ; ce
+//!   qu'elle ne prend pas reste global.
 
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
-use cp_abi::{FrameInfo, KeyEvent, WM_CP_ACCEL, WM_CP_FRAME};
+use cp_abi::{FrameInfo, KEY_GLOBAL, KEY_REDIRECTED, KeyEvent, WM_CP_ACCEL, WM_CP_FRAME};
 use cp_sys::rui::{Msg, accel};
 use cp_sys::ui;
 use cp_sys::win::{self, Hwnd};
@@ -308,36 +312,129 @@ fn is_text_field(h: Hwnd) -> bool {
     c == "edit" || c.starts_with("richedit") || c == "combobox"
 }
 
+/// La vue a qui va une touche adressee a `h`, et si elle nous revient d'une
+/// autre fenetre (le dernier clic etait chez nous).
+fn key_target(h: Hwnd) -> Option<(Hwnd, bool)> {
+    if let Some(v) = owner_view(h).filter(|&v| !is_keyless(v)) {
+        return Some((v, false));
+    }
+    let claim = Hwnd(*lock(&CLAIM));
+    let ok = claim.0 != 0 && win::is_window(claim) && ui::is_shown(claim) && !is_text_field(h);
+    ok.then_some((claim, true))
+}
+
+/// UNE TOUCHE GLOBALE, demandee a la vue avant que REAPER ne la prenne. Elle
+/// la traite tout de suite (pas de question a part, que chaque vue pourrait
+/// oublier) ; la reponse attend que la meme touche repasse par le crochet
+/// « accelerator », qui ne la redemande pas.
+#[derive(Default)]
+struct Early {
+    /// La touche deja traitee, et la reponse de la vue.
+    done: Option<(KeyId, i32)>,
+    /// Son code tant qu'elle est enfoncee : ses caracteres et son
+    /// relachement suivent le meme chemin.
+    held: Option<usize>,
+}
+
+/// Ce qui distingue un message d'un autre.
+type KeyId = (isize, u32, usize, isize, u32);
+
+fn key_id(m: &Msg) -> KeyId {
+    (m.hwnd, m.message, m.wp, m.lp, m.time)
+}
+
+impl Early {
+    /// La question de REAPER : vrai, la touche nous reste. `ask` rend le code
+    /// de la vue (0 : elle n'en fait rien, le raccourci global part).
+    fn wants(&mut self, m: &Msg, ask: impl FnOnce() -> i32) -> bool {
+        const DOWNS: [u32; 2] = [0x100, 0x104];
+        const UPS: [u32; 2] = [0x101, 0x105];
+        if DOWNS.contains(&m.message) {
+            // La meme question deux fois : une seule fois traitee.
+            let code = match self.done {
+                Some((id, c)) if id == key_id(m) => c,
+                _ => ask(),
+            };
+            self.done = (code != accel::NOT_OURS).then_some((key_id(m), code));
+            self.held = (code != accel::NOT_OURS).then_some(m.wp);
+            return self.held.is_some();
+        }
+        let ours = self.held.is_some();
+        if UPS.contains(&m.message) && self.held == Some(m.wp) {
+            self.held = None;
+        }
+        ours
+    }
+
+    /// Le crochet « accelerator » : la reponse deja donnee, une fois.
+    fn take(&mut self, m: &Msg) -> Option<i32> {
+        self.done
+            .take_if(|(id, _)| *id == key_id(m))
+            .map(|(_, c)| c)
+    }
+}
+
+static EARLY: Mutex<Early> = Mutex::new(Early {
+    done: None,
+    held: None,
+});
+/// Les touches globales deja signalees au journal.
+static TOLD: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+fn key_event_of(m: &Msg, flags: u32) -> KeyEvent {
+    KeyEvent {
+        message: m.message,
+        wp: m.wp,
+        lp: m.lp,
+        redirected: flags,
+    }
+}
+
+/// REAPER va prendre une touche globale : vrai si une de nos vues la prend.
+pub fn on_global_key(m: &Msg) -> bool {
+    if !KEYS.contains(&m.message) {
+        return false;
+    }
+    let (Some((target, redirected)), Some(ask)) = (key_target(Hwnd(m.hwnd)), ASK.get()) else {
+        return false;
+    };
+    let flags = KEY_GLOBAL | if redirected { KEY_REDIRECTED } else { 0 };
+    // Jamais de verrou pendant l'appel au module : il rappelle l'hote.
+    let mut e = std::mem::take(&mut *lock(&EARLY));
+    let ours = e.wants(m, || ask(target, &key_event_of(m, flags)));
+    *lock(&EARLY) = e;
+    if ours && !lock(&TOLD).contains(&m.wp) {
+        lock(&TOLD).push(m.wp);
+        crate::log(
+            cp_abi::LOG_INFO,
+            &format!(
+                "clavier : une touche globale de REAPER (code {}) prise par une de nos vues",
+                m.wp
+            ),
+        );
+    }
+    ours
+}
+
+const KEYS: [u32; 6] = [0x100, 0x101, 0x102, 0x104, 0x105, 0x106];
+
 /// Le crochet « accelerator ».
 pub fn on_key(m: &mut Msg) -> i32 {
-    const KEYS: [u32; 6] = [0x100, 0x101, 0x102, 0x104, 0x105, 0x106];
     if !KEYS.contains(&m.message) {
         return accel::NOT_OURS;
     }
-    let (target, redirected) = match owner_view(Hwnd(m.hwnd)).filter(|&v| !is_keyless(v)) {
-        Some(v) => (v, false),
-        None => {
-            let claim = Hwnd(*lock(&CLAIM));
-            let ok = claim.0 != 0
-                && win::is_window(claim)
-                && ui::is_shown(claim)
-                && !is_text_field(Hwnd(m.hwnd));
-            if !ok {
-                return accel::NOT_OURS;
-            }
-            (claim, true)
-        }
+    let early = lock(&EARLY).take(m);
+    let Some((target, redirected)) = key_target(Hwnd(m.hwnd)) else {
+        // Traitee pendant la question : son geste a pu fermer sa vue.
+        return early.map_or(accel::NOT_OURS, |_| accel::EAT);
     };
     let Some(ask) = ASK.get() else {
         return accel::NOT_OURS;
     };
-    let ev = KeyEvent {
-        message: m.message,
-        wp: m.wp,
-        lp: m.lp,
-        redirected: redirected as u32,
-    };
-    let r = ask(target, &ev);
+    let r = early.unwrap_or_else(|| {
+        let flags = if redirected { KEY_REDIRECTED } else { 0 };
+        ask(target, &key_event_of(m, flags))
+    });
     if r == accel::PASS_TO_WINDOW && redirected {
         // Readressee : Windows la traduira (WM_CHAR) et la livrera a la vue.
         m.hwnd = target.0;
@@ -357,3 +454,107 @@ pub fn on_key(m: &mut Msg) -> i32 {
 
 /// Le message que le module recoit pour une touche du crochet.
 pub const ACCEL_MSG: u32 = WM_CP_ACCEL;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(message: u32, wp: usize, time: u32) -> Msg {
+        Msg {
+            hwnd: 7,
+            message,
+            wp,
+            lp: 1,
+            time,
+            pt_x: 0,
+            pt_y: 0,
+            private: 0,
+        }
+    }
+
+    /// Ce que REAPER fait d'une touche, d'apres le SDK (la question 1 de
+    /// `hwnd_info`) : un raccourci global part SANS les crochets, sauf si la
+    /// fenetre le refuse ; le reste passe par le crochet « accelerator ». Rend (le
+    /// raccourci global est parti, ce que le crochet a rendu).
+    fn reaper(
+        e: &mut Early,
+        m: &Msg,
+        global: bool,
+        view: &mut dyn FnMut() -> i32,
+    ) -> (bool, Option<i32>) {
+        if global && !e.wants(m, &mut *view) {
+            return (true, None);
+        }
+        let r = e.take(m).unwrap_or_else(&mut *view);
+        (false, Some(r))
+    }
+
+    #[test]
+    fn une_touche_globale_que_la_vue_prend_ne_part_pas_dans_reaper() {
+        let mut e = Early::default();
+        let mut n = 0;
+        // Ctrl+Z global : la vue le prend, une seule fois.
+        let z = msg(0x100, 0x5A, 10);
+        assert_eq!(
+            reaper(&mut e, &z, true, &mut || {
+                n += 1;
+                accel::EAT
+            }),
+            (false, Some(accel::EAT))
+        );
+        assert_eq!(n, 1);
+        // Son relachement ne part pas non plus en global.
+        assert!(e.wants(&msg(0x101, 0x5A, 11), || unreachable!()));
+        assert!(!e.wants(&msg(0x101, 0x5A, 12), || unreachable!()));
+        // La repetition, dans le meme instant : un autre geste.
+        for _ in 0..3 {
+            reaper(&mut e, &z, true, &mut || {
+                n += 1;
+                accel::EAT
+            });
+        }
+        assert_eq!(n, 4);
+    }
+
+    #[test]
+    fn une_touche_globale_dont_la_vue_ne_fait_rien_reste_a_reaper() {
+        let mut e = Early::default();
+        let m = msg(0x100, 0x77, 10);
+        assert_eq!(
+            reaper(&mut e, &m, true, &mut || accel::NOT_OURS),
+            (true, None)
+        );
+        // Une touche ordinaire ensuite : le chemin de toujours.
+        let q = msg(0x100, 0x51, 11);
+        assert_eq!(
+            reaper(&mut e, &q, false, &mut || accel::EAT),
+            (false, Some(accel::EAT))
+        );
+    }
+
+    #[test]
+    fn un_caractere_tape_dans_un_champ_va_au_champ() {
+        // « z » est global chez lui : dans une recherche, il s'ecrit.
+        let mut e = Early::default();
+        let m = msg(0x100, 0x5A, 10);
+        assert_eq!(
+            reaper(&mut e, &m, true, &mut || accel::PASS_TO_WINDOW),
+            (false, Some(accel::PASS_TO_WINDOW))
+        );
+        assert!(e.wants(&msg(0x102, 0x7A, 10), || unreachable!()));
+    }
+
+    #[test]
+    fn la_question_posee_deux_fois_ne_traite_qu_une_fois() {
+        let mut e = Early::default();
+        let m = msg(0x100, 0x5A, 10);
+        let mut n = 0;
+        for _ in 0..2 {
+            assert!(e.wants(&m, || {
+                n += 1;
+                accel::EAT
+            }));
+        }
+        assert_eq!((n, e.take(&m)), (1, Some(accel::EAT)));
+    }
+}
