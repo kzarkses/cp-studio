@@ -121,20 +121,23 @@ impl App {
         let raw = |p: usize| r.xc_get_raw(t, fx, p).0;
         let chan = ((raw(P_CHAN) + 0.5).floor() as i32 - 1).clamp(0, 15) as u8;
         let cur = (raw(P_CUR) + 0.5).floor().max(0.0) as usize;
+        let bank = || {
+            let inner = cp_fxc::chain::chain_lines(&r.xc_chunk(t)?);
+            let ser = cp_fxc::chain::js_ser(&inner, &r.xc_fx_guid(t, fx)?)?;
+            seqclip::bank_of_ser(&ser)
+        };
         if k == cur {
-            return Ok((Pattern::from_params(raw), chan));
+            // Son rythme en coups n'a pas de curseur.
+            let p = bank().and_then(|b| b.pats.into_iter().nth(k)?);
+            let hits = p.and_then(|p| p.1);
+            return Ok((Pattern::from_params(raw).hitting(hits), chan));
         }
         let empty = || format!("Pattern {} is empty", k + 1);
         let mask = raw(P_MASK).max(0.0) as u32;
         if mask & (1 << k) == 0 {
             return Err(empty());
         }
-        let guid = r.xc_fx_guid(t, fx).ok_or_else(empty)?;
-        let chunk = r.xc_chunk(t).ok_or_else(empty)?;
-        let inner = cp_fxc::chain::chain_lines(&chunk);
-        let bank = cp_fxc::chain::js_ser(&inner, &guid)
-            .and_then(|s| seqclip::bank_of_ser(&s))
-            .ok_or_else(|| "The sequencer's patterns could not be read".to_string())?;
+        let bank = bank().ok_or("The sequencer's patterns could not be read")?;
         bank.pats
             .get(k)
             .cloned()

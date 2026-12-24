@@ -397,7 +397,8 @@ impl App {
         }
         let pat = r.xc_get_raw(t, fx, seq::PAT).0;
         let mask = r.xc_get_raw(t, fx, seq::MASK).0;
-        if init::seq_reset_patterns(pat, mask) {
+        // Le rythme en coups n'a pas de curseur a remettre.
+        if init::seq_reset_patterns(pat, mask) || self.fxc.chords.rhythm.is_some() {
             self.fxc_seq_request(seq::OP_RESET, 0);
         }
         self.fxc_refresh_js(FxKind::Seq);

@@ -5,7 +5,7 @@ use super::chord::{mock, prog, put};
 use super::*;
 use crate::chordpad::{ChordsData, Hear, LENS, P, PLook, flags};
 use crate::chordui::{Open, key_of, prog_of};
-use cp_fxc::chords::{Chord, Col, Hands, How, SEV, Spread, TRI};
+use cp_fxc::chords::{Chord, Col, Hands, Hit, How, Rhythm, SEV, Spread, TRI};
 use cp_fxc::seqclip::{Pattern, at};
 use cp_fxc::slots::seq as player;
 
@@ -55,6 +55,7 @@ struct T {
     global: Option<String>,
     held: Option<Chord>,
     notes: Vec<u8>,
+    rhythm: Option<Rhythm>,
 }
 
 impl T {
@@ -77,6 +78,7 @@ impl T {
             global: None,
             held: None,
             notes: Vec::new(),
+            rhythm: None,
         };
         t.shot("start");
         t
@@ -89,6 +91,7 @@ impl T {
             followers: &[],
             held: self.held,
             notes: &self.notes,
+            rhythm: self.rhythm.as_ref(),
         };
         f(&mut self.v, &d, &mut self.b)
     }
@@ -103,7 +106,7 @@ impl T {
         for a in &a {
             match a {
                 Act::Chords(p) => put(&mut self.w, p),
-                Act::SeqRaw(l) => l.iter().for_each(|(p, v)| self.w.seq.raw[*p] = *v),
+                Act::SeqHits(h, _) => self.rhythm = Some((**h).clone()),
                 Act::Click(Ctl::Play(P::On), _) => {
                     self.w.seq.raw[player::PLAYER] = f64::from(flags(&self.w.seq) ^ 1);
                 }
@@ -183,8 +186,38 @@ fn ctrl() -> Mods {
     }
 }
 
+fn shift() -> Mods {
+    Mods {
+        shift: true,
+        ..none()
+    }
+}
+
+/// Le rythme de la maquette `ChordsHits`.
+fn hits_of_the_mockup() -> Rhythm {
+    let l = [
+        (0, 36, 127),
+        (36, 36, 89),
+        (72, 36, 108),
+        (120, 24, 102),
+        (144, 8, 57),
+        (152, 8, 76),
+        (160, 8, 95),
+        (180, 12, 64),
+    ];
+    let hits = l.map(|(at, len, force)| Hit {
+        at: at * 4,
+        len: len * 4,
+        force,
+    });
+    Rhythm {
+        len: Rhythm::BAR,
+        hits: hits.to_vec(),
+    }
+}
+
 /// Les planches de la maquette : a (Hold), b (Rhythm, un accord choisi, la
-/// boucle du Seq).
+/// boucle du Seq) ; `fine`, `hits` : celles de la seconde maquette.
 #[test]
 fn the_panel_as_on_the_mockup() {
     let mut t = T::new(world_of(How::Hold));
@@ -201,6 +234,15 @@ fn the_panel_as_on_the_mockup() {
     t.global = Some("Pads".into());
     t.w.seq.raw[player::PLAYER] = 5.0;
     t.shot("follow");
+    // La maquette `ChordsFine` : 1000 x 640, le premier accord descendu.
+    let mut t = T::sized(world_of(How::Hold), 1012, 690);
+    t.click(P::Cell(0));
+    t.click(P::Inv(2));
+    t.click(P::Oct(false));
+    t.shot("fine");
+    let mut t = T::sized(world_of(How::Rhythm), 1012, 690);
+    t.rhythm = Some(hits_of_the_mockup());
+    t.shot("hits");
 }
 
 /// Rien ne se recouvre, rien ne sort du panneau, a toutes les largeurs.
@@ -209,6 +251,7 @@ fn every_size_holds_together() {
     for (w, h) in [(1012, 650), (1500, 900), (800, 520), (560, 760), (420, 700)] {
         let mut t = T::sized(world_of(How::Rhythm), w, h);
         t.global = Some("A long track name".into());
+        t.click(P::Cell(0));
         t.shot(&format!("size_{w}"));
         let zone = t.v.items().iter().find(|i| i.look == Look::Clip(9));
         let zone = zone.unwrap().r;
@@ -223,11 +266,28 @@ fn every_size_holds_together() {
                 r.x >= zone.x && r.right() <= zone.right() + 0.5,
                 "{w} : {c:?} {r:?} sort de {zone:?}"
             );
-            assert!(r.w >= 8.0 && r.h >= 8.0, "{w} : {c:?} {r:?}");
+            // Un coup est aussi court qu'on le veut.
+            if !matches!(c, Ctl::Play(P::Hit(_) | P::HitEnd(_))) {
+                assert!(r.w >= 8.0 && r.h >= 8.0, "{w} : {c:?} {r:?}");
+            }
         }
         // Ce qui se pose sur un autre : le bord sur son accord, l'accord et
         // le + sur la ligne, un pad noir sur rien.
-        let floats = |c: &Ctl| matches!(c, Ctl::Play(P::Line | P::Edge(_) | P::Cell(_) | P::Add));
+        let floats = |c: &Ctl| {
+            matches!(
+                c,
+                Ctl::Play(
+                    P::Line
+                        | P::Edge(_)
+                        | P::Cell(_)
+                        | P::Add
+                        | P::Lift(_)
+                        | P::Hits
+                        | P::Hit(_)
+                        | P::HitEnd(_)
+                )
+            )
+        };
         for (i, (a, ra)) in its.iter().enumerate() {
             for (b, rb) in &its[i + 1..] {
                 if floats(a) && floats(b) {
@@ -373,7 +433,12 @@ fn hands_go_to_the_chosen_chord_or_to_all() {
     // Auto : il suit de nouveau tous les autres.
     t.click(P::Inv(0));
     assert_eq!(names(&t)[1], "F/A");
-    t.click(P::Cell(1));
+    // L'octave aussi ; « All » les laisse.
+    t.click(P::Oct(true));
+    assert_eq!((prog_of(&t.w.seq).list[1].oct, t.hands().oct), (1, 0));
+    t.click(P::Oct(false));
+    t.click(P::All);
+    assert_eq!(t.v.play.sel, None);
     t.click(P::Spread(1));
     t.click(P::Bass);
     t.click(P::Oct(true));
@@ -390,21 +455,159 @@ fn hands_go_to_the_chosen_chord_or_to_all() {
     assert_eq!(t.hands().oct, 1);
 }
 
+/// La hauteur d'un accord, tire debout ou par ses fleches : les autres ne
+/// bougent pas ; un clic a cote du geste ne change rien.
 #[test]
-fn the_steps_are_painted() {
+fn a_chord_is_raised_alone() {
+    let mut t = T::new(world_of(How::Hold));
+    let all = |t: &T| {
+        let j = &t.w.seq;
+        key_of(j).voices(&prog_of(j).list, &t.hands())
+    };
+    let was = all(&t);
+    let r = t.at(P::Cell(0));
+    let down_by = |t: &mut T, by: f32| {
+        t.ev(down(r.cx(), r.cy(), Button::Left, none()));
+        let mut a = Vec::new();
+        for k in 1..=8 {
+            a.extend(t.ev(mv(r.cx() + 1.0, r.cy() + by * k as f32 / 8.0, none())));
+        }
+        a
+    };
+    // Deux crans plus bas, entendus un par un, ecrits au lacher.
+    let a = down_by(&mut t, 20.0);
+    let heard = a.iter().filter(|a| matches!(a, Act::Hear(Hear::Once(_))));
+    assert_eq!((heard.count(), a.len()), (2, 2), "{a:?}");
+    t.shot("lift");
+    let a = t.ev(up(r.cx(), r.cy() + 20.0, Button::Left, none()));
+    assert!(matches!(&a[..], [Act::Chords(_)]), "{a:?}");
+    let now = all(&t);
+    assert_eq!(now[1..], was[1..]);
+    assert!(
+        now[0][0] < was[0][0] && now[0][3] < was[0][3],
+        "{:?} {:?}",
+        now[0],
+        was[0]
+    );
+    assert_eq!(t.v.play.sel, Some(0));
+    // Les fleches remontent ; « Auto » le rend a la suite.
+    assert!(matches!(
+        &t.click(P::Lift(true))[..],
+        [Act::Chords(_), Act::Hear(Hear::Cell(0))]
+    ));
+    t.click(P::Step(true));
+    assert_eq!(all(&t), was);
+    assert!(prog_of(&t.w.seq).list[0].own_inv().is_some());
+    t.click(P::Step(true));
+    assert_ne!(all(&t), was);
+    t.click(P::Inv(0));
+    assert_eq!(all(&t), was);
+    assert_eq!(prog_of(&t.w.seq).list[0], Chord::new(0, SEV, 16));
+    // Revenu a sa place avant de lacher : rien ne s'ecrit.
+    down_by(&mut t, 30.0);
+    t.ev(mv(r.cx(), r.cy(), none()));
+    assert_eq!(t.ev(up(r.cx(), r.cy(), Button::Left, none())), []);
+    assert_eq!(all(&t), was);
+    // Pendant la lecture, ou REC allume : on ne joue rien de plus.
+    t.play(3.0);
+    assert_eq!(down_by(&mut t, 20.0), []);
+    t.ev(up(r.cx(), r.cy() + 20.0, Button::Left, none()));
+    t.play(-1.0);
+    t.v.play.rec = true;
+    assert_eq!(down_by(&mut t, 20.0), []);
+}
+
+/// Le rythme : poser, etirer, deplacer, copier, retirer, hors de la grille ;
+/// les seize pas restent ceux du pattern tant qu'on n'y touche pas.
+#[test]
+fn the_hits_are_drawn() {
     let mut t = T::new(world_of(How::Rhythm));
-    let r = t.at(P::Steps);
-    let x = |i: f32| r.x + r.w * (i + 0.5) / 16.0;
-    t.ev(down(x(1.0), r.y + 1.0, Button::Left, none()));
-    t.ev(mv(x(4.0), r.y + 1.0, none()));
-    t.ev(up(x(4.0), r.y + 1.0, Button::Left, none()));
-    assert_eq!(t.hands().steps[..6], [7, 7, 7, 7, 7, 0]);
-    // Tout en bas : muet ; Alt aussi.
-    t.ev(down(x(2.0), r.bottom() - 2.0, Button::Left, none()));
-    t.ev(up(x(2.0), r.bottom() - 2.0, Button::Left, none()));
-    t.ev(down(x(3.0), r.y + 9.0, Button::Left, super::chord::alt()));
-    t.ev(up(x(3.0), r.y + 9.0, Button::Left, none()));
-    assert_eq!(t.hands().steps[..6], [7, 7, 0, 0, 7, 0]);
+    let hits = |t: &T| -> Vec<(u16, u16)> {
+        let l = &t.v.play.rhythm.hits;
+        l.iter().map(|h| (h.at, h.len)).collect()
+    };
+    let was = hits(&t);
+    assert_eq!(
+        was,
+        [
+            (0, 144),
+            (144, 144),
+            (288, 192),
+            (480, 96),
+            (576, 144),
+            (720, 48)
+        ]
+    );
+    assert_eq!(t.rhythm, None);
+    let r = t.at(P::Hits);
+    let x = |u: f32| r.x + r.w * u / 768.0;
+    let n = none();
+    // Un clic sur un coup ne change rien.
+    assert_eq!(t.click(P::Hit(1)), []);
+    assert_eq!(t.rhythm, None);
+    // Alt : il s'en va ; un clic a sa place en pose un, d'une case.
+    t.click_with(P::Hit(1), Button::Left, super::chord::alt());
+    assert_eq!(hits(&t).len(), 5);
+    let a = t.ev(down(x(200.0), r.y + r.h * 0.25, Button::Left, n));
+    assert!(matches!(&a[..], [Act::SeqHits(_, false)]));
+    let a = t.ev(up(x(200.0), r.y + r.h * 0.25, Button::Left, n));
+    assert!(matches!(&a[..], [Act::SeqHits(_, true)]));
+    assert_eq!(hits(&t)[..2], [(0, 144), (192, 48)]);
+    assert_eq!(t.rhythm.as_ref().unwrap().hits[1].force, 95);
+    // Pose et tire de cote : sa longueur, jusqu'au suivant.
+    t.click_with(P::Hit(1), Button::Left, super::chord::alt());
+    t.click(P::Grid(3));
+    let y = r.y + 10.0;
+    t.ev(down(x(150.0), y, Button::Left, n));
+    t.ev(mv(x(180.0), y, n));
+    t.ev(mv(x(210.0), y + 2.0, n));
+    t.shot("hit_new");
+    t.ev(up(x(210.0), y, Button::Left, n));
+    assert_eq!(hits(&t)[1], (128, 96));
+    // La place du precedent s'arrete ou il part.
+    assert_eq!(hits(&t)[0], (0, 128));
+    // De cote : sa place ; Maj : libre ; debout : sa force.
+    let drag = |t: &mut T, c: P, by: (f32, f32), m: Mods| {
+        let q = t.at(c);
+        let to = (q.cx() + by.0 * r.w / 768.0, q.cy() + by.1);
+        t.drag(c, to, m)
+    };
+    drag(&mut t, P::Hit(1), (40.0, 3.0), n);
+    assert_eq!(hits(&t)[1], (160, 96));
+    drag(&mut t, P::Hit(1), (7.0, 0.0), shift());
+    assert_eq!(hits(&t)[1], (167, 96));
+    let f = t.rhythm.as_ref().unwrap().hits[1].force;
+    drag(&mut t, P::Hit(1), (2.0, r.h * 0.5), n);
+    let g = t.rhythm.as_ref().unwrap().hits[1];
+    assert!(
+        g.at == 167 && (62..=65).contains(&(f - g.force)),
+        "{f} {g:?}"
+    );
+    // Son bord : sa longueur. Ctrl : une copie.
+    drag(&mut t, P::HitEnd(1), (-60.0, 0.0), n);
+    assert_eq!(hits(&t)[1], (167, 32));
+    let k = hits(&t).len();
+    drag(&mut t, P::Hit(1), (65.0, 0.0), ctrl());
+    assert_eq!(hits(&t).len(), k + 1);
+    assert_eq!(hits(&t)[1..3], [(167, 32), (224, 32)]);
+    // Deux mesures : il se repete ; une demie : rien ne se perd.
+    let one = hits(&t);
+    t.click(P::Span(2));
+    assert_eq!(hits(&t).len(), 2 * one.len());
+    t.shot("hits_two");
+    t.click(P::Span(0));
+    assert_eq!(hits(&t).len(), 2 * one.len());
+    t.click(P::Span(1));
+    assert_eq!(hits(&t)[..one.len()], one);
+    assert_eq!(
+        t.click(P::RollHits),
+        [Act::Click(Ctl::Play(P::RollHits), n)]
+    );
+    // La tete du rythme file plus vite que celle de la ligne.
+    t.play(4.0);
+    let was = t.w.seq.clone();
+    t.w.seq.raw[player::CHORD_AT] = 4.0 + 30.0 / f64::from(r.w);
+    assert!(t.v.chord_moves(&was, &t.w.seq));
 }
 
 /// Plusieurs patterns pour un clip ; la pastille se tire hors de la fenetre.

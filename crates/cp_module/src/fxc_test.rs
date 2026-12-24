@@ -1184,7 +1184,7 @@ impl App {
     /// la ligne qu'on ecoute, la piste Global suivie et editee depuis une
     /// autre, le clip dans l'arrangement.
     fn fxc_selftest_chords(&mut self) -> String {
-        use cp_fxc::chords::{Chord, Col, TRI};
+        use cp_fxc::chords::{Chord, Col, Hit, How, Rhythm, TRI};
         use cp_fxc::seqclip::{Pattern, Take, at};
         use cp_fxc::slots::seq;
         use cp_fxcview::chordpad::{Hear, P};
@@ -1285,6 +1285,99 @@ impl App {
         self.fxc_act(Act::Hear(Hear::Off));
         out.push(("once", see(self, None) && list(self).len() == 2));
         self.fxc.view.play.rec = false;
+        // UN SEUL ACCORD descend d'une octave : le clip le dit, l'autre reste.
+        let played = Take {
+            chords: true,
+            looped: false,
+        };
+        let clip = |a: &App| -> Vec<i32> {
+            let c = a.chords_clip(&ga, &[0], played);
+            c.map_or(Vec::new(), |c| {
+                c.notes.iter().map(|n| i32::from(n.pitch)).collect()
+            })
+        };
+        let was = clip(self);
+        let p0 = self.fxc.seq.as_ref().map(chordui::prog_of);
+        let mut p = p0.clone().unwrap_or_default();
+        if let Some(c) = p.list.first_mut() {
+            c.oct = -1;
+        }
+        self.fxc_act(Act::Chords(Box::new(p.clone())));
+        let now = clip(self);
+        let low = was.iter().zip(&now).filter(|(a, b)| **b == **a - 12);
+        let same = was.iter().zip(&now).filter(|(a, b)| a == b);
+        out.push((
+            "height",
+            was.len() >= 6
+                && was.len() == now.len()
+                && low.count() * 2 == was.len()
+                && same.count() * 2 == was.len(),
+        ));
+        self.fxc_act(Act::Hear(Hear::Cell(0)));
+        let low = p.list.first().copied().unwrap_or(c0);
+        out.push(("low", see(self, Some(low))));
+        self.fxc_act(Act::Hear(Hear::Off));
+        out.push(("lowoff", see(self, None)));
+        self.fxc_act(Act::Chords(Box::new(p0.unwrap_or_default())));
+        // LE RYTHME EN COUPS : un geste s'entend sans toucher le curseur, son
+        // lacher l'ecrit ; Ctrl+Z le rend ; le clip le joue.
+        let of = |l: &[(u16, u16)]| Rhythm {
+            len: Rhythm::BAR,
+            hits: l
+                .iter()
+                .map(|&(at, len)| Hit {
+                    at,
+                    len,
+                    force: 100,
+                })
+                .collect(),
+        };
+        let shown = |a: &mut App, want: &Rhythm| {
+            let ok = selftest_wait(|| {
+                let z = seq::shown(zone(ta));
+                let g = r.xc_gmem(seq::GMEM);
+                g.is_some_and(|g| Rhythm::of_words(|i| g.read(z + 2 + i)).as_ref() == Some(want))
+            });
+            a.chords_frame();
+            ok && a.fxc.chords.rhythm.as_ref() == Some(want)
+        };
+        if let Some((t, fx)) = self.fxc_js(cp_fxcview::panels::SEQ) {
+            let mut q = Pattern::from_params(|p| r.xc_get_raw(t, fx, p).0);
+            q.set_hands(&cp_fxc::chords::Hands {
+                how: How::Rhythm,
+                ..q.hands()
+            });
+            for (i, v) in q.0.iter().enumerate() {
+                let p = Pattern::param_of(i);
+                if raw(t, p) != Some(*v) {
+                    r.xc_set_raw(t, fx, p, *v);
+                }
+            }
+        }
+        self.fxc_read_values(true);
+        let one = of(&[(0, 64), (64, 64), (128, 64), (384, 24), (408, 24)]);
+        let two = of(&[(0, 200), (411, 33)]);
+        self.fxc_act(Act::SeqHits(Box::new(one.clone()), true));
+        out.push(("hits", shown(self, &one)));
+        let token = raw(ta, seq::RHYTHM);
+        out.push(("hitclip", {
+            let n = clip(self).len();
+            n > 0 && n % one.hits.len() == 0 && n != was.len()
+        }));
+        r.xc_undo_point("CPC test: a rhythm");
+        self.fxc_act(Act::SeqHits(Box::new(two.clone()), false));
+        out.push(("live", shown(self, &two) && raw(ta, seq::RHYTHM) == token));
+        self.fxc_act(Act::SeqHits(Box::new(two.clone()), true));
+        out.push(("kept", shown(self, &two) && raw(ta, seq::RHYTHM) != token));
+        r.xc_undo_point("CPC test: another rhythm");
+        r.main_on_command(40029);
+        out.push((
+            "hitundo",
+            shown(self, &one) && raw(ta, seq::RHYTHM) == token,
+        ));
+        self.fxc_reload_if_changed();
+        self.fxc_scan_chain();
+        self.fxc_sync_tick(false);
         // GLOBAL : une autre piste la suit, la montre, l'edite.
         click(self, P::Global);
         out.push((

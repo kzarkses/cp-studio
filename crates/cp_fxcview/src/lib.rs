@@ -895,8 +895,10 @@ pub enum Act {
     ShapeDraw(i32, Box<cp_shape::Shape>, bool),
     /// La suite d'accords du pattern courant devient celle-ci.
     Chords(Box<cp_fxc::chords::Prog>),
-    /// Des curseurs du sequenceur, a leur valeur brute.
-    SeqRaw(Vec<(usize, f64)>),
+    /// Le rythme en coups du pattern courant devient celui-ci ; `true` : la
+    /// fin d'un geste, le pas d'annulation (sinon une ecriture du geste en
+    /// cours, que le son suit).
+    SeqHits(Box<cp_fxc::chords::Rhythm>, bool),
     /// Faire entendre un accord (le panneau CHORDS), ou le relacher.
     Hear(chordpad::Hear),
 }
@@ -1434,7 +1436,7 @@ impl View {
                 key, moved: true, ..
             } => Some(Act::End(Ctl::ModRange(key))),
             Drag::Amp(g) => self.amp_end(g),
-            Drag::Play(chordpad::G::Pad { .. }) => self.play_cancel(),
+            Drag::Play(g) => self.play_cancel(g),
             _ => None,
         };
         self.amp.hold_v = None;
@@ -2280,7 +2282,7 @@ impl View {
             self.patch.find_focus = false;
             self.mark();
         }
-        if let Some(a) = self.chord_press(&c, x, b, mods) {
+        if let Some(a) = self.chord_press(&c, (x, y), b, mods) {
             return a;
         }
         if let Some(a) = self.play_press(&c, x, y, b, mods) {
@@ -3092,7 +3094,7 @@ impl View {
             }
             Drag::RollSlide { what, r, fine } => self.roll_slide(what, r, x, fine),
             Drag::Axis(g) => self.axis_drag(g, x, y, mods),
-            Drag::Chord(g) => self.chord_drag(g, x, mods),
+            Drag::Chord(g) => self.chord_drag(g, x, y, mods),
             Drag::Play(g) => self.play_drag(g, x, y, mods),
         }
     }

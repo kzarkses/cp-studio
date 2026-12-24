@@ -649,7 +649,7 @@ pt_boot < 0.5 ? (
   loop(128, ARK[i] = 0; i += 1;);
   i = 0;
   loop(16, RHB[i * RHS] = 0; i += 1;);
-  rh_tok = 0; rh_ver = 0;
+  rh_tok = 0; rh_say = 0; rh_live = 0; rh_ver = 0;
   pt_boot = 1;
 );
 
@@ -1168,13 +1168,17 @@ function rh_set(d, z) local(n k) (
   loop(2 * n, d[k] = gmem[z + k]; k += 1;);
 );
 function rh_req(t) ( RHG + (t & 63) * (RHS + 1); );
-function rh_take() local(z) (
-  seq_rtok != rh_tok ? (
-    rh_tok = seq_rtok;
-    z = rh_req(rh_tok);
-    (rh_tok > 0 && gmem[z] == rh_tok) ? rh_set(RHB + pt_cur * RHS, z + 1);
-    rh_pub = 1;
-  );
+function rh_get(t) local(z) (
+  z = rh_req(t);
+  (t > 0 && gmem[z] == t) ? rh_set(RHB + pt_cur * RHS, z + 1);
+  rh_say = t; rh_pub = 1;
+);
+// Un geste en cours dit son jeton dans la case du sequenceur, sans curseur :
+// il s'entend, et ne laisse qu'un pas d'annulation, au lacher.
+function rh_take() local(t) (
+  t = gmem[zp + 140];
+  t != rh_live ? ( rh_live = t; t > 0 ? rh_get(t); );
+  seq_rtok != rh_tok ? ( rh_tok = seq_rtok; rh_get(rh_tok); );
 );
 // Ce que la fenetre en lit : la version (impaire : on y ecrit), le jeton, la
 // liste du pattern courant.
@@ -1183,7 +1187,7 @@ function rh_show() local(z b k) (
   (rh_pub || gmem[z] != rh_ver) ? (
     rh_pub = 0; b = RHB + pt_cur * RHS;
     rh_ver = (gmem[z] | 1) + 2;
-    gmem[z] = rh_ver; gmem[z + 1] = rh_tok; k = 0;
+    gmem[z] = rh_ver; gmem[z + 1] = rh_say; k = 0;
     loop(b[0] ? 3 + 2 * b[2] : 1, gmem[z + 2 + k] = b[k]; k += 1;);
     rh_ver += 1; gmem[z] = rh_ver;
   );
@@ -1437,8 +1441,8 @@ function zp_claim() local(z) (
     z = CHG + zp_c * 256;
     gmem[z + 8] = zp_k;
     gmem[z + 1] = 0; gmem[z + 3] = 0; gmem[z + 4] = 0; gmem[z + 5] = 0; gmem[z + 6] = 0;
-    gmem[z + 160] = 0; gmem[z + 201] = 0; gmem[z + 220] = 0;
-    zp_pad = 0; gp_d = 2; gp_p = -1; gl_c = -1;
+    gmem[z + 160] = 0; gmem[z + 201] = 0; gmem[z + 220] = 0; gmem[z + 140] = 0;
+    rh_live = 0; rh_pub = 1; zp_pad = 0; gp_d = 2; gp_p = -1; gl_c = -1;
   );
   zp = z;
   seq_pch = zp_c;
@@ -2153,7 +2157,7 @@ src = 0;
 // dupliquee, annulation) : la derniere demande est dans le slider, la rejouer
 // relirait une boite perimee. Une instance NEUVE (posee par Lua) execute la
 // sienne : c'est ainsi qu'une mise a niveau lui rend ses patterns.
-pt_ser > 0.5 ? ( pt_lreq = seq_preq; rh_tok = seq_rtok; rh_pub = 1; pt_ser = 0; );
+pt_ser > 0.5 ? ( pt_lreq = seq_preq; rh_tok = seq_rtok; rh_say = rh_tok; rh_pub = 1; pt_ser = 0; );
 // Avant la demande : la liste est celle du pattern qu'on edite.
 rh_take();
 seq_preq != pt_lreq ? (

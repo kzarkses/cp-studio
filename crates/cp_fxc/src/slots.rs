@@ -679,7 +679,9 @@ pub mod seq {
     /// gmem. Une demande s'ecrit dans sa case ([`ask`] : son jeton, puis ses
     /// mots), puis son jeton dans ce curseur ; le sequenceur la prend, et
     /// montre le rythme de son pattern courant ([`shown`] : la version,
-    /// impaire tant qu'il ecrit ; le dernier jeton pris ; les mots).
+    /// impaire tant qu'il ecrit ; le dernier jeton pris ; les mots). Un geste
+    /// en cours ecrit son jeton dans sa case ([`Z_RHYTHM`]), pas le curseur :
+    /// un seul pas d'annulation, au lacher.
     pub const RHYTHM: usize = 226;
     /// Le plus grand jeton.
     pub const TOKENS: u32 = 16_777_215;
@@ -706,6 +708,7 @@ pub mod seq {
     pub const Z_PADS: usize = 160;
     pub const Z_NOTES: usize = 200;
     pub const Z_HITS: usize = 220;
+    pub const Z_RHYTHM: usize = 140;
     /// Qui a joue, dans l'histoire : un pad de la fenetre, un accord de la
     /// ligne qu'on ecoute ; sinon la touche MIDI.
     pub const BY_PAD: f64 = -1.0;

@@ -11,16 +11,19 @@
 //!   Une piste qui la suit les MONTRE et les EDITE comme si elles etaient a
 //!   elle ([`App::fxc_seq_shared`]) ; tout le reste (sa boucle, comment elle
 //!   joue les accords) lui appartient ;
+//! - LE RYTHME EN COUPS du pattern courant, au meme endroit : il n'a pas de
+//!   curseur (les 256 sont pris). Une demande et son jeton ; un curseur
+//!   porte le dernier, pour l'annulation (`slots::seq::RHYTHM`) ;
 //! - L'EXPORT : un ou plusieurs patterns deviennent un clip, dans la Session
 //!   ou dans l'arrangement, a la loi du JSFX (`cp_fxc::seqclip`).
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use cp_fxc::chords::{Chord, Key, Prog};
+use cp_fxc::chords::{Chord, Key, Prog, Rhythm};
 use cp_fxc::seqclip::{self, Pattern, Rendered, Take, at};
 use cp_fxc::slots::{FxKind, seq};
-use cp_fxcview::chordpad::{ChordsData, Hear, P};
+use cp_fxcview::chordpad::{ChordsData, GRIDS, Hear, P};
 use cp_fxcview::panels::SEQ;
 use cp_fxcview::{Js, chordui};
 use cp_sys::fxc::Tk;
@@ -71,6 +74,14 @@ pub(crate) struct Chords {
     off_at: Option<Instant>,
     /// Les pistes dont la Source est deja passee en Poly.
     poly: BTreeSet<String>,
+    /// Le rythme en coups du pattern courant (aucun : ses seize pas), la
+    /// version lue (de quelle case), et le jeton demande tant que le
+    /// sequenceur ne l'a pas pris.
+    pub rhythm: Option<Rhythm>,
+    read: Option<(usize, f64)>,
+    asked: Option<(usize, u32, Instant)>,
+    /// Le dernier jeton.
+    token: u32,
 }
 
 impl Chords {
@@ -82,6 +93,7 @@ impl Chords {
             followers: &self.followers,
             held: self.held,
             notes: &self.notes,
+            rhythm: self.rhythm.as_ref(),
         }
     }
 }
@@ -99,11 +111,16 @@ fn flags_of(raw: f64) -> u32 {
 }
 
 impl App {
-    /// La case de gmem du sequenceur de la piste montree.
-    fn chords_zone(&self) -> Option<usize> {
+    /// Le numero de la case de gmem du sequenceur de la piste montree.
+    fn chords_slot(&self) -> Option<usize> {
         let (t, fx) = self.fxc_js(SEQ)?;
         let n = flags_of(self.r.xc_get_raw(t, fx, seq::ZONE).0) as usize;
-        (1..1024).contains(&n).then(|| seq::zone(n))
+        (1..1024).contains(&n).then_some(n)
+    }
+
+    /// Cette case.
+    fn chords_zone(&self) -> Option<usize> {
+        self.chords_slot().map(seq::zone)
     }
 
     /// Un appui dans la file du sequenceur (`f` nulle : on relache).
@@ -131,6 +148,10 @@ impl App {
             Hear::Cell(i) => {
                 self.fxc.chords.off_at = Some(Instant::now() + CELL);
                 (-1.0 - f64::from(i), CELL_FORCE)
+            }
+            Hear::Once(c) => {
+                self.fxc.chords.off_at = Some(Instant::now() + CELL);
+                (c.pack(), CELL_FORCE)
             }
         };
         let Some(z) = self.chords_zone() else { return };
@@ -200,8 +221,13 @@ impl App {
             let c = &mut self.fxc.chords;
             (c.held, c.seen) = (None, None);
             c.notes.clear();
+            if self.chords_slot().is_none() {
+                let c = &mut self.fxc.chords;
+                (c.rhythm, c.read, c.asked) = (None, None, None);
+            }
             return;
         };
+        self.chords_read_rhythm();
         let held = g.read(z + seq::Z_HELD);
         let held = (held > 0.5).then(|| Chord::unpack(held - 1.0));
         let n = if held.is_some() {
@@ -238,6 +264,110 @@ impl App {
             for a in a.into_iter().chain(more) {
                 self.fxc_act(a);
             }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Le rythme en coups
+    // -----------------------------------------------------------------------
+
+    /// Ce que le sequenceur en montre, s'il l'a change. Tant qu'il n'a pas
+    /// pris la derniere demande, il montre celui d'avant : on garde le notre
+    /// (une seconde au plus, s'il ne tourne pas).
+    fn chords_read_rhythm(&mut self) {
+        let (Some(n), Some(g)) = (self.chords_slot(), self.r.xc_gmem(seq::GMEM)) else {
+            return;
+        };
+        let z = seq::shown(n);
+        let ver = g.read(z);
+        let c = &mut self.fxc.chords;
+        if c.read == Some((n, ver)) {
+            return;
+        }
+        // Une autre piste : le sien d'abord.
+        if c.read.is_none_or(|r| r.0 != n) && c.asked.is_none_or(|a| a.0 != n) {
+            c.rhythm = None;
+            self.fxc.view.mark();
+        }
+        if ver < 1.0 || ver as u64 % 2 == 1 {
+            return;
+        }
+        let (token, now) = (
+            g.read(z + 1) as u32,
+            Rhythm::of_words(|i| g.read(z + 2 + i)),
+        );
+        if g.read(z) != ver {
+            return;
+        }
+        let c = &mut self.fxc.chords;
+        let waits = |a: &(usize, u32, Instant)| {
+            a.0 == n && a.1 != token && a.2.elapsed() < Duration::from_secs(1)
+        };
+        if c.asked.as_ref().is_some_and(waits) {
+            return;
+        }
+        c.asked = None;
+        c.read = Some((n, ver));
+        if c.rhythm != now {
+            c.rhythm = now;
+            self.fxc.view.mark();
+        }
+    }
+
+    /// Le pattern courant du sequenceur `fx` prend ce rythme. `done` : le
+    /// curseur le dit, et REAPER en fait un pas d'annulation ; sinon un geste
+    /// en cours, par sa case.
+    pub(crate) fn chords_write_rhythm(&mut self, t: Tk, fx: usize, h: &Rhythm, done: bool) {
+        let r = self.r;
+        let Some(g) = r.xc_gmem(seq::GMEM) else {
+            return;
+        };
+        let was = flags_of(r.xc_get_raw(t, fx, seq::RHYTHM).0);
+        let c = &mut self.fxc.chords;
+        if c.token == 0 {
+            // Un projet garde ses jetons : partir d'ailleurs qu'eux.
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            c.token = now.map_or(1, |d| d.as_millis() as u32);
+        }
+        let mut next = || {
+            c.token = c.token % (seq::TOKENS - 1) + 1;
+            c.token
+        };
+        let token = match next() {
+            x if x == was => next(),
+            x => x,
+        };
+        let k = seq::ask(token);
+        // Une demande a moitie ecrite n'est a personne.
+        g.write(k, 0.0);
+        for (i, w) in h.words().into_iter().enumerate() {
+            g.write(k + 1 + i, w);
+        }
+        g.write(k, f64::from(token));
+        let n = flags_of(r.xc_get_raw(t, fx, seq::ZONE).0) as usize;
+        let live = (1..1024).contains(&n).then(|| seq::zone(n) + seq::Z_RHYTHM);
+        match live {
+            Some(z) if !done => g.write(z, f64::from(token)),
+            _ => {
+                if let Some(z) = live {
+                    g.write(z, 0.0);
+                }
+                r.xc_set_raw(t, fx, seq::RHYTHM, f64::from(token));
+            }
+        }
+        self.fxc.chords.asked = Some((n, token, Instant::now()));
+    }
+
+    /// Le panneau change le rythme.
+    pub(crate) fn chords_hits(&mut self, h: Rhythm, done: bool) {
+        let Some((t, fx)) = self.fxc_js(SEQ) else {
+            return;
+        };
+        self.chords_write_rhythm(t, fx, &h, done);
+        self.fxc.chords.rhythm = Some(h);
+        self.fxc.view.mark();
+        if done {
+            self.fxc_count("chords_hits");
         }
     }
 
@@ -381,6 +511,14 @@ impl App {
                     f & !(seq::PLAYER_COL << 3) | (u32::from(i) & seq::PLAYER_COL) << 3
                 });
             }
+            P::RollHits => {
+                let len = self.fxc.view.rhythm_len();
+                let grid = GRIDS[usize::from(self.fxc.view.play.grid.min(4))];
+                let rng = &mut self.fxc.rng;
+                let h = Rhythm::rolled(len, grid, || rng.f());
+                self.chords_hits(h, true);
+                return;
+            }
             P::Global => {
                 r.undo_begin();
                 let on =
@@ -466,19 +604,6 @@ impl App {
             if (j.raw[s] - v).abs() > 0.5 {
                 r.xc_set_raw(t, fx, s, v);
                 j.raw[s] = v;
-            }
-        }
-        self.fxc.view.mark();
-    }
-
-    /// Des curseurs du sequenceur, a leur valeur brute (les pas de Rhythm).
-    pub(crate) fn fxc_seq_raw(&mut self, l: &[(usize, f64)]) {
-        for &(p, v) in l {
-            if let Some((t, fx)) = self.fxc_seq_home(p) {
-                self.r.xc_set_raw(t, fx, p, v);
-            }
-            if let Some(j) = self.fxc.seq.as_mut().filter(|j| j.has(p)) {
-                j.raw[p] = v;
             }
         }
         self.fxc.view.mark();

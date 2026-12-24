@@ -1144,6 +1144,79 @@ fn a_rhythm_belongs_to_its_pattern() {
     assert_eq!(shown_of(&text, 2), (74.0, Some(a)));
 }
 
+/// UN GESTE SUR LE RYTHME s'entend sans attendre le curseur : la case porte
+/// son jeton ; le lacher l'ecrit pour de bon. Vingt gestes en pleine lecture
+/// ne laissent pas une note tenue, et apres le dernier c'est le rendu.
+#[test]
+fn a_gesture_on_the_hits_is_heard_at_once() {
+    let Some(exe) = eelrun() else {
+        eprintln!("eelrun absent (tools/eel_real/build.cmd) : seq_exact ne joue pas");
+        return;
+    };
+    let mut g = Lcg(0xacc0);
+    let live = |t: u32, r: &Rhythm| {
+        let mut l = ask_lines(t, Some(r));
+        l.pop();
+        l.push(format!("gmem {} {t}", seq::zone(2) + seq::Z_RHYTHM));
+        l
+    };
+    for k in 0..12 {
+        let mut p = random_pattern(&mut g);
+        p.set(at::SWING, 0.0);
+        p.set_prog(&random_prog(&mut g));
+        p.set_hands(&Hands {
+            how: How::Rhythm,
+            ..random_hands(&mut g)
+        });
+        let [a, b] = [0; 2].map(|_| random_rhythm(&mut g));
+        let mut lines = play_lines(&p, 24000.0, [32, 64, 97, 512][k % 4], false);
+        lines.extend(ask_lines(10, Some(&a)));
+        lines.push("run 600".into());
+        // Dans la main : montre, sans le curseur.
+        lines.extend(live(11, &b));
+        lines.push("run 600".into());
+        lines.push(show_line(2));
+        let text = eel(&exe, &format!("geste_{k}"), &lines);
+        assert_eq!(shown_of(&text, 2), (11.0, Some(b.clone())), "geste {k}");
+        lines.pop();
+        lines.push("play 1".into());
+        lines.push("beat 0".into());
+        for t in 12..32 {
+            lines.push(format!("run {}", g.int(300, 9000)));
+            lines.extend(live(t, &random_rhythm(&mut g)));
+        }
+        lines.push("run 3000".into());
+        // Lache.
+        lines.push(format!("gmem {} 0", seq::zone(2) + seq::Z_RHYTHM));
+        lines.extend(ask_lines(32, Some(&a)));
+        lines.push("run 3000".into());
+        lines.push(show_line(2));
+        lines.push("play 0".into());
+        lines.push("run 600".into());
+        lines.push("sent".into());
+        let text = eel(&exe, &format!("gestes_{k}"), &lines);
+        assert_eq!(shown_of(&text, 2), (32.0, Some(a.clone())), "gestes {k}");
+        let l = notes_of(&text);
+        assert!(l.iter().all(|n| n.off.is_some()), "gestes {k}");
+        // Rejoue du debut : le rendu.
+        let take = Take {
+            chords: true,
+            looped: false,
+        };
+        let want = seqclip::clip(&p.clone().hitting(Some(a)), 0, take, 120.0);
+        let at = lines.len() - 2;
+        lines.truncate(at);
+        lines.extend(["play 0", "run 5120", "sent"].map(String::from));
+        let past = notes_of(&eel(&exe, &format!("gestes_{k}"), &lines)).len();
+        lines.pop();
+        lines.extend(["play 1".into(), "beat 0".into()]);
+        lines.push(format!("run {}", (want.beats * 12000.0).round() as i64));
+        lines.extend(["play 0", "run 600", "sent"].map(String::from));
+        let n = notes_of(&eel(&exe, &format!("gestes_{k}"), &lines)).len() - past;
+        assert_eq!(n, want.notes.len(), "gestes {k}");
+    }
+}
+
 /// Les hauteurs qui sonnent a la frame `t`.
 fn open_at(notes: &[JNote], t: i64) -> Vec<u8> {
     let mut v: Vec<u8> = notes
