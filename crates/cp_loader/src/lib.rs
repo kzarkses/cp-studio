@@ -541,6 +541,18 @@ impl Host for LoaderHost {
         true
     }
 
+    fn out_read(
+        &self,
+        ch0: i32,
+        ch1: i32,
+        io: &mut cp_abi::OutRead,
+        l: &mut [f32],
+        r: &mut [f32],
+    ) -> usize {
+        out_watch(ch0, ch1);
+        cp_audio::outtap::read(ch0, ch1, io, l, r)
+    }
+
     fn clip_save(&self, clip: u32, path: &str) -> bool {
         let r = audio(Err("no audio".to_string()), |a| {
             a.save_wav(ClipH(clip), std::path::Path::new(path))
@@ -693,6 +705,49 @@ impl Host for LoaderHost {
     fn audio_input(&self, ch0: i32, ch1: i32, out: &mut [f32]) -> usize {
         capture_watch(ch0, ch1);
         cp_audio::capture::read(ch0, ch1, out)
+    }
+}
+
+/// Les sorties lues par Scope, depuis quand elles se comptent, et si le
+/// journal les a dites.
+static OUT: Mutex<Option<(i32, i32, Instant, bool)>> = Mutex::new(None);
+
+/// Le nombre de sorties de la carte, relu quand la paire change puis chaque
+/// seconde (la carte se ferme et se rouvre sans prevenir) ; ce que le crochet
+/// en copie, dit une fois au journal.
+fn out_watch(ch0: i32, ch1: i32) {
+    let Some(r) = REAPER.get() else { return };
+    let mut g = lock(&OUT);
+    match g.as_mut() {
+        Some(c) if c.0 == ch0 && c.1 == ch1 => {
+            if ch0 < 0 || c.2.elapsed() < Duration::from_secs(1) {
+                return;
+            }
+            c.2 = Instant::now();
+            let card = AudioHook::refresh_outputs(r);
+            if std::mem::replace(&mut c.3, true) {
+                return;
+            }
+            let (ok, none, peak) = cp_audio::outtap::take_stats();
+            let told = AudioHook::announced().map_or(-1, |a| a.1);
+            log(
+                if ok == 0 && none > 0 {
+                    LOG_WARN
+                } else {
+                    LOG_INFO
+                },
+                &format!(
+                    "scope : sorties {ch0}/{ch1}, {ok} bloc(s) copies, {none} sans sortie, crete {peak:.4} ; la carte a {card} sorties, le crochet en annonce {told}"
+                ),
+            );
+        }
+        _ => {
+            *g = Some((ch0, ch1, Instant::now(), false));
+            if ch0 >= 0 {
+                AudioHook::refresh_outputs(r);
+                cp_audio::outtap::take_stats();
+            }
+        }
     }
 }
 

@@ -53,6 +53,23 @@ struct Fake {
     audio_time: f64,
 }
 
+/// Les sorties de la carte pendant un bloc : quatre voies, le mixage sur 3/4.
+const OUTS: usize = 4;
+const BLOCK: usize = 1024;
+static HW: Mutex<[[f64; BLOCK]; OUTS]> = Mutex::new([[0.0; BLOCK]; OUTS]);
+
+/// REAPER annonce zero voie au crochet : c'est `GetNumAudioOutputs` qui borne.
+extern "C" fn fake_num_outputs() -> i32 {
+    OUTS as i32
+}
+
+extern "C" fn fake_get_buffer(output: bool, idx: i32) -> *mut f64 {
+    if !output || idx < 0 || idx as usize >= OUTS {
+        return null_mut();
+    }
+    HW.lock().unwrap()[idx as usize].as_mut_ptr()
+}
+
 static FAKE: Mutex<Fake> = Mutex::new(Fake {
     timer: None,
     hook: None,
@@ -176,6 +193,7 @@ unsafe extern "C" fn fake_get_func(name: *const c_char) -> *mut c_void {
         "PlayPreviewEx" => fake_play_preview as *const () as *mut c_void,
         "StopPreview" => fake_stop_preview as *const () as *mut c_void,
         "GetAudioDeviceInfo" => fake_device_info as *const () as *mut c_void,
+        "GetNumAudioOutputs" => fake_num_outputs as *const () as *mut c_void,
         _ => null_mut(),
     }
 }
@@ -214,6 +232,15 @@ fn audio_block(frames: usize) -> Vec<f64> {
             *m += b;
         }
     }
+    {
+        let mut hw = HW.lock().unwrap();
+        for (i, p) in mix.chunks_exact(2).enumerate() {
+            (hw[2][i], hw[3][i]) = (p[0], -p[1]);
+        }
+    }
+    // SAFETY: la structure du chargeur ; REAPER pose `GetBuffer` avant ses
+    // appels.
+    unsafe { (*reg).get_buffer = Some(fake_get_buffer) };
     // SAFETY: passage « post ».
     unsafe { cb(true, frames as i32, SRATE, reg) };
     FAKE.lock().unwrap().audio_time = t + frames as f64 / SRATE;
@@ -420,6 +447,42 @@ fn le_vrai_chargeur_dans_un_faux_reaper() {
     for i in first..heard.len() - lp {
         assert_eq!(heard[i], heard[i + lp], "echantillon {i}");
     }
+    // Ce qui sort de la carte (Scope) : la table du module, jouee par
+    // l'essai. Rien ne se copie avant la premiere demande.
+    // SAFETY: handle valide, nom termine par zero.
+    let sym = unsafe { GetProcAddress(h, c"cp_studio_host_table".as_ptr() as *const u8) };
+    assert!(!sym.is_null(), "la table du module");
+    // SAFETY: signature de l'export du chargeur.
+    let table: extern "C" fn() -> *const cp_abi::HostApi = unsafe { std::mem::transmute(sym) };
+    // SAFETY: la table statique du chargeur.
+    let ext = unsafe { ((*table()).get_func)(cp_abi::EXT_NAME.as_ptr() as *const c_char) };
+    // SAFETY: la table d'extension statique du chargeur.
+    let ext = unsafe { &*(ext as *const cp_abi::ExtApi) };
+    assert_eq!(ext.version, cp_abi::EXT_VERSION);
+    let mut io = cp_abi::OutRead::default();
+    let (mut l, mut r) = (vec![0f32; 4096], vec![0f32; 4096]);
+    let mut read = |ch0: i32, ch1: i32, io: &mut cp_abi::OutRead| {
+        let n = (ext.out_read)(ch0, ch1, io, l.as_mut_ptr(), r.as_mut_ptr(), l.len());
+        (l[..n].to_vec(), r[..n].to_vec())
+    };
+    assert!(read(2, 3, &mut io).0.is_empty());
+    let mut want = Vec::new();
+    for n in [512usize, 441, 1024] {
+        want.extend(audio_block(n));
+    }
+    let (a, b) = read(2, 3, &mut io);
+    assert_eq!((a.len(), io.total, io.srate), (1977, 1977, SRATE));
+    assert!(want.iter().any(|&x| x != 0.0), "la boucle joue");
+    for (i, p) in want.chunks_exact(2).enumerate() {
+        assert_eq!((a[i], b[i]), (p[0] as f32, -p[1] as f32), "sortie {i}");
+    }
+    assert!(read(2, 3, &mut io).0.is_empty(), "lu une seule fois");
+    // Une sortie que la carte n'a pas : rien, sans rien casser.
+    read(8, 9, &mut io);
+    audio_block(64);
+    assert!(read(8, 9, &mut io).0.is_empty());
+    read(-1, -1, &mut io);
+
     // L'arret : un fondu de 20 ms, puis le silence ; l'apercu continue.
     assert!(run_action(cmd_of("CPSTUDIO_TEST_LOOP")));
     assert!(take_console().contains("test loop stopped"));

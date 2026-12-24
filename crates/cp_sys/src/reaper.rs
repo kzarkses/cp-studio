@@ -99,6 +99,13 @@ macro_rules! export_reaper_plugin {
             // (ou nul au dechargement).
             unsafe { $crate::reaper::plugin_entry(instance as isize, rec, $load, $unload) }
         }
+
+        /// La table du module, pour l'essai du faux REAPER seulement.
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn cp_studio_host_table() -> *const ::core::ffi::c_void {
+            $crate::host::table()
+        }
     };
 }
 
