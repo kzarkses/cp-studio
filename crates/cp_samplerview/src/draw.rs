@@ -389,6 +389,11 @@ impl View {
         rrect(cv, pr.x, pr.y, pr.w, pr.h, rad, p.zone);
         rline(cv, pr.x, pr.y, pr.w, pr.h, rad, 1.0, p.zone_line);
         cv.push_clip(pr.x, pr.y, pr.w, pr.h);
+        if !d.kits.is_empty() {
+            self.draw_kits(cv, text, th, p, d, l);
+            cv.pop_clip();
+            return;
+        }
         self.draw_title(cv, text, th, d, l);
         self.draw_wave(cv, icons, th, p, d, l);
         for (k, &kp) in KNOBS.iter().enumerate() {
@@ -411,6 +416,46 @@ impl View {
             self.draw_chip(cv, text, icons, th, p, d, l.chips[k], c);
         }
         cv.pop_clip();
+    }
+
+    /// Aucun pad n'a de son : les kits d'usine, a un clic.
+    fn draw_kits(
+        &self,
+        cv: &mut Canvas<'_>,
+        text: &mut TextCache,
+        th: &Theme,
+        p: &Pal,
+        d: &Data,
+        l: &Layout,
+    ) {
+        let t = l.title;
+        let (fb, f) = (th.font_bold(), th.font_small());
+        text.draw_in(
+            cv,
+            fb,
+            t.x,
+            t.y,
+            t.w,
+            t.h,
+            "Drum kits",
+            th.text_dim,
+            Align::Left,
+        );
+        let n = d.kits.len();
+        for (i, (name, _)) in d.kits.iter().enumerate() {
+            let r = l.kit_rect(i, n);
+            if r.w < 8.0 || r.h < 8.0 {
+                continue;
+            }
+            let hov = self.hover == Hit::Kit(i);
+            let rad = th.s(5.0);
+            let bg = if hov { p.pad.mix(th.text, 0.07) } else { p.pad };
+            rrect(cv, r.x, r.y, r.w, r.h, rad, bg);
+            if hov {
+                rline(cv, r.x, r.y, r.w, r.h, rad, 1.0, th.accent);
+            }
+            text.draw_in(cv, f, r.x, r.y, r.w, r.h, name, th.text, Align::Center);
+        }
     }
 
     fn draw_title(

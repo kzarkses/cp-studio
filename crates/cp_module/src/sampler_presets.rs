@@ -3,15 +3,20 @@
 //! supprimer ; le point d'un preset modifie.
 //!
 //! - Un preset de kit : `Data/CP_Studio/sampler/kits/<nom>.txt` ; un preset
-//!   de pad : `Data/CP_Studio/sampler/pads/<nom>.txt`, puis ceux d'usine
-//!   (`cp_sampler::preset::factory`), qu'un preset du meme nom cache.
+//!   de pad : `Data/CP_Studio/sampler/pads/<nom>.txt`. Puis ceux d'usine
+//!   (les kits de `cp_drums`, les pads de `cp_sampler::preset::factory`),
+//!   qu'un preset du meme nom cache.
+//! - Les sons des kits d'usine se font au premier besoin, sous
+//!   `Data/CP_Studio/sampler/factory/` ([`App::smp_make_factory`]) ; leurs
+//!   chemins restent relatifs : un projet ouvert ailleurs les retrouve.
 //! - La piste garde le nom du preset du kit et de chaque pad (`CPS_SAMPLER`) :
 //!   une annulation de REAPER le ramene avec le reste.
 //! - Le format, la comparaison et l'ordre d'un chargement sont dans
 //!   `cp_sampler::preset` (testes hors de REAPER) ; ici, le lien.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use cp_drums::Kit as Kits;
 use cp_sampler::preset::{self as spre, KitPreset, PadPreset};
 use cp_sampler::{EXT_KEY, Kit, PADS};
 use cp_samplerview::{Act, Level, Presets};
@@ -44,17 +49,40 @@ impl Info {
     }
 }
 
-/// Un son est-il sur le disque ? Un chemin relatif se cherche comme l'effet
-/// le cherche : dans le dossier de l'effet, puis dans `Data/`.
-pub(super) fn sample_exists(r: &Reaper, p: &str) -> bool {
-    let path = std::path::Path::new(p);
+/// Le fichier d'un son, s'il est sur le disque. Un chemin relatif se cherche
+/// comme l'effet le cherche : dans le dossier de l'effet, puis dans `Data/`.
+pub(super) fn sample_file(r: &Reaper, p: &str) -> Option<PathBuf> {
+    let path = Path::new(p);
     if path.is_absolute() {
-        return path.is_file();
+        return path.is_file().then(|| path.to_path_buf());
     }
-    r.resource_path().is_some_and(|res| {
-        res.join("Effects").join("CP_Studio").join(p).is_file()
-            || res.join("Data").join(p).is_file()
-    })
+    let res = r.resource_path()?;
+    [res.join("Effects").join("CP_Studio"), res.join("Data")]
+        .into_iter()
+        .map(|d| d.join(p))
+        .find(|f| f.is_file())
+}
+
+pub(super) fn sample_exists(r: &Reaper, p: &str) -> bool {
+    sample_file(r, p).is_some()
+}
+
+/// Un son d'un kit d'usine se note par son chemin relatif a `Data`, d'ou
+/// qu'il vienne (les fleches, l'explorateur) ; un autre garde le sien.
+pub(super) fn sample_path(r: &Reaper, f: String) -> String {
+    let rel = r.resource_path().and_then(|res| {
+        let rel = Path::new(&f).strip_prefix(res.join("Data")).ok()?;
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        cp_drums::files::of_path(&rel).map(|(k, i)| cp_drums::files::path(k, i))
+    });
+    rel.unwrap_or(f)
+}
+
+fn is_factory(lv: Level, name: &str) -> bool {
+    match lv {
+        Level::Kit => cp_drums::Kit::find(name).is_some(),
+        Level::Pad => spre::factory_preset(name).is_some(),
+    }
 }
 
 fn word(lv: Level) -> &'static str {
@@ -144,14 +172,95 @@ impl App {
         v
     }
 
-    /// Les presets a montrer : (nom, d'usine). Les kits : ceux de
-    /// l'utilisateur ; les pads : les siens, puis ceux d'usine.
+    /// Les presets a montrer : (nom, d'usine) -- ceux de l'utilisateur, puis
+    /// ceux d'usine.
     fn smp_preset_names(&self, lv: Level) -> Vec<(String, bool)> {
         let user = self.smp_user_presets(lv);
         match lv {
-            Level::Kit => user.into_iter().map(|n| (n, false)).collect(),
+            Level::Kit => spre::list(&user, self.smp_factory_kits().map(|k| k.name)),
             Level::Pad => spre::pad_list(&user),
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Les kits d'usine
+    // -----------------------------------------------------------------------
+
+    fn smp_data_dir(&self) -> Option<PathBuf> {
+        self.r.resource_path().map(|p| p.join("Data"))
+    }
+
+    /// Les kits d'usine qu'on peut poser ici (un kit enregistre vient avec
+    /// l'installation).
+    pub(super) fn smp_factory_kits(&self) -> impl Iterator<Item = &'static Kits> + use<> {
+        let data = self.smp_data_dir();
+        cp_drums::KITS.iter().filter(move |k| {
+            data.as_deref()
+                .is_some_and(|d| cp_drums::files::ready(d, k))
+        })
+    }
+
+    /// Ce que la vue propose quand aucun pad n'a de son : les kits d'usine
+    /// (sauf ceux qu'un preset de l'utilisateur cache). Relu quand la piste
+    /// change, pas a chaque image.
+    pub(super) fn smp_offer(&mut self) {
+        let user = self.smp_user_presets(Level::Kit);
+        self.smp.offer = self
+            .smp_factory_kits()
+            .filter(|k| !user.iter().any(|u| u.eq_ignore_ascii_case(k.name)))
+            .map(|k| (k.name, k.about))
+            .collect();
+    }
+
+    /// Fait les sons d'usine que ces chemins demandent, s'ils manquent (ou
+    /// si leurs recettes ont change). Un kit entier : un quart de seconde,
+    /// une seule fois.
+    pub(super) fn smp_make_factory<'a>(&self, paths: impl Iterator<Item = &'a str>) {
+        let Some(data) = self.smp_data_dir() else {
+            return;
+        };
+        let mut want: Vec<(&'static Kits, Vec<usize>)> = Vec::new();
+        for (kit, pad) in paths.filter_map(cp_drums::files::of_path) {
+            match want.iter_mut().find(|(k, _)| k.name == kit.name) {
+                Some((_, v)) => v.push(pad),
+                None => want.push((kit, vec![pad])),
+            }
+        }
+        for (kit, mut pads) in want {
+            pads.sort_unstable();
+            pads.dedup();
+            let t = std::time::Instant::now();
+            match cp_drums::files::ensure(&data, kit, &pads) {
+                Ok(0) => {}
+                Ok(n) => self.host.info(&format!(
+                    "Sampler : kit {} fait ({n} sons, {} ms)",
+                    kit.name,
+                    t.elapsed().as_millis()
+                )),
+                Err(e) => self
+                    .host
+                    .error(&format!("Sampler : kit {} non fait ({e})", kit.name)),
+            }
+        }
+    }
+
+    /// Un projet ouvert dont les sons d'usine manquent (un autre PC, un
+    /// dossier efface) : ils se refont, l'effet les redemande de lui-meme.
+    pub(super) fn smp_factory_watch(&mut self) {
+        let r = self.r;
+        let id = r.project_id();
+        if self.smp.project.as_ref() == Some(&id) {
+            return;
+        }
+        self.smp.project = Some(id);
+        let kits: Vec<Kit> = (0..r.xc_track_count())
+            .filter_map(|i| r.xc_guid(r.xc_track_index(i)?))
+            .filter_map(|g| Kit::from_ext(&r.track_ext(&g, EXT_KEY)?))
+            .collect();
+        self.smp_make_factory(
+            kits.iter()
+                .flat_map(|k| k.pads.iter().filter_map(|p| p.path.as_deref())),
+        );
     }
 
     /// Un preset de l'utilisateur (un fichier a lui, qu'on peut ecraser,
@@ -160,10 +269,33 @@ impl App {
         self.smp_preset_path(lv, name).is_some_and(|p| p.is_file())
     }
 
+    /// Les kits a proposer ailleurs que dans le Sampler : (nom, d'usine).
+    pub(crate) fn smp_kit_names(&self) -> Vec<(String, bool)> {
+        self.smp_preset_names(Level::Kit)
+    }
+
+    /// Une piste neuve avec ce kit, en un pas d'annulation ; le Sampler la
+    /// montre. Rend son GUID.
+    pub(crate) fn smp_new_kit_track(&mut self, name: &str) -> Option<String> {
+        self.smp_blank();
+        self.smp_preset_load(Level::Kit, name);
+        self.smp_shown_kit()
+    }
+
+    /// Le fichier de l'utilisateur d'abord, puis le kit d'usine.
     fn smp_read_kit(&self, name: &str) -> Option<KitPreset> {
-        let p = self.smp_preset_path(Level::Kit, name)?;
-        let b = std::fs::read(p).ok()?;
-        spre::decode_kit(&String::from_utf8_lossy(&b))
+        self.smp_preset_path(Level::Kit, name)
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|b| spre::decode_kit(&String::from_utf8_lossy(&b)))
+            .or_else(|| cp_drums::Kit::find(name).map(cp_drums::preset))
+    }
+
+    /// Le nom a proposer pour enregistrer : celui du preset pose, jamais un
+    /// nom d'usine (le sien cacherait celui d'usine).
+    fn smp_hint(&self, lv: Level) -> String {
+        self.smp_current(lv)
+            .filter(|n| self.smp_is_user(lv, n) || !is_factory(lv, n))
+            .unwrap_or_default()
     }
 
     /// Le fichier de l'utilisateur d'abord, puis celui d'usine.
@@ -345,12 +477,7 @@ impl App {
                 self.smp_preset_write(lv, &n, with);
             }
             None => {
-                // Un kit dont le fichier a disparu se propose sous son nom ;
-                // un pad d'usine, jamais (son nom cacherait celui d'usine).
-                let hint = match lv {
-                    Level::Kit => self.smp_current(lv).unwrap_or_default(),
-                    Level::Pad => String::new(),
-                };
+                let hint = self.smp_hint(lv);
                 if let Some(n) = self.smp_ask(&format!("Save the {} preset", word(lv)), &hint) {
                     self.smp_preset_write(lv, &n, false);
                 }
@@ -455,9 +582,6 @@ impl App {
             } else {
                 e.push(MenuEntry::Sub("Load".into(), user));
             }
-        } else if lv == Level::Kit {
-            e.push(MenuEntry::Sep);
-            e.push(MenuEntry::off("No kit preset saved yet"));
         }
         if !fac.is_empty() {
             e.push(MenuEntry::Sep);
@@ -482,7 +606,7 @@ impl App {
                     word(lv),
                     if id == 6 { " (with the sample)" } else { "" }
                 );
-                if let Some(n) = self.smp_ask(&t, cur.as_deref().unwrap_or("")) {
+                if let Some(n) = self.smp_ask(&t, &self.smp_hint(lv)) {
                     self.smp_preset_write(lv, &n, id == 6);
                 }
             }
@@ -502,7 +626,7 @@ impl App {
         let cur = self.smp_current(lv);
         let own = cur.clone().filter(|n| self.smp_is_user(lv, n));
         let head = match &cur {
-            Some(n) if own.is_none() => format!("{n} (factory)"),
+            Some(n) if own.is_none() && is_factory(lv, n) => format!("{n} (factory)"),
             Some(n) => n.clone(),
             None => format!("No {} preset", word(lv)),
         };
@@ -529,7 +653,7 @@ impl App {
             3 => {
                 if let Some(n) = self.smp_ask(
                     &format!("Save the {} preset as", word(lv)),
-                    cur.as_deref().unwrap_or(""),
+                    &self.smp_hint(lv),
                 ) {
                     self.smp_preset_write(lv, &n, false);
                 }
@@ -652,5 +776,86 @@ fn cap(s: &str) -> String {
     match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),
         None => String::new(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// L'auto-test (phase Sampler de reaper-test)
+// ---------------------------------------------------------------------------
+
+impl App {
+    /// `kits` : les kits d'usine d'ici ; `kit:<nom>` en pose un ; `undo` rend
+    /// un pas, `undo_all` tous ceux des kits ; `kit_track` : une piste neuve
+    /// avec un kit, puis annulee.
+    pub(super) fn smp_selftest_kit(&mut self, step: &str) -> String {
+        const STEP: &str = "CP Sampler: kit preset";
+        let r = self.r;
+        if step == "kits" {
+            let v: Vec<&str> = self.smp_factory_kits().map(|k| k.name).collect();
+            return format!(
+                "kits n={} offer={} names={}",
+                v.len(),
+                self.smp.offer.len(),
+                v.join(",")
+            );
+        }
+        if let Some(name) = step.strip_prefix("kit:") {
+            // Le kit d'usine lui-meme, meme si un preset du meme nom le cache.
+            if self.smp_is_user(Level::Kit, name) {
+                return "kit hidden=1".into();
+            }
+            let t = std::time::Instant::now();
+            self.smp_preset_load(Level::Kit, name);
+            let ms = t.elapsed().as_millis();
+            let files = self.smp.kit.pads.iter().filter_map(|p| p.path.as_deref());
+            let files = files
+                .filter_map(|p| sample_file(&r, p))
+                .filter(|f| f.metadata().is_ok_and(|m| m.len() > 1000))
+                .count();
+            return format!(
+                "kit preset={} files={files} step={} ms={ms}",
+                self.smp.kit.preset.as_deref().unwrap_or("-"),
+                (r.xc_undo_label() == format!("{STEP} '{name}'")) as u8
+            );
+        }
+        if step == "kit_track" {
+            let shown = self.smp.track.clone();
+            let n = r.xc_track_count();
+            let g = self.smp_new_kit_track("Eight");
+            let made = r.xc_track_count() == n + 1 && g.is_some();
+            let preset = self.smp.kit.preset.clone();
+            if r.xc_undo_label().starts_with(STEP) {
+                r.main_on_command(40029);
+            }
+            let undone = r.xc_track_count() == n;
+            if let Some(g) = g.filter(|_| made && !undone) {
+                r.delete_track(&g);
+            }
+            self.smp.track = shown;
+            self.smp_reload();
+            return format!(
+                "kit_track made={} preset={} undone={}",
+                made as u8,
+                preset.as_deref().unwrap_or("-"),
+                undone as u8
+            );
+        }
+        let most = if step == "undo_all" { 40 } else { 1 };
+        let mut n = 0;
+        while n < most && r.xc_undo_label().starts_with(STEP) {
+            r.main_on_command(40029);
+            n += 1;
+        }
+        self.smp_reload();
+        format!(
+            "undo n={n} preset={} sounds={}",
+            self.smp.kit.preset.as_deref().unwrap_or("-"),
+            self.smp
+                .kit
+                .pads
+                .iter()
+                .filter(|p| p.path.is_some())
+                .count()
+        )
     }
 }

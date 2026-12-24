@@ -10,9 +10,11 @@ desc:CP Sampler
 // et recevait tout le reste par gmem -- qu'une extension n'atteint pas.
 //
 // LE CHEMIN D'UN SON arrive par une BOITE AUX LETTRES : CP Studio ecrit
-// Data/CP_Studio/sampler/<kit>.txt (une ligne « pad chemin » par pad charge),
-// puis monte le compteur (slider2). @block relit la boite quand le compteur
-// change et ne recharge que les pads dont le chemin a change. Un chemin
+// Data/CP_Studio/sampler/<kit>/<compteur>.txt (une ligne « pad chemin » par
+// pad charge), puis monte le compteur (slider2). @block relit la boite quand
+// le compteur change et ne recharge que les pads dont le chemin a change. Un
+// fichier par compteur : REAPER garde l'etat d'une annulation avant que
+// l'effet ait lu sa boite, et la relit en le rendant. Un chemin
 // relatif se cherche dans le dossier de l'effet, puis dans Data/. Les chemins
 // vivent aussi dans l'etat de l'effet (@serialize) : un projet ouvert ailleurs,
 // sans la boite, se recharge seul ; une annulation ou un preset ne recharge
@@ -444,8 +446,13 @@ function parse_line(s) local(n c k idx L dst) (
 // La boite aux lettres : tous les pads vides, sauf ceux qu'elle nomme ; un
 // pad dont le chemin change se recharge.
 function read_mailbox() local(h p) (
-  sprintf(#mb_name, "CP_Studio/sampler/%d.txt", slider1);
+  sprintf(#mb_name, "CP_Studio/sampler/%d/%d.txt", slider1, slider2);
   h = file_open(#mb_name);
+  // Une boite trop vieille pour etre gardee : la derniere ecrite.
+  h < 0 ? (
+    sprintf(#mb_name, "CP_Studio/sampler/%d.txt", slider1);
+    h = file_open(#mb_name);
+  );
   h >= 0 ? (
     file_text(h);
     memset(PW, 0, NP * PLEN);
@@ -508,6 +515,23 @@ function load_step() local(p o h n nch sr got) (
         o[4] = 0;
         loading_pad = -1;
       );
+    );
+  );
+);
+
+// Un son d'usine (chemin relatif) absent au chargement : CP Studio le fait a
+// l'ouverture du projet, parfois apres nous. On le redemande toutes les deux
+// secondes. Jamais un chemin entier : un disque reseau absent retiendrait le
+// fil audio a chaque essai.
+function retry_ours() local(p o w) (
+  retry_in -= samplesblock;
+  (retry_in <= 0 && loading_pad < 0) ? (
+    retry_in = 2 * srate;
+    p = 0;
+    loop(NP,
+      o = PT + p * 16; w = PC + p * PLEN;
+      (o[8] && o[4] == 0 && w[0] > 0 && w[0] != 47 && w[0] != 92 && w[1] != 58) ? o[4] = 1;
+      p += 1;
     );
   );
 );
@@ -641,6 +665,7 @@ slider2 != last_rev ? (
   last_rev = slider2;
   read_mailbox();
 );
+retry_ours();
 load_step();
 
 while ((mlen = midirecv_buf(mofs, MB, 256)) > 0) (

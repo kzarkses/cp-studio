@@ -292,6 +292,11 @@ pub enum Act {
         y: f32,
     },
     NewTrack,
+    /// Clic droit sur « + » : une piste neuve, ou un kit de batterie.
+    NewMenu {
+        x: f32,
+        y: f32,
+    },
     Select {
         col: usize,
         scene: usize,
@@ -1206,7 +1211,7 @@ impl View {
             ),
             Hit::StopAll => "Stop every clip".into(),
             Hit::StopCol(_) => "Stop this column".into(),
-            Hit::Ghost => "A new track".into(),
+            Hit::Ghost => "A new track · right-click: drum kit".into(),
             Hit::Seam => "Drag: mixer height · double-click: default".into(),
             Hit::Strip(c, p) => match p {
                 Part::Title => "Master · right-click: menu".into(),
@@ -1597,6 +1602,7 @@ impl View {
                 Hit::Tool(Tool::Quant) => Some(Act::QuantMenu { x, y }),
                 Hit::Tool(Tool::Rec) => Some(Act::RecMenu { x, y }),
                 Hit::DockHandle => Some(Act::ViewMenu { x, y }),
+                Hit::Ghost => Some(Act::NewMenu { x, y }),
                 _ => None,
             };
         }

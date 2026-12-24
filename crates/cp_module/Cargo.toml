@@ -20,6 +20,7 @@ cp_fxcview = { path = "../cp_fxcview" }
 cp_session = { path = "../cp_session" }
 cp_source = { path = "../cp_source" }
 cp_sessionview = { path = "../cp_sessionview" }
+cp_drums = { path = "../cp_drums" }
 cp_sampler = { path = "../cp_sampler" }
 cp_harmony = { path = "../cp_harmony" }
 cp_harmonyview = { path = "../cp_harmonyview" }

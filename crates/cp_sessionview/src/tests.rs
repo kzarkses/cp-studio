@@ -566,6 +566,11 @@ fn scenes_arrets_en_tetes_et_barre() {
         v.event(&ses, &strips, &th, &down(x, y, Button::Left, m)),
         Some(Act::NewTrack)
     );
+    // Son clic droit : le menu ou choisir un kit.
+    assert_eq!(
+        v.event(&ses, &strips, &th, &down(x, y, Button::Right, m)),
+        Some(Act::NewMenu { x, y })
+    );
     let (x, y) = center(&v, &ses, &th, Hit::Tool(Tool::Clock));
     assert_eq!(
         v.event(&ses, &strips, &th, &down(x, y, Button::Left, m)),

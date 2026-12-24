@@ -1,0 +1,17 @@
+[package]
+name = "cp_drums"
+description = "Les kits d'usine du Sampler : des batteries synthetisees par notre code (chaque coup rendu en WAV), et les places des kits enregistres. Pur, sans REAPER"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cp_sampler = { path = "../cp_sampler" }
+
+[dev-dependencies]
+cp_gfx = { path = "../cp_gfx" }
+cp_sys = { path = "../cp_sys" }
+
+[lints]
+workspace = true

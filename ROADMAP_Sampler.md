@@ -25,7 +25,9 @@ garde les fonctions, pas la façon.
   de portée de l'automation.
 - **Le chemin d'un son passe par une boîte aux lettres**, pas par `gmem`
   (une extension n'y a pas accès) :
-  - le module écrit `Data/CP_Studio/sampler/<kit>.txt` (une ligne par pad) ;
+  - le module écrit `Data/CP_Studio/sampler/<kit>/<compteur>.txt` (une ligne
+    par pad ; un fichier par compteur depuis le 2026-12-24, voir « Les kits
+    d'usine ») ;
   - il monte un compteur, un paramètre caché de l'effet ;
   - l'effet relit la boîte quand le compteur change, et ne recharge que les
     pads dont le chemin a changé.
@@ -112,6 +114,41 @@ Demande de Cedric : « J'aimerais avoir des presets dans Sampler. »
   l'utilisateur du même nom les cache.
 - La WorkStation n'a pas de raccourci clavier de preset : le Sampler non
   plus.
+
+## Les kits d'usine (2026-12-24)
+
+Demande : « Ce serait top de pouvoir créer des drumkits usine pour
+notre sampler. Ainsi, je pourrais directement utiliser des drumkits de base
+pour tester rapidement des sons avec les synthés. »
+
+- **Six kits synthétisés par notre code** (`cp_drums`) : Eight, Nine, Dust,
+  Trap, Industrial, Minimal. Rien n'est échantillonné, aucune licence. Leurs
+  sons se font au premier besoin (un clic sur le kit : 50 à 210 ms, une seule
+  fois) dans `Data/CP_Studio/sampler/factory/<Kit>/<Pad>.wav`, 48 kHz 24 bits.
+  Un fichier manquant se refait, un fichier d'une vieille version aussi ; un
+  fichier que l'utilisateur a retouché ne se touche jamais (chaque son porte
+  sa version et son empreinte).
+- **Deux kits enregistrés, en CC0** : Studio (Big Rusty Drums, VCSL) et Jazz
+  (Virtuosity Drums, VCSL), 4,7 Mo dans le dépôt, avec la licence et la source
+  de chaque son. `cargo xtask install` et `bundle` les posent ; sans leurs
+  fichiers, ils ne sont pas proposés.
+- **Mêmes places partout** (carte General MIDI, 36 à 51) : un motif joue sur
+  tous les kits. Pads : Kick, Rim, Snare, Clap, contretemps, Low Tom, Closed Hat,
+  un son propre au kit, Pedal Hat, Mid Tom, Open Hat, un son propre, un son
+  propre, Crash, High Tom, Ride. Les trois charlestons s'étouffent (groupe 1).
+- **Mesuré, pas écouté** : départ sous 1 ms, crête bornée, niveau de chaque
+  place à 2 dB près d'un kit à l'autre, la grosse caisse de Trap accordée sur
+  fa (43,65 Hz), aucun kit trop proche d'un autre. L'effet réel joue le même
+  motif sur les huit : crêtes de -4,1 à -0,1 dB. L'oreille n'a pas jugé.
+- **Dans le Sampler** : la liste des presets de kit (les siens, puis
+  « Factory »), ‹ › passent dedans, un kit sans son les propose en tuiles. Un
+  preset à lui du même nom cache celui d'usine. **Dans la Session** : clic
+  droit sur « + », « Drum kit ».
+- **Un défaut trouvé en chemin** : annuler un kit laissait les sons du kit
+  d'après (REAPER garde l'état de l'effet avant que l'effet ait lu sa boîte).
+  Il y a maintenant une boîte par compteur, 200 gardées par kit.
+- ☐ Jugés à l'oreille : les niveaux entre kits, le caractère.
+- ☐ Des couches de vélocité pour les kits enregistrés (l'effet n'en a pas).
 
 **Après la V1**
 - ☐ Une banque de plus (pads 17 à 64).

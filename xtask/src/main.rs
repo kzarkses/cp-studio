@@ -4,8 +4,8 @@
 //! - `module`  : reconstruit le module (REAPER le recharge seul) et dit combien
 //!   de temps ca a pris.
 //! - `install` : construit et installe le chargeur dans UserPlugins (REAPER
-//!   doit etre ferme), et lui dit ou trouver le module de developpement ; puis
-//!   la Source (comme `source`).
+//!   doit etre ferme), et lui dit ou trouver le module de developpement ; les
+//!   kits de batterie enregistres du Sampler ; puis la Source (comme `source`).
 //! - `source`  : construit le plugin CLAP « CP Source » et le place dans le
 //!   dossier CLAP de l'utilisateur (`%LOCALAPPDATA%\Programs\Common\CLAP`),
 //!   ou REAPER le trouve a son prochain examen des plugins.
@@ -55,6 +55,27 @@ fn user_plugins() -> Option<PathBuf> {
     Some(base.join("UserPlugins"))
 }
 
+/// Les kits de batterie enregistres du Sampler, a leur place dans `Data`
+/// (les autres kits d'usine, le module les fait lui-meme).
+fn kits() -> bool {
+    let Some(data) = user_plugins().and_then(|u| Some(u.parent()?.join("Data"))) else {
+        return false;
+    };
+    let from = root().join("crates").join("cp_drums").join("kits");
+    match cp_drums::files::install(&from, &data) {
+        Ok(n) => {
+            if n > 0 {
+                println!("kits enregistres : {n} sons poses");
+            }
+            true
+        }
+        Err(e) => {
+            eprintln!("kits enregistres : {e}");
+            false
+        }
+    }
+}
+
 fn check() -> ExitCode {
     let ok = cargo(&["fmt", "--all", "--check"])
         && cargo(&[
@@ -97,6 +118,9 @@ fn install() -> ExitCode {
     if !cargo(&["build", "-q", "--release", "-p", "cp_loader"])
         || !cargo(&["build", "-q", "-p", "cp_module"])
     {
+        return ExitCode::FAILURE;
+    }
+    if !kits() {
         return ExitCode::FAILURE;
     }
     let built = root()
@@ -320,7 +344,7 @@ fn reaper_test() -> ExitCode {
     // Le module que REAPER charge (target/debug) : reconstruit d'abord,
     // sinon l'auto-test juge l'ancien (2026-11-23 : un PASS sur un module
     // vieux d'une heure).
-    if !cargo(&["build", "-q", "-p", "cp_module"]) {
+    if !cargo(&["build", "-q", "-p", "cp_module"]) || !kits() {
         return ExitCode::FAILURE;
     }
     let exe = env::var_os("CP_REAPER_EXE")

@@ -532,16 +532,24 @@ pub fn name_of(file: &str) -> Option<String> {
     (!stem.trim().is_empty()).then(|| stem.to_string())
 }
 
-/// Les presets de pad a montrer : ceux de l'utilisateur (dans l'ordre
-/// donne), puis ceux d'usine qu'aucun des siens ne cache. (nom, d'usine)
-pub fn pad_list(user: &[String]) -> Vec<(String, bool)> {
+/// Les presets a montrer : ceux de l'utilisateur (dans l'ordre donne), puis
+/// ceux d'usine qu'aucun des siens ne cache. (nom, d'usine)
+pub fn list<'a>(
+    user: &[String],
+    factory: impl IntoIterator<Item = &'a str>,
+) -> Vec<(String, bool)> {
     let mut v: Vec<(String, bool)> = user.iter().map(|n| (n.clone(), false)).collect();
-    for (n, _) in factory() {
+    for n in factory {
         if !user.iter().any(|u| u.eq_ignore_ascii_case(n)) {
             v.push((n.to_string(), true));
         }
     }
     v
+}
+
+/// [`list`] des presets de pad (les kits d'usine sont dans `cp_drums`).
+pub fn pad_list(user: &[String]) -> Vec<(String, bool)> {
+    list(user, factory().iter().map(|(n, _)| *n))
 }
 
 /// Le preset d'apres (`dir` > 0) ou d'avant dans une liste qui boucle ;

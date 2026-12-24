@@ -11,6 +11,7 @@
 //!
 //! Plan et etat : `ROADMAP_Sampler.md`.
 
+pub mod mailbox;
 pub mod preset;
 
 /// Les pads d'un effet.

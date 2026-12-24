@@ -101,6 +101,10 @@ pub struct Data<'a> {
     pub msg: Option<&'a str>,
     /// Les presets du kit et du pad choisi.
     pub presets: Presets<'a>,
+    /// Les kits d'usine a proposer (nom, une ligne d'infobulle) quand aucun
+    /// pad n'a de son : ils prennent la place du pad choisi. Vide : rien a
+    /// proposer.
+    pub kits: &'a [(&'a str, &'a str)],
 }
 
 /// Les temps d'un geste : `Begin`..`Move`..`End` = un seul pas d'annulation.
@@ -179,6 +183,8 @@ pub enum Act {
         x: f32,
         y: f32,
     },
+    /// Un kit d'usine propose ([`Data::kits`]) : le poser sur la piste.
+    LoadKit(usize),
     /// Ce qu'un popover ouvert a rendu : (son contexte, le resultat).
     Pop(u32, Out),
     /// L'onglet de la vue est tire : le module la deplace de docker.
@@ -348,6 +354,8 @@ pub enum Hit {
     DockHandle,
     /// Une part d'un groupe de presets de la barre.
     Preset(Level, Part),
+    /// Un kit d'usine propose.
+    Kit(usize),
 }
 
 /// La geometrie d'une image (en pixels de la vue).
@@ -494,6 +502,28 @@ impl Layout {
         let x1 = t.right() - bw;
         let x0 = x1 - gap - bw;
         [R::new(x0, t.y, bw, t.h), R::new(x1, t.y, bw, t.h)]
+    }
+
+    /// La tuile du kit d'usine `i` sur `n`, dans le panneau : deux colonnes,
+    /// quatre si le panneau est large et bas.
+    pub fn kit_rect(&self, i: usize, n: usize) -> R {
+        let t = self.title;
+        let gap = (6.0 * self.s).round();
+        let top = t.bottom() + gap;
+        let room = (self.panel.bottom() - (10.0 * self.s).round() - top).max(0.0);
+        let cols = if t.w > room * 2.2 { 4 } else { 2 };
+        let rows = n.div_ceil(cols).max(1);
+        let w = ((t.w - (cols - 1) as f32 * gap) / cols as f32).floor();
+        let h = ((room - (rows - 1) as f32 * gap) / rows as f32)
+            .min(44.0 * self.s)
+            .floor()
+            .max(0.0);
+        R::new(
+            t.x + (i % cols) as f32 * (w + gap),
+            top + (i / cols) as f32 * (h + gap),
+            w.max(0.0),
+            h,
+        )
     }
 
     /// Le rectangle du pad `i` : le pad 1 (0) en bas a gauche, 13..16 en
@@ -705,6 +735,13 @@ impl View {
         if !l.panel.has(x, y) {
             return Hit::None;
         }
+        // Les kits proposes tiennent tout le panneau.
+        if !d.kits.is_empty() {
+            let n = d.kits.len();
+            return (0..n)
+                .find(|&i| l.kit_rect(i, n).has(x, y))
+                .map_or(Hit::None, Hit::Kit);
+        }
         if Self::has_sound(d) {
             for (r, dir) in l.browse_rects().iter().zip([-1, 1]) {
                 if r.has(x, y) {
@@ -903,6 +940,7 @@ impl View {
                 y: self.lay.help.bottom(),
             }],
             Hit::Browse(dir) => vec![Act::Browse { pad, dir }],
+            Hit::Kit(i) => vec![Act::LoadKit(i)],
             Hit::Preset(level, part) => vec![match part {
                 Part::Prev => Act::PresetStep(level, -1),
                 Part::Next => Act::PresetStep(level, 1),
@@ -1162,7 +1200,7 @@ impl View {
             Hit::None | Hit::Wave => return None,
             Hit::Track => match d.track {
                 Some(t) => t.to_string(),
-                None => "No kit\nDrop a sound on a pad".into(),
+                None => "No kit\nDrop a sound on a pad, or pick a drum kit".into(),
             },
             Hit::Help => "Keys and gestures".into(),
             Hit::Pad(i) => pad_tip(d, i),
@@ -1185,6 +1223,7 @@ impl View {
             }
             .into(),
             Hit::Preset(lv, part) => preset_tip(d, lv, part),
+            Hit::Kit(i) => format!("{}\nClick: load this kit", d.kits.get(i)?.1),
         })
     }
 

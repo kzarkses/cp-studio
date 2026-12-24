@@ -5,7 +5,7 @@
 //!   (`cp_sampler.jsfx`, installe dans `Effects/CP_Studio/`). Chaque reglage
 //!   d'un pad est un parametre de l'effet : on l'ecrit, l'effet le joue.
 //! - Le chemin d'un son voyage par la boite aux lettres
-//!   (`Data/CP_Studio/sampler/<kit>.txt`) et un compteur de l'effet ; la
+//!   (`cp_sampler::mailbox`) et un compteur de l'effet ; la
 //!   piste garde le kit (`P_EXT:CPS_SAMPLER`).
 //! - La vue suit la piste choisie (la derniere montree si aucune ne l'est).
 //!   Deposer un son sur un pad d'une piste sans kit pose le kit (une piste
@@ -124,6 +124,10 @@ pub(crate) struct SmPart {
     /// Les sons du kit sont-ils sur le disque (par chemin) : un son absent
     /// se marque sur son pad, meme si l'effet ne tourne pas.
     exists: HashMap<String, bool>,
+    /// Les kits d'usine a proposer (nom, infobulle) sur un kit sans son.
+    offer: Vec<(&'static str, &'static str)>,
+    /// Le projet dont les sons d'usine ont ete verifies.
+    project: Option<(usize, String)>,
 }
 
 impl SmPart {
@@ -154,7 +158,25 @@ impl SmPart {
             kit_pre: None,
             pad_pre: HashMap::new(),
             exists: HashMap::new(),
+            offer: Vec::new(),
+            project: None,
         }
+    }
+
+    /// Les kits d'usine a montrer : seulement si aucun pad n'a de son.
+    fn kits(&self) -> &[(&'static str, &'static str)] {
+        offered(&self.kit, &self.offer)
+    }
+}
+
+fn offered<'a>(
+    kit: &Kit,
+    offer: &'a [(&'static str, &'static str)],
+) -> &'a [(&'static str, &'static str)] {
+    if kit.pads.iter().any(|p| p.path.is_some()) {
+        &[]
+    } else {
+        offer
     }
 }
 
@@ -307,6 +329,18 @@ impl App {
         out
     }
 
+    /// Plus aucune piste montree : ce qu'on pose ensuite en fait une neuve.
+    fn smp_blank(&mut self) {
+        self.smp.track = None;
+        self.smp_reload();
+    }
+
+    /// La piste montree, si elle a un kit.
+    fn smp_shown_kit(&self) -> Option<String> {
+        self.smp.fx?;
+        self.smp.track.clone()
+    }
+
     /// La piste choisie a change : son kit se relit.
     fn smp_follow(&mut self) {
         let r = self.r;
@@ -354,6 +388,7 @@ impl App {
                 self.smp_read(true);
             }
         }
+        self.smp_offer();
         self.smp_want_waves();
         self.smp.view.mark();
     }
@@ -444,21 +479,22 @@ impl App {
         let r = self.r;
         let g = self.smp.track.clone().unwrap_or_default();
         r.set_track_ext(&g, EXT_KEY, &self.smp.kit.to_ext());
+        // Les sons d'usine, avant que l'effet les cherche.
+        self.smp_make_factory(self.smp.kit.pads.iter().filter_map(|p| p.path.as_deref()));
         let bank = r.xc_get_raw(t, fx, param::BANK).0.max(0.0) as usize;
-        if let Some(dir) = r
+        let rev = r.xc_get_raw(t, fx, param::REV).0.max(0.0) as u32;
+        let dir = r
             .resource_path()
-            .map(|p| p.join("Data").join("CP_Studio").join("sampler"))
-        {
-            let _ = std::fs::create_dir_all(&dir);
-            let p = dir.join(format!("{}.txt", self.smp.kit.kid));
-            if let Err(e) = std::fs::write(&p, self.smp.kit.mailbox(bank)) {
+            .map(|p| p.join("Data").join("CP_Studio").join("sampler"));
+        let next = match dir.map(|d| cp_sampler::mailbox::post(&d, &self.smp.kit, bank, rev)) {
+            Some(Ok(n)) => n,
+            e => {
                 self.host
-                    .error(&format!("Sampler : boite non ecrite ({e})"));
+                    .error(&format!("Sampler : boite non ecrite ({e:?})"));
+                rev + 1
             }
-        }
-        let rev = r.xc_get_raw(t, fx, param::REV).0;
-        let next = if rev >= 16_777_214.0 { 1.0 } else { rev + 1.0 };
-        r.xc_set_raw(t, fx, param::REV, next);
+        };
+        r.xc_set_raw(t, fx, param::REV, f64::from(next));
         self.smp_want_waves();
         self.smp.view.mark();
     }
@@ -494,7 +530,7 @@ impl App {
             if pad >= PADS {
                 break;
             }
-            self.smp.kit.pads[pad].path = Some(f);
+            self.smp.kit.pads[pad].path = Some(presets::sample_path(&r, f));
             // Un son neuf : toute sa longueur.
             self.smp_set(pad, P::Start, 0.0);
             self.smp_set(pad, P::End, 1.0);
@@ -534,7 +570,10 @@ impl App {
         }
         for p in paths {
             if !self.smp.waves.contains_key(&p) {
-                let ticket = self.host.audio_load(&p);
+                // Le moteur veut un chemin entier.
+                let file = presets::sample_file(&self.r, &p)
+                    .map_or_else(|| p.clone(), |f| f.to_string_lossy().into_owned());
+                let ticket = self.host.audio_load(&file);
                 self.smp.waves.insert(
                     p,
                     Wave {
@@ -732,6 +771,11 @@ impl App {
             }
             Act::Help { x, y } => self.smp_help(x, y),
             Act::Browse { pad, dir } => self.smp_browse(pad, dir),
+            Act::LoadKit(i) => {
+                if let Some(&(name, _)) = self.smp.kits().get(i) {
+                    self.smp_preset_load(cp_samplerview::Level::Kit, name);
+                }
+            }
             Act::DockGrab => {
                 if let Some(h) = self.smp.win.as_ref().map(|w| w.hwnd) {
                     self.dock_grab(h);
@@ -766,7 +810,7 @@ impl App {
         let Some(cur) = self.smp.kit.pads.get(pad).and_then(|p| p.path.clone()) else {
             return;
         };
-        let path = std::path::Path::new(&cur);
+        let path = presets::sample_file(&self.r, &cur).unwrap_or_else(|| cur.clone().into());
         let Some(folder) = path.parent() else { return };
         let mut files: Vec<String> = std::fs::read_dir(folder)
             .map(|rd| {
@@ -796,7 +840,7 @@ impl App {
             }
         };
         let f = files[next].clone();
-        if f.eq_ignore_ascii_case(&cur) {
+        if file_name(&f).to_lowercase() == me {
             return;
         }
         self.smp_load(pad, vec![f]);
@@ -990,6 +1034,7 @@ impl App {
             self.smp_open();
             return;
         }
+        self.smp_offer();
         self.smp_adopt(hwnd);
         if place == Place::Arrange {
             self.host.place_take(PLACE_ARRANGE, Some(hwnd), true);
@@ -1132,11 +1177,22 @@ impl App {
         self.smp.outs.playing != 0 || self.smp.outs.loading.is_some() || self.smp.view.holding()
     }
 
+    /// Le nom de la piste du kit ; `None` : pas de kit.
+    fn smp_track_name(&self) -> Option<String> {
+        self.smp
+            .track
+            .as_deref()
+            .filter(|_| self.smp.fx.is_some())
+            .and_then(|g| self.r.xc_track(g))
+            .map(|t| self.r.xc_track_name(t).0)
+    }
+
     pub(crate) fn smp_render(&mut self, force: bool) {
         if self.smp.win.is_none() {
             return;
         }
         let pre = self.smp_preset_info();
+        let track_name = self.smp_track_name();
         let Some(w) = self.smp.win.as_mut() else {
             return;
         };
@@ -1169,13 +1225,6 @@ impl App {
         }
         self.smp.view.clean();
         let damage = vec![IRect::new(0, 0, cw, ch)];
-        let track_name = self
-            .smp
-            .track
-            .as_deref()
-            .filter(|_| self.smp.fx.is_some())
-            .and_then(|g| self.r.xc_track(g))
-            .map(|t| self.r.xc_track_name(t).0);
         let msg = self.smp.flash.as_ref().map(|f| f.0.clone());
         // Champ par champ : la fenetre (`w`) reste empruntee a cote.
         let (view, kit, waves, outs, sel, exists) = (
@@ -1186,6 +1235,7 @@ impl App {
             self.smp.sel,
             &self.smp.exists,
         );
+        let kits = offered(kit, &self.smp.offer);
         let shown = Shown::of(kit, outs);
         let infos = shown.infos(kit, outs, waves, exists);
         let pad = &kit.pads[sel];
@@ -1205,6 +1255,7 @@ impl App {
             play_pos,
             msg: msg.as_deref(),
             presets: pre.view(),
+            kits,
         };
         let (text, icons, th) = (&mut self.text, &mut self.icons, &w.theme);
         w.frame.paint(&damage, &mut self.scratch, |cv| {
@@ -1226,6 +1277,7 @@ impl App {
                 outs,
                 sel,
                 exists,
+                offer,
                 ..
             } = &mut self.smp;
             let shown = Shown::of(kit, outs);
@@ -1245,6 +1297,7 @@ impl App {
                 play_pos: None,
                 msg: msg.as_deref(),
                 presets: pre.view(),
+                kits: offered(kit, offer),
             };
             view.event(&d, &th, &ev)
         };
@@ -1260,6 +1313,7 @@ impl App {
             None
         } else {
             let pre = self.smp_preset_info();
+            let track = self.smp_track_name();
             let SmPart {
                 view,
                 kit,
@@ -1272,7 +1326,7 @@ impl App {
             let shown = Shown::of(kit, outs);
             let infos = shown.infos(kit, outs, waves, exists);
             let d = Data {
-                track: None,
+                track: track.as_deref(),
                 pads: &infos,
                 sel: *sel,
                 pad: &kit.pads[*sel],
@@ -1280,6 +1334,7 @@ impl App {
                 play_pos: None,
                 msg: None,
                 presets: pre.view(),
+                kits: self.smp.kits(),
             };
             view.tip(&d)
         };
@@ -1323,6 +1378,10 @@ impl App {
         }
         if self.smp.aud_off.is_some_and(|t| Instant::now() >= t) {
             self.smp_audition_off();
+        }
+        // Un projet ouvert : ses sons d'usine sont-ils la ?
+        if self.smp.ticks % 30 == 20 {
+            self.smp_factory_watch();
         }
         // Le son pris par les fleches : joue une fois charge (ou au bout
         // d'une seconde et demie).
@@ -1773,8 +1832,17 @@ impl App {
     pub(crate) fn smp_selftest(&mut self) {
         let r = self.r;
         let step = r.ext_get(SECTION, "selftest_smp_step").unwrap_or_default();
+        // La piste d'essai, quoi que la selection ait fait entre deux etapes.
+        if let Some(t) = r.xc_find_track_named(TEST_TRACK) {
+            let g = r.xc_guid(t);
+            if g != self.smp.track {
+                self.smp.track = g;
+                self.smp_reload();
+            }
+        }
         let out = match step.as_str() {
             "run" => self.smp_selftest_run(),
+            s if s.starts_with("kit") || s.starts_with("undo") => self.smp_selftest_kit(s),
             "state" => {
                 self.smp_read(true);
                 let rev = match (self.smp_tk(), self.smp.fx) {

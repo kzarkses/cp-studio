@@ -3,3 +3,4 @@
 *.bat text eol=crlf
 *.dll binary
 *.png binary
+*.wav binary
