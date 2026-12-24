@@ -576,9 +576,13 @@ impl Ed {
         let Some(a) = self.audio() else { return };
         out.rows
             .push(self.knobs(&[Set::Gain, Set::Pitch, Set::Pan], 3, t));
-        let norm = if cw > 150.0 { "Normalize" } else { "Norm" };
+        let (rev, norm) = if cw > 150.0 {
+            ("Reverse", "Normalize")
+        } else {
+            ("Rev", "Norm")
+        };
         out.rows.push(btns(vec![
-            Btn::new(Hit::Reverse, "Reverse")
+            Btn::new(Hit::Reverse, rev)
                 .icon(icons::REVERSE)
                 .on(a.reverse),
             Btn::new(Hit::Normalize, norm).icon(icons::NORMALIZE),

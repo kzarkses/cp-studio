@@ -4,6 +4,7 @@
 
 use cp_gfx::text::{Align, Font, TextCache};
 use cp_gfx::{Canvas, Color, Path, rgb};
+use cp_roll::feel::Adsr;
 use cp_ui::tokens::{Role, Tokens, luma, shift};
 use cp_ui::{IconCache, Theme, paint};
 
@@ -498,7 +499,11 @@ impl Ed {
         let lw = (2.3 * u).max(1.4);
         pen.cv.line(a.0, a.1, b.0, b.1, lw, ink(c.bright));
         // Le nom et la valeur.
-        let short = w < if set == Set::Transpose { 52.0 } else { 40.0 };
+        let short = match set {
+            Set::Transpose => w < 52.0,
+            Set::FadeIn | Set::FadeOut => w < 47.0,
+            _ => w < 40.0,
+        };
         let name = if short && !sp.short.is_empty() {
             sp.short
         } else {
@@ -582,10 +587,10 @@ impl Ed {
                 pts.push((p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * f(t)));
             }
         };
-        seg((x(0.0), y(0.0)), a, &|t| t.powf(0.8));
-        seg(a, d, &|t| 1.0 - (1.0 - t).powi(2));
+        seg((x(0.0), y(0.0)), a, &|t| Adsr::rise(t as f64) as f32);
+        seg(a, d, &|t| 1.0 - Adsr::drop(t as f64) as f32);
         seg(d, z, &|t| t);
-        seg(z, (x(1.0), y(0.0)), &|t| 1.0 - (1.0 - t).powf(1.6));
+        seg(z, (x(1.0), y(0.0)), &|t| 1.0 - Adsr::fall(t as f64) as f32);
         let mut p = Path::new();
         p.move_to(pts[0].0, pts[0].1);
         for q in &pts[1..] {

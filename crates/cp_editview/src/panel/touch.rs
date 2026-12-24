@@ -536,7 +536,7 @@ impl Ed {
                 let wave = matches!(b, Pb::Wave(_));
                 let set = env_set(pt);
                 if def {
-                    if pt != EnvPt::Attack {
+                    if pt != EnvPt::Attack && !(wave && self.env_tail().is_some()) {
                         self.set_val(Set::Sustain, Set::Sustain.spec().def, &[]);
                     }
                     return self.reset(set);
@@ -924,7 +924,9 @@ impl Ed {
         let set = env_set(pt);
         let k = if shift { 0.1 } else { 1.0 };
         let (dx, dy) = ((x - x0) as f64 * k, (y - y0) as f64 * k);
-        let back = pt == EnvPt::Release;
+        // La fin se compte depuis le bout ; celle qui deborde, vers dehors.
+        let tail = wave && pt == EnvPt::Release && self.env_tail().is_some();
+        let back = pt == EnvPt::Release && !tail;
         let (t, up) = if wave {
             let sec = dx / self.lay.ppq.max(1e-3) as f64 * self.qn_ms() / 1000.0;
             // A l'envers, l'enveloppe se lit de droite a gauche.
@@ -942,7 +944,7 @@ impl Ed {
             (v, (r.3 - 13.0 * self.scale) as f64)
         };
         self.set_val(set, self.spec_of(set).snap(t), &[]);
-        if pt != EnvPt::Attack {
+        if pt != EnvPt::Attack && !tail {
             let v = s0 - dy / up.max(1.0) * 100.0;
             self.set_val(Set::Sustain, Set::Sustain.spec().snap(v), &[]);
         }
@@ -959,7 +961,10 @@ impl Ed {
     pub(crate) fn pan_up(&mut self, d: PanDrag) -> Vec<Act> {
         self.pan_touch = true;
         match d {
-            PanDrag::Seam { moved: true, .. } => vec![Act::PanelKeep],
+            PanDrag::Seam { moved: true, .. } => {
+                self.mark();
+                vec![Act::PanelKeep]
+            }
             PanDrag::Seam { .. } | PanDrag::Thumb { .. } | PanDrag::Ramp { .. } => Vec::new(),
             PanDrag::Set { set, from, .. } => {
                 if self.pan.hov.take().is_some() {

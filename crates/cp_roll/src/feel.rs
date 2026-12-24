@@ -230,25 +230,57 @@ impl Adsr {
         }
     }
 
-    /// Le niveau (0..1) a la seconde `t` d'un son de `len` secondes. La fin
-    /// tombe au bout du son, d'ou qu'elle parte.
-    pub fn at(&self, t: f64, len: f64) -> f64 {
-        let hold = |t: f64| {
-            if t < self.a {
-                (t / self.a).max(0.0).powf(0.8)
-            } else if t < self.a + self.d {
-                self.s + (1.0 - self.s) * (1.0 - (t - self.a) / self.d).powi(2)
-            } else {
-                self.s
-            }
-        };
-        let r = self.r.min(len);
-        if r > 0.0 && t > len - r {
-            hold(len - r) * ((len - t) / r).clamp(0.0, 1.0).powf(1.6)
+    /// La montee, `x` de 0 a 1 ; la chute et la fin, de 1 a 0. Les courbes
+    /// du moteur, une fraction par echantillon : `x / (x + k (1 - x))`.
+    pub fn rise(x: f64) -> f64 {
+        bend(x, 0.742)
+    }
+
+    pub fn drop(x: f64) -> f64 {
+        1.0 - bend(x, 1.0 / 3.0)
+    }
+
+    pub fn fall(x: f64) -> f64 {
+        1.0 - bend(x, 0.4925)
+    }
+
+    /// Le niveau (0..1) a la seconde `t`, tant que le son est tenu.
+    pub fn held(&self, t: f64) -> f64 {
+        if t < self.a {
+            Adsr::rise(t / self.a)
+        } else if t < self.a + self.d {
+            self.s + (1.0 - self.s) * Adsr::drop((t - self.a) / self.d)
         } else {
-            hold(t)
+            self.s
         }
     }
+
+    /// Le niveau d'un son de `len` secondes : la fin tombe a son bout, d'ou
+    /// qu'elle parte.
+    pub fn at(&self, t: f64, len: f64) -> f64 {
+        let r = self.r.min(len);
+        if r > 0.0 && t > len - r {
+            self.held(len - r) * Adsr::fall((t - len + r) / r)
+        } else {
+            self.held(t)
+        }
+    }
+
+    /// Le niveau d'un son arrete a `len` secondes : la fin vient apres.
+    pub fn stopped(&self, t: f64, len: f64) -> f64 {
+        if t <= len {
+            self.held(t)
+        } else if self.r > 0.0 {
+            self.held(len) * Adsr::fall((t - len) / self.r)
+        } else {
+            0.0
+        }
+    }
+}
+
+fn bend(x: f64, k: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    x / (x + k * (1.0 - x))
 }
 
 #[cfg(test)]
@@ -397,6 +429,15 @@ mod tests {
         }
         // Un son plus court que sa fin : elle part du debut.
         assert!(e.at(0.05, 0.2) <= 1.0 && e.at(0.2, 0.2).abs() < 1e-9);
+        // Un son qui boucle, arrete a 2 s : tenu jusque-la, puis la fin.
+        for (t, v) in [(0.1, 1.0), (1.9, 0.5), (2.0, 0.5), (2.5, 0.0), (3.0, 0.0)] {
+            assert!((e.stopped(t, 2.0) - v).abs() < 1e-9, "{t}");
+        }
+        // A mi-chemin, les courbes d'une oreille : la montee se bombe, la
+        // chute et la fin plongent.
+        assert!((Adsr::rise(0.5) - 0.574).abs() < 1e-3);
+        assert!((Adsr::drop(0.5) - 0.25).abs() < 1e-3);
+        assert!((Adsr::fall(0.5) - 0.33).abs() < 1e-3);
         // Eteinte d'usine : plein niveau jusqu'a la fin.
         assert!((Adsr::default().at(0.0, 2.0) - 1.0).abs() < 1e-9);
     }

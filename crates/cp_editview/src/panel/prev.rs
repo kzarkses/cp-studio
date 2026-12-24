@@ -373,6 +373,7 @@ impl Ed {
         m.roll.sort();
         m.probs.extend(probs);
         m.feel = Default::default();
+        self.dirty = true;
         self.blink(Pb::Bake);
         vec![if cell {
             Act::CellCommit("Bake")

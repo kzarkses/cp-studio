@@ -942,47 +942,44 @@ fn une_case_audio_de_la_session() {
     b.shot(&mut e, "4c_case_audio_one_shot");
 }
 
-/// Le cout d'une image de l'editeur, ancre en bas comme chez Cedric
-/// (2123 x 560), et pendant le glisser d'une note. `cargo test -p
-/// cp_editview --release -- --ignored --nocapture banc`
+/// Le cout d'une image de l'editeur, ancre en bas (2123 x 560) : entiere,
+/// puis en tirant une note, comme le module dessine (les zones a refaire
+/// seulement). `cargo test -p cp_editview --release -- --ignored --nocapture
+/// banc`
 #[test]
 #[ignore]
 fn banc_image_editeur() {
-    let mut b = Bench::new(2123, 560);
+    let (w, h) = (2123, 560);
+    let mut b = Bench::new(w, h);
     let mut v = riff();
+    let ms = |t: std::time::Instant, n: f64| t.elapsed().as_secs_f64() * 1000.0 / n;
     b.draw(&mut v);
     let t = std::time::Instant::now();
     for _ in 0..20 {
         v.mark();
         b.draw(&mut v);
     }
-    println!(
-        "banc editeur : {:.2} ms par image",
-        t.elapsed().as_secs_f64() * 1000.0 / 20.0
-    );
-    // Un glisser : 40 mouvements, une image chacun (comme avant).
+    println!("banc editeur : {:.2} ms par image", ms(t, 20.0));
+    let _ = v.take_damage(w, h);
     let id = v.midi().unwrap().roll.notes[3].id;
-    let (x, y, _, _) = v
-        .rect_of(Hit::Note {
-            id,
-            part: Part::Body,
-        })
-        .unwrap();
+    let hit = Hit::Note {
+        id,
+        part: Part::Body,
+    };
+    let (x, y, _, _) = v.rect_of(hit).unwrap();
     let (x, y) = (x + 4.0, y + 3.0);
     down(&mut v, x, y, Button::Left, m0());
     let t = std::time::Instant::now();
     for k in 0..40 {
-        v.event(&Ev::Move {
-            x: x + k as f32 * 3.0,
-            y: y - k as f32,
-            mods: m0(),
-        });
-        b.draw(&mut v);
+        mv(&mut v, x + k as f32 * 3.0, y - k as f32, m0());
+        for r in v.take_damage(w, h) {
+            let mut cv = Canvas::new(&mut b.s, &mut b.k);
+            if cv.push_clip(r.x as f32, r.y as f32, r.w as f32, r.h as f32) {
+                v.draw(&mut cv, &mut b.t, &mut b.icons, &b.th, w as f32, h as f32);
+            }
+        }
     }
-    println!(
-        "banc glisser : {:.2} ms par mouvement",
-        t.elapsed().as_secs_f64() * 1000.0 / 40.0
-    );
+    println!("banc glisser : {:.2} ms par mouvement", ms(t, 40.0));
 }
 
 /// Une vue jamais dessinee redessine toute sa fenetre (elle restait noire).

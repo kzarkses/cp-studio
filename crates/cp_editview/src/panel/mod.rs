@@ -61,7 +61,7 @@ pub enum Sec {
 
 impl Sec {
     /// Celles d'un clip MIDI, ou audio.
-    fn list(audio: bool) -> &'static [Sec] {
+    pub(crate) fn list(audio: bool) -> &'static [Sec] {
         if audio {
             &[Sec::Clip, Sec::Sound, Sec::Amp, Sec::Time]
         } else {
@@ -183,7 +183,7 @@ pub(crate) struct Panel {
     pub open: bool,
     pin: bool,
     /// Sa largeur voulue (px a 96 DPI).
-    w: f32,
+    pub w: f32,
     /// La section montree et l'autre (epinglee, ou la derniere vue), pour un
     /// clip MIDI et pour un clip audio.
     midi: [Sec; 2],

@@ -36,6 +36,8 @@ const PITCH_C: [u32; 12] = [
     0xa894ea, 0xc690e2, 0xe28cc4,
 ];
 
+type Box4 = (f32, f32, f32, f32);
+
 const BLACK: [i32; 5] = [1, 3, 6, 8, 10];
 
 fn vel_color(v: i32) -> Color {
@@ -176,7 +178,7 @@ impl Ed {
                 self.draw_rows(cv, th, k.tint);
                 self.draw_notes(cv, text, th, k.tint);
                 self.draw_live(cv, th);
-                self.draw_keys(cv, text, th);
+                self.draw_keys(cv, text, th, k.tint);
                 if self.lay.vel_h > 0.0 {
                     self.draw_vel(cv, icons, th, k.tint, &mut bx);
                 }
@@ -516,11 +518,21 @@ impl Ed {
             .map(|x| &x.1);
         // L'apercu d'un outil ; celui de la palette l'emporte.
         let made = self.heard.prev.as_ref().filter(|_| pv.is_none());
-        let name = |p: i32| {
-            self.row_name(p)
-                .map_or_else(|| note_name(p), str::to_string)
+        // Son nom dans la note, s'il y tient entier (un son du kit se coupe).
+        let tag = |cv: &mut Canvas<'_>, text: &mut TextCache, n: &Note, r: Box4, c: Color| {
+            if r.2 < s(18.0) || r.3 < s(11.0) {
+                return;
+            }
+            let own = self.row_name(n.pitch);
+            let t = own.map_or_else(|| note_name(n.pitch), str::to_string);
+            // (Sa duree, pas ses pixels : deux notes egales font pareil.)
+            let room = (n.len as f32 * l.ppq).min(r.2 + 1.0) - s(6.0);
+            if own.map_or(room >= text.measure(f, &t), |_| room >= s(18.0)) {
+                let x = r.0 + s(4.0);
+                text.draw_in(cv, f, x, r.1, room + 1.0, r.3, &t, c, Align::Left);
+            }
         };
-        let seen = |n: &Note| -> Option<(f32, f32, f32, f32)> {
+        let seen = |n: &Note| -> Option<Box4> {
             if n.end() < q0 || n.qn0 > q1 {
                 return None;
             }
@@ -610,10 +622,8 @@ impl Ed {
                     cv.fill_rect(x + w - hw, y, hw, h, hc);
                 }
                 // Le nom dans la note, quand il tient.
-                if w >= s(24.0) && h >= s(11.0) && !gone {
-                    let r = (x + s(4.0), y, w - s(6.0), h);
-                    let t = name(n.pitch);
-                    text.draw_in(cv, f, r.0, r.1, r.2, r.3, &t, ink, Align::Left);
+                if !gone {
+                    tag(cv, text, n, (x, y, w, h), ink);
                 }
             }
         }
@@ -624,11 +634,7 @@ impl Ed {
             };
             cv.fill_rect(x, y, w, h, self.note_color(n, tint).fade(0.82));
             cv.dash_rect(x, y, w, h, 3.0, 2.0, th.text);
-            if w >= s(24.0) && h >= s(11.0) {
-                let r = (x + s(4.0), y, w - s(6.0), h);
-                let (t, c) = (name(n.pitch), th.rp.m_note_text);
-                text.draw_in(cv, f, r.0, r.1, r.2, r.3, &t, c, Align::Left);
-            }
+            tag(cv, text, n, (x, y, w, h), th.rp.m_note_text);
         };
         if let Some(p) = made {
             for n in &p.out {
@@ -690,7 +696,7 @@ impl Ed {
         cv.pop_clip();
     }
 
-    fn draw_keys(&self, cv: &mut Canvas<'_>, text: &mut TextCache, th: &Theme) {
+    fn draw_keys(&self, cv: &mut Canvas<'_>, text: &mut TextCache, th: &Theme, tint: Color) {
         let l = self.lay;
         let s = |v: f32| th.s(v);
         // Du panneau aux notes.
@@ -748,7 +754,7 @@ impl Ed {
                 cv.fill_rect(x0, y, s(3.0), l.rh, th.text_faint.fade(0.7));
             }
             if sel_pitches.contains(&p) {
-                cv.fill_rect(x0 + kw - s(3.0), y, s(3.0), l.rh, th.accent);
+                cv.fill_rect(x0 + kw - s(3.0), y, s(3.0), l.rh, tint);
             }
             let shown = notes_mode || pc == 0 || (l.rh >= s(16.0)) || sel_pitches.contains(&p);
             if let Some(name) = self.row_name(p).filter(|_| l.rh >= s(8.0)) {
@@ -997,7 +1003,7 @@ impl Ed {
         let Some(a) = self.audio() else { return };
         // Les points de l'enveloppe se tirent (la peinture vient plus bas).
         let env = self.env_points();
-        for (pt, (x, y)) in env.iter().flatten() {
+        for (pt, (x, y)) in &env {
             let d = s(9.0);
             let hit = Hit::Pan(Pb::Wave(*pt));
             bx.push((x - d, y - d, 2.0 * d, 2.0 * d, hit));
@@ -1036,8 +1042,10 @@ impl Ed {
             let n = a.peaks.len();
             let cw = (x1 - x0) / n as f32;
             for (k, &(lo, hi)) in a.peaks.iter().enumerate() {
-                let x = x0 + k as f32 * cw;
-                if x + cw < l.sx || x > l.sx + l.sw {
+                // (Des pixels entiers : sans jour entre deux colonnes.)
+                let x = (x0 + k as f32 * cw).floor();
+                let w = ((x0 + (k + 1) as f32 * cw).floor() - x).max(1.0);
+                if x + w < l.sx || x > l.sx + l.sw {
                     continue;
                 }
                 let q = a.pk.0 + (a.pk.1 - a.pk.0) * (k as f64 + 0.5) / n as f64;
@@ -1052,7 +1060,7 @@ impl Ed {
                     let top = mid - (hi * lv).clamp(-1.0, 1.0) * half;
                     let bot = mid - (lo * lv).clamp(-1.0, 1.0) * half;
                     let h = (bot - top).abs().max(1.0);
-                    cv.fill_rect(x, top.min(bot), cw.max(1.0), h, c);
+                    cv.fill_rect(x, top.min(bot), w, h, c);
                 };
                 if changed && inside {
                     col(1.0, raw);
@@ -1060,7 +1068,7 @@ impl Ed {
                 col(lv, c);
                 // Trop fort : le bord rougit.
                 if inside && (hi * lv > 1.0 || lo * lv < -1.0) {
-                    let (w, h) = (cw.max(1.0), s(2.0));
+                    let h = s(2.0);
                     if hi * lv > 1.0 {
                         cv.fill_rect(x, mid - half, w, h, th.error);
                     }
@@ -1108,22 +1116,40 @@ impl Ed {
                 cv.line(edge, mid, at, l.gy + l.gh - 1.0, s(1.5), fc);
             }
         }
-        if let (Some(pts), Some(e)) = (&env, &a.env) {
-            // L'enveloppe : la courbe qui joue, et son reflet.
+        if let Some(e) = a.env.filter(|_| self.env_shown()) {
+            // L'enveloppe : la courbe qui joue, et son reflet. Une case qui
+            // boucle ne s'eteint qu'apres son arret : la fin deborde.
             let spq = self.qn_ms() / 1000.0;
             let len = (a.qn1 - a.qn0) * spq;
+            let tail = self.env_tail();
+            let past = tail.unwrap_or(0.0);
+            // Un point tous les trois pixels, et les coudes, exacts.
             let n = ((xb - xa) / s(3.0)).clamp(24.0, 400.0) as usize;
+            let k = n as f64 / len.max(1e-6);
+            let m = n + ((past * k).ceil() as usize).min(400);
+            let bends = [e.a, e.a + e.d, len - e.r, len, len + past];
+            let mut ts: Vec<f64> = (0..=m).map(|i| i as f64 / k).chain(bends).collect();
+            ts.retain(|t| (0.0..=len + past).contains(t));
+            ts.sort_by(f64::total_cmp);
             for (d, al) in [(-1.0f32, 0.35), (1.0, 1.0)] {
-                let mut line: Vec<Pt> = Vec::with_capacity(n + 2);
-                for i in 0..=n {
-                    let t = i as f64 / n as f64;
-                    let x = start + (end - start) * t as f32;
-                    line.push(pt(x, mid - d * half * e.at(t * len, len) as f32));
+                let mut line: Vec<Pt> = Vec::with_capacity(ts.len() + 1);
+                for &t in &ts {
+                    let v = if tail.is_some() {
+                        e.stopped(t, len)
+                    } else if a.cell.as_ref().is_some_and(|c| c.looped) {
+                        e.held(t)
+                    } else {
+                        e.at(t, len)
+                    };
+                    let x = start + (end - start) * (t / len.max(1e-6)) as f32;
+                    line.push(pt(x, mid - d * half * v as f32));
                 }
-                line.push(pt(end, mid));
+                if past == 0.0 {
+                    line.push(pt(end, mid));
+                }
                 cv.polyline(&line, s(2.0), tint.fade(al));
             }
-            for &(p, (x, y)) in pts {
+            for &(p, (x, y)) in &env {
                 let hot = self.hover == Hit::Pan(Pb::Wave(p)) || self.env_held(p);
                 let r = s(if hot { 7.0 } else { 5.5 });
                 cv.fill_circle(x, y, r, th.bg);
@@ -1166,20 +1192,40 @@ impl Ed {
         }
         if let Some(e) = &a.env {
             let spq = self.qn_ms() / 1000.0;
-            k *= e.at(t * spq, len * spq);
+            // (Qui boucle : la fin vient apres l'arret.)
+            k *= if a.cell.as_ref().is_some_and(|c| c.looped) {
+                e.held(t * spq)
+            } else {
+                e.at(t * spq, len * spq)
+            };
         }
         k
     }
 
-    /// Les trois points de l'enveloppe sur l'onde, si elle s'y montre.
-    fn env_points(&self) -> Option<[(EnvPt, (f32, f32)); 3]> {
+    /// Une case qui boucle joue la fin de son enveloppe apres son arret : de
+    /// combien (s) elle deborde. `None` : la fin est dans la region (une
+    /// fois par passe), ou un fondu de sortie la remplace.
+    pub(crate) fn env_tail(&self) -> Option<f64> {
         let a = self.audio()?;
-        let e = a.env.filter(|_| self.env_shown())?;
+        let looped = a.cell.as_ref().is_some_and(|c| c.looped);
+        a.env.filter(|_| looped && a.fade_out <= 0.0).map(|e| e.r)
+    }
+
+    /// Les points de l'enveloppe sur l'onde, si elle s'y montre.
+    fn env_points(&self) -> Vec<(EnvPt, (f32, f32))> {
+        let Some(a) = self.audio() else {
+            return Vec::new();
+        };
+        let Some(e) = a.env.filter(|_| self.env_shown()) else {
+            return Vec::new();
+        };
         let l = self.lay;
         let spq = (self.qn_ms() / 1000.0).max(1e-6);
         let len = a.qn1 - a.qn0;
+        let end = len * spq;
+        let tail = self.env_tail();
         let x = |t: f64| {
-            let q = (t / spq).clamp(0.0, len);
+            let q = (t / spq).clamp(0.0, len + tail.unwrap_or(0.0) / spq);
             self.x_of(if self.mirrored() {
                 a.qn1 - q
             } else {
@@ -1188,12 +1234,26 @@ impl Ed {
         };
         let (mid, half) = (l.gy + l.gh * 0.5, l.gh * 0.46);
         let y = |v: f64| mid - half * v as f32;
-        let end = len * spq;
-        Some([
-            (EnvPt::Attack, (x(e.a), y(1.0))),
-            (EnvPt::Decay, (x(e.a + e.d), y(e.s))),
-            (EnvPt::Release, (x((end - e.r).max(0.0)), y(e.s))),
-        ])
+        let mut v = vec![
+            (EnvPt::Attack, (x(e.a.min(end)), y(1.0))),
+            (EnvPt::Decay, (x((e.a + e.d).min(end)), y(e.s))),
+        ];
+        let looped = a.cell.as_ref().is_some_and(|c| c.looped);
+        match tail {
+            Some(r) => v.push((EnvPt::Release, (x(end + r), mid))),
+            None if !looped => v.push((EnvPt::Release, (x((end - e.r).max(0.0)), y(e.s)))),
+            None => {}
+        }
+        // Au bord de la vue, un point reste entier.
+        let r = 7.0 * self.scale;
+        let (x0, x1) = (l.sx, l.sx + l.sw);
+        for p in &mut v {
+            let x = &mut p.1.0;
+            if (x0 - 1.0..=x1 + 1.0).contains(x) {
+                *x = x.clamp(x0 + r, (x1 - r).max(x0 + r));
+            }
+        }
+        v
     }
 
     // -----------------------------------------------------------------------
