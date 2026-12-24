@@ -70,8 +70,9 @@ fn name_of(r: &Reaper, g: &str) -> String {
 impl SelfTest {
     pub(super) fn scope_tick(&mut self, r: &Reaper) -> bool {
         /// Ce que chaque pas attend du precedent (s).
-        const WAIT: [f64; 17] = [
-            0.3, 1.0, 1.5, 1.5, 1.0, 0.5, 0.6, 1.5, 0.6, 0.8, 0.8, 0.8, 0.8, 0.6, 1.2, 0.8, 0.6,
+        const WAIT: [f64; 18] = [
+            0.3, 1.0, 1.5, 1.5, 1.0, 0.5, 0.6, 1.5, 0.6, 0.6, 0.8, 0.8, 0.8, 0.8, 0.6, 1.2, 0.8,
+            0.6,
         ];
         let t = self.ui_at.map_or(0.0, |t| t.elapsed().as_secs_f64());
         if t < WAIT.get(self.keys_step as usize).copied().unwrap_or(0.0) {
@@ -209,19 +210,27 @@ impl SelfTest {
                 // Comme REAPER le fait : apres la prise.
                 let k = r.track_fx_add(&g, EQ3);
                 self.say(k == Some(2), format!("Scope : un effet apres elle ({k:?})"));
-                r.set_track_name(&g, "CPS scope B");
-                r.undo_point("CPS rename");
             }
+            // Un pas a part : REAPER fond en un seul deux gestes d'un meme
+            // battement.
             8 => {
                 let st = fx(r);
                 self.say(
-                    field(&st, "undo") == "CPS_rename"
-                        && has(&st, &["taps=1", "last=1", "raw=3", "seen=2"]),
-                    format!("Scope : la prise revient au bout, le dernier pas est le geste ; {st}"),
+                    has(&st, &["taps=1", "last=1", "raw=3", "seen=2"]),
+                    format!("Scope : la prise revient au bout ; {st}"),
+                );
+                r.set_track_name(&g, "CPS scope B");
+                r.undo_point("CPS rename");
+            }
+            9 => {
+                let st = fx(r);
+                self.say(
+                    field(&st, "undo") == "CPS_rename",
+                    format!("Scope : le dernier pas est le geste, pas la prise ; {st}"),
                 );
                 r.main_on_command(UNDO);
             }
-            9 => {
+            10 => {
                 let st = fx(r);
                 self.say(
                     name_of(r, &g) == "CPS scope"
@@ -231,7 +240,7 @@ impl SelfTest {
                 );
                 r.main_on_command(REDO);
             }
-            10 => {
+            11 => {
                 let st = fx(r);
                 self.say(
                     name_of(r, &g) == "CPS scope B" && has(&st, &["taps=1", "last=1"]),
@@ -242,7 +251,7 @@ impl SelfTest {
                 self.scp.dock = field(&st, "dock");
                 ask(r, "full 1");
             }
-            11 => {
+            12 => {
                 let st = ask(r, "state");
                 self.say(
                     has(&st, &["full=1"]) && field(&st, "front") == field(&st, "screen"),
@@ -250,7 +259,7 @@ impl SelfTest {
                 );
                 ask(r, "full 0");
             }
-            12 => {
+            13 => {
                 let st = ask(r, "state");
                 self.say(
                     has(&st, &["open=1", "shown=1", "full=0"])
@@ -264,7 +273,7 @@ impl SelfTest {
                 );
                 ask(r, "close");
             }
-            13 => {
+            14 => {
                 let st = fx(r);
                 self.say(
                     has(&ask(r, "state"), &["open=0"])
@@ -277,7 +286,7 @@ impl SelfTest {
                 r.main_on_command(UNDO);
                 ask(r, "open dock");
             }
-            14 => {
+            15 => {
                 let st = fx(r);
                 self.say(
                     has(&st, &["taps=1", "last=1"]) && field(&st, "redo") == "CPS_rename",
@@ -285,7 +294,7 @@ impl SelfTest {
                 );
                 r.main_on_command(REDO);
             }
-            15 => {
+            16 => {
                 self.say(
                     name_of(r, &g) == "CPS scope B",
                     "Scope : Refaire apres la pose rend le geste".into(),
