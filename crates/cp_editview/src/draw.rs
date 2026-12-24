@@ -80,6 +80,8 @@ impl Ed {
         let gy = area0;
         let gh = (area1 - gy).max(10.0);
         let n = self.rows.len().max(1) as f32;
+        // Une autre taille : les memes rangs, les memes noires.
+        let resized = self.hold_size(sw, gh, s);
         let rh = (self.row_h * s).max(3.0);
         self.lay = Lay {
             w,
@@ -103,9 +105,15 @@ impl Ed {
         self.bound_view();
         let maxv = (self.lay.content_h - gh).max(0.0);
         self.vscroll = self.vscroll.clamp(0.0, maxv);
+        if resized {
+            // Une borne touchee par la taille n'est pas un choix : la
+            // reference reste, on la retrouve en revenant.
+            self.hold_seen();
+        }
         if !self.dragging() {
             self.apply_camera();
         }
+        self.hold_note();
     }
 
     /// Dessine toute la fenetre et retient les cibles de la barre.
