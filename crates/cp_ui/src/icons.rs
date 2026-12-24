@@ -451,6 +451,29 @@ impl Icon {
     }
 }
 
+/// Les neuf vues de Scope (la palette, le plein ecran), dans l'ordre de
+/// `cp_scope::Kind::ALL` : des traits sur la grille de 24, pour
+/// [`IconCache::draw_glyph`].
+pub const SCOPE: [&str; 9] = [
+    "M2 21V14l3-6 4 8L12 6l3 10L18 13 22 18v3",
+    "M4 21V12M9.4 21V5M14.6 21V9M20 21V15",
+    "M12 2l10 10-10 10L2 12zM12 7v10",
+    "M2 12h3L8 4l4 16 4-12 2 4h4",
+    "M3 4h18v16H3zM8 9v6M12.4 7v10M16.8 11v4",
+    "M12 3v18M6 17h.2M8.4 10h.2M16 8h.2M19 15h.2M5 6h.2",
+    "M12 12.4c1.6-1.6 4 .4 2.8 2.8C13 18.6 7 17 7 12c0-6 8-8.6 12-4M12 2v.2",
+    "M2 20h20M3.4 15l3.6-5 4 4 4-7 5.6 8M6 7l3-2 3 1.6 3-2.6L18 6",
+    "M12 8.4a3.6 3.6 0 1 0 0 7.2 3.6 3.6 0 0 0 0-7.2zM12 2a10 10 0 1 0 0 20A10 10 0 0 0 12 2z",
+];
+
+/// Agrandir, revenir (deux coins), sur la grille de 24.
+pub const ENLARGE: &str = "M15 2h7v7M9 22H2v-7";
+pub const SHRINK: &str = "M9 2v7H2M15 22v-7h7";
+
+/// Le plein ecran, et en sortir (quatre coins), sur la grille de 24.
+pub const FULL: &str = "M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6";
+pub const UNFULL: &str = "M9 3v6H3M21 9h-6V3M15 21v-6h6M3 15h6v6";
+
 /// Un masque de couverture carre : son cote en px et ses valeurs (0..255).
 pub type MaskPx = (i32, Vec<u8>);
 

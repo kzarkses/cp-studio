@@ -50,8 +50,11 @@ opt-level = 3
 [profile.dev.package.cp_gfx]
 opt-level = 3
 
+# Scope repeint des millions de pixels par image ; les verifications que la
+# bibliotheque standard ajoute a chaque tranche coutaient quatre fois le dessin.
 [profile.dev.package.cp_scope]
 opt-level = 3
+debug-assertions = false
 
 [profile.dev.package.cp_ui]
 opt-level = 3

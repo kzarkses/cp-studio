@@ -544,3 +544,33 @@ fn les_coins_en_cache_rendent_le_rectangle_arrondi() {
     // Le chemin rapide a bien servi.
     assert!(fast_hits > 150, "{fast_hits}");
 }
+
+#[test]
+fn les_pixels_d_un_dessin_restent_dans_le_decoupage() {
+    let mut s = Surface::new(20, 10);
+    let mut k = Scratch::default();
+    let mut cv = Canvas::new(&mut s, &mut k);
+    cv.push_origin(4.0, 2.0);
+    cv.push_clip(1.0, 1.0, 6.0, 4.0);
+    {
+        let mut p = cv.pixels();
+        assert_eq!(p.bounds(), IRect::new(1, 1, 6, 4));
+        assert!(p.row(0, 20, 0).is_none());
+        assert!(p.row(7, 20, 2).is_none());
+        for y in -5..20 {
+            if let Some((x, row)) = p.row(-10, 30, y) {
+                assert_eq!((x, row.len()), (1, 6));
+                row.fill(rgb(255, 0, 0).premul());
+            }
+        }
+    }
+    cv.pop_clip();
+    cv.pop_origin();
+    let red = rgb(255, 0, 0).premul();
+    for y in 0..10 {
+        for x in 0..20 {
+            let inside = (5..11).contains(&x) && (3..7).contains(&y);
+            assert_eq!(s.get(x, y), if inside { red } else { 0 }, "{x},{y}");
+        }
+    }
+}

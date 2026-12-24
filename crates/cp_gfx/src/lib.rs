@@ -1159,6 +1159,63 @@ impl<'a> Canvas<'a> {
     pub fn origin(&self) -> (f32, f32) {
         (self.ox, self.oy)
     }
+
+    /// Les pixels sous le dessin, pour une vue qui ecrit les siens (une
+    /// image qui defile, une trace lumineuse) sans passer par une image de
+    /// plus. Le decoupage reste a respecter ([`Pixels::row`] le fait).
+    pub fn pixels(&mut self) -> Pixels<'_> {
+        Pixels {
+            stride: self.s.w.max(0) as usize,
+            px: &mut self.s.px,
+            clip: self.clip,
+            ox: self.ox.round() as i32,
+            oy: self.oy.round() as i32,
+        }
+    }
+}
+
+/// Les pixels d'une surface, premultiplies ([`Canvas::pixels`]).
+pub struct Pixels<'a> {
+    pub px: &'a mut [u32],
+    /// Les pixels d'une ligne de la surface.
+    pub stride: usize,
+    /// Ou l'on a le droit d'ecrire, en coordonnees de surface.
+    pub clip: IRect,
+    /// L'origine du dessin, au pixel.
+    pub ox: i32,
+    pub oy: i32,
+}
+
+impl Pixels<'_> {
+    /// Le decoupage, en coordonnees du dessin.
+    pub fn bounds(&self) -> IRect {
+        IRect::new(
+            self.clip.x - self.ox,
+            self.clip.y - self.oy,
+            self.clip.w,
+            self.clip.h,
+        )
+    }
+
+    /// Les pixels de la ligne `y`, de `x0` a `x1` (exclu), coupes au
+    /// decoupage, et l'abscisse du premier. `None` : rien n'y est visible.
+    #[inline]
+    pub fn row(&mut self, x0: i32, x1: i32, y: i32) -> Option<(i32, &mut [u32])> {
+        let sy = y + self.oy;
+        if sy < self.clip.y || sy >= self.clip.bottom() {
+            return None;
+        }
+        let a = (x0 + self.ox).max(self.clip.x);
+        let b = (x1 + self.ox).min(self.clip.right());
+        if a >= b {
+            return None;
+        }
+        let row = sy as usize * self.stride;
+        Some((
+            a - self.ox,
+            &mut self.px[row + a as usize..row + b as usize],
+        ))
+    }
 }
 
 #[cfg(test)]
