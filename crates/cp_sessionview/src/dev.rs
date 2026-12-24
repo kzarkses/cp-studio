@@ -44,8 +44,11 @@ pub struct KeyRow {
     pub color: Color,
     /// Ce que l'autre piste bouge (« Volume »).
     pub what: String,
-    /// Combien, -1..1.
+    /// Combien, -1..1, et comment on le lit (« -21 dB »).
     pub amount: f64,
+    pub text: String,
+    /// On n'entend que ce qu'il ecoute : l'oreille s'allume.
+    pub listen: bool,
     /// Le bouton qu'elle pousse (son parametre) et de combien (0..1).
     pub push: Option<(usize, f64)>,
     /// Ou elle en est, 0..1, relu a chaque image.

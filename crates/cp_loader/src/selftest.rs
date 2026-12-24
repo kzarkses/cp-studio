@@ -3415,6 +3415,11 @@ impl SelfTest {
                     .unwrap_or_default();
                 let ok = |k: &str| st.split_whitespace().any(|w| w == format!("{k}=1"));
                 self.say(
+                    ok("ear"),
+                    "Session : l'oreille fait entendre la source, fermer le panneau la coupe ; le sens se retourne"
+                        .to_string(),
+                );
+                self.say(
                     ok("gone") && ok("back"),
                     format!(
                         "Session : ne plus ecouter retire la cle et son envoi, un seul Ctrl+Z rend tout ; {st}"

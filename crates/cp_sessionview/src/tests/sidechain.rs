@@ -107,6 +107,8 @@ fn world(e: &mut Null) -> (Session, Vec<Strip>) {
         color: KICK,
         what: "Volume".into(),
         amount: 0.7,
+        text: "-21 dB".into(),
+        listen: false,
         push: None,
         level: 0.6,
     });
@@ -117,6 +119,8 @@ fn world(e: &mut Null) -> (Session, Vec<Strip>) {
         color: KICK,
         what: "Cutoff".into(),
         amount: 0.4,
+        text: "+40%".into(),
+        listen: false,
         push: Some((0, 0.4)),
         level: 0.3,
     });
@@ -657,6 +661,58 @@ fn les_colonnes_etroites_et_larges() {
     }
     v.col_w = 170.0;
     b.shot(&mut v, &ses, &strips, 48_000, "sc_9_large");
+}
+
+/// On n'entend que ce que l'effet ecoute : l'oreille s'allume dans la tranche
+/// et dans le panneau. Et un volume a l'envers, qui attend le coup.
+#[test]
+fn l_oreille_se_voit_de_la_tranche() {
+    let mut b = bench(760, 660);
+    let (_e, ses, mut strips, mut v) = ready(&mut b);
+    let th = b.th.clone();
+    let (x, y, w, _) = v.dev_rect(&th, 1, 1).unwrap();
+    let l = v.layout(&th, 760.0, 660.0);
+    b.draw(&mut v, &ses, &strips, 48_000);
+    let was = b.s.px.clone();
+    if let Some(q) = strips[1].fx[1].key.as_mut() {
+        q.listen = true;
+    }
+    v.set_strips(&strips);
+    v.mark();
+    b.draw(&mut v, &ses, &strips, 48_000);
+    // Seule l'oreille change : en haut a droite de l'effet.
+    let mut n = 0;
+    for (i, (p, q)) in was.iter().zip(&b.s.px).enumerate() {
+        if p != q {
+            let (px, py) = ((i % 760) as f32, (i / 760) as f32);
+            assert!(px >= x + w - 24.0 * l.s && px <= x + w, "{px} {py}");
+            assert!(py >= y && py <= y + 24.0 * l.s, "{px} {py}");
+            n += 1;
+        }
+    }
+    assert!(n > 60, "{n}");
+    let heard = kicks();
+    let bar = Bar {
+        heard: &heard,
+        beats: 4.0,
+        secs: 2.0,
+        head: Some(0.4),
+    };
+    let mut set = key(1, -0.7);
+    set.listen = true;
+    v.open_pop(Pop::key_panel(
+        4,
+        panel(
+            "Compressor",
+            ear::house_panel(Kind::Compressor, &set, 0.0, &bar),
+            false,
+        ),
+        x + w + 6.0 * l.s,
+        x - 6.0 * l.s,
+        y,
+    ));
+    v.pop_from = Some(Hit::Strip(1, Part::FxKey(1)));
+    b.shot(&mut v, &ses, &strips, 48_000, "sc_10_oreille");
 }
 
 /// L'infobulle d'un panneau ouvert, et plus rien quand on le quitte.

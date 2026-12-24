@@ -1166,7 +1166,10 @@ impl View {
                     "Click: open · Ctrl+click: bypass · Alt+click: remove · drag: move (Ctrl: copy) · right-click: menu".into()
                 }
                 Part::FxFold(_) => "Fold or open its knobs".into(),
-                Part::FxEar(k) => match strips.get(c)?.fx.get(k)?.key {
+                Part::FxEar(k) => match &strips.get(c)?.fx.get(k)?.key {
+                    Some(q) if q.listen => {
+                        "You only hear what it listens to: open its panel, close it to stop".into()
+                    }
                     Some(_) => "What it listens to".into(),
                     None => "Sidechain: listen to another track (or drop its Send here)".into(),
                 },
@@ -1182,10 +1185,8 @@ impl View {
                 Part::FxKey(k) => {
                     let q = strips.get(c)?.fx.get(k)?.key.as_ref()?;
                     format!(
-                        "{} → {} {:.0} %\nClick: settings · drag: how much (Shift: fine) · Alt+click: stop listening",
-                        q.name,
-                        q.what,
-                        q.amount * 100.0
+                        "{} → {} {}\nClick: settings · drag: how much (Shift: fine) · Alt+click: stop listening",
+                        q.name, q.what, q.text
                     )
                 }
                 Part::FxEmpty | Part::FxRest => "Add an effect".into(),

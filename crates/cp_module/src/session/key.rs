@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 use cp_fxc::house::Kind;
 use cp_fxc::key::{self, Field};
-use cp_sessionview::ear::{self, Bar, Follow, Heard, KeyEdit, KeySet};
+use cp_sessionview::ear::{self, Bar, Follow, Heard, KeyEdit, KeySet, Span};
 use cp_sessionview::route::{self, Arrive, Room};
 use cp_sessionview::{Ears, FxRow, Hit, KeyRow, Part, SendRow, db_of, dev, vol_of};
 use cp_sys::fxc::Tk;
@@ -355,11 +355,14 @@ fn room(r: &Reaper, a: Tk, b: Tk, fx: usize, ws: &[Wire]) -> Room {
     }
 }
 
-/// `a` arrive sur une paire a elle de `b`. Rend la paire.
-fn wire(r: &Reaper, a: Tk, b: Tk, fx: usize) -> Option<i32> {
+/// `a` arrive sur une paire a elle de `b`. Rend la paire, et l'envoi s'il
+/// vient de naitre.
+fn wire(r: &Reaper, a: Tk, b: Tk, fx: usize) -> Option<(i32, Option<usize>)> {
     let plan = route::key_plan(&room(r, a, b, fx, &wires(r)))?;
+    let mut new = None;
     if plan.reuse.is_none() {
         let i = r.xc_send_add(a, b)?;
+        new = Some(i);
         for (k, v) in [
             (c"I_SRCCHAN", route::KEY_SRC),
             (c"I_DSTCHAN", plan.pair),
@@ -376,13 +379,18 @@ fn wire(r: &Reaper, a: Tk, b: Tk, fx: usize) -> Option<i32> {
     if let Some(n) = plan.main {
         r.xc_set_track_value(b, "C_MAINSEND_NCH", f64::from(n));
     }
-    Some(plan.pair)
+    Some((plan.pair, new))
 }
 
-fn put_pins(r: &Reaper, t: Tk, fx: usize, pair: i32) {
+/// Les entrees 3 et 4 de l'effet sur sa paire, RELUES : un exemplaire pose
+/// avant qu'il sache ecouter peut n'en avoir garde que deux.
+fn put_pins(r: &Reaper, t: Tk, fx: usize, pair: i32) -> bool {
     for (pin, mask) in route::pins_on(pair) {
         r.xc_fx_set_pin(t, fx, false, pin, mask);
     }
+    route::pins_on(pair)
+        .iter()
+        .all(|(pin, mask)| r.xc_fx_pin(t, fx, false, *pin) == Some(*mask))
 }
 
 fn put_acs(r: &Reaper, t: Tk, fx: usize, p: usize, what: &str, v: f64) {
@@ -501,12 +509,18 @@ impl App {
         if ears == Ears::House && set.is_none() {
             return false;
         }
-        let Some(pair) = wire(&r, a, b, fx) else {
+        let Some((pair, new)) = wire(&r, a, b, fx) else {
             return false;
         };
+        if ears != Ears::Follow && !put_pins(&r, b, fx, pair) {
+            // Il n'entendrait rien : rien ne reste derriere.
+            if let Some(i) = new {
+                r.xc_send_remove(a, i);
+            }
+            return false;
+        }
         match (ears, kind, set) {
             (Ears::House, Some(k), Some(set)) => {
-                put_pins(&r, b, fx, pair);
                 let fresh = set.target == 0;
                 let to = aim.map_or(set.target.max(1), |i| i + 1);
                 if fresh {
@@ -517,7 +531,7 @@ impl App {
                     self.key_target(b, fx, k, to);
                 }
             }
-            (Ears::Pins, ..) => put_pins(&r, b, fx, pair),
+            (Ears::Pins, ..) => {}
             _ => match old {
                 // (Une copie peut arriver sans sa modulation : elle repart de
                 // ses valeurs de depart.)
@@ -722,18 +736,22 @@ impl App {
             How::House(k) => {
                 if let Some(s) = key_set(&r, t, d.fx, k) {
                     row.what = s.aim(k).map_or("", |a| a.name).to_string();
-                    row.amount = s.amount;
+                    row.amount = s.shown(k);
+                    row.text = s.text(k);
                     row.push = s.push(k);
+                    row.listen = s.listen;
                 }
             }
             How::Pins => {
                 let vol = first.map_or(0.0, |s| r.xc_send_get(s.t, s.i, c"D_VOL"));
                 row.what = "Sidechain".into();
                 row.amount = route::vol_v(db_of(vol));
+                row.text = route::db_text(db_of(vol));
             }
             How::Follow(p) => {
                 row.what = r.xc_param_name(t, d.fx, p);
                 row.amount = self.follow_read(t, d.fx, p).amount;
+                row.text = format!("{:+.0}%", row.amount * 100.0);
             }
         }
         row
@@ -935,7 +953,15 @@ impl App {
         });
         self.ses_strips(true);
         if !ok {
-            self.ses_say("No sidechain");
+            // Un des notres, charge avant de savoir ecouter.
+            let old = d.kind.is_some_and(|k| {
+                key::param(k, Field::Target).is_some() && key_set(&r, b, d.fx, k).is_none()
+            });
+            self.ses_say(if old {
+                "Old version of this effect: reopen the project"
+            } else {
+                "No sidechain"
+            });
         }
         ok
     }
@@ -1061,10 +1087,13 @@ impl App {
     // Regler
     // -----------------------------------------------------------------------
 
+    /// (Combien se dit dans le sens qu'on entend, [`KeySet::shown`].)
     fn key_edit(&self, t: Tk, fx: usize, q: &KeyAt, e: KeyEdit) {
         let r = self.r;
         match (q.how, e) {
             (How::House(k), KeyEdit::Amount(a)) => {
+                let s = key_set(&r, t, fx, k).and_then(|s| s.aim(k));
+                let a = a * s.map_or(1.0, ear::sense);
                 put_key(&r, t, fx, k, Field::Amount, a * 100.0);
             }
             (How::House(k), KeyEdit::Attack(ms)) => put_key(&r, t, fx, k, Field::Attack, ms),
@@ -1377,17 +1406,15 @@ impl App {
         };
         let r = self.r;
         let how = d.key.as_ref().map(|q| q.how);
-        // Un bouton a deux sens ?
-        let two = match how {
-            Some(How::House(q)) => key_set(&r, t, d.fx, q)
-                .and_then(|s| s.aim(q))
-                .is_some_and(|a| ear::two_sided(a.aim)),
-            Some(How::Follow(_)) => true,
-            _ => false,
+        // Ce que couvre son bouton Amount.
+        let span = match how {
+            Some(How::House(q)) => key_set(&r, t, d.fx, q).map_or(Span::One(false), |s| s.span(q)),
+            Some(How::Follow(_)) => Span::Two,
+            _ => Span::One(false),
         };
         match k {
             KeyOut::Knob { i, v, done } => {
-                self.key_edits(col, shown, &[ear::knob_edit(i, v, two)], done);
+                self.key_edits(col, shown, &[ear::knob_edit(i, v, span)], done);
             }
             KeyOut::Point {
                 amount,
@@ -1395,10 +1422,24 @@ impl App {
                 done,
             } => {
                 let e = [
-                    ear::knob_edit(0, amount, two),
-                    ear::knob_edit(2, release, two),
+                    ear::knob_edit(0, amount, span),
+                    ear::knob_edit(2, release, span),
                 ];
                 self.key_edits(col, shown, &e, done);
+            }
+            KeyOut::Flip => {
+                let q = d.key.as_ref();
+                let a = q.and_then(|q| match q.how {
+                    How::House(k) => key_set(&r, t, d.fx, k).map(|s| s.shown(k)),
+                    How::Follow(p) => Some(self.follow_read(t, d.fx, p).amount),
+                    How::Pins => None,
+                });
+                if let (Some(q), Some(a)) = (q, a) {
+                    r.xc_undo("CP Session: flip sidechain", || {
+                        self.key_edit(t, d.fx, q, KeyEdit::Amount(-a));
+                    });
+                    self.key_touch(col, shown);
+                }
             }
             KeyOut::Listen(on) => {
                 if let Some(How::House(q)) = how {
@@ -1640,6 +1681,17 @@ impl App {
             let How::Follow(p) = q.how else { return None };
             Some((r.xc_get(t, d.fx, p) - q.rest).abs())
         });
+        // Le panneau : l'oreille, puis il se ferme et elle se coupe ; le sens
+        // retourne, et rendu.
+        self.ses_key_open(cb, 0, false);
+        self.ses_key_out(Out::Key(KeyOut::Listen(true)));
+        let heard = set(bass, 0).is_some_and(|s| s.listen);
+        self.ses_key_out(Out::Key(KeyOut::Flip));
+        let flip = set(bass, 0).is_some_and(|s| s.amount < 0.0);
+        self.ses_key_out(Out::Key(KeyOut::Flip));
+        self.ses.view.pop = None;
+        self.ses_key_close();
+        let ear = heard && flip && set(bass, 0).is_some_and(|s| !s.listen && s.amount > 0.0);
         // Retirer : la cle, puis l'envoi, puisque personne d'autre n'ecoute.
         self.ses_act(Act::KeyRemove { col: cb, fx: 0 });
         let label = r.xc_undo_label();
@@ -1672,7 +1724,8 @@ impl App {
         self.ses_act(Act::SendRemove { col: ck, k: 0 });
         let cut = sends(bass).is_empty() && set(bass, 0).is_some_and(|s| s.target == 0);
         format!(
-            "key gone={} back={} kept={} freed={} knob={} cut={} level={lev:.3} moved={:.3} | undo=« {label} » {was:.3}",
+            "key ear={} gone={} back={} kept={} freed={} knob={} cut={} level={lev:.3} moved={:.3} | undo=« {label} » {was:.3}",
+            bit(ear),
             bit(gone),
             bit(back),
             bit(kept),

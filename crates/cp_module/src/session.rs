@@ -2820,6 +2820,7 @@ impl App {
             "Send or output, drag onto an effect: it listens (sidechain)",
             "Send or output, drag onto +: a compressor that ducks",
             "Under an effect, drag: how much; Alt+click: stop listening",
+            "In its panel, Ctrl+click Amount: the other way",
             "Wheel: scenes; Alt: columns; Shift, Ctrl: zoom",
             "Arrows: choose a cell; Enter: launch; Shift+Enter: scene and next",
             "Ctrl+Enter: scene, keep the others; Delete: erase; Ctrl+Z: restore",

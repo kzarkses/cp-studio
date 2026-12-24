@@ -55,20 +55,53 @@ impl KeySet {
         key::targets(kind).get(self.target.checked_sub(1)?)
     }
 
+    /// Combien, comme l'ecran le dit : un reglage qui descend est negatif,
+    /// quel que soit le sens de depart de sa cible (le Rate du Bitcrusher).
+    pub fn shown(&self, kind: Kind) -> f64 {
+        self.aim(kind).map_or(1.0, sense) * self.amount
+    }
+
     /// Le bouton qu'elle pousse et de combien, sens compris.
     pub fn push(&self, kind: Kind) -> Option<(usize, f64)> {
-        let t = self.aim(kind)?;
-        match t.aim {
-            Aim::Param(p) => Some((p, t.sign * self.amount)),
+        match self.aim(kind)?.aim {
+            Aim::Param(p) => Some((p, self.shown(kind))),
             _ => None,
         }
     }
+
+    /// Ce que couvre son bouton Amount.
+    pub fn span(&self, kind: Kind) -> Span {
+        match self.aim(kind) {
+            Some(t) if !two_sided(t.aim) => Span::One(self.amount < 0.0),
+            _ => Span::Two,
+        }
+    }
+
+    /// Ce qu'on en lit (« -21 dB », « Opens 70% »).
+    pub fn text(&self, kind: Kind) -> String {
+        amount_text(self.shown(kind), self.aim(kind).map(|t| t.aim))
+    }
 }
 
-/// Un reglage qu'on pousse des deux cotes (un curseur) ; les autres (le
-/// volume, la queue, l'ouverture) n'ont qu'un sens.
+/// De ce que l'ecran montre a ce que garde le curseur, et retour.
+pub fn sense(t: &Target) -> f64 {
+    if two_sided(t.aim) { t.sign } else { 1.0 }
+}
+
+/// Un reglage qu'on pousse des deux cotes (un curseur). Les autres (le
+/// volume, la queue, l'ouverture) ont un sens, qu'on retourne : a l'envers,
+/// le son attend en bas et l'autre piste l'ouvre.
 pub fn two_sided(a: Aim) -> bool {
     matches!(a, Aim::Param(_))
+}
+
+/// Ce que couvre un bouton Amount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    /// -1..1, zero au milieu.
+    Two,
+    /// 0..1 ; vrai : a l'envers. Tirer ne le retourne jamais.
+    One(bool),
 }
 
 const ATT: (f64, f64) = (0.1, 100.0);
@@ -93,15 +126,17 @@ pub enum KeyEdit {
 }
 
 /// Le bouton `i` du panneau (Amount, Attack, Release) mis a `v` (0..1).
-pub fn knob_edit(i: usize, v: f64, two_sided: bool) -> KeyEdit {
-    match i {
-        0 if two_sided => {
+pub fn knob_edit(i: usize, v: f64, span: Span) -> KeyEdit {
+    match (i, span) {
+        (0, Span::Two) => {
             // Au milieu a un pour cent pres : zero.
             let a = (v * 2.0 - 1.0).clamp(-1.0, 1.0);
             KeyEdit::Amount(if a.abs() < 0.01 { 0.0 } else { a })
         }
-        0 => KeyEdit::Amount(v.clamp(0.0, 1.0)),
-        1 => KeyEdit::Attack(log_ms(v, ATT)),
+        (0, Span::One(false)) => KeyEdit::Amount(v.clamp(0.0, 1.0)),
+        // (Jamais tout a fait zero : le sens s'y perdrait.)
+        (0, Span::One(true)) => KeyEdit::Amount(-v.clamp(0.01, 1.0)),
+        (1, _) => KeyEdit::Attack(log_ms(v, ATT)),
         _ => KeyEdit::Release(log_ms(v, REL)),
     }
 }
@@ -120,9 +155,11 @@ fn ms_text(ms: f64) -> String {
 
 fn amount_text(a: f64, aim: Option<Aim>) -> String {
     match aim {
-        Some(Aim::Volume) => format!("{:.0} dB", -(a.abs() * 30.0).round()),
-        Some(Aim::Wet) => format!("{:.0}%", -(a.abs() * 100.0).round()),
-        Some(Aim::Opens) => format!("{:.0}%", a.abs() * 100.0),
+        Some(Aim::Volume | Aim::Wet) if a < 0.0 => format!("Opens {:.0}%", -a * 100.0),
+        Some(Aim::Opens) if a < 0.0 => format!("Closes {:.0}%", -a * 100.0),
+        Some(Aim::Volume) => format!("{:.0} dB", -(a * 30.0).round()),
+        Some(Aim::Wet) => format!("{:.0}%", -(a * 100.0).round()),
+        Some(Aim::Opens) => format!("{:.0}%", a * 100.0),
         _ => format!("{:+.0}%", a * 100.0),
     }
     .replace("-0", "0")
@@ -136,6 +173,7 @@ fn knobs(a: f64, a0: f64, aim: Option<Aim>, att: (f64, f64), rel: (f64, f64)) ->
         v: log_v(ms, r),
         def: log_v(def, r),
         bip: false,
+        flip: false,
         text: ms_text(ms),
     };
     vec![
@@ -144,6 +182,7 @@ fn knobs(a: f64, a0: f64, aim: Option<Aim>, att: (f64, f64), rel: (f64, f64)) ->
             v: place(a),
             def: place(a0),
             bip,
+            flip: true,
             text: amount_text(a, aim),
         },
         time("Attack", att, ATT),
@@ -245,10 +284,18 @@ pub fn follow(heard: &[f32], bar_s: f64, attack: f64, release: f64) -> Vec<f32> 
 pub enum Curve {
     /// Un reglage, de sa place `base`, pousse de `by`.
     Knob { base: f64, by: f64 },
-    /// Le son qui baisse.
+    /// Le son qui s'efface sur le coup.
     Down(f64),
-    /// Il s'ouvre.
-    Up(f64),
+    /// Le son qui attend en bas (1 - `a`), et s'ouvre sur le coup.
+    Opens(f64),
+    /// Le gate a l'envers : il se ferme sur le coup.
+    Closes(f64),
+}
+
+/// Ou en est une ouverture : grande ouverte des les deux tiers du niveau (le
+/// son la calcule ainsi, `CP_FC_Key.jsfx-inc`).
+fn open_at(e: f64) -> f64 {
+    (1.6 * e).min(1.0)
 }
 
 /// La mesure du moment.
@@ -272,7 +319,8 @@ impl Bar<'_> {
                 let y = match curve {
                     Curve::Knob { base, by } => base + by * e,
                     Curve::Down(a) => 1.0 - a * e,
-                    Curve::Up(a) => a * e,
+                    Curve::Opens(a) => 1.0 - a * (1.0 - open_at(e)),
+                    Curve::Closes(a) => 1.0 - a * open_at(e),
                 };
                 y.clamp(0.0, 1.0) as f32
             })
@@ -285,8 +333,13 @@ impl Bar<'_> {
         if env.get(pk).copied().unwrap_or(0.0) < 0.3 {
             pk = top(&env);
         }
+        // (Une ouverture ne redescend que sous les deux tiers.)
+        let half = match curve {
+            Curve::Opens(_) | Curve::Closes(_) => 0.36,
+            _ => 0.6,
+        };
         let mut at = pk;
-        while at + 1 < env.len() && env[at] > env[pk] * 0.6 && at < pk + BINS / 4 {
+        while at + 1 < env.len() && env[at] > env[pk] * half && at < pk + BINS / 4 {
             at += 1;
         }
         KeyPlot {
@@ -297,7 +350,7 @@ impl Bar<'_> {
             heard,
             reacts,
             head: self.head,
-            up: !matches!(curve, Curve::Down(_)),
+            up: matches!(curve, Curve::Knob { .. }),
         }
     }
 }
@@ -312,10 +365,12 @@ pub fn house_panel(kind: Kind, k: &KeySet, base: f64, bar: &Bar<'_>) -> KeyData 
     let curve = match aim.map(|t| t.aim) {
         Some(Aim::Param(_)) => Curve::Knob {
             base,
-            by: aim.map_or(1.0, |t| t.sign) * k.amount,
+            by: k.shown(kind),
         },
-        Some(Aim::Opens) => Curve::Up(k.amount.abs()),
-        _ => Curve::Down(k.amount.abs()),
+        Some(Aim::Opens) if k.amount < 0.0 => Curve::Closes(-k.amount),
+        Some(Aim::Opens) => Curve::Opens(k.amount),
+        _ if k.amount < 0.0 => Curve::Opens(-k.amount),
+        _ => Curve::Down(k.amount),
     };
     KeyData {
         listen: Some(k.listen),
@@ -326,8 +381,8 @@ pub fn house_panel(kind: Kind, k: &KeySet, base: f64, bar: &Bar<'_>) -> KeyData 
             .collect(),
         mv: k.target.checked_sub(1),
         knobs: knobs(
-            k.amount,
-            key::amount0(kind) / 100.0,
+            k.shown(kind),
+            aim.map_or(1.0, sense) * key::amount0(kind) / 100.0,
             aim.map(|t| t.aim),
             (k.attack, ATT0),
             (k.release, REL0),
@@ -386,6 +441,7 @@ pub fn pins_panel(vol: f64, name: &str) -> KeyData {
             v: vol_v(db),
             def: vol_v(0.0),
             bip: false,
+            flip: false,
             text: db_text(v_db(vol_v(db))),
         }],
         open: Some(format!("Open {name}")),
@@ -639,16 +695,67 @@ mod tests {
     #[test]
     fn a_knob_goes_there_and_back() {
         for (i, v) in [(1, 0.0), (1, 0.37), (2, 1.0), (2, 0.5)] {
-            let (ms, r) = match knob_edit(i, v, true) {
+            let (ms, r) = match knob_edit(i, v, Span::Two) {
                 KeyEdit::Attack(m) => (m, ATT),
                 KeyEdit::Release(m) => (m, REL),
                 KeyEdit::Amount(_) => unreachable!(),
             };
             assert!((log_v(ms, r) - v).abs() < 1e-9);
         }
-        assert_eq!(knob_edit(0, 0.25, true), KeyEdit::Amount(-0.5));
-        assert_eq!(knob_edit(0, 0.503, true), KeyEdit::Amount(0.0));
-        assert_eq!(knob_edit(0, 0.25, false), KeyEdit::Amount(0.25));
+        assert_eq!(knob_edit(0, 0.25, Span::Two), KeyEdit::Amount(-0.5));
+        assert_eq!(knob_edit(0, 0.503, Span::Two), KeyEdit::Amount(0.0));
+        let one = |v, back| knob_edit(0, v, Span::One(back));
+        assert_eq!(one(0.25, false), KeyEdit::Amount(0.25));
+        // A l'envers il le reste, meme tire tout en bas.
+        assert_eq!(one(0.25, true), KeyEdit::Amount(-0.25));
+        assert_eq!(one(0.0, true), KeyEdit::Amount(-0.01));
+    }
+
+    /// L'ecran dit le sens qu'on entend, quel que soit celui de la cible.
+    #[test]
+    fn what_goes_down_reads_down() {
+        let h = Heard::default();
+        let bar = Bar {
+            heard: &h,
+            beats: 4.0,
+            secs: 2.0,
+            head: None,
+        };
+        // Le Rate du Bitcrusher descend : l'arc, le texte et le dessin aussi.
+        let k = set(1, 0.6);
+        assert_eq!(k.push(Kind::Bitcrusher), Some((1, -0.6)));
+        let d = house_panel(Kind::Bitcrusher, &k, 0.9, &bar);
+        assert_eq!(d.knobs[0].text, "-60%");
+        assert!((d.knobs[0].v - 0.2).abs() < 1e-9 && d.knobs[0].v == d.knobs[0].def);
+        let p = d.plot.unwrap();
+        assert!(p.up && p.reacts[0] < p.reacts[31]);
+        // Le volume a l'envers : il attend en bas, le coup l'ouvre, jamais
+        // plus haut que le reglage.
+        let k = set(1, -0.7);
+        assert_eq!(k.span(Kind::Compressor), Span::One(true));
+        let d = house_panel(Kind::Compressor, &k, 0.0, &bar);
+        assert_eq!(d.knobs[0].text, "Opens 70%");
+        assert!((d.knobs[0].v - 0.7).abs() < 1e-9 && d.knobs[0].flip);
+        let p = d.plot.unwrap();
+        assert!(p.reacts[0] > 0.9 && p.reacts[31] < 0.5);
+        assert!(p.reacts.iter().all(|v| (0.29..=1.0).contains(v)));
+        // Le gate : ouvert par le coup, ou ferme par lui.
+        let r = |a| house_panel(Kind::Gate, &set(1, a), 0.0, &bar);
+        assert_eq!(r(1.0).knobs[0].text, "100%");
+        assert!(r(1.0).plot.unwrap().reacts[0] > 0.9);
+        assert_eq!(r(-1.0).knobs[0].text, "Closes 100%");
+        assert!(r(-1.0).plot.unwrap().reacts[0] < 0.1);
+    }
+
+    /// La premiere cible d'un effet est un de ses boutons : l'arc se voit.
+    #[test]
+    fn the_first_target_shows_on_a_knob() {
+        for kind in cp_fxc::house::ALL {
+            if let Some(Aim::Param(p)) = key::targets(kind).first().map(|t| t.aim) {
+                let d = crate::dev::dials(kind, &|p| kind.norm_default(p));
+                assert!(d.iter().any(|q| q.p == p), "{kind:?}");
+            }
+        }
     }
 
     #[test]

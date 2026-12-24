@@ -37,6 +37,7 @@ fn knob(label: &'static str, v: f64, def: f64) -> KeyKnob {
         v,
         def,
         bip: false,
+        flip: label == "Amount",
         text: format!("{v:.2}"),
     }
 }
@@ -227,6 +228,27 @@ fn a_knob_turns_like_everywhere() {
     assert!((v - 0.71).abs() < 1e-6 && done, "{v}");
     assert!(!p.holding());
     assert_eq!(at(p.event(&down((x, y), true))), (0.5, true));
+}
+
+/// Ctrl+clic sur Amount, ou sur le dessin : l'autre sens, sans rien tirer.
+#[test]
+fn ctrl_click_goes_the_other_way() {
+    let mut b = bench();
+    let mut p = Pop::key_panel(1, data(3), 100.0, 90.0, 40.0);
+    b.lay(&mut p);
+    for (h, out) in [
+        (Hit::Knob(0), Some(Out::Key(KeyOut::Flip))),
+        (Hit::Plot, Some(Out::Key(KeyOut::Flip))),
+        (Hit::Knob(1), None),
+    ] {
+        let c = center(&p, h);
+        let mut e = down(c, false);
+        if let Ev::Down { mods, .. } = &mut e {
+            mods.ctrl = true;
+        }
+        assert_eq!(p.event(&e), out, "{h:?}");
+        p.event(&up(c.0, c.1));
+    }
 }
 
 /// Le point du dessin : un creux se tire vers le bas, une montee vers le

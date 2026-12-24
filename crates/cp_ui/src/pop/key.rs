@@ -42,6 +42,8 @@ pub struct KeyKnob {
     pub def: f64,
     /// L'arc part du milieu (un reglage des deux cotes).
     pub bip: bool,
+    /// Ctrl+clic le retourne ([`KeyOut::Flip`]).
+    pub flip: bool,
     pub text: String,
 }
 
@@ -105,6 +107,9 @@ pub enum KeyOut {
         release: f64,
         done: bool,
     },
+    /// L'autre sens : ce qu'elle poussait vers le bas monte, ce qui
+    /// s'effacait attend et s'ouvre.
+    Flip,
     Band(usize),
     From(usize),
     Open,
@@ -370,8 +375,14 @@ impl KeyPan {
                 (
                     40 + i as u32,
                     format!(
-                        "{} {} \u{00b7} drag, wheel (Shift: fine) \u{00b7} double-click: default",
-                        k.label, k.text
+                        "{} {} \u{00b7} drag, wheel (Shift: fine) \u{00b7} double-click: default{}",
+                        k.label,
+                        k.text,
+                        if k.flip {
+                            " \u{00b7} Ctrl+click: the other way"
+                        } else {
+                            ""
+                        }
                     ),
                 )
             }),
@@ -406,7 +417,9 @@ impl KeyPan {
                 self.hover = h;
                 (None, ch)
             }
-            Ev::Down { x, y, b, dbl, .. } => {
+            Ev::Down {
+                x, y, b, dbl, mods, ..
+            } => {
                 let h = self.hit_at(x, y);
                 if h == Hit::None {
                     return (Some(Out::Closed), false);
@@ -423,6 +436,9 @@ impl KeyPan {
                     Hit::Band(i) if self.d.hears != Some(i) => key(KeyOut::Band(i)),
                     Hit::From(i) if self.d.src != Some(i) => key(KeyOut::From(i)),
                     Hit::Open => key(KeyOut::Open),
+                    Hit::Knob(0) | Hit::Plot if mods.ctrl => (self.d.knobs.first())
+                        .is_some_and(|k| k.flip)
+                        .then_some(Out::Key(KeyOut::Flip)),
                     Hit::Knob(i) if dbl => {
                         let v = self.d.knobs.get(i).map_or(0.0, |k| k.def);
                         key(KeyOut::Knob { i, v, done: true })

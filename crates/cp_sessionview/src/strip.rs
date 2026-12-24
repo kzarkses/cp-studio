@@ -773,14 +773,32 @@ impl StripDraw<'_> {
         let r = (tx, y, tr - tx, head);
         self.put(cv, text, Role::Label, r, &f.name, ink(nc), Align::Left);
         if ear {
-            let c = if f.key.is_some() {
+            let ex = x + w - self.s(5.0) - z;
+            // On n'entend que ce qu'il ecoute : cela se voit d'ici, panneau
+            // ferme ou non.
+            let solo = f.key.as_ref().is_some_and(|q| q.listen);
+            if solo {
+                let m = self.s(3.0);
+                rrect(
+                    cv,
+                    ex - m,
+                    gy - m,
+                    z + 2.0 * m,
+                    z + 2.0 * m,
+                    rad,
+                    tk.c.accent,
+                );
+            }
+            let c = if solo {
+                tk.c.on_accent
+            } else if f.key.is_some() {
                 tk.c.value
             } else if self.hot(Part::FxEar(k)) || lit {
                 tk.c.bright
             } else {
                 tk.c.dim
             };
-            draw_ear(cv, icons, x + w - self.s(5.0) - z, gy, z, ink(c));
+            draw_ear(cv, icons, ex, gy, z, if solo { c } else { ink(c) });
         }
         // Les boutons.
         let key_h = if f.key.is_some() {
