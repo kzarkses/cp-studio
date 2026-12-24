@@ -30,7 +30,7 @@ use cp_sampler::{
     EXT_KEY, FX_ADD, FX_DESC, FX_FILE, Kit, P, PADS, flags, kid_from, note_name, param,
 };
 use cp_samplerview::{Act, Data, PadInfo, Phase, View};
-use cp_sys::audio::Audition;
+use cp_sys::audition::Audition;
 use cp_sys::fxc::Tk;
 use cp_sys::module::{AudioLoad, key_event};
 use cp_sys::reaper::Reaper;
@@ -106,7 +106,7 @@ pub(crate) struct SmPart {
     sel: usize,
     outs: Outs,
     waves: HashMap<String, Wave>,
-    aud: Option<Audition>,
+    aud: Audition,
     /// Le pad dont la note sonne (l'ecoute), et quand la couper si rien ne
     /// la relache.
     aud_pad: Option<usize>,
@@ -151,7 +151,7 @@ impl SmPart {
                 ..Default::default()
             },
             waves: HashMap::new(),
-            aud: None,
+            aud: Audition::default(),
             aud_pad: None,
             aud_off: None,
             flash: None,
@@ -872,22 +872,14 @@ impl App {
         } else {
             pad.get(P::Key)
         } as i32;
-        let r = self.r;
-        if self.smp.aud.is_none() {
-            self.smp.aud = Some(Audition::new(&r));
-        }
-        if let Some(a) = &mut self.smp.aud {
-            a.start(&r, &track, note, 0, 110);
-        }
+        self.smp.aud.start(&self.r, &track, note, 0, 110);
         self.smp.aud_pad = Some(i);
         // Une note jamais relachee (la souris perdue) se coupe seule.
         self.smp.aud_off = Some(Instant::now() + std::time::Duration::from_secs(20));
     }
 
     fn smp_audition_off(&mut self) {
-        if let Some(a) = &mut self.smp.aud {
-            a.stop();
-        }
+        self.smp.aud.stop();
         self.smp.aud_pad = None;
         self.smp.aud_off = None;
     }
@@ -1381,6 +1373,7 @@ impl App {
         if self.smp.ticks == 1 {
             install_jsfx(&self.r, &self.host);
         }
+        self.smp.aud.tick();
         if self.smp.aud_off.is_some_and(|t| Instant::now() >= t) {
             self.smp_audition_off();
         }

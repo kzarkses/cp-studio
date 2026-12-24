@@ -28,6 +28,7 @@
 pub use cp_abi as abi;
 
 pub mod audio;
+pub mod audition;
 pub mod clap;
 pub mod cores;
 pub mod dark;

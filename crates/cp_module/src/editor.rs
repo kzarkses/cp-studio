@@ -20,7 +20,7 @@ use cp_editview::cp_roll::{NAMES, Roll, SCALES, Scale};
 use cp_editview::keys::{self, Bind, KeyMap};
 use cp_editview::{Act, Audio, Cell, Clip, Colors, Ed, GRIDS, Hit, LiveNote, Midi, Rows};
 use cp_session::{Clip as SClip, Kind};
-use cp_sys::audio::Audition;
+use cp_sys::audition::Audition;
 use cp_sys::items::{EdEv, EdNote, ItemInfo};
 use cp_sys::module::key_event;
 use cp_sys::transport::play;
@@ -70,7 +70,7 @@ pub(crate) struct EPart {
     since_sync: u32,
     /// Le compteur de changements du projet a la derniere relecture.
     state_seen: i32,
-    aud: Option<Audition>,
+    aud: Audition,
     /// Une note entendue d'un coup (pas tenue) s'arrete a cette heure.
     aud_off: Option<Instant>,
     /// L'item a rouvrir (apres un rechargement du module).
@@ -145,7 +145,7 @@ impl EPart {
             last_sel: None,
             since_sync: 1000,
             state_seen: i32::MIN,
-            aud: None,
+            aud: Audition::default(),
             aud_off: None,
             pending: None,
             saved: String::new(),
@@ -890,19 +890,12 @@ impl App {
         else {
             return;
         };
-        if self.ed.aud.is_none() {
-            self.ed.aud = Some(Audition::new(&r));
-        }
-        if let Some(a) = &mut self.ed.aud {
-            a.start(&r, &track, pitch, chan, vel);
-        }
+        self.ed.aud.start(&r, &track, pitch, chan, vel);
         self.ed.aud_off = (!hold).then(|| Instant::now() + std::time::Duration::from_millis(300));
     }
 
     fn ed_audition_off(&mut self) {
-        if let Some(a) = &mut self.ed.aud {
-            a.stop();
-        }
+        self.ed.aud.stop();
         self.ed.aud_off = None;
     }
 
@@ -1166,6 +1159,7 @@ impl App {
 
     pub(crate) fn ed_tick(&mut self) {
         self.ed_flush();
+        self.ed.aud.tick();
         if let Some(t) = self.ed.aud_off {
             if Instant::now() >= t {
                 self.ed_audition_off();
@@ -1508,7 +1502,7 @@ impl App {
     /// Avant un rechargement : la fenetre reste au chargeur, l'item est retenu.
     pub(crate) fn ed_shutdown(&mut self) {
         self.ed_audition_off();
-        self.ed.aud = None;
+        self.ed.aud = Audition::default();
         let h = self.ed.win.as_ref().map_or(0, |w| w.hwnd.0);
         if let Some(w) = &self.ed.win {
             self.host.frames(w.hwnd, false);
