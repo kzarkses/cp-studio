@@ -51,8 +51,9 @@ pub fn seed_param(i: usize) -> usize {
 /// Les reglages d'un LFO neuf (normalises, dans l'ordre de [`SETTINGS`]) :
 /// un sinus allume, cale sur la mesure, bipolaire, sans lissage ni courbe.
 pub fn fresh_vals() -> [f64; SETTINGS] {
-    // La vitesse (1 Hz) d'un curseur `:log` 0,01..20 Hz.
-    let rate = (1.0f64 / 0.01).ln() / (20.0f64 / 0.01).ln();
+    // La vitesse (1 Hz) d'un curseur `:log` 0,01..20 Hz : au milieu
+    // (`jsfx::course`).
+    let rate = 0.5;
     // Les pas par defaut du JSFX (8255455 sur 2^24 - 1).
     let st = 8_255_455.0 / 16_777_215.0;
     [

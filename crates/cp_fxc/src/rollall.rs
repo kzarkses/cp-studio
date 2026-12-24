@@ -713,6 +713,9 @@ pub enum Law {
     Bins(usize),
     /// `n` valeurs entieres : la k-ieme s'ecrit `k / (n - 1)`.
     Steps(usize),
+    /// Les entiers de `lo` a `hi`, a leur place dans la course de REAPER (0 au
+    /// milieu, [`crate::jsfx::course`]).
+    Whole(i32, i32),
     /// `n` demi-tons entiers (`k / (n - 1)` vaut `st0 + k`) ; `abs` : une
     /// note (la gamme avec sa tonique), sinon un intervalle.
     Semis {
@@ -874,6 +877,11 @@ pub fn snap(law: Law, v: f64, lo: f64, hi: f64, musical: bool, ctx: &Ctx) -> f64
         Law::Steps(n) => {
             let d = n.max(2) as f64 - 1.0;
             let c: Vec<f64> = (0..n.max(2)).map(|k| k as f64 / d).collect();
+            pick(&c, v, lo, hi)
+        }
+        Law::Whole(a, b) => {
+            let u = crate::jsfx::course(f64::from(a), f64::from(b));
+            let c: Vec<f64> = (a..=b).map(|k| u.norm(f64::from(k))).collect();
             pick(&c, v, lo, hi)
         }
         Law::Semis { n, st0, abs } => {

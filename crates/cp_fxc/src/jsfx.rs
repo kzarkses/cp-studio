@@ -8,6 +8,25 @@
 //! maison, tout autre JSFX), et la loi de sa forme donne la valeur normalisee
 //! que REAPER parle.
 
+use crate::links::Unit;
+
+/// LA COURSE D'UN CURSEUR dans REAPER, de `lo` a `hi` (deja courbes par sa
+/// forme : ln pour `:log`).
+///
+/// ⚠ UNE COURSE A CHEVAL SUR ZERO A ZERO AU MILIEU, meme de travers : un gain
+/// de -24 a 12 dB rend 0,5 a 0 dB ; un `:log` de 0,05 a 5 rend 0,5 a 1
+/// (mesure le 2026-12-24 sur les 565 curseurs des effets maison et du
+/// sequenceur, `laws` de l'essai REAPER). La lire toute droite montrait un EQ
+/// a plat a -6 dB, et rendait un HI de 9 pour 7.
+pub fn course(lo: f64, hi: f64) -> Unit {
+    let mid = if lo.min(hi) < 0.0 && lo.max(hi) > 0.0 {
+        0.0
+    } else {
+        (lo + hi) / 2.0
+    };
+    Unit::new(lo, hi, mid)
+}
+
 /// La forme d'un curseur : elle courbe la valeur normalisee de REAPER.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -63,13 +82,16 @@ impl Slider {
         if (b - a).abs() < 1e-12 {
             return Some(0.0);
         }
-        Some(((x - a) / (b - a)).clamp(0.0, 1.0))
+        Some(course(a, b).norm(x))
     }
 
     /// La valeur (unites du JSFX) d'une valeur normalisee de REAPER.
     pub fn value(&self, n: f64) -> Option<f64> {
         let (a, b) = (self.warp(self.lo)?, self.warp(self.hi)?);
-        self.unwarp(a + n.clamp(0.0, 1.0) * (b - a))
+        if (b - a).abs() < 1e-12 {
+            return Some(self.lo);
+        }
+        self.unwarp(course(a, b).raw(n))
     }
 
     /// Le defaut, normalise.
@@ -202,18 +224,29 @@ mod tests {
             None,
             "une loi inconnue ne devine rien"
         );
-        // Lineaire : -6 dB sur -60..12.
-        assert!((sl[0].norm_default().unwrap() - 54.0 / 72.0).abs() < 1e-12);
+        // Zero au milieu : -6 dB sur -60..12.
+        assert!((sl[0].norm_default().unwrap() - 0.45).abs() < 1e-12);
+        assert!((sl[0].norm(0.0).unwrap() - 0.5).abs() < 1e-12);
+        assert!((sl[0].value(0.75).unwrap() - 6.0).abs() < 1e-12);
+        // Une vitesse en log : 1 Hz au milieu, meme de 0,01 a 20.
+        assert!((sl[3].norm_default().unwrap() - 0.5).abs() < 1e-12);
+        for s in &sl[..5] {
+            for k in 0..=20 {
+                let n = f64::from(k) / 20.0;
+                let back = s.norm(s.value(n).unwrap()).unwrap();
+                assert!((back - n).abs() < 1e-9, "{} {n} {back}", s.label);
+            }
+        }
     }
 
     #[test]
     fn the_shapes_follow_the_laws_the_module_reads_with() {
-        // Le module lit un LFO : rate_hz = 0,01 x 2000^n, slew = 2 n^2.
+        // Le module lit un LFO : sa vitesse par `migrate::lfo_hz`, slew = 2 n^2.
         let lfo = file("CP_Mod LFO.jsfx");
         let rate = param(&lfo, bank::rate(3), "").unwrap();
         assert_eq!(rate.shape, Shape::Log);
         let n = rate.norm_default().unwrap();
-        assert!((0.01 * 2000f64.powf(n) - rate.def).abs() < 1e-9, "{n}");
+        assert!((crate::migrate::lfo_hz(n) - rate.def).abs() < 1e-9, "{n}");
         assert!((rate.value(n).unwrap() - rate.def).abs() < 1e-9);
         let slew = param(&lfo, bank::slew(3), "").unwrap();
         assert_eq!(slew.shape, Shape::Sqr);

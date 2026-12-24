@@ -298,7 +298,7 @@ fn seq_world(j: &Js, knobs: &mut Vec<Cand>, lanes: &mut Vec<Lane>) {
         if !j.has(b + 21) {
             continue;
         }
-        let span = Law::Steps(((lane.max - lane.min).round() as usize + 1).max(2));
+        let span = Law::Whole(lane.min.round() as i32, lane.max.round() as i32);
         knobs.push(knob(b + 18, Law::Steps(101)));
         knobs.push(knob(b + 19, Law::Steps(101)));
         if lane.bools {

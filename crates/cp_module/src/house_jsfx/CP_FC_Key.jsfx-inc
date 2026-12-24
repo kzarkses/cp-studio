@@ -151,9 +151,17 @@ function key_hear() local(a, l, r, x) (
 // La place d'un reglage a la fin du pas : le curseur lisse, de sa valeur du
 // bloc d'avant a celle de ce bloc, et la cle par-dessus si elle le bouge (le
 // rang `k`). 100 % : toute la course, `lo`..`hi`, jamais au-dela.
+// ⚠ LA COURSE EST CELLE DU BOUTON : a cheval sur zero, REAPER met zero au
+// milieu (0 dB d'un -24..12) ; la cle avance donc de part et d'autre a deux
+// allures (`cp_fxc::jsfx::course`).
 function key_at(k, last, now, lo, hi) local(x) (
   x = last + (now - last) * key_fr;
-  key_cur == k ? max(lo, min(hi, x + key_v * (hi - lo))) : x;
+  key_cur == k ? (
+    lo < 0 && hi > 0 ? (
+      x = max(-1, min(1, (x < 0 ? -x / lo : x / hi) + 2 * key_v));
+      x < 0 ? -x * lo : x * hi;
+    ) : max(lo, min(hi, x + key_v * (hi - lo)));
+  ) : x;
 );
 
 // La sortie : le volume, puis Listen (ce que l'effet entend, filtre).

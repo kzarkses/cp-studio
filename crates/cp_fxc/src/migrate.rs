@@ -79,6 +79,12 @@ impl Default for Lfo {
     }
 }
 
+/// La vitesse (Hz) d'un LFO d'avant, de la valeur normalisee de REAPER : un
+/// curseur `:log` de 0,01 a 20, 1 Hz au milieu ([`crate::jsfx::course`]).
+pub fn lfo_hz(n: f64) -> f64 {
+    crate::jsfx::course(0.01f64.ln(), 20f64.ln()).raw(n).exp()
+}
+
 impl Lfo {
     /// Depuis les valeurs NORMALISEES de REAPER des curseurs d'un slot, dans
     /// l'ordre de `mods_old::slot_params` (allume, forme, vitesse `:log`,
@@ -91,7 +97,7 @@ impl Lfo {
         Lfo {
             on: v[0] > 0.5,
             shape: idx(v[1], 7.0),
-            hz: 0.01 * 2000f64.powf(v[2].clamp(0.0, 1.0)),
+            hz: lfo_hz(v[2]),
             sync: idx(v[3], 10.0),
             phase: v[4].clamp(0.0, 1.0),
             slew: 2.0 * v[5].clamp(0.0, 1.0).powi(2),
@@ -636,7 +642,7 @@ pub fn bank_dest(p: usize, base_norm: f64) -> Option<(u8, cp_shape::jsfx::Field,
     use cp_shape::jsfx::Field;
     for i in 1..=8usize {
         if p == bank::rate(i) {
-            let hz = 0.01 * 2000f64.powf(base_norm.clamp(0.0, 1.0));
+            let hz = lfo_hz(base_norm);
             let (lo, hi) = Field::Rate.range();
             return Some((
                 i as u8,
@@ -874,7 +880,7 @@ mod tests {
         assert_eq!(m.apply(&mut t), 0);
         assert!(is_old_code(5) && is_old_code(104) && !is_old_code(301));
         // Un reglage de la banque mene : sa vitesse devient celle de la forme.
-        let (s, f, b) = bank_dest(bank::rate(2), (1.0f64 / 0.01).ln() / 2000f64.ln()).unwrap();
+        let (s, f, b) = bank_dest(bank::rate(2), 0.5).unwrap();
         assert_eq!((s, f), (2, cp_shape::jsfx::Field::Rate));
         assert!((b - (1.0 - 0.01) / 999.99).abs() < 1e-9);
         assert!(bank_dest(bank::phase(2), 0.5).is_none());

@@ -220,6 +220,8 @@ pub fn house(k: Kind, p: usize) -> Safe {
     if k.slider(p).is_some_and(|s| is_aside(&s.label)) {
         return Safe::Never(0.0, 1.0);
     }
+    // Entre deux valeurs de son curseur (des dB).
+    let at = |v: f64| k.norm(p, v);
     match (k, p) {
         (Kind::Bitcrusher, 0) => Range(0.2, 1.0),
         (Kind::Bitcrusher, 1) => Range(0.35, 1.0),
@@ -227,11 +229,11 @@ pub fn house(k: Kind, p: usize) -> Safe {
         (Kind::Compressor, 5) => Safe::Never(0.0, 0.7),
         (Kind::Distortion, 0) => Range(0.1, 1.0),
         (Kind::Distortion, 3) => Range(0.35, 1.0),
-        (Kind::Distortion, 4) => Safe::Never(0.6, 0.9),
-        (Kind::Eq3, 0..=2) => Range(0.45, 0.9),
+        (Kind::Distortion, 4) => Safe::Never(at(-6.0), at(3.0)),
+        (Kind::Eq3, 0..=2) => Range(at(-8.0), at(8.0)),
         (Kind::Filter, 0) => Range(0.35, 1.0),
         (Kind::Filter, 3) => Range(0.0, 0.45),
-        (Kind::Gain, 0) => Safe::Never(0.7, 0.9),
+        (Kind::Gain, 0) => Safe::Never(at(-6.0), at(6.0)),
         (Kind::Gain, 1) => Range(0.3, 0.7),
         (Kind::Gain, 3) => NEVER,
         (Kind::Gate, 0) => Range(0.0, 0.5),
@@ -243,8 +245,8 @@ pub fn house(k: Kind, p: usize) -> Safe {
         (Kind::NonlinFilter, 0) => Range(0.35, 0.9),
         (Kind::PhaseDist, 1) => Range(0.3, 1.0),
         (Kind::Shaper, 3) => Range(0.35, 1.0),
-        (Kind::Stereo, 1) => Safe::Never(0.6, 0.9),
-        (Kind::Stereo, 2) => Range(0.4, 1.0),
+        (Kind::Stereo, 1) => Safe::Never(at(-6.0), at(3.0)),
+        (Kind::Stereo, 2) => Range(at(-12.0), 1.0),
         (Kind::Stereo, 3) => Range(0.3, 0.7),
         // Un gate se tire franc : ni ouvert tout du long, ni a moitie creuse.
         (Kind::TapeStop, 0) => Range(0.0, 0.4),
@@ -254,7 +256,7 @@ pub fn house(k: Kind, p: usize) -> Safe {
         (Kind::TranceGate, 6) => Range(0.0, 0.65),
         (Kind::TranceGate, 7) => Range(0.6, 1.0),
         (Kind::Transient, 0) => Range(0.25, 0.75),
-        (Kind::Transient, 3) => Safe::Never(0.4, 0.85),
+        (Kind::Transient, 3) => Safe::Never(at(-5.0), at(3.0)),
         _ => Safe::Free,
     }
 }

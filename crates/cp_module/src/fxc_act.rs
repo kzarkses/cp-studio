@@ -2885,9 +2885,12 @@ impl App {
         }
         if panel == SEQ {
             let (t, fx) = self.fxc_seq_home(p).unwrap_or((t, fx));
-            let (_, lo, hi) = r.xc_get_raw(t, fx, p);
+            // Sa course telle que REAPER la lit : 0 est au milieu d'un LO de
+            // -7 a 14.
+            let (lo, hi, mid) = r.xc_span(t, fx, p);
             if hi - lo >= 2.0 {
-                r.xc_set_raw(t, fx, p, (lo + v * (hi - lo)).round().clamp(lo, hi));
+                let v = cp_fxc::links::Unit::new(lo, hi, mid).raw(v);
+                r.xc_set_raw(t, fx, p, v.round().clamp(lo, hi));
             } else {
                 r.xc_set(t, fx, p, v);
             }

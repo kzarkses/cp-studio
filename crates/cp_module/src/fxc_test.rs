@@ -1705,14 +1705,21 @@ impl App {
                 if (got - want).abs() > 2e-3 {
                     bad.push(format!("{title}.{p}:{got:.4}/{want:.4}"));
                 }
-                if s.shape != Shape::Lin {
-                    continue;
-                }
                 let was = got;
                 for v in [0.2, 0.7] {
                     r.xc_set(t, fx, p, v);
-                    let (got, want) = (r.xc_get_raw(t, fx, p).0, s.value(v).unwrap_or(-1.0));
-                    if (got - want).abs() > 1e-3 * (s.hi - s.lo) {
+                    // (GetParam parle dans la forme : ln v, racine de v.)
+                    let got = r.xc_get_raw(t, fx, p).0;
+                    let got = match s.shape {
+                        Shape::Log => got.exp(),
+                        Shape::Sqr => got * got.abs(),
+                        _ => got,
+                    };
+                    let want = s.value(v).unwrap_or(-1.0);
+                    // Une liste se pose sur un entier.
+                    let list = got.fract() == 0.0 && (got - want).abs() <= 0.501;
+                    let near = 1e-3 * (s.hi - s.lo).max(want.abs() * 10.0);
+                    if !list && (got - want).abs() > near {
                         bad.push(format!("{title}.{p}@{v}:{got:.3}/{want:.3}"));
                     }
                 }
