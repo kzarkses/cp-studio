@@ -1,6 +1,6 @@
 desc: CP - Delay (FX Constellation)
 author: CP Studio
-version: 2.0
+version: 2.1
 tags: delay echo pingpong tempo
 about:
   Stereo delay with tempo sync, ping-pong, and a tone and low-cut filter in
@@ -15,11 +15,23 @@ slider4:tone=8000<500,20000,1:log>Tone (Hz)
 slider5:lowcut=80<20,2000,1:log>Low Cut (Hz)
 slider6:pingpong=0<0,100,0.1>Ping-Pong (%)
 slider7:mix=35<0,100,0.1>Mix (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider8:key_to=0<0,4,1>-Key Target
+slider9:key_amt=90<-100,100,0.1>-Key Amount (%)
+slider10:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider11:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider12:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider13:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider14:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // ============================================================================
 // Deux tetes de lecture, et une boucle qui ne peut pas s'emballer
@@ -42,6 +54,7 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(4, 1);
 N = ceil(2.1 * srate) + 8;
 bl = 0;
 br = N;
@@ -65,6 +78,13 @@ function rd(buf, d) local(p, i, f, i0, i1, i2, a, b, c, e) (
   i2 = i1 + 1; i2 >= N ? i2 -= N;
   a = buf[i0]; b = buf[i]; c = buf[i1]; e = buf[i2];
   b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)));
+);
+
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+function key_move() (
+  key_cur == 2 ? fbi = (key_at(2, l_fb, s_fb, 0, 1) - fb) * 0.0625 :
+  key_cur == 3 ? mxi = (key_at(3, l_mix, s_mix, 0, 1) - mx) * 0.0625;
 );
 
 @slider
@@ -95,6 +115,7 @@ ms = beats ? bt * 60000 / bpm : time_ms;
 td = max(2, min(N - 8, min(ms, 2000) * 0.001 * srate));
 
 snap ? ( s_fb = u_fb = t_fb; s_ltone = u_ltone = t_ltone; s_llow = u_llow = t_llow; s_pp = u_pp = t_pp; s_mix = u_mix = t_mix; );
+l_fb = s_fb; l_mix = s_mix;
 u_fb += (t_fb - u_fb) * sk; s_fb += (u_fb - s_fb) * sk;
 u_ltone += (t_ltone - u_ltone) * sk; s_ltone += (u_ltone - s_ltone) * sk;
 u_llow += (t_llow - u_llow) * sk; s_llow += (u_llow - s_llow) * sk;
@@ -127,8 +148,10 @@ snap = 0;
 abs(lpl) < 0.00000000000000000001 ? lpl = 0; abs(lpr) < 0.00000000000000000001 ? lpr = 0;
 abs(hpl) < 0.00000000000000000001 ? hpl = 0; abs(hpr) < 0.00000000000000000001 ? hpr = 0;
 abs(wetl) < 0.00000000000000000001 ? wetl = 0; abs(wetr) < 0.00000000000000000001 ? wetr = 0;
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 fb += fbi; la += lai; ha += hai; pp += ppi; mx += mxi;
 da += dai;
 dry0 = spl0; dry1 = spl1;
@@ -164,5 +187,6 @@ bl[wp] = il;
 br[wp] = ir;
 wp += 1; wp >= N ? wp = 0;
 
-spl0 = dry0 + mx * (wetl - dry0);
-spl1 = dry1 + mx * (wetr - dry1);
+spl0 = dry0 + mx * (wetl * key_g - dry0);
+spl1 = dry1 + mx * (wetr * key_g - dry1);
+key_run ? key_out();

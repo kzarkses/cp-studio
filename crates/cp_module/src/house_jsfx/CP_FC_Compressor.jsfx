@@ -1,6 +1,6 @@
 desc: CP - Compressor (FX Constellation)
 author: CP Studio
-version: 2.1
+version: 2.2
 tags: dynamics compressor
 about:
   Stereo-linked compressor with soft knee, makeup and parallel mix. The gain
@@ -23,12 +23,23 @@ slider7:mix=100<0,100,0.1>Mix (%)
 slider8:cmp_gr=0<-60,0,0.01>-Gain Reduction (meter)
 slider9:cmp_lev=-120<-120,12,0.01>-Detector Level (meter)
 slider10:cmp_alive=0<0,1000000,1>-Alive (meter)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider11:key_to=0<0,1,1>-Key Target
+slider12:key_amt=70<-100,100,0.1>-Key Amount (%)
+slider13:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider14:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider15:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider16:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider17:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
 
+import CP_FC_Key.jsfx-inc
 import CP_FC_View.jsfx-inc
 
 // cp-view: graph comp     la courbe de transfert, la reduction vive, son historique
@@ -54,6 +65,7 @@ import CP_FC_View.jsfx-inc
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(1, 0);
 e2 = 0; gr = 0; g = 1; gi = 0; ctr = 0;
 CTL = 8;
 
@@ -143,8 +155,10 @@ e2 < 0.000000000000000000000000000001 ? e2 = 0;
 cmp_gr = gr;
 cmp_lev = max(-120, 10 * log10(e2 + 0.000000000000000000000000000001));
 cmp_alive = (cmp_alive + 1) % 1000000;
+key_block();
 
 @sample
+key_run ? key_hear();
 ctr <= 0 ? ( tick(); ctr = CTL; );
 ctr -= 1;
 g += gi; mx += mxi;
@@ -153,6 +167,7 @@ e2 += (p - e2) * ae;
 dry0 = spl0; dry1 = spl1;
 spl0 = dry0 + mx * (dry0 * g - dry0);
 spl1 = dry1 + mx * (dry1 * g - dry1);
+key_run ? key_out();
 
 @gfx 560 240
 // A gauche, la courbe de transfert (entree du detecteur -> sortie, -60..+12 dB

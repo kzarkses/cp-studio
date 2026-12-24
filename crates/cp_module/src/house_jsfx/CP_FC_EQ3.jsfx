@@ -1,6 +1,6 @@
 desc: CP - 3-Band EQ (FX Constellation)
 author: CP Studio
-version: 1.1
+version: 1.2
 tags: eq equalizer filter bands
 about:
   Three-band equalizer on Linkwitz-Riley crossovers: the bands add back up to
@@ -12,12 +12,23 @@ slider2:mid_db=0<-24,12,0.1>Mid (dB)
 slider3:high_db=0<-24,12,0.1>High (dB)
 slider4:low_f=250<40,1000,0.1:log>Low Freq (Hz)
 slider5:high_f=2500<1000,12000,1:log>High Freq (Hz)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider6:key_to=0<0,4,1>-Key Target
+slider7:key_amt=50<-100,100,0.1>-Key Amount (%)
+slider8:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider9:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider10:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider11:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider12:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
 
+import CP_FC_Key.jsfx-inc
 import CP_FC_View.jsfx-inc
 
 // cp-test: flat           aux defauts, meme niveau : la phase tourne (un passe-tout)
@@ -39,6 +50,7 @@ import CP_FC_View.jsfx-inc
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(4, 0);
 SBUF = 0;
 memset(SBUF, 0, 40);
 
@@ -102,6 +114,14 @@ gfx_ext_retina == 0 ? gfx_ext_retina = 1;
 gfx_clear = -1;
 cpv_mem = 8000000;
 
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+function key_move() (
+  key_cur == 1 ? gli = (exp(key_at(1, l_low, s_low, -24, 12) * 0.1151292546497023) - gl) * 0.0625 :
+  key_cur == 2 ? gmi = (exp(key_at(2, l_mid, s_mid, -24, 12) * 0.1151292546497023) - gm) * 0.0625 :
+  key_cur == 3 ? ghi = (exp(key_at(3, l_high, s_high, -24, 12) * 0.1151292546497023) - gh) * 0.0625;
+);
+
 @slider
 eq_targets();
 
@@ -110,6 +130,7 @@ eq_targets();
 KB = sqrt(2);
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
 snap ? ( s_low = u_low = t_low; s_mid = u_mid = t_mid; s_high = u_high = t_high; s_lf1 = u_lf1 = t_lf1; s_lf2 = u_lf2 = t_lf2; );
+l_low = s_low; l_mid = s_mid; l_high = s_high;
 u_low += (t_low - u_low) * sk; s_low += (u_low - s_low) * sk;
 u_mid += (t_mid - u_mid) * sk; s_mid += (u_mid - s_mid) * sk;
 u_high += (t_high - u_high) * sk; s_high += (u_high - s_high) * sk;
@@ -135,12 +156,15 @@ snap ? (
 );
 snap = 0;
 j = 0; loop(36, abs(SBUF[j]) < 0.00000000000000000001 ? SBUF[j] = 0; j += 1;);
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 p1 += p1i; p2 += p2i; p3 += p3i; q1 += q1i; q2 += q2i; q3 += q3i;
 gl += gli; gm += gmi; gh += ghi;
 spl0 = band3(spl0, SBUF);
 spl1 = band3(spl1, SBUF + 18);
+key_run ? key_out();
 
 @gfx 520 230
 // La reponse, et trois poignees : Low (frequence et gain), Mid (le gain, au

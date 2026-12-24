@@ -1,6 +1,6 @@
 desc: CP - Filter (FX Constellation)
 author: CP Studio
-version: 2.1
+version: 2.2
 tags: filter svf lowpass highpass bandpass notch
 about:
   State-variable filter that morphs continuously from low-pass to band-pass,
@@ -12,12 +12,23 @@ slider2:reso=20<0,100,0.1>Resonance (%)
 slider3:morph=0<0,3,0.001>Type LP-BP-HP-Notch
 slider4:drive=0<0,24,0.1>Drive (dB)
 slider5:mix=100<0,100,0.1>Mix (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider6:key_to=0<0,4,1>-Key Target
+slider7:key_amt=40<-100,100,0.1>-Key Amount (%)
+slider8:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider9:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider10:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider11:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider12:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
 
+import CP_FC_Key.jsfx-inc
 import CP_FC_View.jsfx-inc
 
 // cp-view: graph filter   la reponse en frequence, une poignee (coupure, resonance)
@@ -44,6 +55,7 @@ import CP_FC_View.jsfx-inc
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(4, 0);
 ic1l = ic2l = ic1r = ic2r = 0;
 
 // tanh approche (Pade), exacte a 0,1 % sous 3, bornee a 1 au-dela.
@@ -98,6 +110,21 @@ gfx_ext_retina == 0 ? gfx_ext_retina = 1;
 gfx_clear = -1;
 cpv_mem = 8000000;
 
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+function key_move() local(g, r, n1, n2, n3, d) (
+  key_cur <= 2 ? (
+    g = tan($pi * min(exp(key_at(1, l_lf, s_lf, 2.995732273553991, 9.903487552536127)), 0.45 * srate) / srate);
+    r = 2 * exp(-3.912023005428146 * key_at(2, l_res, s_res, 0, 1));
+    n1 = 1 / (1 + g * (g + r)); n2 = g * n1; n3 = g * n2;
+    a1i = (n1 - a1) * 0.0625; a2i = (n2 - a2) * 0.0625; a3i = (n3 - a3) * 0.0625;
+    ki = (r - k) * 0.0625;
+  ) : key_cur == 3 ? (
+    d = exp(key_at(3, l_drive, s_drive, 0, 24) * 0.1151292546497023);
+    dgi = (d - dgv) * 0.0625; dai = (1 - 1 / d - da) * 0.0625;
+  );
+);
+
 @slider
 filter_targets();
 
@@ -105,6 +132,7 @@ filter_targets();
 filter_targets();
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
 snap ? ( s_lf = u_lf = t_lf; s_res = u_res = t_res; s_morph = u_morph = t_morph; s_drive = u_drive = t_drive; s_mix = u_mix = t_mix; );
+l_lf = s_lf; l_res = s_res; l_drive = s_drive;
 u_lf += (t_lf - u_lf) * sk; s_lf += (u_lf - s_lf) * sk;
 u_res += (t_res - u_res) * sk; s_res += (u_res - s_res) * sk;
 u_morph += (t_morph - u_morph) * sk; s_morph += (u_morph - s_morph) * sk;
@@ -145,8 +173,10 @@ snap = 0;
 // un etat qui s'eteint ne descend pas dans les denormaux
 abs(ic1l) < 0.00000000000000000001 ? ic1l = 0; abs(ic2l) < 0.00000000000000000001 ? ic2l = 0;
 abs(ic1r) < 0.00000000000000000001 ? ic1r = 0; abs(ic2r) < 0.00000000000000000001 ? ic2r = 0;
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 a1 += a1i; a2 += a2i; a3 += a3i; k += ki;
 wl += wli; wb += wbi; wh += whi; wn += wni;
 da += dai; dgv += dgi; mx += mxi;
@@ -173,6 +203,7 @@ y1 = soft(wl * v2 + wb * k * v1 + wh * hp + wn * (v2 + hp));
 
 spl0 = dry0 + mx * (y0 - dry0);
 spl1 = dry1 + mx * (y1 - dry1);
+key_run ? key_out();
 
 @gfx 520 230
 // La reponse, et UNE poignee : la coupure en abscisse, la resonance en

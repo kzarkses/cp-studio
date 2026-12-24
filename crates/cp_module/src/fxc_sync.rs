@@ -342,12 +342,14 @@ impl App {
             let mut hidden = 0usize;
             let house = f.name.contains("(FX Constellation)");
             // Les vu-metres d'un effet maison : lus a l'image, jamais des
-            // rangees.
+            // rangees. La cle (`cp_fxc::key`) est a la tranche de la Session.
             let meters: Vec<(usize, f64)> = if house {
                 names
                     .iter()
                     .enumerate()
-                    .filter(|(_, (nm, _))| nm.to_lowercase().contains("(meter)"))
+                    .filter(|(_, (nm, _))| {
+                        nm.to_lowercase().contains("(meter)") && !cp_fxc::key::is_key(nm)
+                    })
                     .map(|(k, _)| (k, 0.0))
                     .collect()
             } else {
@@ -357,10 +359,11 @@ impl App {
                 .iter()
                 .enumerate()
                 .filter(|(k, (nm, _))| {
-                    // Les parametres que REAPER ajoute a tout effet, et les
-                    // vu-metres.
+                    // Les parametres que REAPER ajoute a tout effet, les
+                    // vu-metres, et la cle d'un effet maison.
                     !(*k >= tail && matches!(nm.as_str(), "Bypass" | "Wet" | "Delta"))
                         && !nm.to_lowercase().contains("(meter)")
+                        && !(house && cp_fxc::key::is_key(nm))
                 })
                 .filter(|(k, (nm, _))| {
                     // Un mot cache retire le parametre (jamais un suivi).

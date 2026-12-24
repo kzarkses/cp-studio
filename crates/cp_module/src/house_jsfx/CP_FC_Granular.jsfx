@@ -1,6 +1,6 @@
 desc: CP - Granular (FX Constellation)
 author: CP Studio
-version: 1.0
+version: 1.1
 tags: granular freeze texture pitch
 about:
   A cloud of short grains read from the last seconds of audio. Freeze slows
@@ -16,11 +16,23 @@ slider4:pitch=0<-24,24,0.01>Pitch (st)
 slider5:spray=20<0,100,0.1>Spray (%)
 slider6:spread=50<0,100,0.1>Stereo (%)
 slider7:mix=50<0,100,0.1>Mix (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider8:key_to=0<0,4,1>-Key Target
+slider9:key_amt=90<-100,100,0.1>-Key Amount (%)
+slider10:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider11:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider12:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider13:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider14:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // cp-test: click 4        des grains d'une demi-seconde : 0,2 s apres un saut, le
 //                         regime « etabli » voit encore les grains neufs s'ouvrir,
@@ -45,6 +57,7 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(4, 3);
 N = ceil(4 * srate) + 8;
 bl = 0; br = N;
 VB = 2 * N + 16;          // 8 voix x 8 champs : actif, pos, inc, k, len, gl, gr
@@ -77,6 +90,13 @@ function spawn() local(v, o, p, pan, back) (
   );
 );
 
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+function key_move() local(x) (
+  key_cur == 1 ? mxi = (key_at(1, l_mix, s_mix, 0, 1) - mx) * 0.0625 :
+  key_cur == 2 ? ( x = key_at(2, l_freeze, s_freeze, 0, 1); hspeed = 1 - x; rec = x < 0.999; );
+);
+
 @slider
 t_freeze = freeze / 100;
 t_lsize = log(size);
@@ -90,6 +110,7 @@ t_mix = mix / 100;
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
 snap ? ( s_freeze = u_freeze = t_freeze; s_lsize = u_lsize = t_lsize; s_density = u_density = t_density; s_pitch = u_pitch = t_pitch;
          s_spray = u_spray = t_spray; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; );
+l_freeze = s_freeze; l_mix = s_mix;
 u_freeze += (t_freeze - u_freeze) * sk; s_freeze += (u_freeze - s_freeze) * sk;
 u_lsize += (t_lsize - u_lsize) * sk; s_lsize += (u_lsize - s_lsize) * sk;
 u_density += (t_density - u_density) * sk; s_density += (u_density - s_density) * sk;
@@ -110,8 +131,10 @@ snap ? (
   mxi = (s_mix - mx) / samplesblock; osci = (nosc - oscale) / samplesblock;
 );
 snap = 0;
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 mx += mxi; oscale += osci;
 dry0 = spl0; dry1 = spl1;
 rg = rec ? min(1, rg + rgi) : max(0, rg - rgi);
@@ -144,5 +167,6 @@ loop(8,
   v += 1;
 );
 yl = soft(yl * oscale); yr = soft(yr * oscale);
-spl0 = dry0 + mx * (yl - dry0);
-spl1 = dry1 + mx * (yr - dry1);
+spl0 = dry0 + mx * (yl * key_g - dry0);
+spl1 = dry1 + mx * (yr * key_g - dry1);
+key_run ? key_out();

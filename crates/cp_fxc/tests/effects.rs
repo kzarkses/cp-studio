@@ -13,19 +13,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cp_fxc::house::Kind;
 
-const SR: f64 = 48000.0;
+#[allow(dead_code)] // le passe-haut est aux clics
+mod ear;
+use ear::eelrun;
 
-fn eelrun() -> Option<PathBuf> {
-    let p = match std::env::var_os("EELRUN") {
-        Some(p) => PathBuf::from(p),
-        None => std::env::temp_dir().join("cp_eel_real").join("eelrun.exe"),
-    };
-    let there = p.is_file();
-    if !there {
-        println!("eelrun absent (tools/eel_real/build.cmd) : cet essai ne juge rien");
-    }
-    there.then_some(p)
-}
+const SR: f64 = 48000.0;
 
 /// Les fichiers d'un essai ; ils s'effacent un par un, meme s'il echoue.
 struct Files(Vec<PathBuf>);
@@ -49,7 +41,7 @@ fn play(exe: &PathBuf, k: Kind, sets: &[(usize, f64)], x: &[f64]) -> Vec<f64> {
     );
     let at = |ext: &str| std::env::temp_dir().join(format!("{tag}.{ext}"));
     let f = Files(vec![at("jsfx"), at("in"), at("out"), at("txt")]);
-    std::fs::write(&f.0[0], k.text()).unwrap();
+    std::fs::write(&f.0[0], cp_fxc::key::inline(k.text())).unwrap();
     let bytes: Vec<u8> = x
         .iter()
         .flat_map(|v| [v.to_le_bytes(), v.to_le_bytes()].concat())

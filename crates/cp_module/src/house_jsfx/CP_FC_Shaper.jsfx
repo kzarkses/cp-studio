@@ -1,6 +1,6 @@
 desc: CP - Shaper (FX Constellation)
 author: CP Studio
-version: 1.0
+version: 1.1
 tags: waveshaper wavefolder shaper distortion fold octave
 about:
   A waveshaper whose curve morphs continuously through six shapes: soft, hard,
@@ -14,11 +14,23 @@ slider2:shape=2<0,5,0.001>Shape Soft-Hard-Fold-Sine-Steps-Rectify
 slider3:bias=0<-100,100,0.1>Bias (%)
 slider4:tone=20000<500,20000,1:log>Tone (Hz)
 slider5:mix=100<0,100,0.1>Mix (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider6:key_to=0<0,4,1>-Key Target
+slider7:key_amt=60<-100,100,0.1>-Key Amount (%)
+slider8:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider9:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider10:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider11:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider12:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // ============================================================================
 // Six courbes bornees, a huit fois la cadence, a volume constant
@@ -43,8 +55,9 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(4, 0);
 HX = 0; HA = 64; HB = 128; WX = 192; VA = 224; VB = 256; RL = 288; ZQ = 320; DX = 352; XX = 416; VC = 432; VD = 448;
-memset(0, 0, 464);
+memset(0, 0, 464); MK = 480;
 MB0 = 0.6071444201; MB1 = -0.1370072429; MB2 = 0.0351349416; MB3 = -0.0053231902;
 MC0 = 0.5675693224; MC1 = -0.0678533140;
 hp = wp = 0;
@@ -189,6 +202,34 @@ function makeup(a, q) local(i, x, y0, y1, s, s2, e, c) (
   sqrt(e / 32 / max(s2, 0.0004));
 );
 
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+// Le volume de la courbe a dix-neuf drives (0, 2 .. 36 dB) : `makeup` coute
+// soixante-quatre points de la courbe, trop pour chaque pas de la cle. Une case
+// se relit toutes les 64 trames ; la cle ne lit que des RAPPORTS entre cases, le
+// volume du reglage reste celui du bloc.
+function key_volume(i) (
+  MK[i] = makeup(0.5 * exp(i * 0.2302585092994046), sqrt(max(0.02, min(0.6, sq))));
+);
+function key_table(d) local(i, x) (
+  x = d * 0.5; i = max(0, min(17, floor(x)));
+  MK[i] + (x - i) * (MK[i + 1] - MK[i]);
+);
+function key_move() local(x, g, n1, n2, n3, i) (
+  key_cur == 1 ? (
+    key_run != key_full ? ( key_full = key_run; i = 0; loop(19, key_volume(i); i += 1;); ) :
+    (key_mt += 1) >= 4 ? ( key_mt = 0; key_volume(key_mi); key_mi = (key_mi + 1) % 19; );
+    x = key_at(1, l_drive, s_drive, 0, 36);
+    dgi = (0.5 * exp(x * 0.1151292546497023) - dg) * 0.0625;
+    g = l_drive + (s_drive - l_drive) * key_fr;
+    ogi = ((l_og + (nog - l_og) * key_fr) * key_table(x) / key_table(g) - og) * 0.0625;
+  ) : key_cur == 2 ? (
+    g = tan($pi * min(exp(key_at(2, l_ltone, s_ltone, 6.214608098422191, 9.903487552536127)), 0.45 * srate) / srate);
+    n1 = 1 / (1 + g * (g + 1.4142135623730951)); n2 = g * n1; n3 = g * n2;
+    a1i = (n1 - a1) * 0.0625; a2i = (n2 - a2) * 0.0625; a3i = (n3 - a3) * 0.0625;
+  ) : key_cur == 3 ? mxi = (key_at(3, l_mix, s_mix, 0, 1) - mx) * 0.0625;
+);
+
 @slider
 t_drive = drive;
 t_shape = max(0, min(5, shape));
@@ -200,6 +241,7 @@ t_mix = mix / 100;
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
 snap ? ( s_drive = u_drive = t_drive; s_shape = u_shape = t_shape; s_bias = u_bias = t_bias;
          s_ltone = u_ltone = t_ltone; s_mix = u_mix = t_mix; );
+l_drive = s_drive; l_ltone = s_ltone; l_mix = s_mix;
 u_drive += (t_drive - u_drive) * sk; s_drive += (u_drive - s_drive) * sk;
 u_shape += (t_shape - u_shape) * sk; s_shape += (u_shape - s_shape) * sk;
 u_bias += (t_bias - u_bias) * sk; s_bias += (u_bias - s_bias) * sk;
@@ -230,13 +272,14 @@ snap ? (
   w0 = n0; w1 = n1; w2 = n2; w3 = n3; w4 = n4; w5 = n5; dg = ndg; b = nb;
   a1 = na1; a2 = na2; a3 = na3; mx = s_mix;
   w0i = w1i = w2i = w3i = w4i = w5i = dgi = bi = a1i = a2i = a3i = mxi = ogi = 0;
-  og = makeup(dg, sqrt(sq));
+  l_og = nog = og = makeup(dg, sqrt(sq));
 ) : (
   isb = 1 / samplesblock;
   // le volume de la courbe d'ARRIVEE : il se calcule avec ses poids
   k0 = w0; k1 = w1; k2 = w2; k3 = w3; k4 = w4; k5 = w5; kb = b;
   w0 = n0; w1 = n1; w2 = n2; w3 = n3; w4 = n4; w5 = n5; b = nb;
-  ogi = (makeup(ndg, sqrt(max(0.02, min(0.6, sq)))) - og) * isb;
+  l_og = nog; nog = makeup(ndg, sqrt(max(0.02, min(0.6, sq))));
+  ogi = (nog - og) * isb;
   w0 = k0; w1 = k1; w2 = k2; w3 = k3; w4 = k4; w5 = k5; b = kb;
   w0i = (n0 - w0) * isb; w1i = (n1 - w1) * isb; w2i = (n2 - w2) * isb;
   w3i = (n3 - w3) * isb; w4i = (n4 - w4) * isb; w5i = (n5 - w5) * isb;
@@ -245,11 +288,14 @@ snap ? (
   mxi = (s_mix - mx) * isb;
 );
 snap = 0;
+key_run ? 0 : key_full = 0;
 abs(dcyl) < 0.00000000000000000001 ? dcyl = 0; abs(dcyr) < 0.00000000000000000001 ? dcyr = 0;
 abs(s1l) < 0.00000000000000000001 ? s1l = 0; abs(s2l) < 0.00000000000000000001 ? s2l = 0;
 abs(s1r) < 0.00000000000000000001 ? s1r = 0; abs(s2r) < 0.00000000000000000001 ? s2r = 0;
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 w0 += w0i; w1 += w1i; w2 += w2i; w3 += w3i; w4 += w4i; w5 += w5i;
 dg += dgi; b += bi; og += ogi; mx += mxi;
 a1 += a1i; a2 += a2i; a3 += a3i;
@@ -285,3 +331,4 @@ s1r = 2 * v1 - s1r; s2r = 2 * y1 - s2r;
 dry0 = DX[(hp - 28) & 31]; dry1 = DX[32 + ((hp - 28) & 31)];
 spl0 = dry0 + mx * (y0 - dry0);
 spl1 = dry1 + mx * (y1 - dry1);
+key_run ? key_out();

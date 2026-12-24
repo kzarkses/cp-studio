@@ -43,6 +43,7 @@ pub mod convert;
 pub mod house;
 pub mod init;
 pub mod jsfx;
+pub mod key;
 pub mod links;
 pub mod migrate;
 pub mod model;

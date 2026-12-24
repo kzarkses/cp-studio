@@ -3459,12 +3459,14 @@ impl App {
         for (i, g) in &places {
             let n = r.xc_param_count(t, *i);
             let tail = n.saturating_sub(3);
+            let house = cp_fxc::house::Kind::of_name(&r.xc_fx_name(t, *i)).is_some();
             for k in 0..n {
                 let nm = r.xc_param_name(t, *i, k);
                 if k >= tail && matches!(nm.as_str(), "Bypass" | "Wet" | "Delta") {
                     continue;
                 }
                 if nm.to_lowercase().contains("(meter)")
+                    || (house && cp_fxc::key::is_key(&nm))
                     || words.iter().any(|w| nm.contains(w.as_str()))
                 {
                     continue;
@@ -3738,9 +3740,13 @@ impl App {
             if let Some((k, d)) = &f.chunk {
                 stated = r.xc_set_cfg(t, i, k, d);
             }
-            if !stated && r.xc_param_count(t, i) == f.raw.len() {
+            // Un preset d'avant la cle : nos effets ont gagne ses curseurs.
+            let (had, has) = (f.raw.len(), r.xc_param_count(t, i));
+            let ours = cp_fxc::house::Kind::of_name(&r.xc_fx_name(t, i));
+            let same = had == has || (ours.is_some() && cp_fxc::key::grown(had, has));
+            if !stated && same {
                 for (k, v) in f.raw.iter().enumerate() {
-                    r.xc_set(t, i, k, *v);
+                    r.xc_set(t, i, cp_fxc::key::moved(k, had, has), *v);
                 }
             }
             let g = r.xc_fx_guid(t, i).unwrap_or_default();

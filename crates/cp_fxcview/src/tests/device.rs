@@ -16,7 +16,7 @@ pub(super) fn house_row(g: &str, kind: Kind, set: &[(usize, f64)]) -> FxRow {
         .sliders()
         .iter()
         .enumerate()
-        .filter(|(_, s)| !house::is_meter(&s.label))
+        .filter(|(_, s)| !house::is_aside(&s.label))
         .map(|(i, s)| {
             let v = set
                 .iter()
