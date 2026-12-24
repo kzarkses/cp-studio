@@ -76,6 +76,7 @@ mod modkey;
 mod native;
 mod popwatch;
 mod sampler;
+mod scope;
 mod scopemini;
 mod screenpop;
 mod session;
@@ -455,6 +456,11 @@ pub(crate) enum WinOp {
     HmyOpen,
     HmyClose,
     HmyPlace(Place),
+    ScpOpen,
+    ScpClose,
+    ScpPlace(Place),
+    /// Le plein ecran de Scope : entrer, sortir.
+    ScpFull(bool),
 }
 
 /// La fenetre du navigateur.
@@ -519,10 +525,15 @@ pub(crate) struct App {
     cmd_smp_test: i32,
     cmd_hmy: i32,
     cmd_hmy_test: i32,
+    cmd_scp: i32,
+    cmd_scp_test: i32,
     /// Alt et la barre de menus.
     alt_key: modkey::AltKey,
     /// Harmony : accords, propositions, melodie, idees et morceau.
     hmy: harmony::HmPart,
+    /// Scope : voir le son de la maitre, d'une piste ; la source de la maitre
+    /// est partagee avec d'autres vues.
+    scp: scope::ScpPart,
     /// Les notes des claviers MIDI de ce battement (lues une fois,
     /// partagees : la saisie pas a pas de l'editeur, Harmony).
     midi_ev: Vec<u32>,
@@ -910,6 +921,10 @@ impl App {
                 WinOp::HmyOpen => self.hmy_open(),
                 WinOp::HmyClose => self.hmy_close(true),
                 WinOp::HmyPlace(p) => self.hmy_set_place(p),
+                WinOp::ScpOpen => self.scp_open(),
+                WinOp::ScpClose => self.scp_close(true),
+                WinOp::ScpPlace(p) => self.scp_set_place(p),
+                WinOp::ScpFull(on) => self.scp_full(on),
             }
         }
         if self.tp.view.is_some() {
@@ -1849,6 +1864,15 @@ impl Module for App {
         } else {
             0
         };
+        let cmd_scp = host.register_action("CPSTUDIO_SCOPE", "CP Studio: Scope - open");
+        let cmd_scp_test = if crate::gtab::selftest() {
+            host.register_action(
+                "CPSTUDIO_SCOPE_SELFTEST",
+                "CP Studio: Scope - self-test step",
+            )
+        } else {
+            0
+        };
         let tp = tview::TPart::new(&r);
         // La clock externe retenue : le chargeur l'ecoute de nouveau.
         if tp.clock.dev >= 0 {
@@ -1891,8 +1915,11 @@ impl Module for App {
             smp: sampler::SmPart::new(&r),
             cmd_hmy,
             cmd_hmy_test,
+            cmd_scp,
+            cmd_scp_test,
             alt_key: modkey::AltKey::default(),
             hmy: harmony::HmPart::new(&r),
+            scp: scope::ScpPart::new(&r),
             midi_ev: Vec::new(),
             midi_on: false,
             ed: editor::EPart::new(&r),
@@ -1988,6 +2015,9 @@ impl Module for App {
                 if app.ext("hmy_open").as_deref() == Some("1") {
                     app.queue(WinOp::HmyOpen);
                 }
+                if app.ext("scp_open").as_deref() == Some("1") {
+                    app.queue(WinOp::ScpOpen);
+                }
             }
         }
         // Guitar Tab : sa fenetre reprise apres un rechargement, et sa prise.
@@ -2047,6 +2077,15 @@ impl Module for App {
         if let Some(h) = hh {
             app.hmy_adopt(h);
         }
+        // Scope : sa fenetre reprise.
+        let ph = app
+            .ext("scp_hwnd")
+            .and_then(|v| v.parse::<isize>().ok())
+            .map(Hwnd)
+            .filter(|&h| h.0 != 0 && win::is_window(h));
+        if let Some(h) = ph {
+            app.scp_adopt(h);
+        }
         // FX Constellation : sa fenetre reprise.
         let ch = app
             .ext("fxc_hwnd")
@@ -2103,6 +2142,7 @@ impl Module for App {
         self.fxw_shutdown();
         self.smp_shutdown();
         self.hmy_shutdown();
+        self.scp_shutdown();
         self.legacy_release();
         self.host.midi_listen(false);
         // Les fenetres restent au chargeur : le module suivant les reprend.
@@ -2118,6 +2158,8 @@ impl Module for App {
     fn tick(&mut self) {
         self.ticks = self.ticks.saturating_add(1);
         self.browser_tip();
+        // Avant que nos vues lisent les chaines d'effets.
+        self.scp_project();
         // Une demi-seconde de battements apres le chargement : REAPER a fini
         // de se construire (ses dockers compris).
         if !self.ops.is_empty() && self.ticks >= 15 {
@@ -2154,6 +2196,7 @@ impl Module for App {
         self.fxw_tick();
         self.smp_tick();
         self.hmy_tick();
+        self.scp_tick();
         self.pop_watch();
         // Les infobulles sont au-dessus de tout : une autre application
         // devant, elles se cachent.
@@ -2225,6 +2268,14 @@ impl Module for App {
         }
         if cmd != 0 && cmd == self.cmd_hmy_test {
             self.hmy_selftest();
+            return true;
+        }
+        if cmd == self.cmd_scp {
+            self.scp_toggle();
+            return true;
+        }
+        if cmd != 0 && cmd == self.cmd_scp_test {
+            self.scp_selftest();
             return true;
         }
         if cmd != 0 && cmd == self.cmd_smp_test {
@@ -2343,6 +2394,8 @@ impl Module for App {
             Some(self.fxb.win.is_some())
         } else if cmd == self.cmd_fxc {
             Some(self.fxc.win.is_some())
+        } else if cmd == self.cmd_scp {
+            Some(self.scp.win.is_some())
         } else {
             None
         }
@@ -2388,6 +2441,9 @@ impl Module for App {
         }
         if let Some(r) = self.hmy_wnd(m) {
             return Some(r);
+        }
+        if let Some(r) = self.scp_wnd(m) {
+            return Some(self.space_key(m, r));
         }
         self.browser_wnd(m)
     }

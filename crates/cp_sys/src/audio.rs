@@ -166,6 +166,8 @@ static HOOK_FN: OnceLock<HookFn> = OnceLock::new();
 /// REAPER annonce 0 entree au crochet (`input_nch`, mesure sur une Fireface en
 /// ASIO le 2026-10-10) : c'est cette borne qui compte.
 static HW_INPUTS: AtomicI32 = AtomicI32::new(0);
+/// Les sorties (`GetNumAudioOutputs`), pour la meme raison.
+static HW_OUTPUTS: AtomicI32 = AtomicI32::new(0);
 /// L'adresse de la structure enregistree (vit toute la vie du processus).
 static HOOK_REG: OnceLock<usize> = OnceLock::new();
 
@@ -211,21 +213,35 @@ impl AudioHook {
     /// echantillons (`None` hors des entrees). La tranche ne vaut que pour cet
     /// appel du crochet.
     pub fn input(ch: i32, frames: i32) -> Option<&'static [f64]> {
+        Self::buffer(false, ch, frames)
+    }
+
+    /// PENDANT LE PASSAGE « POST » SEULEMENT : la sortie `ch` de la carte, ce
+    /// que REAPER vient d'y mettre. Meme regle que [`AudioHook::input`].
+    pub fn output(ch: i32, frames: i32) -> Option<&'static [f64]> {
+        Self::buffer(true, ch, frames)
+    }
+
+    fn buffer(out: bool, ch: i32, frames: i32) -> Option<&'static [f64]> {
         let &addr = HOOK_REG.get()?;
         // SAFETY: la structure enregistree vit toute la vie du processus.
         let reg = unsafe { &*(addr as *const AudioHookRegister) };
-        let n = reg.input_nch.max(HW_INPUTS.load(Ordering::Relaxed));
+        let n = if out {
+            reg.output_nch.max(HW_OUTPUTS.load(Ordering::Relaxed))
+        } else {
+            reg.input_nch.max(HW_INPUTS.load(Ordering::Relaxed))
+        };
         if ch < 0 || ch >= n || frames <= 0 {
             return None;
         }
         let gb = reg.get_buffer?;
         // SAFETY: double* GetBuffer(bool isOutput, int idx), valable pendant
         // le crochet ; REAPER l'a rempli avant de nous appeler.
-        let p = unsafe { gb(false, ch) };
+        let p = unsafe { gb(out, ch) };
         if p.is_null() {
             return None;
         }
-        // SAFETY: `frames` doubles du tampon d'entree de ce bloc.
+        // SAFETY: `frames` doubles du tampon de ce bloc.
         Some(unsafe { std::slice::from_raw_parts(p, frames as usize) })
     }
 
@@ -244,15 +260,26 @@ impl AudioHook {
 
     /// Relit le nombre d'entrees de la carte (fil principal).
     pub fn refresh_inputs(r: &Reaper) -> i32 {
+        let n = Self::count(r, c"GetNumAudioInputs");
+        HW_INPUTS.store(n, Ordering::Relaxed);
+        n
+    }
+
+    /// Relit le nombre de sorties de la carte (fil principal).
+    pub fn refresh_outputs(r: &Reaper) -> i32 {
+        let n = Self::count(r, c"GetNumAudioOutputs");
+        HW_OUTPUTS.store(n, Ordering::Relaxed);
+        n
+    }
+
+    fn count(r: &Reaper, name: &std::ffi::CStr) -> i32 {
         type Num = unsafe extern "C" fn() -> i32;
-        // SAFETY: int GetNumAudioInputs().
-        let n = unsafe { r.api::<Num>(c"GetNumAudioInputs") }
+        // SAFETY: int GetNumAudioInputs() ; int GetNumAudioOutputs().
+        unsafe { r.api::<Num>(name) }
             // SAFETY: sans argument, sur le fil principal.
             .map(|f| unsafe { f() })
             .unwrap_or(0)
-            .max(0);
-        HW_INPUTS.store(n, Ordering::Relaxed);
-        n
+            .max(0)
     }
 
     /// Ce que REAPER a pose dans la structure du crochet : entrees et sorties

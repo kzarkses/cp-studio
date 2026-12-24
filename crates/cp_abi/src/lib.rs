@@ -336,7 +336,7 @@ pub const EXT_NAME: &[u8] = b"__cp_studio_ext\0";
 
 /// La version de [`ExtApi`] ; elle ne fait que monter, et un champ n'est
 /// jamais retire ni deplace (on n'ajoute qu'a la fin).
-pub const EXT_VERSION: u32 = 2;
+pub const EXT_VERSION: u32 = 3;
 
 /// L'action que le chargeur passe au module (`on_action`) quand un clic
 /// gauche tombe sur le bouton FX d'une piste (EXT 2, [`ExtApi::steal_fx_button`]).
@@ -396,6 +396,20 @@ pub struct LaneInfo {
     pub started: i64,
 }
 
+/// Le compte d'un lecteur des sorties de la carte (EXT 3).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OutRead {
+    /// Le total deja lu ; il avance de ce que la lecture rend.
+    pub total: u64,
+    pub srate: f64,
+    /// 1 : ces echantillons ne suivent pas les precedents (un trou, d'autres
+    /// sorties, la copie qui repart).
+    pub gap: i32,
+    /// Le numero du flux lu (tenu pour le lecteur).
+    pub flow: u32,
+}
+
 /// L'extension du chargeur. Tous les appels sur le fil principal.
 #[repr(C)]
 pub struct ExtApi {
@@ -433,6 +447,19 @@ pub struct ExtApi {
     /// passe d'abord au module ([`ACTION_FX_BUTTON`]) ; s'il le prend,
     /// REAPER ne le voit pas. 1 si fait.
     pub steal_fx_button: extern "C" fn(on: i32) -> i32,
+    // --- EXT 3 : ce qui sort de la carte (Scope)
+    /// Les echantillons neufs de deux sorties de la carte (`ch1` < 0 : mono)
+    /// depuis `io.total`, au plus `cap` ; rend combien. La copie ne se fait
+    /// que si on la demande : `ch0` < 0 l'arrete, deux secondes sans lecture
+    /// aussi.
+    pub out_read: extern "C" fn(
+        ch0: i32,
+        ch1: i32,
+        io: *mut OutRead,
+        l: *mut f32,
+        r: *mut f32,
+        cap: usize,
+    ) -> usize,
 }
 
 /// Ce que le module offre au chargeur. Tous les appels se font sur le fil

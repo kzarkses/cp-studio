@@ -137,13 +137,11 @@ impl Reaper {
     fn s_read(&self, tracks: Vec<P>, fx: bool) -> Vec<SessTrack> {
         type Peak = unsafe extern "C" fn(P, i32) -> f64;
         type Instr = unsafe extern "C" fn(P) -> i32;
-        type FxCount = unsafe extern "C" fn(P) -> i32;
         type FxName = unsafe extern "C" fn(P, i32, *mut c_char, i32) -> bool;
         type FxEn = unsafe extern "C" fn(P, i32) -> bool;
         let gv = self.sf::<GetVal>(c"GetMediaTrackInfo_Value");
         let peak = self.sf::<Peak>(c"Track_GetPeakInfo");
         let instr = self.sf::<Instr>(c"TrackFX_GetInstrument");
-        let fc = self.sf::<FxCount>(c"TrackFX_GetCount");
         let fname = self.sf::<FxName>(c"TrackFX_GetFXName");
         let fen = self.sf::<FxEn>(c"TrackFX_GetEnabled");
         tracks
@@ -162,10 +160,10 @@ impl Reaper {
                 ));
                 let mut fxs = Vec::new();
                 if fx {
-                    if let (Some(c), Some(nm), Some(en)) = (fc, fname, fen) {
+                    if let (Some(nm), Some(en)) = (fname, fen) {
                         // SAFETY: piste vivante ; tampon de 256 octets.
                         unsafe {
-                            for k in 0..c(tr).clamp(0, 64) {
+                            for k in 0..self.chain_len(tr).clamp(0, 64) {
                                 let mut buf = [0 as c_char; 256];
                                 let name = if nm(tr, k, buf.as_mut_ptr(), 256) {
                                     CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned()

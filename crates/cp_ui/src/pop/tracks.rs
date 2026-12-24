@@ -80,6 +80,8 @@ pub(crate) struct Tracks {
     new_r: R,
     hover: Hit,
     thumb: Option<(f32, f32)>,
+    /// Sans « New track » : on choisit ce qu'on regarde, on ne cree rien.
+    pub(crate) no_new: bool,
 }
 
 impl Tracks {
@@ -108,6 +110,7 @@ impl Tracks {
             new_r: R::default(),
             hover: Hit::None,
             thumb: None,
+            no_new: false,
         };
         me.filter();
         me
@@ -155,6 +158,17 @@ impl Tracks {
         self.shown.len().max(1) as f32 * self.row_h()
     }
 
+    /// Le pied (« New track »), s'il y en a un.
+    fn foot(&self) -> f32 {
+        if self.no_new { 2.0 } else { FOOT }
+    }
+
+    /// Le dernier choix des fleches.
+    fn last(&self) -> usize {
+        let n = self.shown.len();
+        if self.no_new { n.saturating_sub(1) } else { n }
+    }
+
     fn row_h(&self) -> f32 {
         (ROW * self.scale).round()
     }
@@ -168,8 +182,9 @@ impl Tracks {
         // quand on tape. Elle prend la place qui reste dessous, sinon elle
         // remonte.
         let n = self.rows.len().clamp(1, SEE) as f32;
-        let want = s(HEAD) + n * s(ROW) + s(4.0) + s(FOOT);
-        let least = s(HEAD + FOOT + 4.0) + 3.0 * s(ROW);
+        let foot = self.foot();
+        let want = s(HEAD) + n * s(ROW) + s(4.0) + s(foot);
+        let least = s(HEAD + foot + 4.0) + 3.0 * s(ROW);
         let bh = want
             .min((h - at.1 - m).max(least))
             .min((h - 2.0 * m).max(least))
@@ -184,14 +199,18 @@ impl Tracks {
         } else {
             R::new(self.field_r.right() - fh, self.field_r.y, fh, fh)
         };
-        self.new_r = R::new(
-            x + s(4.0),
-            y + bh - s(FOOT) + s(4.0),
-            bw - s(8.0),
-            s(FOOT) - s(8.0),
-        );
+        self.new_r = if self.no_new {
+            R::default()
+        } else {
+            R::new(
+                x + s(4.0),
+                y + bh - s(FOOT) + s(4.0),
+                bw - s(8.0),
+                s(FOOT) - s(8.0),
+            )
+        };
         let top = y + s(HEAD);
-        self.list = R::new(x, top, bw, y + bh - s(FOOT) - s(2.0) - top);
+        self.list = R::new(x, top, bw, y + bh - s(foot) - s(2.0) - top);
         let span = (self.total() - self.list.h).max(0.0);
         if std::mem::take(&mut self.reveal) {
             if let Some(k) = self.sel.filter(|k| *k < self.shown.len()) {
@@ -278,7 +297,7 @@ impl Tracks {
 
     fn pick(&self, k: usize) -> Option<Out> {
         if k == self.shown.len() {
-            return Some(Out::Pick(NEW_TRACK));
+            return (!self.no_new).then_some(Out::Pick(NEW_TRACK));
         }
         Some(Out::Pick(self.rows[*self.shown.get(k)?].id))
     }
@@ -340,7 +359,7 @@ impl Tracks {
                 }
                 vk::RETURN => (self.sel.and_then(|k| self.pick(k)), false),
                 vk::DOWN | vk::UP => {
-                    let n = self.shown.len();
+                    let n = self.last();
                     self.sel = Some(match (self.sel, *k == vk::DOWN) {
                         (None, true) => 0,
                         (None, false) => n,
@@ -428,6 +447,9 @@ impl Tracks {
             let hot = self.hover == Hit::Thumb || self.thumb.is_some();
             let c = p.text.fade(if hot { 0.35 } else { 0.2 });
             rrect(cv, t.x, t.y, t.w, t.h, t.w * 0.5, c);
+        }
+        if self.no_new {
+            return;
         }
         // « New track », sous un filet.
         let r = self.new_r;

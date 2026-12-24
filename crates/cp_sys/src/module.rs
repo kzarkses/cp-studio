@@ -16,7 +16,7 @@ use std::sync::{Mutex, OnceLock, TryLockError};
 
 use cp_abi::{
     ABI, BUSY, ClipInfo, EXT_NAME, ExtApi, FAULT, FrameInfo, HostApi, LOAD_PENDING, LOAD_READY,
-    LOG_ERROR, LOG_INFO, LOG_WARN, LaneClip, LaneInfo, LaneNote, ModuleApi, OK, ViewSpec,
+    LOG_ERROR, LOG_INFO, LOG_WARN, LaneClip, LaneInfo, LaneNote, ModuleApi, OK, OutRead, ViewSpec,
 };
 
 pub use crate::host::AudioLoad;
@@ -225,6 +225,22 @@ impl HostRef {
     pub fn steal_fx_button(&self, on: bool) -> bool {
         self.ext_v(2)
             .is_some_and(|e| (e.steal_fx_button)(on as i32) == 1)
+    }
+
+    /// Ce qui sort de la carte sur deux de ses sorties (`ch1` < 0 : mono,
+    /// `ch0` < 0 : arrete) : les echantillons neufs depuis `io.total`. `None` :
+    /// ce chargeur ne sait pas (redemarrer REAPER).
+    pub fn out_read(
+        &self,
+        ch0: i32,
+        ch1: i32,
+        io: &mut OutRead,
+        l: &mut [f32],
+        r: &mut [f32],
+    ) -> Option<usize> {
+        let e = self.ext_v(3)?;
+        let cap = l.len().min(r.len());
+        Some((e.out_read)(ch0, ch1, io, l.as_mut_ptr(), r.as_mut_ptr(), cap).min(cap))
     }
 
     // --- le moteur audio (il vit dans le chargeur)

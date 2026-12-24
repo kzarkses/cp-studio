@@ -134,9 +134,14 @@ impl App {
         self.minis.ses.live
     }
 
-    /// Ce qui entre dans l'EQ 3 `fx` de la piste `track` (leurs GUID) : son
-    /// spectre, et s'il vit encore.
-    pub(crate) fn mini_eq(&mut self, track: &str, fx: &str) -> (Option<Arc<Vec<f32>>>, bool) {
+    /// Ce qui entre dans l'EQ 3 `fx` de la piste `track` (leurs GUID ; `at` :
+    /// sa place dans la chaine) : son spectre, et s'il vit encore.
+    pub(crate) fn mini_eq(
+        &mut self,
+        track: &str,
+        fx: &str,
+        at: usize,
+    ) -> (Option<Arc<Vec<f32>>>, bool) {
         let mut e = match self.minis.eq.take() {
             Some(e) if e.track == track && e.fx == fx => e,
             Some(e)
@@ -155,7 +160,7 @@ impl App {
                 spec: None,
             },
         };
-        let moved = e.pace.step(self.scp_eq(track, fx), &mut e.mini, None);
+        let moved = e.pace.step(self.scp_eq(track, at), &mut e.mini, None);
         if moved {
             let mut v = vec![0.0; cp_fxcview::SPEC_N];
             e.mini.curve(20.0, 20_000.0, &mut v);
@@ -165,13 +170,4 @@ impl App {
         self.minis.eq = Some(e);
         out
     }
-
-    // BOUCHONS (a la fusion : `scope.rs`).
-    fn scp_master(&mut self) -> Option<&Source> {
-        None
-    }
-    fn scp_eq(&mut self, _track: &str, _fx: &str) -> Option<&Source> {
-        None
-    }
-    pub(crate) fn scp_show_master(&mut self) {}
 }

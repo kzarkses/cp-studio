@@ -63,9 +63,24 @@ fn keep(l: &str) -> String {
 pub fn chain_lines(chunk: &str) -> Vec<String> {
     let lines: Vec<&str> = chunk.lines().collect();
     match block(&lines) {
-        Some((s, e)) => lines[s + 1..e].iter().map(|l| keep(l)).collect(),
+        Some((s, e)) => without_tap(lines[s + 1..e].iter().map(|l| keep(l)).collect()),
         None => Vec::new(),
     }
+}
+
+/// La prise de Scope (`cp_sys::fxtap`), au bout de la chaine le temps qu'on
+/// regarde la piste : un preset ne l'emporte jamais.
+const TAP_FILE: &str = "cp_scope_tap.jsfx";
+
+fn without_tap(mut inner: Vec<String>) -> Vec<String> {
+    while let Some(&s) = starts(&inner).last() {
+        let head = inner.get(s + 1).map_or("", String::as_str);
+        if first_word(head) != "<JS" || !head.contains(TAP_FILE) {
+            break;
+        }
+        inner.truncate(s);
+    }
+    inner
 }
 
 /// Le chunk de piste avec cette chaine a la place de la sienne. Une piste
@@ -310,6 +325,24 @@ FILE \"a.wav\"
 >
 >
 ";
+
+    /// La prise de Scope au bout de la chaine : ni un preset ni une relecture
+    /// ne la voient ; ailleurs, rien ne bouge.
+    #[test]
+    fn the_scope_tap_is_never_captured() {
+        let tap = "BYPASS 0 0 0\n<JS CP_Studio/cp_scope_tap.jsfx \"\"\n8123456 - - -\n>\n\
+                   FLOATPOS 0 0 0 0\nFXID {TAP}\nWAK 0 0\n";
+        let end = ">\nWAK 0 0\n>\n<ITEM";
+        assert_eq!(TRACK.matches(end).count(), 1);
+        let one = TRACK.replace(end, &format!(">\nWAK 0 0\n{tap}>\n<ITEM"));
+        let two = TRACK.replace(end, &format!(">\nWAK 0 0\n{tap}{tap}>\n<ITEM"));
+        assert!(one.contains("{TAP}"));
+        assert_eq!(chain_lines(&one), chain_lines(TRACK));
+        assert_eq!(chain_lines(&two), chain_lines(TRACK));
+        let alone = format!("<TRACK {{T}}\n<FXCHAIN\nSHOW 0\n{tap}>\n>\n");
+        assert_eq!(chain_lines(&alone), ["SHOW 0"]);
+        assert!(fx_ids(&chain_lines(&alone)).is_empty());
+    }
 
     /// Un son d'usine garde le sequenceur de la piste : il passe en tete, tel
     /// quel, sans ses liens ; ceux des autres suivent leur source.

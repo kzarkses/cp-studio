@@ -35,6 +35,7 @@ enum V {
     Fxb,
     Smp,
     Hmy,
+    Scp,
     Ed,
     Gt,
     Br,
@@ -42,7 +43,17 @@ enum V {
     Fx(usize),
 }
 
-const ALL: [V; 8] = [V::Ses, V::Fxc, V::Fxb, V::Smp, V::Hmy, V::Ed, V::Gt, V::Br];
+const ALL: [V; 9] = [
+    V::Ses,
+    V::Fxc,
+    V::Fxb,
+    V::Smp,
+    V::Hmy,
+    V::Scp,
+    V::Ed,
+    V::Gt,
+    V::Br,
+];
 
 #[derive(Default)]
 pub(crate) struct PopWatch {
@@ -79,6 +90,7 @@ impl App {
             V::Fxb => Some((self.fxb.win.as_ref()?.hwnd, self.fxb.view.pop.as_mut()?)),
             V::Smp => Some((self.smp.win.as_ref()?.hwnd, self.smp.view.pop.as_mut()?)),
             V::Hmy => Some((self.hmy.win.as_ref()?.hwnd, self.hmy.view.pop.as_mut()?)),
+            V::Scp => Some((self.scp.front_hwnd()?, self.scp.view.pop.as_mut()?)),
             V::Ed => Some((self.ed.win.as_ref()?.hwnd, self.ed.ph.pop.as_mut()?)),
             V::Gt => Some((self.gt.win.as_ref()?.hwnd, self.gt.ph.pop.as_mut()?)),
             V::Br => Some((self.view.as_ref()?.hwnd, self.bph.pop.as_mut()?)),
@@ -97,6 +109,7 @@ impl App {
             V::Fxb => self.fxb_feed(ev),
             V::Smp => self.smp_feed(ev),
             V::Hmy => self.hmy_feed(ev),
+            V::Scp => self.scp_feed(ev),
             V::Ed => self.ed_feed(ev),
             V::Gt => self.gtab_feed(ev),
             V::Br => self.feed(ev),
@@ -126,6 +139,10 @@ impl App {
             V::Hmy => {
                 self.hmy.view.mark();
                 self.hmy_kick();
+            }
+            V::Scp => {
+                self.scp.view.mark();
+                self.scp_kick();
             }
             V::Ed => {
                 self.ed.ed.mark();

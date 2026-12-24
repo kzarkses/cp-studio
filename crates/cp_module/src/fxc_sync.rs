@@ -92,7 +92,7 @@ pub(crate) fn install_jsfx(r: &Reaper, host: &HostRef) {
     let Some(dir) = r.resource_path().map(|p| p.join("Effects")) else {
         return;
     };
-    crate::house::install(&dir, host);
+    crate::house::install(&dir, host, r);
     for (name, src) in FILES {
         let p = dir.join(name);
         let cur = std::fs::read(&p)
@@ -1020,9 +1020,10 @@ impl App {
         let mut rows = self.fxc.rows.iter().filter(eq);
         let first = rows.find(|f| shown(&f.guid)).map(|f| f.guid.clone());
         let mut spec = None;
-        if let Some(g) = &first {
+        let at = first.as_ref().and_then(|g| self.fxc.chain.index_of(g));
+        if let (Some(g), Some(at)) = (&first, at) {
             let track = self.fxc.guid.clone();
-            (spec, self.fxc.eq_live) = self.mini_eq(&track, g);
+            (spec, self.fxc.eq_live) = self.mini_eq(&track, g, at);
         }
         for f in &mut self.fxc.rows {
             let s = spec.as_ref().filter(|_| first.as_ref() == Some(&f.guid));

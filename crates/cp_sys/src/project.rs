@@ -484,7 +484,7 @@ impl Reaper {
             if tr.is_null() {
                 return Err("select a track first".into());
             }
-            let idx = add(tr, c.as_ptr(), false, -1);
+            let idx = add(tr, c.as_ptr(), false, self.chain_slot(tr, None));
             if idx < 0 {
                 return Err("REAPER could not add this effect".into());
             }

@@ -734,11 +734,11 @@ impl App {
     /// EQ 3 : ce qui entre, derriere sa courbe.
     fn fxw_eq(&mut self, i: usize) {
         let m = &self.fxw.list[i].m;
-        if m.kind != Kind::Eq3 {
+        let (Kind::Eq3, Some((_, at))) = (m.kind, m.at) else {
             return;
-        }
+        };
         let (track, fx) = (m.track.clone(), m.fx.clone());
-        let (spec, live) = self.mini_eq(&track, &fx);
+        let (spec, live) = self.mini_eq(&track, &fx, at);
         let w = &mut self.fxw.list[i];
         w.m.eq_live = live;
         if let Some(f) = w.m.rows.first_mut() {

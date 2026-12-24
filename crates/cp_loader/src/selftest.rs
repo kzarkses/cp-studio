@@ -16,6 +16,8 @@
 //! Tout joue a gain 0 : on n'entend rien. Le resultat va dans le journal et
 //! dans `%TEMP%\cp_selftest\result.txt`.
 
+mod scope;
+
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -55,6 +57,7 @@ pub struct SelfTest {
     keys_step: u8,
     /// Harmony : le dernier etat de ses sons journalise.
     hmy_seen: Option<String>,
+    scp: scope::ScopeT,
     /// Les kits d'usine a poser, et ou on en est.
     smp_kits: Vec<String>,
     smp_at: usize,
@@ -219,6 +222,9 @@ enum Phase {
     Sampler,
     /// Harmony : un accord par la carte, une idee, le projet, le son.
     Harmony,
+    /// Scope : la maitre, une piste et sa prise invisible, l'annulation, le
+    /// plein ecran.
+    Scope,
     /// FX Constellation : suivre un parametre, le pad, une source, deux
     /// sources (le Mod Mix en tete), ROLL, un preset, le Sound Gen, le
     /// sequenceur, l'etat de la piste.
@@ -254,6 +260,7 @@ pub fn requested() -> Option<SelfTest> {
         ui_at: None,
         keys_step: 0,
         hmy_seen: None,
+        scp: Default::default(),
         smp_kits: Vec::new(),
         smp_at: 0,
         fxb_track: None,
@@ -1393,6 +1400,7 @@ impl SelfTest {
             | Phase::Fxc
             | Phase::Sampler
             | Phase::Harmony
+            | Phase::Scope
             | Phase::DockGrip
             | Phase::Done => {}
         }
@@ -1792,6 +1800,13 @@ impl SelfTest {
             }
             Phase::Harmony => {
                 if self.hmy_tick(r) {
+                    self.keys_step = 0;
+                    self.ui_at = Some(Instant::now());
+                    self.phase = Phase::Scope;
+                }
+            }
+            Phase::Scope => {
+                if self.scope_tick(r) {
                     self.keys_step = 0;
                     self.ui_at = Some(Instant::now());
                     self.phase = Phase::DockGrip;

@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+cp_abi = { path = "../cp_abi" }
 cp_engine = { path = "../cp_engine" }
 cp_sys = { path = "../cp_sys" }
 

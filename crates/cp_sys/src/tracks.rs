@@ -679,15 +679,14 @@ impl Reaper {
 
     /// L'indice d'un effet de la piste dont le nom contient `part`.
     pub fn track_fx_find(&self, guid: &str, part: &str) -> Option<i32> {
-        type Count = unsafe extern "C" fn(P) -> i32;
         type Name = unsafe extern "C" fn(P, i32, *mut c_char, i32) -> bool;
         let tr = self.track_of(guid)?;
-        let c: Count = self.tf(c"TrackFX_GetCount")?;
+        let n = self.chain_len(tr);
         let nm: Name = self.tf(c"TrackFX_GetFXName")?;
         let low = part.to_lowercase();
         // SAFETY: piste vivante ; tampon de 512 octets annonce.
         unsafe {
-            (0..c(tr)).find(|&i| {
+            (0..n).find(|&i| {
                 let mut buf = vec![0u8; 512];
                 nm(tr, i, buf.as_mut_ptr() as *mut c_char, 512)
                     && CStr::from_ptr(buf.as_ptr() as *const c_char)
@@ -700,12 +699,7 @@ impl Reaper {
 
     /// Le nombre d'effets de la piste.
     pub fn track_fx_count(&self, guid: &str) -> i32 {
-        type Count = unsafe extern "C" fn(P) -> i32;
-        match (self.track_of(guid), self.tf::<Count>(c"TrackFX_GetCount")) {
-            // SAFETY: piste vivante.
-            (Some(tr), Some(c)) => unsafe { c(tr) },
-            _ => 0,
-        }
+        self.track_of(guid).map_or(0, |tr| self.chain_len(tr))
     }
 
     /// Ajoute un effet a la fin de la chaine, sans ouvrir sa fenetre : la
@@ -720,8 +714,8 @@ impl Reaper {
         if float.is_some_and(|v| v != 0) {
             self.set_config_int("fxfloat_focus", 0);
         }
-        // SAFETY: piste vivante ; -1 = toujours ajouter.
-        let i = unsafe { add(tr, c.as_ptr(), false, -1) };
+        // SAFETY: piste vivante ; toujours ajouter, a la fin de la chaine.
+        let i = unsafe { add(tr, c.as_ptr(), false, self.chain_slot(tr, None)) };
         if let Some(v) = float.filter(|&v| v != 0) {
             self.set_config_int("fxfloat_focus", v);
         }

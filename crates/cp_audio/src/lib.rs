@@ -16,6 +16,7 @@ pub mod capture;
 pub mod decode;
 pub mod feed;
 pub mod midirec;
+pub mod outtap;
 pub mod peaks;
 pub mod place;
 pub mod record;
@@ -214,6 +215,8 @@ fn on_audio(is_post: bool, frames: i32, srate: f64) {
     if !is_post {
         place::on_block();
         capture::on_block(frames);
+    } else {
+        outtap::on_block(frames, srate);
     }
     let Some(core) = HOOK_CORE.get() else { return };
     if is_post {

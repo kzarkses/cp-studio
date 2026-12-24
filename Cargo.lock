@@ -10,6 +10,7 @@ version = "0.1.0"
 name = "cp_audio"
 version = "0.1.0"
 dependencies = [
+ "cp_abi",
  "cp_engine",
  "cp_sys",
 ]

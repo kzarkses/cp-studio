@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 use cp_abi::{
     ABI, AudioApi, ClipInfo, EXT_NAME, EXT_VERSION, ExtApi, FrameInfo, HostApi, LOAD_FAILED,
-    LOAD_PENDING, LOAD_READY, LaneClip, LaneInfo, LaneNote, ViewSpec,
+    LOAD_PENDING, LOAD_READY, LaneClip, LaneInfo, LaneNote, OutRead, ViewSpec,
 };
 
 use crate::guard;
@@ -221,6 +221,17 @@ pub trait Host: Send + Sync {
     fn steal_fx_button(&self, _on: bool) -> bool {
         false
     }
+    // --- EXT 3
+    fn out_read(
+        &self,
+        _ch0: i32,
+        _ch1: i32,
+        _io: &mut OutRead,
+        _l: &mut [f32],
+        _r: &mut [f32],
+    ) -> usize {
+        0
+    }
 
     fn audio_input(&self, _ch0: i32, _ch1: i32, _out: &mut [f32]) -> usize {
         0
@@ -262,6 +273,7 @@ static EXT: ExtApi = ExtApi {
     clip_save: e_clip_save,
     steal_action: e_steal_action,
     steal_fx_button: e_steal_fx_button,
+    out_read: e_out_read,
 };
 
 static API: HostApi = HostApi {
@@ -315,6 +327,13 @@ static API: HostApi = HostApi {
 pub fn install(h: Box<dyn Host>) -> &'static HostApi {
     let _ = IMPL.set(h);
     &API
+}
+
+/// La table donnee au module : `export_reaper_plugin!` l'exporte pour que
+/// l'essai du faux REAPER puisse y jouer le module.
+#[doc(hidden)]
+pub fn table() -> *const core::ffi::c_void {
+    &API as *const HostApi as *const core::ffi::c_void
 }
 
 /// # Safety
@@ -816,6 +835,29 @@ extern "C" fn e_steal_action(cmd: i32, on: i32) -> i32 {
 
 extern "C" fn e_steal_fx_button(on: i32) -> i32 {
     with(false, |h| h.steal_fx_button(on != 0)) as i32
+}
+
+extern "C" fn e_out_read(
+    ch0: i32,
+    ch1: i32,
+    io: *mut OutRead,
+    l: *mut f32,
+    r: *mut f32,
+    cap: usize,
+) -> usize {
+    if io.is_null() || l.is_null() || r.is_null() {
+        return 0;
+    }
+    // SAFETY: le module prete son compte et deux tranches distinctes de `cap`
+    // flottants, le temps de l'appel.
+    let (io, l, r) = unsafe {
+        (
+            &mut *io,
+            std::slice::from_raw_parts_mut(l, cap),
+            std::slice::from_raw_parts_mut(r, cap),
+        )
+    };
+    with(0, |h| h.out_read(ch0, ch1, io, l, r))
 }
 
 extern "C" fn e_clip_save(clip: u32, path: *const u8, len: usize) -> i32 {

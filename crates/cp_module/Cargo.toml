@@ -22,6 +22,7 @@ cp_source = { path = "../cp_source" }
 cp_sessionview = { path = "../cp_sessionview" }
 cp_drums = { path = "../cp_drums" }
 cp_sampler = { path = "../cp_sampler" }
+cp_scope = { path = "../cp_scope" }
 cp_harmony = { path = "../cp_harmony" }
 cp_harmonyview = { path = "../cp_harmonyview" }
 cp_samplerview = { path = "../cp_samplerview" }
@@ -33,7 +34,6 @@ cp_tabview = { path = "../cp_tabview" }
 cp_theme = { path = "../cp_theme" }
 cp_transport = { path = "../cp_transport" }
 cp_gfx = { path = "../cp_gfx" }
-cp_scope = { path = "../cp_scope" }
 cp_sys = { path = "../cp_sys" }
 cp_ui = { path = "../cp_ui" }
 

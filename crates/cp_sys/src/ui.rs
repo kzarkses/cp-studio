@@ -89,6 +89,7 @@ unsafe extern "system" {
     fn MonitorFromPoint(p: Point, flags: u32) -> Raw;
     fn GetMonitorInfoW(m: Raw, info: *mut MonitorInfo) -> i32;
     fn GetForegroundWindow() -> Raw;
+    fn SetWindowLongPtrW(h: Raw, index: i32, v: isize) -> isize;
     fn GetWindowThreadProcessId(h: Raw, pid: *mut u32) -> u32;
     #[link_name = "SetForegroundWindow"]
     fn SetForegroundWindow2(h: Raw) -> i32;
@@ -533,6 +534,77 @@ pub fn pretend_mods(ctrl: bool, shift: bool) {
             st[vk] = if on { 0x80 } else { 0 };
         }
         SetKeyboardState(st.as_ptr());
+    }
+}
+
+/// L'ecran entier (la barre des taches comprise) ou se trouve la fenetre :
+/// (gauche, haut, largeur, hauteur).
+pub fn screen_of(h: Hwnd) -> Option<(i32, i32, i32, i32)> {
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    let mut mi = MonitorInfo {
+        size: size_of::<MonitorInfo>() as u32,
+        monitor: Rect::default(),
+        work: Rect::default(),
+        flags: 0,
+    };
+    let r = window_rect(h);
+    let p = Point {
+        x: (r.left + r.right) / 2,
+        y: (r.top + r.bottom) / 2,
+    };
+    // SAFETY: structure complete, sa taille posee ; un moniteur existe
+    // toujours (le plus proche).
+    let ok = unsafe {
+        let m = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        !m.is_null() && GetMonitorInfoW(m, &mut mi) != 0
+    };
+    let r = mi.monitor;
+    ok.then_some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+}
+
+/// Fait d'une fenetre de haut niveau A NOUS un plein ecran : plus de cadre
+/// ni de titre, ce rectangle, par-dessus tout, montree et active.
+pub fn cover(h: Hwnd, (x, y, w, hh): (i32, i32, i32, i32)) {
+    const GWL_STYLE: i32 = -16;
+    const WS_POPUP: isize = 0x8000_0000;
+    const WS_CLIPCHILDREN: isize = 0x0200_0000;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+    // SAFETY: sans effet sur un handle mort ; HWND_TOPMOST = -1.
+    unsafe {
+        SetWindowLongPtrW(h.raw(), GWL_STYLE, WS_POPUP | WS_CLIPCHILDREN);
+        SetWindowPos(
+            h.raw(),
+            -1isize as Raw,
+            x,
+            y,
+            w,
+            hh,
+            SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+        );
+    }
+    set_foreground(h);
+}
+
+/// Par-dessus toutes les applications, ou seulement parmi les notres (une
+/// autre est devant : elle ne doit pas rester cachee). Rien ne s'active.
+pub fn set_topmost(h: Hwnd, on: bool) {
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    let after = if on { -1isize } else { -2isize };
+    // SAFETY: HWND_TOPMOST = -1, HWND_NOTOPMOST = -2 ; sans effet sur un
+    // handle mort.
+    unsafe {
+        SetWindowPos(
+            h.raw(),
+            after as Raw,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+        );
     }
 }
 

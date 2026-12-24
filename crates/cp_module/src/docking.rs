@@ -33,7 +33,7 @@ use crate::App;
 /// Les vues qui ont nos onglets, dans l'ordre des onglets : le nom de
 /// l'onglet (celui de son icone dans CP Transport) et sa cle de docker (la
 /// meme que l'IDENT de son module : REAPER y retient son docker).
-pub(crate) const DOCK_VIEWS: [(&str, &str); 8] = [
+pub(crate) const DOCK_VIEWS: [(&str, &str); 9] = [
     ("Browser", "cp_studio_browser"),
     ("Editor", "cp_studio_editor"),
     ("Guitar Tab", "cp_studio_guitartab"),
@@ -42,6 +42,7 @@ pub(crate) const DOCK_VIEWS: [(&str, &str); 8] = [
     ("WorkStation", "cp_studio_fxconstellation"),
     ("Sampler", "cp_studio_sampler"),
     ("Harmony", "cp_studio_harmony"),
+    ("Scope", "cp_studio_scope"),
 ];
 
 /// Ce que fait la croix de l'onglet `i` d'une rangee qui nomme `names` :
@@ -194,6 +195,7 @@ impl App {
             self.fxc.win.as_ref().map(|w| w.hwnd),
             self.smp.win.as_ref().map(|w| w.hwnd),
             self.hmy.win.as_ref().map(|w| w.hwnd),
+            self.scp.win.as_ref().map(|w| w.hwnd),
         ];
         DOCK_VIEWS
             .iter()
@@ -213,6 +215,7 @@ impl App {
             "WorkStation" => &self.fxc.view.dock,
             "Sampler" => &self.smp.view.dock,
             "Harmony" => &self.hmy.view.dock,
+            "Scope" => &self.scp.view.dock,
             _ => return None,
         })
     }
@@ -227,6 +230,7 @@ impl App {
             "WorkStation" => &mut self.fxc.view.dock,
             "Sampler" => &mut self.smp.view.dock,
             "Harmony" => &mut self.hmy.view.dock,
+            "Scope" => &mut self.scp.view.dock,
             _ => return None,
         })
     }
@@ -265,6 +269,10 @@ impl App {
             "Harmony" => {
                 self.hmy.view.mark();
                 self.hmy_render(true);
+            }
+            "Scope" => {
+                self.scp.view.mark();
+                self.scp_render(true);
             }
             _ => {}
         }
@@ -627,6 +635,7 @@ mod tests {
         assert_eq!(tab_close_op(&names, 5), Some(WinOp::FxcClose));
         assert_eq!(tab_close_op(&names, 6), Some(WinOp::SmpClose));
         assert_eq!(tab_close_op(&names, 7), Some(WinOp::HmyClose));
+        assert_eq!(tab_close_op(&names, 8), Some(WinOp::ScpClose));
         // Toutes les vues de CP Transport (sauf l'Arrange, qui n'en est
         // pas une) ont nos onglets, donc leur croix.
         for v in VIEW_OPS.iter().skip(1) {

@@ -1,0 +1,89 @@
+// ============================================================================
+// CP_FC_Scope.jsfx-inc -- le son d'un effet, donne a Scope (gmem CP_Scope)
+// ============================================================================
+// Importee par la prise de Scope (`CP_Studio/cp_scope_tap.jsfx`) et par EQ 3
+// (`options:gmem=CP_Scope`) : des FONCTIONS seulement. CP Studio (le module,
+// `scope/ring.rs`) demande UNE instance par creneau ; elle seule ecrit.
+//
+//   @init    sc_init(creneau);
+//   @block   sc_block(cle);            la cle de cette instance (0 : aucune)
+//   @sample  sc_on ? sc_put(a, b);     lit deux canaux, n'en change aucun
+//
+// gmem, par creneau k (0 et 1 : les pistes ; 2 : EQ 3) :
+//   64 k       0 la cle demandee, 1 le bail (frames) : ecrits par CP Studio
+//              2 la cle qui ecrit, 3 le total ecrit, 4 la frequence,
+//              5 le premier du flux, 6 le numero du flux, 7 les blocs notes
+//   1024 (k + 1)          256 blocs de 4 : le total a sa fin, play_position,
+//                         play_state, ses frames
+//   65536 (4 k + 2)       131072 echantillons a gauche, puis autant a droite
+//
+// ⚠ PERSONNE NE LIT : RIEN NE S'ECRIT. Le bail descend de lui-meme, un module
+// arrete ne laisse rien tourner.
+// ⚠ LES PISTES SONT CALCULEES EN AVANCE (~200 ms) : `play_position` de chaque
+// bloc dit quand il s'entendra.
+// ⚠ UN FLUX NEUF COMMENCE PLUS LOIN dans l'anneau : l'instance d'avant finit
+// son bloc sur un autre fil.
+// ⚠ TOUTE VARIABLE D'UN JSFX EST GLOBALE : tout, ici, commence par `sc_`.
+
+@init
+function sc_init(k) (
+  sc_h = 64 * k;
+  sc_log = 1024 * (k + 1);
+  sc_l = 65536 * (4 * k + 2);
+  sc_r = sc_l + 131072;
+  sc_on = sc_me = sc_t = sc_i = sc_n = 0;
+);
+
+// La cle de l'effet a sa place dans le projet : 1 + 4096 x (numero de la
+// piste, 0 la maitre) + son rang dans la chaine ; 0 ailleurs (un conteneur).
+function sc_here() local(t) (
+  sc_pos = sc_fl = 0;
+  t = get_host_placement(sc_pos, sc_fl);
+  t >= -1 && sc_fl == 0 ? 1 + 4096 * (t + 1) + sc_pos : 0;
+);
+
+function sc_flow(me) local(t) (
+  t = gmem[sc_h + 3];
+  t = t - floor(t / 131072) * 131072 + 8192;
+  gmem[sc_h + 2] = me;
+  gmem[sc_h + 4] = srate;
+  gmem[sc_h + 5] = t;
+  gmem[sc_h + 3] = t;
+  gmem[sc_h + 6] += 1;
+  sc_me = me;
+  sc_t = t;
+  sc_i = t >= 131072 ? t - 131072 : t;
+);
+
+function sc_block(me) (
+  sc_on = me > 0 && gmem[sc_h] == me && gmem[sc_h + 1] > 0;
+  sc_on ? (
+    gmem[sc_h + 1] -= samplesblock;
+    sc_me != me || gmem[sc_h + 2] != me || gmem[sc_h + 4] != srate ? sc_flow(me);
+    sc_n = samplesblock;
+    sc_len = samplesblock;
+    sc_p = play_position;
+    sc_s = play_state;
+  ) : sc_me = 0;
+);
+
+function sc_put(a, b) local(i) (
+  gmem[sc_l + sc_i] = a;
+  gmem[sc_r + sc_i] = b;
+  sc_t += 1;
+  (sc_i += 1) >= 131072 ? sc_i = 0;
+  // La fin du bloc : ce qui est ecrit devient lisible, d'un coup.
+  (sc_n -= 1) <= 0 ? (
+    sc_on = 0;
+    gmem[sc_h + 2] == sc_me ? (
+      i = gmem[sc_h + 7];
+      i = sc_log + 4 * (i - floor(i / 256) * 256);
+      gmem[i] = sc_t;
+      gmem[i + 1] = sc_p;
+      gmem[i + 2] = sc_s;
+      gmem[i + 3] = sc_len;
+      gmem[sc_h + 7] += 1;
+      gmem[sc_h + 3] = sc_t;
+    );
+  );
+);
