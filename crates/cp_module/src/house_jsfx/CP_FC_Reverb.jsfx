@@ -1,6 +1,6 @@
 desc: CP - Reverb (FX Constellation)
 author: CP Studio
-version: 1.0
+version: 1.1
 tags: reverb space fdn
 about:
   Algorithmic reverb: eight delay lines mixed by a Hadamard matrix, a
@@ -14,11 +14,23 @@ slider3:damp=6000<1000,20000,1:log>Damping (Hz)
 slider4:predelay=10<0,200,0.1>Pre-delay (ms)
 slider5:width=100<0,100,0.1>Width (%)
 slider6:mix=25<0,100,0.1>Mix (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider7:key_to=0<0,3,1>-Key Target
+slider8:key_amt=90<-100,100,0.1>-Key Amount (%)
+slider9:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider10:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider11:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider12:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider13:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // ============================================================================
 // Huit lignes, une matrice qui ne perd ni ne gagne d'energie
@@ -40,6 +52,7 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(3, 1);
 NL = ceil(0.085 * srate) + 8;
 NP = ceil(0.21 * srate) + 8;
 NA = ceil(0.014 * srate) + 4;
@@ -70,6 +83,12 @@ function rdl(buf, w, n, d) local(p, i, f, i1) (
   buf[i] + f * (buf[i1] - buf[i]);
 );
 
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+function key_move() (
+  key_cur == 2 ? mxi = (key_at(2, l_mix, s_mix, 0, 1) - mx) * 0.0625;
+);
+
 @slider
 t_size = size / 100;
 t_ldecay = log(decay);
@@ -83,6 +102,7 @@ sk = 1 - exp(-samplesblock / (0.0125 * srate));
 sz = 1 - exp(-samplesblock / (0.15 * srate));
 snap ? ( s_size = u_size = t_size; s_ldecay = u_ldecay = t_ldecay; s_ldamp = u_ldamp = t_ldamp; s_pre = u_pre = t_pre;
          s_width = u_width = t_width; s_mix = u_mix = t_mix; );
+l_mix = s_mix;
 u_size += (t_size - u_size) * sz; s_size += (u_size - s_size) * sz;
 u_ldecay += (t_ldecay - u_ldecay) * sk; s_ldecay += (u_ldecay - s_ldecay) * sk;
 u_ldamp += (t_ldamp - u_ldamp) * sk; s_ldamp += (u_ldamp - s_ldamp) * sk;
@@ -113,8 +133,10 @@ mi1 = 0.7 / srate; mi2 = 0.9 / srate;
 namp = 0.0003 * srate * min(1, s_size * 2);
 snap ? ( mamp = namp; mampi = 0; ) : mampi = (namp - mamp) * isb;
 snap = 0;
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 pdd += pddi; wd += wdi; mx += mxi; mamp += mampi;
 dry0 = spl0; dry1 = spl1;
 // le pre-retard
@@ -166,5 +188,6 @@ wp += 1; wp >= NL ? wp = 0;
 yl = (r0 - r2 + r4 - r6) * 0.5;
 yr = (r1 - r3 + r5 - r7) * 0.5;
 m = (yl + yr) * 0.5; sd = (yl - yr) * 0.5 * wd;
-spl0 = dry0 + mx * (m + sd - dry0);
-spl1 = dry1 + mx * (m - sd - dry1);
+spl0 = dry0 + mx * (m * key_g + sd * key_g - dry0);
+spl1 = dry1 + mx * (m * key_g - sd * key_g - dry1);
+key_run ? key_out();

@@ -1,6 +1,6 @@
 desc: CP - Stutter (FX Constellation)
 author: CP Studio
-version: 1.0
+version: 1.1
 tags: glitch repeat stutter tempo
 about:
   Beat repeat locked to the tempo. On each interval, a chance to capture a
@@ -15,11 +15,23 @@ slider4:hold=4<1,16,1>Repeats
 slider5:decay=0<0,100,0.1>Decay (%)
 slider6:pitch=0<-12,12,0.01>Pitch (st)
 slider7:mix=100<0,100,0.1>Mix (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider8:key_to=0<0,3,1>-Key Target
+slider9:key_amt=60<-100,100,0.1>-Key Amount (%)
+slider10:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider11:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider12:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider13:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider14:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // ============================================================================
 // Un grain capture au temps, rejoue
@@ -39,11 +51,13 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(3, 0);
 N = ceil(4.5 * srate) + 8;
 bl = 0; br = N;
 memset(0, 0, 2 * N);
 wp = 0; pos = 0; lastk = -1;
 stut = 0; gi = 0; gk = 0; rpos = 0; wr = 0;
+key_ln = 0;
 
 function hash(k) local(x) (
   x = sin(k * 12.9898 + 4.1414) * 43758.5453;
@@ -64,6 +78,25 @@ function rd(buf, p) local(i, f, i0, i1, i2, a, b, c, e) (
   b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)));
 );
 
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+// ⚠ « CHANCE » SE DECIDE UN PEU TARD : le coup de l'autre piste tombe sur le
+// temps, ou l'intervalle commence, et la cle met quelques ms a monter. Le grain
+// se rejoue apres s'etre joue une fois : pendant ses 60 premieres ms on peut
+// encore dire oui, depuis le debut de l'intervalle.
+function key_move() (
+  key_cur == 1 ? k_chance = key_at(1, l_chance, s_chance, 0, 1) :
+  key_cur == 2 ? mxi = (key_at(2, l_mix, s_mix, 0, 1) - mx) * 0.0625;
+);
+function key_late() (
+  key_ln -= 1; key_lg += 1;
+  stut || key_cur != 1 ? key_ln = 0 :
+  hash(lastk) < k_chance ? (
+    key_ln = 0;
+    stut = 1; gi = 0; gk = key_lg; anchor = key_la; rate = 1; gain = 1; GL = G;
+  );
+);
+
 @slider
 interval == 0 ? ib = 1 : interval == 1 ? ib = 2 : interval == 2 ? ib = -1 : ib = -2;
 grain == 0 ? gb = 0.125 : grain == 1 ? gb = 0.25 : grain == 2 ? gb = 0.5 : grain == 3 ? gb = 1 : gb = 2;
@@ -76,10 +109,12 @@ t_mix = mix / 100;
 @block
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
 snap ? ( s_chance = u_chance = t_chance; s_decay = u_decay = t_decay; s_pitch = u_pitch = t_pitch; s_mix = u_mix = t_mix; );
+l_chance = s_chance; l_mix = s_mix;
 u_chance += (t_chance - u_chance) * sk; s_chance += (u_chance - s_chance) * sk;
 u_decay += (t_decay - u_decay) * sk; s_decay += (u_decay - s_decay) * sk;
 u_pitch += (t_pitch - u_pitch) * sk; s_pitch += (u_pitch - s_pitch) * sk;
 u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
+k_chance = s_chance;
 bpm = tempo > 1 ? tempo : 120;
 bar = ts_num * 4 / max(1, ts_denom);
 IVB = ib > 0 ? ib : -ib * bar;
@@ -90,8 +125,10 @@ FADE = max(1, floor(0.002 * srate));
 xs = 1 / FADE;
 snap ? ( mx = s_mix; mxi = 0; ) : mxi = (s_mix - mx) / samplesblock;
 snap = 0;
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 mx += mxi;
 dry0 = spl0; dry1 = spl1;
 // la capture (et quatre cases de plus, que l'interpolation lit au bout)
@@ -102,10 +139,13 @@ rec ? (
 );
 
 k = floor(pos / IVB);
+key_ln > 0 ? key_late();
 k != lastk ? (
   lastk = k;
-  !stut && nhold > 1 && hash(k) < s_chance ? (
+  !stut && nhold > 1 && hash(k) < k_chance ? (
     stut = 1; gi = 0; gk = 0; anchor = wp; rate = 1; gain = 1; GL = G;
+  ) : key_run && key_cur == 1 && nhold > 1 ? (
+    key_ln = min(G - 8, floor(0.06 * srate)); key_lg = 0; key_la = wp;
   );
 );
 // ⚠ CE QUI EST REJOUE, ET RIEN D'AUTRE : hors repetition, le silence. La
@@ -140,3 +180,4 @@ pos += pinc;
 rec ? ( wp += 1; wp >= N ? wp = 0; );
 spl0 = dry0 + mx * (ol - dry0);
 spl1 = dry1 + mx * (orr - dry1);
+key_run ? key_out();

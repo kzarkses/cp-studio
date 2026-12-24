@@ -1,6 +1,6 @@
 desc: CP - Gate (FX Constellation)
 author: CP Studio
-version: 2.0
+version: 2.1
 tags: dynamics gate
 about:
   Noise gate with hysteresis, hold and a range floor. The detector's timing
@@ -14,11 +14,23 @@ slider3:attack=1<1,50,0.01:log>Attack (ms)
 slider4:hold=50<0,500,0.1>Hold (ms)
 slider5:release=150<5,2000,0.1:log>Release (ms)
 slider6:range=-80<-80,0,0.1>Range (dB)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider7:key_to=0<0,2,1>-Key Target
+slider8:key_amt=100<-100,100,0.1>-Key Amount (%)
+slider9:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider10:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider11:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider12:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider13:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // cp-test: nomix          la plage EST le melange d'un gate : -80 dB ferme, 0 dB ouvert
 
@@ -41,7 +53,26 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(2, 0);
 e2 = 0; open = 0; hc = 0;
+key_open = 0; key_hc = 0; key_go = 1;
+
+// ⚠ « OPENS » : LE SEUIL ECOUTE L'AUTRE PISTE, a cote du gate du son, qui
+// continue son compte (le poids de la cle passe de l'un a l'autre). Au-dessus
+// du seuil, l'ouverture suit la cle (son Attack, son Release) ; dessous, le
+// gate se ferme a son propre Release. Le niveau est celui de la cle rapporte a
+// sa crete recente, et l'intensite dit jusqu'ou il se ferme. A l'envers, c'est
+// l'autre piste qui le ferme.
+function key_gate() local(p, x, tg) (
+  p = key_rel_lev * key_rel_lev;
+  p > po ? ( key_open = 1; key_hc = hs; ) : (
+    key_open ? ( key_hc > 0 ? key_hc -= 1 : (p < pc ? key_open = 0); );
+  );
+  x = key_open ? min(1, 1.6 * key_e) : 0;
+  tg = key_a >= 0 ? 1 - key_a * (1 - fl) * (1 - x) : 1 + key_a * (1 - fl) * x;
+  key_go += (tg - key_go) * (tg > key_go || key_open ? ak : ar);
+  g + key_w * (key_go - g);
+);
 
 @slider
 t_thresh = thresh;
@@ -72,8 +103,10 @@ ak = 1 - exp(-1 / (0.0007 * srate));
 snap ? ( g = gs = open ? 1 : fl; );
 snap = 0;
 e2 < 0.000000000000000000000000000001 ? e2 = 0;
+key_block();
 
 @sample
+key_run ? key_hear();
 p = max(spl0 * spl0, spl1 * spl1);
 e2 += (p - e2) * ae;
 e2 > po ? ( open = 1; hc = hs; ) : (
@@ -81,6 +114,8 @@ e2 > po ? ( open = 1; hc = hs; ) : (
 );
 tg = open ? 1 : fl;
 g += (tg - g) * (tg > g ? aa : ar);
-gs += (g - gs) * ak;
+gt = key_run && key_cur == 1 ? key_gate() : g;
+gs += (gt - gs) * ak;
 spl0 *= gs;
 spl1 *= gs;
+key_run ? key_out();

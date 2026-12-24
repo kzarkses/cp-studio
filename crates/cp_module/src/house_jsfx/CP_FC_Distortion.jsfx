@@ -1,6 +1,6 @@
 desc: CP - Distortion (FX Constellation)
 author: CP Studio
-version: 2.1
+version: 2.2
 tags: distortion saturation waveshaper fold
 about:
   A waveshaper whose curve morphs continuously from soft saturation to hard
@@ -14,11 +14,23 @@ slider3:bias=0<-100,100,0.1>Bias (%)
 slider4:tone=20000<500,20000,1:log>Tone (Hz)
 slider5:out_db=0<-24,6,0.1>Output (dB)
 slider6:mix=100<0,100,0.1>Mix (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider7:key_to=0<0,4,1>-Key Target
+slider8:key_amt=60<-100,100,0.1>-Key Amount (%)
+slider9:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider10:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider11:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider12:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider13:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // ============================================================================
 // Quatre courbes BORNEES, melangees en continu
@@ -44,6 +56,7 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(4, 0);
 dcxl = dcyl = dcxr = dcyr = 0;
 tl = tr = 0;
 HX = 0; H0 = 64; H1 = 128; memset(0, 0, 192); hp = 0;   // par voie : 32 cases
@@ -107,6 +120,17 @@ function drive2(o, in, x1) instance(x) local(xa, xb) (
   0.5 * (H0[o + ((hp - 7) & 31)] + mid(H1 + o));
 );
 
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+function key_move() local(x) (
+  key_cur == 1 ? dgi = (exp(key_at(1, l_drive, s_drive, 0, 36) * 0.1151292546497023) - dg) * 0.0625 :
+  key_cur == 2 ? (
+    x = min(exp(key_at(2, l_ltone, s_ltone, 6.214608098422191, 9.903487552536127)), 0.45 * srate);
+    tai = (1 - exp(-2 * $pi * x / srate) - ta) * 0.0625;
+  ) :
+  key_cur == 3 ? mxi = (key_at(3, l_mix, s_mix, 0, 1) - mx) * 0.0625;
+);
+
 @slider
 t_drive = drive;
 t_shape = max(0, min(3, shape));
@@ -119,6 +143,7 @@ t_mix = mix / 100;
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
 snap ? ( s_drive = u_drive = t_drive; s_shape = u_shape = t_shape; s_bias = u_bias = t_bias;
          s_ltone = u_ltone = t_ltone; s_out = u_out = t_out; s_mix = u_mix = t_mix; );
+l_drive = s_drive; l_ltone = s_ltone; l_mix = s_mix;
 u_drive += (t_drive - u_drive) * sk; s_drive += (u_drive - s_drive) * sk;
 u_shape += (t_shape - u_shape) * sk; s_shape += (u_shape - s_shape) * sk;
 u_bias += (t_bias - u_bias) * sk; s_bias += (u_bias - s_bias) * sk;
@@ -153,8 +178,10 @@ snap = 0;
 abs(dcyl) < 0.00000000000000000001 ? dcyl = 0; abs(dcyr) < 0.00000000000000000001 ? dcyr = 0;
 abs(tl) < 0.00000000000000000001 ? tl = 0; abs(tr) < 0.00000000000000000001 ? tr = 0;
 abs(dcxl) < 0.00000000000000000001 ? dcxl = 0; abs(dcxr) < 0.00000000000000000001 ? dcxr = 0;
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 w0 += w0i; w1 += w1i; w2 += w2i; w3 += w3i;
 dg += dgi; b += bi; og += ogi; ta += tai; mx += mxi;
 // la courbe au repos du bias, retranchee : zero entre, zero sort
@@ -174,3 +201,4 @@ y1 = tr * og;
 dry0 = HX[(hp - 15) & 31]; dry1 = HX[32 + ((hp - 15) & 31)];
 spl0 = dry0 + mx * (y0 - dry0);
 spl1 = dry1 + mx * (y1 - dry1);
+key_run ? key_out();

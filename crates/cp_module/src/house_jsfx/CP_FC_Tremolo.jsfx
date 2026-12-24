@@ -1,6 +1,6 @@
 desc: CP - Tremolo (FX Constellation)
 author: CP Studio
-version: 2.0
+version: 2.1
 tags: modulation tremolo volume tempo
 about:
   Volume modulation, free or locked to the tempo, from a smooth sine to a
@@ -13,11 +13,23 @@ slider2:sync=0<0,8,1{Free,1/32,1/16,1/8 triplet,1/8,1/4 triplet,1/4,1/2,1 bar}>S
 slider3:depth=50<0,100,0.1>Depth (%)
 slider4:shape=0<0,100,0.1>Shape (%)
 slider5:spread=0<0,100,0.1>Stereo (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider6:key_to=0<0,3,1>-Key Target
+slider7:key_amt=60<-100,100,0.1>-Key Amount (%)
+slider8:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider9:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider10:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider11:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider12:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // cp-test: nomix          la profondeur EST le melange : 1 - mix.profondeur.(1 - lfo)
 //                         ne laissait au Mix aucun son que la profondeur ne fasse deja
@@ -41,6 +53,7 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(3, 0);
 ph = 0;
 rt = 0; rw = 0; rdl = rdr = 0;      // le raccord : son temps, son poids, l'ecart
 
@@ -57,6 +70,17 @@ function vol(p) local(x) (
   x = psin(p);
   x += sh * (sat(k * x) * kn - x);
   1 - dp * (1 - x) * 0.5;
+);
+
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+// ⚠ CALE AU TEMPS, le battement que la cle accelere quitte la mesure tant
+// qu'elle pousse, et s'y raccorde (10 ms) quand elle retombe.
+function key_move() (
+  key_cur == 1 ? dpi = (key_at(1, l_depth, s_depth, 0, 1) - dp) * 0.0625 :
+  key_cur == 2 ? phi = beats ?
+    min(max(20, key_ph0 * srate), max(0.1, key_ph0 * srate * exp(key_v * 5.298317366548036))) / srate :
+    exp(key_at(2, l_lrate, s_lrate, -2.302585092994046, 2.995732273553991)) / srate;
 );
 
 @slider
@@ -77,6 +101,7 @@ t_spread = spread / 100;
 @block
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
 snap ? ( s_lrate = u_lrate = t_lrate; s_depth = u_depth = t_depth; s_shape = u_shape = t_shape; s_spread = u_spread = t_spread; );
+l_lrate = s_lrate; l_depth = s_depth;
 u_lrate += (t_lrate - u_lrate) * sk; s_lrate += (u_lrate - s_lrate) * sk;
 u_depth += (t_depth - u_depth) * sk; s_depth += (u_depth - s_depth) * sk;
 u_shape += (t_shape - u_shape) * sk; s_shape += (u_shape - s_shape) * sk;
@@ -85,7 +110,8 @@ bpm = tempo > 1 ? tempo : 120;
 bt = beats < 0 ? ts_num * 4 / max(1, ts_denom) : beats;
 beats ? (
   phi = bpm / 60 / bt / srate;
-  (play_state & 1) ? (
+  key_ph0 = phi;
+  (play_state & 1) && !(key_run && key_cur == 2 && abs(key_v) > 0.001) ? (
     c = beat_position / bt; c -= floor(c);
     e = c - ph; e -= floor(e + 0.5);
     abs(e) > 0.00001 && !snap ? (
@@ -111,8 +137,10 @@ snap ? (
   shi = (s_shape - sh) * isb;
 );
 snap = 0;
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 k += ki; kn += kni; dp += dpi; off += offi; sh += shi;
 ph += phi; ph >= 1 ? ph -= 1;
 pr = ph + off; pr >= 1 ? pr -= 1;
@@ -127,3 +155,4 @@ rt > 0 ? (
 );
 spl0 *= yl;
 spl1 *= yr;
+key_run ? key_out();
