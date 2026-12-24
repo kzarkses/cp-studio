@@ -55,7 +55,7 @@ fn selftest_tone() -> Vec<u8> {
 
 /// Attend qu'une lecture arrive (CP Source rend ses valeurs un bloc plus
 /// tard) : une demi-seconde au plus.
-fn selftest_wait(ready: impl Fn() -> bool) -> bool {
+fn selftest_wait(mut ready: impl FnMut() -> bool) -> bool {
     for _ in 0..25 {
         if ready() {
             return true;
@@ -1290,10 +1290,12 @@ impl App {
             chords: true,
             looped: false,
         };
-        let clip = |a: &App| -> Vec<i32> {
+        let clip = |a: &App| -> Vec<(i64, i32)> {
             let c = a.chords_clip(&ga, &[0], played);
             c.map_or(Vec::new(), |c| {
-                c.notes.iter().map(|n| i32::from(n.pitch)).collect()
+                let n = c.notes.iter();
+                n.map(|n| ((n.start * 768.0).round() as i64, i32::from(n.pitch)))
+                    .collect()
             })
         };
         let was = clip(self);
@@ -1304,15 +1306,24 @@ impl App {
         }
         self.fxc_act(Act::Chords(Box::new(p.clone())));
         let now = clip(self);
-        let low = was.iter().zip(&now).filter(|(a, b)| **b == **a - 12);
-        let same = was.iter().zip(&now).filter(|(a, b)| a == b);
+        // La basse reste ; tout le second accord aussi.
+        let of_first = |l: &[(i64, i32)], first: bool| -> Vec<i32> {
+            let l = l.iter().filter(|n| (n.0 == 0) == first);
+            l.map(|n| n.1).collect()
+        };
+        let (a, b) = (of_first(&was, true), of_first(&now, true));
         out.push((
             "height",
-            was.len() >= 6
-                && was.len() == now.len()
-                && low.count() * 2 == was.len()
-                && same.count() * 2 == was.len(),
+            a.len() >= 3
+                && a.iter()
+                    .rev()
+                    .zip(b.iter().rev())
+                    .take(3)
+                    .all(|(a, b)| *b == a - 12)
+                && of_first(&was, false).len() >= 3
+                && of_first(&was, false) == of_first(&now, false),
         ));
+        let heights = format!("{a:?}>{b:?}").replace(' ', "");
         self.fxc_act(Act::Hear(Hear::Cell(0)));
         let low = p.list.first().copied().unwrap_or(c0);
         out.push(("low", see(self, Some(low))));
@@ -1333,13 +1344,10 @@ impl App {
                 .collect(),
         };
         let shown = |a: &mut App, want: &Rhythm| {
-            let ok = selftest_wait(|| {
-                let z = seq::shown(zone(ta));
-                let g = r.xc_gmem(seq::GMEM);
-                g.is_some_and(|g| Rhythm::of_words(|i| g.read(z + 2 + i)).as_ref() == Some(want))
-            });
-            a.chords_frame();
-            ok && a.fxc.chords.rhythm.as_ref() == Some(want)
+            selftest_wait(|| {
+                a.chords_frame();
+                a.fxc.chords.asked.is_none() && a.fxc.chords.rhythm.as_ref() == Some(want)
+            })
         };
         if let Some((t, fx)) = self.fxc_js(cp_fxcview::panels::SEQ) {
             let mut q = Pattern::from_params(|p| r.xc_get_raw(t, fx, p).0);
@@ -1371,10 +1379,8 @@ impl App {
         out.push(("kept", shown(self, &two) && raw(ta, seq::RHYTHM) != token));
         r.xc_undo_point("CPC test: another rhythm");
         r.main_on_command(40029);
-        out.push((
-            "hitundo",
-            shown(self, &one) && raw(ta, seq::RHYTHM) == token,
-        ));
+        let back = (shown(self, &one), raw(ta, seq::RHYTHM) == token);
+        out.push(("hitundo", back == (true, true)));
         self.fxc_reload_if_changed();
         self.fxc_scan_chain();
         self.fxc_sync_tick(false);
@@ -1452,7 +1458,7 @@ impl App {
             .map(|(k, v)| format!("{k}={}", *v as u8))
             .collect();
         format!(
-            "chordpad {} {}",
+            "chordpad {} {} heights={heights} back={back:?}",
             if ok { "OK" } else { "FAIL" },
             list.join(" ")
         )

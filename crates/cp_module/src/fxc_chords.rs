@@ -79,7 +79,7 @@ pub(crate) struct Chords {
     /// sequenceur ne l'a pas pris.
     pub rhythm: Option<Rhythm>,
     read: Option<(usize, f64)>,
-    asked: Option<(usize, u32, Instant)>,
+    pub(crate) asked: Option<(usize, u32, Instant)>,
     /// Le dernier jeton.
     token: u32,
 }
