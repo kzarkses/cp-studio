@@ -1106,10 +1106,18 @@ fn place_head(b: &mut B, bd: &Band, r: R, row: bool, chev: Option<bool>, ctl: Ct
     );
 }
 
-/// Les boutons d'une bande, `per` par rangee.
-fn place_knobs(b: &mut B, j: &Js, m: &M, bd: &Band, x: f32, y: f32, per: usize) {
+/// Les boutons d'une bande, `per` par rangee ;
+/// estompes quand ils sont sans effet (leur infobulle dit pourquoi).
+fn place_knobs(b: &mut B, d: &Data, j: &Js, m: &M, bd: &Band, at: (f32, f32), per: usize) {
+    let (x, y) = at;
+    let is_moved = |i: usize| crate::osc::moved(d.t, d.guids.source.as_deref(), i);
+    let lv = crate::osc::Live {
+        j,
+        moved: &is_moved,
+    };
     for (i, k) in bd.knobs.iter().enumerate() {
         let (cx, row) = (i % per.max(1), i / per.max(1));
+        let idle = lv.idle(k.p);
         b.knob(
             R::new(
                 x + (m.kw + m.kg) * cx as f32,
@@ -1123,8 +1131,11 @@ fn place_knobs(b: &mut B, j: &Js, m: &M, bd: &Band, x: f32, y: f32, per: usize) 
             &val(j, k.p),
             true,
             k.bip,
-            "Drop a source here to modulate it",
+            idle.unwrap_or("Drop a source here to modulate it"),
         );
+        if let Some(Look::Knob { dim, .. }) = b.items.last_mut().map(|i| &mut i.look) {
+            *dim = idle.is_some();
+        }
     }
 }
 
@@ -1361,11 +1372,11 @@ pub(crate) fn panel(b: &mut B, v: &View, d: &Data, r: R) -> f32 {
         );
         place_knobs(
             b,
+            d,
             j,
             &m,
             bd,
-            r.x + geo.knobs.0,
-            y + geo.knobs.1,
+            (r.x + geo.knobs.0, y + geo.knobs.1),
             geo.knobs.2,
         );
         place_rows(b, &m, bd, r.x + geo.tail.0, y + geo.tail.1);

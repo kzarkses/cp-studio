@@ -340,7 +340,7 @@ function hmod(v) local(r) (
 );
 
 function hsh(sd, n, c, j) local(s) (
-  s = hmod(sd);
+  s = hmod(sd < 3 ? sd + 1000003 : sd);
   s = hmod(s * s + hmod(n) + 1);
   s = hmod(s * s + hmod(c) + 2);
   s = hmod(s * s + j + 3);

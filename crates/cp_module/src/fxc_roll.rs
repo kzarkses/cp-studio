@@ -1017,7 +1017,8 @@ impl App {
         idle.len()
     }
 
-    /// LE DE DE SHAPES : des formes neuves, sans toucher au son ni aux liens.
+    /// LE DE DE SHAPES : des formes neuves, sans toucher au son ni aux liens
+    /// (ceux d'une vitesse tiree la suivent).
     /// `only` : une seule (le menu de sa tuile), sinon toutes, les places
     /// vides comprises. Un pas d'annulation.
     pub(crate) fn fxc_shapes_dice(&mut self, only: Option<usize>) {
@@ -1027,9 +1028,11 @@ impl App {
                 app.fxc_roll_wake(&s);
             }
             let Some(t) = app.roll_t() else { return };
-            let mut list = app.fxc_roll_world().shapes;
+            let w = app.fxc_roll_world();
+            let (mut list, beat) = (w.shapes.clone(), w.beat_ms);
             list.retain(|(n, _)| only.is_none_or(|o| o == *n));
-            let list = rollall::new_shapes(&list, &app.fxc.t, s.kind, &mut app.fxc.rng);
+            let list = rollall::new_shapes(&list, &app.fxc.t, s.kind, beat, &mut app.fxc.rng);
+            rollear::follow_speeds(&mut app.fxc.t, &w, &list);
             app.fxc_roll_shapes(t, &list);
         });
         self.fxc.view.mark();

@@ -50,8 +50,8 @@ fn world() -> (World, Track) {
     let sine = cp_shape::Preset::Sine.shape();
     let mut tri = cp_shape::Preset::Triangle.shape();
     tri.sync = None;
-    knobs.extend(shape_cands(1, &sine));
-    knobs.extend(shape_cands(2, &tri));
+    knobs.extend(shape_cands(1, &sine, 500.0));
+    knobs.extend(shape_cands(2, &tri, 500.0));
     let lanes = vec![
         Lane {
             l: 1,
@@ -79,6 +79,7 @@ fn world() -> (World, Track) {
         pad: Some(Pad::default()),
         chain: 2,
         sources: Vec::new(),
+        beat_ms: 500.0,
     };
     (w, t)
 }
@@ -597,7 +598,7 @@ fn steps_shapes_and_the_pad_follow_their_laws() {
     ] {
         let mut sh = cp_shape::Preset::Sine.shape();
         shape_apply(&mut sh, sk, v);
-        let c = shape_cands(1, &sh);
+        let c = shape_cands(1, &sh, 500.0);
         let got = c.iter().find(|c| c.key == key::shape(1, sk)).unwrap().v;
         assert!((got - v).abs() < 1e-9, "{sk:?}");
     }
@@ -861,7 +862,7 @@ fn a_new_shape_is_a_new_drawing() {
         (2, cp_shape::Preset::Sine.shape()),
         (3, cp_shape::Preset::Adsr.shape()),
     ];
-    let out = new_shapes(&list, &t, RollKind::Musical, &mut rng);
+    let out = new_shapes(&list, &t, RollKind::Musical, 500.0, &mut rng);
     assert_eq!(out.iter().map(|x| x.0).collect::<Vec<_>>(), [2]);
     assert!(out[0].1.sync.is_some());
 }

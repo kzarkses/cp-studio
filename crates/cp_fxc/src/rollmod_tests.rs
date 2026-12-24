@@ -64,9 +64,8 @@ fn world() -> (World, Track, Vec<String>) {
     let mut free = cp_shape::Preset::Triangle.shape();
     free.sync = None;
     for (n, sh) in [(1, &synced), (2, &free)] {
-        for mut c in shape_cands(n, sh) {
+        for mut c in shape_cands(n, sh, 500.0) {
             let f = match key::parse(&c.key) {
-                Some(key::Key::Shape(_, ShapeK::Speed)) if sh.sync.is_some() => None,
                 Some(key::Key::Shape(_, ShapeK::Speed)) => Some(Field::Rate),
                 Some(key::Key::Shape(_, ShapeK::Amount)) => Some(Field::Amount),
                 Some(key::Key::Shape(_, ShapeK::Smooth)) => Some(Field::Smooth),
@@ -116,7 +115,7 @@ fn read(_: &str) -> f64 {
 fn new_keys(w: &World) -> Vec<String> {
     w.knobs
         .iter()
-        .filter(|c| c.area != Area::Fx && c.default_in)
+        .filter(|c| c.area != Area::Fx && c.default_in && !c.mute)
         .filter_map(|c| c.mkey.clone())
         .collect()
 }
@@ -144,9 +143,12 @@ fn every_kind_of_knob_is_a_target_but_the_pad() {
             .into_iter()
             .collect()
     );
-    // Le pad ne se mene pas lui-meme ; une vitesse calee non plus.
+    // Le pad ne se mene pas lui-meme ; une vitesse calee se tait (ses vieux
+    // liens partent, aucun n'arrive).
     assert!(tg.iter().all(|x| !x.key.starts_with("pad:")));
-    assert!(!tg.iter().any(|x| x.key == key::shape(1, ShapeK::Speed)));
+    for x in &tg {
+        assert_eq!(x.mute, x.key == key::shape(1, ShapeK::Speed), "{}", x.key);
+    }
     assert!(tg.iter().any(|x| x.key == key::shape(2, ShapeK::Speed)));
     // PITCH se mene par son PITCH MOD, une hauteur de 96 demi-tons.
     let (pi, pm) = pitch();
@@ -213,7 +215,8 @@ fn xy_puts_each_kind_of_knob_on_the_pad() {
     let before: Vec<PState> = pool.iter().map(|k| t.params[k].clone()).collect();
     let mut rng = Rng::new(4);
     let on = xy(&mut t, &w, &s, &Ctx::default(), &mut rng, &read);
-    assert_eq!(on.len(), targets(&w, &t, &s).len());
+    let live = targets(&w, &t, &s).iter().filter(|x| !x.mute).count();
+    assert_eq!(on.len(), live);
     for k in new_keys(&w) {
         let p = &t.params[&k];
         assert!(p.pad_drives(), "{k}");
@@ -484,7 +487,8 @@ fn mo_variation_rewires_a_part_fresh_all() {
         &mut rng,
         &read,
     );
-    assert_eq!(out.rolled.len(), pool.len() + new_keys(&w).len());
+    // (Et la vitesse calee, dont les vieux liens partent.)
+    assert_eq!(out.rolled.len(), pool.len() + new_keys(&w).len() + 1);
     // Le nombre de ROLL borne.
     let mut s = mo(Mode::Fresh);
     s.count = 4;

@@ -658,9 +658,12 @@ fn hmod(v: f64) -> f64 {
 
 /// Le hasard deterministe, de 0 a 1 : quatre tours de `s^2 + a mod P` sur
 /// des entiers exacts. Le meme nombre ici, dans le JSFX et sur chaque
-/// piste : seulement des operations exactes (pas de sinus).
+/// piste : seulement des operations exactes (pas de sinus). Les graines 0, 1
+/// et 2 ne passaient jamais le modulo : 0 partout, RANDOM ecrasait la forme
+/// vers le bas au lieu de la varier (les deux premiers globaux). Elles
+/// partent plus loin, au-dela de toutes les autres ([`SEED_MAX`]).
 pub fn hash(seed: f64, n: f64, c: f64, j: f64) -> f64 {
-    let mut s = hmod(seed);
+    let mut s = hmod(if seed < 3.0 { seed + 1_000_003.0 } else { seed });
     s = hmod(s * s + hmod(n) + 1.0);
     s = hmod(s * s + hmod(c) + 2.0);
     s = hmod(s * s + j + 3.0);

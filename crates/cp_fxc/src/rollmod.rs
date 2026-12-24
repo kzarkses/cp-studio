@@ -201,6 +201,8 @@ pub struct Target {
     pub knob: Knob,
     pub semis: Option<f64>,
     pub own: Option<i32>,
+    /// Sans effet (`Cand::mute`) : ses liens partent, aucun n'arrive.
+    pub mute: bool,
 }
 
 /// Les boutons du systeme que les axes de modulation prennent : dans la
@@ -225,6 +227,7 @@ pub fn targets(w: &World, t: &Track, s: &Settings) -> Vec<Target> {
                 knob,
                 semis,
                 own: own_source(&c.key),
+                mute: c.mute,
             })
         })
         .collect()
@@ -244,6 +247,7 @@ fn fx_targets(pool: &[String], t: &Track) -> Vec<Target> {
                 knob,
                 semis: None,
                 own: None,
+                mute: false,
             })
         })
         .collect()
@@ -387,13 +391,17 @@ pub fn xy(
     if tg.is_empty() {
         return Vec::new();
     }
-    let hi = s.random_max.min(tg.len()).max(1);
+    let live = tg.iter().filter(|x| !x.mute).count();
+    let hi = s.random_max.min(live).max(1);
     let lo = s.random_min.min(hi).max(1);
     let mut n = rng.int(lo as i64, hi as i64) as usize;
     if s.count > 0 {
         n = n.min(s.count);
     }
+    n = n.min(live);
     rng.shuffle(&mut tg);
+    // Les boutons sans effet en dernier : jamais pris.
+    tg.sort_by_key(|x| x.mute);
     let g = t.pad.gesture_range;
     let mut out = Vec::new();
     for (i, x) in tg.iter().enumerate() {
@@ -496,7 +504,10 @@ pub fn ranges(t: &mut Track, pool: &[String], w: &World, s: &Settings, ctx: &Ctx
 // ---------------------------------------------------------------------------
 
 /// Jusqu'ou les liens (ou le pad) menent ce parametre au-dessous et
-/// au-dessus de sa base : (dessous, dessus), tous les deux positifs.
+/// au-dessus de sa base : (dessous, dessus), tous les deux positifs. Un lien
+/// dont la profondeur est modulee compte jusqu'ou elle va : elle S'AJOUTE a la
+/// sienne, un lien de 0,0003 en faisait un de 0,1 (un lissage de 0,1 ms monte
+/// a 330 ms, mesure du 2026-12-24).
 fn reach(p: &PState, t: &Track, w: &World) -> (f64, f64) {
     let g = t.pad.gesture_range;
     let (mut dn, mut up) = (0.0, 0.0);
@@ -515,13 +526,49 @@ fn reach(p: &PState, t: &Track, w: &World) -> (f64, f64) {
         };
         add(p.span(0, g), a);
     }
-    for (i, s) in p.srcs.iter().enumerate() {
-        add(
-            p.span_eff(i, g),
-            s.pol.map_or_else(|| natural(w, s.slot), Pol::center),
-        );
+    let center = |slot: i32, pol: Option<Pol>| pol.map_or_else(|| natural(w, slot), Pol::center);
+    for (i, s) in p.srcs.iter().enumerate().filter(|(_, s)| !s.off) {
+        let (lo, hi, _) = crate::links::depth_reach(s, p.span_eff(i, g), g, &center, &|_| None);
+        let c = center(s.slot, s.pol);
+        let at = [-c * lo, -c * hi, (1.0 - c) * lo, (1.0 - c) * hi];
+        dn -= at.iter().copied().fold(0.0, f64::min);
+        up += at.iter().copied().fold(0.0, f64::max);
     }
     (dn, up)
+}
+
+/// Toutes les profondeurs d'un parametre fois `f`, celles qui modulent une
+/// profondeur comprises : sa course entiere change en proportion.
+pub(crate) fn scale(p: &mut PState, f: f64) {
+    p.range = (p.range * f).min(1.0);
+    p.srcs.iter_mut().for_each(|s| scale_src(s, f));
+}
+
+fn scale_src(s: &mut Src, f: f64) {
+    s.depth = (s.depth * f).clamp(-1.0, 1.0);
+    s.dmods.iter_mut().for_each(|d| scale_src(d, f));
+}
+
+/// La portee sure d'un bouton, en unites du parametre qu'un lien mene : un
+/// bouton de forme est courbe, son curseur est droit. Autour d'une vitesse,
+/// un lien la mene du quart au double au moins : jamais arretee, ni lancee
+/// dans l'audio.
+fn param_span(c: &Cand, base: f64, (lo, hi): (f64, f64)) -> (f64, f64) {
+    let Some(key::Key::Shape(..)) = key::parse(&c.key) else {
+        return (lo, hi);
+    };
+    let at = c.mkey.as_deref().and_then(split_pkey);
+    let Some((p, f)) = at.and_then(|(_, p)| Some((p, shapes::field_of(p)?.1))) else {
+        return (lo, hi);
+    };
+    let n = |v: f64| shapes::norm(p, shapes::from_knob(f, v));
+    match f {
+        cp_shape::jsfx::Field::Rate => (
+            (base / 4.0).max(n(lo).min(base)),
+            n(hi).max((2.0 * base).min(1.0)),
+        ),
+        _ => (n(lo), n(hi)),
+    }
 }
 
 /// Les profondeurs qu'un tirage vient de changer (`before` : les parametres
@@ -529,8 +576,16 @@ fn reach(p: &PState, t: &Track, w: &World) -> (f64, f64) {
 /// la coupure ni n'allonge l'attaque plus que le tirage n'en a le droit. Un
 /// lien qui n'a de place que de l'autre cote se retourne. Un bout de la
 /// course (0 ou 1) se borne tout seul ; une hauteur ne fait pas taire.
-pub fn tame(t: &mut Track, before: &BTreeMap<String, PState>, w: &World) {
-    for k in mod_changed(before, &t.params) {
+/// `woken` : les parametres que leur reglage laissait dormir et que le tirage
+/// a reveilles, bornes meme si leurs liens n'ont pas change.
+pub fn tame(t: &mut Track, before: &BTreeMap<String, PState>, w: &World, woken: &[&str]) {
+    let mut keys = mod_changed(before, &t.params);
+    for k in woken {
+        if !keys.iter().any(|x| x == k) {
+            keys.push(k.to_string());
+        }
+    }
+    for k in keys {
         let Some(c) = w.knobs.iter().find(|c| c.mkey.as_deref() == Some(&k)) else {
             continue;
         };
@@ -541,6 +596,7 @@ pub fn tame(t: &mut Track, before: &BTreeMap<String, PState>, w: &World) {
             continue;
         };
         let mut p = p.clone();
+        let (lo, hi) = param_span(c, p.base, (lo, hi));
         let room_dn = if lo <= 0.0 {
             1.0
         } else {
@@ -561,7 +617,7 @@ pub fn tame(t: &mut Track, before: &BTreeMap<String, PState>, w: &World) {
             let mut q = p.clone();
             q.inv = !q.inv;
             if let Some(s) = q.srcs.first_mut() {
-                s.depth = -s.depth;
+                scale_src(s, -1.0);
             }
             let g = fit(&q);
             if g > f {
@@ -569,8 +625,7 @@ pub fn tame(t: &mut Track, before: &BTreeMap<String, PState>, w: &World) {
             }
         }
         if f < 1.0 {
-            p.range *= f;
-            p.srcs.iter_mut().for_each(|s| s.depth *= f);
+            scale(&mut p, f);
         }
         t.params.insert(k, p);
     }
@@ -705,7 +760,7 @@ pub fn mods(
     let g = t.pad.gesture_range;
     let sg = source_guid(w);
     let mut b = budget(t, sg.as_deref());
-    for x in &tg {
+    for x in tg.iter().filter(|x| !x.mute) {
         if !rng.chance(s.mod_prob) {
             continue;
         }

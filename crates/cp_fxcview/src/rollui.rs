@@ -328,7 +328,7 @@ fn seq_world(j: &Js, knobs: &mut Vec<Cand>, lanes: &mut Vec<Lane>) {
 
 /// Le parametre (cle du modele) que mene le bouton du systeme `k` : celui
 /// de « Modulate » ([`crate::internal_key`]) ; `shape` : la forme du slot
-/// d'un bouton de forme (calee, sa vitesse ne se mene pas).
+/// d'un bouton de forme (calee, celui de sa vitesse libre, qui dort).
 fn model_key(k: &str, g: &Guids, shape: Option<&cp_shape::Shape>) -> Option<String> {
     use key::Key;
     let (c, sel) = match key::parse(k)? {
@@ -338,7 +338,8 @@ fn model_key(k: &str, g: &Guids, shape: Option<&cp_shape::Shape>) -> Option<Stri
         Key::Mac(n) => (Ctl::Macro(n), 0),
         _ => return None,
     };
-    crate::internal_key(&c, g, sel, crate::First::of(shape))
+    let first = crate::First::from(shape.is_none_or(|s| s.mode.loops()));
+    crate::internal_key(&c, g, sel, first)
 }
 
 /// L'inverse de [`model_key`] : la cle ROLL du bouton qui mene le parametre
@@ -386,7 +387,10 @@ pub fn roll_key_of(mkey: &str, g: &Guids) -> Option<String> {
 /// (ses formes allumees, les siennes et les copies des globaux, ses sources
 /// de note, SEQ A / B) sont ceux que MO pose.
 pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
-    let mut w = World::default();
+    let mut w = World {
+        beat_ms: 60_000.0 / i.bpm.max(1.0),
+        ..World::default()
+    };
     for r in i.fx.iter().filter(|r| !r.detached) {
         w.chain += 1;
         let house = house_of(r);
@@ -416,7 +420,8 @@ pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
                 && (crate::osc::rolls(j, i.t, guid, p)
                     || i.t.knob(&key::src(p)).include == Some(true))
             {
-                let c = Cand::new(key::src(p), j.n(p), rollall::src_law(p));
+                let mut c = Cand::new(key::src(p), j.n(p), rollall::src_law(p));
+                c.mute = crate::osc::mute(j, i.t, guid, p);
                 w.knobs.push(c.with_safe(src_safe(i.kind, j, p, step)));
             }
         }
@@ -439,7 +444,7 @@ pub fn world(i: &Inputs, skip: &dyn Fn(&str) -> bool) -> World {
             Some(g) => cp_fxc::rollear::shape_at_base(i.t, g, n, sh),
             None => sh.clone(),
         };
-        w.knobs.extend(rollall::shape_cands(n, &sh));
+        w.knobs.extend(rollall::shape_cands(n, &sh, w.beat_ms));
         w.shapes.push((n, sh));
     }
     for m in i.mods {

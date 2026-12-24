@@ -605,7 +605,14 @@ fn each_system_knob_leads_the_param_of_modulate() {
                     .iter()
                     .find(|m| m.slot == Some(shapes::code(n)))
                     .and_then(|m| m.shape.as_ref());
-                shape_param(k as u8, shapes::code(n), sh).map(|i| pkey("{H}", i))
+                // Calee, sa vitesse : le reglage libre, qui dort.
+                let synced = k == rollall::ShapeK::Speed && sh.is_some_and(|s| s.sync.is_some());
+                assert_eq!(c.mute, synced, "{}", c.key);
+                let mut free = sh.cloned();
+                if let Some(s) = free.as_mut() {
+                    s.sync = None;
+                }
+                shape_param(k as u8, shapes::code(n), free.as_ref()).map(|i| pkey("{H}", i))
             }
             _ => None,
         };

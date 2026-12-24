@@ -181,7 +181,7 @@ fn shapes_go_as_fast_as_the_kind_lets_them() {
     let mut free = cp_shape::Preset::Sine.shape();
     (free.sync, free.hz) = (None, 3.3);
     let w = World {
-        knobs: shape_cands(1, &free),
+        knobs: shape_cands(1, &free, 500.0),
         shapes: vec![(1, free)],
         ..World::default()
     };

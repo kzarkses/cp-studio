@@ -300,6 +300,20 @@ fn the_hash_is_exact_and_looks_random() {
     assert!(a.windows(2).all(|w| w[0] != w[1]));
     assert_ne!(hash(1.0, 0.0, 3.0, 0.0), hash(2.0, 0.0, 3.0, 0.0));
     assert_ne!(hash(1.0, 1.0, 3.0, 0.0), hash(1.0, 2.0, 3.0, 0.0));
+    // Toute graine varie, les petites aussi : la moyenne au milieu, et des
+    // valeurs aux deux bouts.
+    for seed in 0..40 {
+        let v: Vec<f64> = (0..256)
+            .map(|k| hash(seed as f64, 0.0, (k / 8) as f64, (k % 8) as f64))
+            .collect();
+        let mean = v.iter().sum::<f64>() / 256.0;
+        let (low, high) = (
+            v.iter().filter(|x| **x < 0.25).count(),
+            v.iter().filter(|x| **x > 0.75).count(),
+        );
+        assert!((0.38..0.62).contains(&mean), "{seed} : {mean}");
+        assert!(low > 25 && high > 25, "{seed} : {low} {high}");
+    }
     // Un cycle negatif (avant le debut du projet) et un tres grand.
     for c in [-1.0, -1e6, 3e9] {
         assert!((0.0..1.0).contains(&hash(5.0, 0.0, c, 0.0)), "{c}");

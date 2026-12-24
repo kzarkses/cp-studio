@@ -407,7 +407,7 @@ fn a_rolled_link_stays_in_the_safe_range() {
                 srcs: vec![src],
             },
         );
-        rollmod::tame(&mut t, &BTreeMap::new(), &w);
+        rollmod::tame(&mut t, &BTreeMap::new(), &w, &[]);
         let q = &t.params[mk];
         let g = t.pad.gesture_range;
         for v in [0.0, 1.0] {
@@ -497,7 +497,7 @@ fn a_led_shape_knob_rolls_its_base() {
     assert!((at.amount - 0.4).abs() < 1e-6, "{}", at.amount);
     assert_eq!(shape_at_base(&Track::default(), "{L}", 1, &sh), sh);
     let mut w = World::default();
-    for mut c in rollall::shape_cands(1, &at) {
+    for mut c in rollall::shape_cands(1, &at, 500.0) {
         if c.key == key::shape(1, rollall::ShapeK::Amount) {
             c.mkey = Some(mk.clone());
         }

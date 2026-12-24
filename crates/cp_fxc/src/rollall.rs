@@ -967,6 +967,11 @@ pub struct Cand {
     /// pas une destination (le pad, une division calee). Les axes de
     /// modulation de ROLL (`crate::rollmod`) ne prennent que ceux-la.
     pub mkey: Option<String>,
+    /// Sans effet, la piste reglee ainsi (la coupure d'un filtre eteint) : il
+    /// se tire, mais ni MO ni XY ne le menent. Calee, la vitesse d'une forme
+    /// en est : le bouton tire sa division, `mkey` est le reglage libre qui
+    /// dort (un vieux lien y attend que la forme redevienne libre).
+    pub mute: bool,
 }
 
 impl Cand {
@@ -985,6 +990,7 @@ impl Cand {
             span: (0.0, 1.0),
             safe: safe.span(),
             mkey,
+            mute: false,
         }
     }
 
@@ -1163,20 +1169,57 @@ pub fn roll_steps(
     out
 }
 
+/// Le tour d'une forme (ms) : libre, calee (`beat_ms` : un temps), ou la
+/// duree d'une forme d'un coup.
+pub fn period_ms(s: &Shape, beat_ms: f64) -> f64 {
+    let beat = if beat_ms > 0.0 { beat_ms } else { 500.0 };
+    match s.sync {
+        Some(d) => d.beats(4.0) * beat,
+        None if s.mode.loops() => 1000.0 / s.hz.max(1e-9),
+        None => s.ms,
+    }
+}
+
+/// Le lissage le plus long (ms) qui laisse une forme bouger : un huitieme de
+/// son tour (il lui garde les quatre cinquiemes de sa course ; un tour
+/// entier la reduit a un sixieme).
+pub fn smooth_max(s: &Shape, beat_ms: f64) -> f64 {
+    (period_ms(s, beat_ms) / 8.0).min(Field::Smooth.range().1)
+}
+
+/// Le moins qu'un tirage laisse a l'AMOUNT d'une forme.
+pub const AMOUNT_MIN: f64 = 0.5;
+/// La vitesse (Hz) au-dela de laquelle une forme ne bouge plus un bouton, elle
+/// le fait sonner : un lien n'y emmene pas une forme lente.
+pub const MOVES_HZ: f64 = 30.0;
+/// La vitesse (Hz) sous laquelle elle parait arretee : un tour de dix
+/// secondes.
+pub const STILL_HZ: f64 = 0.1;
+
 /// Les boutons d'une forme (slot `n`) : sa vitesse (ou sa duree, ou sa
-/// division), amount, le lissage, le hasard, en position de bouton.
-pub fn shape_cands(n: usize, s: &Shape) -> Vec<Cand> {
+/// division), amount, le lissage, le hasard, en position de bouton. Leur
+/// portee sure garde la forme en mouvement (mesure le 2026-12-24, tires sur
+/// toute leur course : une forme ne sortait plus que 13 % de la sienne).
+pub fn shape_cands(n: usize, s: &Shape, beat_ms: f64) -> Vec<Cand> {
+    let within = |c: Cand, lo: f64, hi: f64| c.with_safe(rollsafe::Safe::Range(lo, hi));
     let speed = match s.sync {
-        Some(d) => Cand::new(
-            key::shape(n, ShapeK::Speed),
-            (d.index() as f64 - 0.5) / Div::COUNT as f64,
-            Law::Divs,
-        ),
+        Some(d) => Cand {
+            mute: true,
+            ..Cand::new(
+                key::shape(n, ShapeK::Speed),
+                (d.index() as f64 - 0.5) / Div::COUNT as f64,
+                Law::Divs,
+            )
+        },
         None if s.mode.loops() => Cand::new(
             key::shape(n, ShapeK::Speed),
             knob(Field::Rate, s.hz),
             Law::Time(Time::ShapeHz),
-        ),
+        )
+        .with_safe(rollsafe::Safe::Range(
+            knob(Field::Rate, STILL_HZ),
+            knob(Field::Rate, MOVES_HZ),
+        )),
         None => Cand::new(
             key::shape(n, ShapeK::Speed),
             knob(Field::Time, s.ms),
@@ -1185,15 +1228,23 @@ pub fn shape_cands(n: usize, s: &Shape) -> Vec<Cand> {
     };
     vec![
         speed,
-        Cand::new(
-            key::shape(n, ShapeK::Amount),
-            knob(Field::Amount, s.amount),
-            Law::Cont,
+        within(
+            Cand::new(
+                key::shape(n, ShapeK::Amount),
+                knob(Field::Amount, s.amount),
+                Law::Cont,
+            ),
+            AMOUNT_MIN,
+            1.0,
         ),
-        Cand::new(
-            key::shape(n, ShapeK::Smooth),
-            knob(Field::Smooth, s.smooth),
-            Law::Cont,
+        within(
+            Cand::new(
+                key::shape(n, ShapeK::Smooth),
+                knob(Field::Smooth, s.smooth),
+                Law::Cont,
+            ),
+            0.0,
+            knob(Field::Smooth, smooth_max(s, beat_ms)),
         ),
         Cand::new(
             key::shape(n, ShapeK::Random),
@@ -1212,7 +1263,9 @@ pub enum Pace {
 
 /// UNE VITESSE NEUVE selon le caractere : Musical, une division droite ou
 /// pointee (du 1/16 a deux mesures) ; Sound design, une fois sur deux libre
-/// (0,3 a 30 Hz) ; Apocalypse, trois fois sur quatre (0,5 Hz a 1 kHz).
+/// (0,3 a 30 Hz) ; Apocalypse, trois fois sur quatre (0,5 a 30 Hz, et une
+/// fois sur cinq jusqu'a 1 kHz : au-dela de [`MOVES_HZ`] on n'entend plus un
+/// mouvement mais un timbre).
 pub fn new_pace(kind: RollKind, rng: &mut Rng) -> Pace {
     const MUSICAL: [&str; 10] = [
         "1/16", "1/8", "1/8 D", "1/4", "1/4 D", "1/2", "1/2 D", "1 bar", "1 bar", "2 bars",
@@ -1224,7 +1277,10 @@ pub fn new_pace(kind: RollKind, rng: &mut Rng) -> Pace {
     let free = match kind {
         RollKind::Musical => None,
         RollKind::Design => rng.chance(0.55).then(|| (0.3, kind.top_hz())),
-        RollKind::Apocalypse => rng.chance(0.75).then(|| (0.5, kind.top_hz())),
+        RollKind::Apocalypse => rng.chance(0.75).then(|| match rng.chance(0.2) {
+            true => (MOVES_HZ, kind.top_hz()),
+            false => (0.5, MOVES_HZ),
+        }),
     };
     if let Some((a, b)) = free {
         return Pace::Free(log(rng, a, b));
@@ -1293,6 +1349,99 @@ pub fn shape_apply(s: &mut Shape, k: ShapeK, v: f64) {
     s.validate();
 }
 
+/// La course qu'une forme tiree garde au moins (de ce qu'elle sort, 0..1).
+pub const SWING_MIN: f64 = 0.4;
+
+/// La course de ce que la forme sort, lissee et reglee (0..1) : son dessin
+/// suivi sur deux tours, sans le hasard.
+pub fn swing(s: &Shape, beat_ms: f64) -> f64 {
+    const N: usize = 96;
+    let dt = period_ms(s, beat_ms) / N as f64;
+    let a = match s.smooth > 0.0 {
+        true => 1.0 - (-dt / s.smooth).exp(),
+        false => 1.0,
+    };
+    let mut y = s.value_at(0.0);
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    for k in 0..2 * N {
+        y += (s.value_at((k % N) as f64 / N as f64) - y) * a;
+        if k >= N {
+            (lo, hi) = (lo.min(y), hi.max(y));
+        }
+    }
+    (hi - lo) * s.amount
+}
+
+/// UNE FORME TIREE BOUGE ENCORE : son lissage redescend a ce que sa vitesse
+/// supporte ([`smooth_max`]) ; en Fresh, il baisse encore, puis AMOUNT monte,
+/// jusqu'a [`SWING_MIN`]. `smooth`, `amount` : leurs boutons, s'ils se tirent
+/// (une portee choisie a la main reste) ; `was` : le lissage deja la, que
+/// Variation garde.
+fn keep_moving(
+    s: &mut Shape,
+    smooth: Option<&Knob>,
+    amount: Option<&Knob>,
+    was: Option<f64>,
+    beat_ms: f64,
+) {
+    let free = |k: Option<&Knob>| k.is_some_and(|k| !k.narrowed());
+    if free(smooth) {
+        s.smooth = s.smooth.min(smooth_max(s, beat_ms).max(was.unwrap_or(0.0)));
+    }
+    if was.is_some() {
+        return;
+    }
+    if free(smooth) {
+        for _ in 0..5 {
+            if swing(s, beat_ms) >= SWING_MIN {
+                break;
+            }
+            s.smooth /= 2.0;
+        }
+    }
+    let now = swing(s, beat_ms);
+    if free(amount) && now < SWING_MIN && now > 1e-6 {
+        s.amount = (s.amount * SWING_MIN / now).min(1.0);
+    }
+}
+
+/// Le dessin occupe au moins cette part de la hauteur.
+const TALL: f64 = 0.8;
+
+/// Etire un dessin trop plat (les hauteurs gardent leurs rapports).
+fn stretch(pts: &mut [cp_shape::Point]) {
+    let ys = |f: fn(f64, f64) -> f64, z: f64| pts.iter().map(|p| p.y).fold(z, f);
+    let (lo, hi) = (ys(f64::min, 1.0), ys(f64::max, 0.0));
+    let h = hi - lo;
+    if h > 1e-6 && h < TALL {
+        // Le milieu bouge le moins possible.
+        let at = ((lo + hi - TALL) / 2.0).clamp(0.0, 1.0 - TALL);
+        pts.iter_mut()
+            .for_each(|p| p.y = (at + (p.y - lo) / h * TALL).clamp(0.0, 1.0));
+    }
+}
+
+/// Agrandit un dessin trop plat autour de son premier point : les deux bouts
+/// restent, aucune hauteur ne se coupe.
+fn swell(pts: &mut [cp_shape::Point]) {
+    let Some(e) = pts.first().map(|p| p.y) else {
+        return;
+    };
+    let up = pts.iter().map(|p| p.y - e).fold(0.0, f64::max);
+    let dn = pts.iter().map(|p| e - p.y).fold(0.0, f64::max);
+    if up + dn < 1e-6 || up + dn >= TALL {
+        return;
+    }
+    let room = |d: f64, most: f64| if d > 1e-9 { most / d } else { f64::MAX };
+    let f = (TALL / (up + dn)).min(room(up, 1.0 - e)).min(room(dn, e));
+    if f > 1.0 {
+        let last = pts.len() - 1;
+        pts[1..last]
+            .iter_mut()
+            .for_each(|p| p.y = (e + (p.y - e) * f).clamp(0.0, 1.0));
+    }
+}
+
 /// UN DESSIN NEUF pour une forme qui tourne : des marches (4, 8 ou 16), ou
 /// deux a six points poses sur les seiziemes, leurs courbes tirees ; la fin
 /// rejoint le debut (la boucle ne saute pas, sauf entre deux marches). Son
@@ -1338,17 +1487,19 @@ pub fn new_points(s: &mut Shape, rng: &mut Rng) {
         }
         pts.push(Point::line(1.0, first));
     }
+    stretch(&mut pts);
     s.set_points(&pts);
     s.validate();
 }
 
 /// Des formes neuves (le de de SHAPES) : le dessin et la vitesse de chaque
 /// forme qui tourne ([`new_pace`], selon le caractere), sauf ce que son menu
-/// verrouille. Rend celles qui ont change.
+/// verrouille ; `beat_ms` : un temps. Rend celles qui ont change.
 pub fn new_shapes(
     list: &[(usize, Shape)],
     t: &Track,
     kind: RollKind,
+    beat_ms: f64,
     rng: &mut Rng,
 ) -> Vec<(usize, Shape)> {
     let mut out = Vec::new();
@@ -1361,6 +1512,9 @@ pub fn new_shapes(
             new_pace(kind, rng).put(&mut s);
         }
         if s != *sh {
+            let kn = [ShapeK::Smooth, ShapeK::Amount].map(|k| t.knob(&key::shape(*n, k)));
+            let [a, b] = [0, 1].map(|i| Some(&kn[i]).filter(|k| k.rolls(true)));
+            keep_moving(&mut s, a, b, None, beat_ms);
             out.push((*n, s));
         }
     }
@@ -1395,6 +1549,9 @@ pub fn roll_points(s: &mut Shape, st: &Settings, rng: &mut Rng) -> bool {
         }
     }
     if moved {
+        if st.mode == Mode::Fresh {
+            swell(&mut pts);
+        }
         s.set_points(&pts);
         s.validate();
     }
@@ -1419,6 +1576,9 @@ pub struct World {
     /// (`crate::rollmod::ModSrc`) : ses formes allumees (les siennes et les
     /// copies des globaux), ses sources de note, les voies SEQ A / B.
     pub sources: Vec<crate::rollmod::ModSrc>,
+    /// La duree d'un temps (ms) : le tour d'une forme calee (0 : pas dite,
+    /// 120 a la minute).
+    pub beat_ms: f64,
 }
 
 /// Ce qu'un tirage change.
@@ -1592,6 +1752,11 @@ pub fn plan(w: &World, t: &Track, s: &Settings, ctx: &Ctx, rng: &mut Rng, fx_onl
             roll_points(&mut s2, s, rng);
         }
         if s2 != *sh {
+            let set = s.scope_on(Area::Shp, Some(Sub::Set));
+            let kn = [ShapeK::Smooth, ShapeK::Amount].map(|k| t.knob(&key::shape(*n, k)));
+            let [a, b] = [0, 1].map(|i| Some(&kn[i]).filter(|k| k.taken(set, true)));
+            let was = (s.mode != Mode::Fresh).then_some(sh.smooth);
+            keep_moving(&mut s2, a, b, was, w.beat_ms);
             out.shapes.push((*n, s2));
         }
     }
@@ -2177,3 +2342,7 @@ pub fn writes(now: &BTreeMap<String, f64>, to: &Snap) -> Vec<(String, f64)> {
 #[cfg(test)]
 #[path = "rollall_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "rollmove_tests.rs"]
+mod move_tests;

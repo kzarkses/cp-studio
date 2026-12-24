@@ -133,6 +133,19 @@ pub fn cutoff(filter: usize) -> Safe {
     }
 }
 
+/// Les reglages qui ne disent rien quand le filtre est sur OFF (DRIVE sature
+/// avant lui).
+pub const FILTER_KNOBS: [usize; 5] = {
+    use cp_source::p;
+    [p::CUTOFF, p::RESO, p::ENV, p::KEY_TRACK, p::VEL_CUTOFF]
+};
+
+/// Le reglage FILTER_TYPE dit-il OFF ?
+pub fn filter_off(v: f64) -> bool {
+    use cp_source::{FILTER_TYPE_NAMES, enum_index, p};
+    enum_index(p::FILTER_TYPE, v) == Some(FILTER_TYPE_NAMES.len() - 1)
+}
+
 /// Les bornes sures des pas d'une voie du sequenceur, en valeurs brutes :
 /// VEL, GATE et CHANCE ne descendent pas jusqu'a taire la note, OCT reste a
 /// une octave.

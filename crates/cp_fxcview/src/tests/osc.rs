@@ -213,6 +213,32 @@ fn what_is_heard_and_what_has_no_effect() {
     assert!(!lv.heard(1) && !lv.acts(layer_param(1, g::POSITION)));
 }
 
+#[test]
+fn a_filter_off_dims_its_knobs() {
+    use cp_fxc::rollsafe::FILTER_KNOBS;
+    let still = |_: usize| false;
+    let mut j = rich();
+    for (ty, off) in [(0.0, false), (5.5 / 6.0, true)] {
+        j.norm[p::FILTER_TYPE] = ty;
+        let lv = Live {
+            j: &j,
+            moved: &still,
+        };
+        for i in FILTER_KNOBS {
+            assert_eq!(lv.idle(i).is_some(), off, "{i}");
+        }
+        // DRIVE sature avant le filtre : il s'entend toujours.
+        assert!(lv.acts(p::DRIVE));
+    }
+    // Un lien qui mene le type : le filtre se rallume tout seul.
+    let by_link = |i: usize| i == p::FILTER_TYPE;
+    let lv = Live {
+        j: &j,
+        moved: &by_link,
+    };
+    assert!(lv.acts(p::CUTOFF));
+}
+
 fn case(i: usize, k: usize) -> f64 {
     cp_source::enum_value(i, k).unwrap()
 }

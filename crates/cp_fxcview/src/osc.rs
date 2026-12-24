@@ -14,6 +14,7 @@
 //! laisse. Un oscillateur eteint est voile, sauf s'il module son voisin (la
 //! FM se prend avant le niveau).
 
+use cp_fxc::rollsafe;
 use cp_gfx::path::Path;
 use cp_gfx::text::{Align, TextCache};
 use cp_gfx::{Canvas, Color};
@@ -160,8 +161,15 @@ impl Live<'_> {
     pub fn heard(&self, l: usize) -> bool {
         l < LAYERS && self.all_heard()[l]
     }
+    /// Le filtre est sur OFF (et rien ne mene son type).
+    pub fn no_filter(&self) -> bool {
+        rollsafe::filter_off(self.j.n(p::FILTER_TYPE)) && !(self.moved)(p::FILTER_TYPE)
+    }
     /// Pourquoi ce reglage n'a pas d'effet dans son mode (rien : il en a).
-    fn idle(&self, i: usize) -> Option<&'static str> {
+    pub fn idle(&self, i: usize) -> Option<&'static str> {
+        if rollsafe::FILTER_KNOBS.contains(&i) {
+            return self.no_filter().then_some("No effect: the filter is OFF");
+        }
         let (l, gi, k) = match (gen_of(i), x_of(i)) {
             (Some((l, gi)), _) => (l, Some(gi), None),
             (_, Some((l, k))) => (l, None, Some(k)),
@@ -1502,5 +1510,17 @@ pub(crate) fn rolls(j: &Js, t: &cp_fxc::model::Track, guid: Option<&str>, i: usi
         j,
         moved: &is_moved,
     };
-    i == p::LEVEL || lv.acts(i)
+    // Les boutons d'un filtre eteint se tirent : il peut se rallumer.
+    i == p::LEVEL || rollsafe::FILTER_KNOBS.contains(&i) || lv.acts(i)
+}
+
+/// Un reglage de la Source que ROLL tire mais qu'aucun lien ne ferait
+/// entendre (le filtre est sur OFF).
+pub(crate) fn mute(j: &Js, t: &cp_fxc::model::Track, guid: Option<&str>, i: usize) -> bool {
+    let is_moved = |i: usize| moved(t, guid, i);
+    let lv = Live {
+        j,
+        moved: &is_moved,
+    };
+    rollsafe::FILTER_KNOBS.contains(&i) && lv.no_filter()
 }

@@ -34,7 +34,7 @@ use cp_source::modu::{ROUTES, Table};
 use cp_source::{Engine, N_PARAMS, PARAMS, Sample, Transport, p};
 
 use crate::links::{self, Chain};
-use crate::model::{Track, split_pkey};
+use crate::model::{PState, Track, split_pkey};
 use crate::roll::{Axis, Rng, Settings};
 use crate::rollall::{self, Area, Cand, Ctx, Mode, Plan, Snap, Sub, World, key};
 use crate::rollkind::RollKind;
@@ -93,9 +93,10 @@ impl Job<'_> {
         let own: BTreeMap<&str, f64> = world.knobs.iter().filter_map(base_of).collect();
         // La base d'un parametre deja mene suit son bouton (l'ecriture la
         // posera pareil).
+        let fast = speeds(&world);
         for (k, ps) in t.params.iter_mut().filter(|(_, ps)| ps.sel) {
             if let Some(v) = own.get(k.as_str()) {
-                ps.base = *v;
+                rebase(ps, *v, fast.contains(&k.as_str()));
             }
         }
         if let Some((x, y)) = plan.pad {
@@ -125,9 +126,62 @@ impl Job<'_> {
         if on(Axis::Ranges) {
             rollmod::ranges(&mut t, self.pool, &world, s, self.ctx, rng);
         }
-        rollmod::tame(&mut t, &before, &world);
+        // Un lien qui dormait (le filtre rallume, une forme redevenue libre)
+        // se borne comme un neuf, et celui d'une vitesse tiree la suit.
+        let woken: Vec<&str> = (self.w.knobs.iter().zip(&world.knobs))
+            .filter(|(a, b)| !b.mute && (a.mute || (a.v != b.v && speed_key(b).is_some())))
+            .filter_map(|(_, b)| b.mkey.as_deref())
+            .collect();
+        rollmod::tame(&mut t, &before, &world, &woken);
         Draw { plan, world, t, mo }
     }
+}
+
+/// Le parametre de la vitesse libre d'une forme, si `c` est son bouton.
+fn speed_key(c: &Cand) -> Option<&str> {
+    use crate::rollall::ShapeK;
+    let speed = matches!(key::parse(&c.key), Some(key::Key::Shape(_, ShapeK::Speed)));
+    c.mkey.as_deref().filter(|_| speed && !c.mute)
+}
+
+fn speeds(w: &World) -> Vec<&str> {
+    w.knobs.iter().filter_map(speed_key).collect()
+}
+
+/// La base d'un parametre mene passe a `v`. Une vitesse (`speed`) emmene la
+/// profondeur de ses liens en proportion : son curseur est droit jusqu'a
+/// 1 kHz, un lien fait pour 20 Hz arreterait une forme passee a 0,5 Hz.
+fn rebase(ps: &mut PState, v: f64, speed: bool) {
+    let f = if ps.base > 1e-9 { v / ps.base } else { 1.0 };
+    if speed && (f - 1.0).abs() > 1e-6 {
+        rollmod::scale(ps, f);
+    }
+    ps.base = v;
+}
+
+/// LE DE DE SHAPES a donne ces formes (`list`, a ecrire apres) : les liens de
+/// leur vitesse la suivent et la laissent bouger, les autres restent.
+pub fn follow_speeds(t: &mut Track, w: &World, list: &[(usize, Shape)]) {
+    let mut w = w.clone();
+    for (n, s) in list {
+        put_shape(&mut w, *n, s);
+    }
+    let on = |c: &&Cand| match key::parse(&c.key) {
+        Some(key::Key::Shape(n, _)) => list.iter().any(|x| x.0 == n),
+        _ => false,
+    };
+    let mut keys = Vec::new();
+    for c in w.knobs.iter().filter(on) {
+        let (Some(k), Some((_, v))) = (speed_key(c), base_of(c)) else {
+            continue;
+        };
+        if let Some(ps) = t.params.get_mut(k).filter(|p| p.sel) {
+            rebase(ps, v, true);
+            keys.push(k);
+        }
+    }
+    let before = t.params.clone();
+    rollmod::tame(t, &before, &w, &keys);
 }
 
 /// Le parametre que ce bouton ecrit lui-meme et que les liens menent, et sa
@@ -148,6 +202,9 @@ pub fn drives(c: &Cand) -> Option<(&str, f64)> {
 pub fn base_of(c: &Cand) -> Option<(&str, f64)> {
     if !matches!(key::parse(&c.key), Some(key::Key::Shape(..))) {
         return drives(c);
+    }
+    if c.mute {
+        return None; // calee : sa valeur est une division
     }
     let mk = c.mkey.as_deref()?;
     let p = split_pkey(mk)?.1;
@@ -173,8 +230,15 @@ pub fn shape_at_base(t: &Track, fx: &str, n: usize, s: &Shape) -> Shape {
     ] {
         let p = shapes::p(n, f);
         let led = t.params.get(&crate::model::pkey(fx, p)).filter(|x| x.sel);
-        if let Some(ps) = led.filter(|_| k != ShapeK::Speed || s.sync.is_none()) {
-            rollall::shape_apply(&mut out, k, shapes::knob(f, shapes::raw(p, ps.base)));
+        let Some(v) = led.map(|ps| shapes::raw(p, ps.base)) else {
+            continue;
+        };
+        // Calee, sa vitesse libre dort : elle garde sa base aussi (l'image ou
+        // son lien l'emmene deviendrait sa vitesse).
+        match f {
+            Field::Rate => out.hz = v,
+            Field::Time => out.ms = v,
+            _ => rollall::shape_apply(&mut out, k, shapes::knob(f, v)),
         }
     }
     out
@@ -191,13 +255,23 @@ pub fn after(w: &World, plan: &Plan, kind: RollKind) -> World {
     }
     // La coupure sure suit le type du filtre.
     let ty = out.knobs.iter().find(|c| c.key == key::src(p::FILTER_TYPE));
-    if let Some(i) = ty.and_then(|c| cp_source::enum_index(p::FILTER_TYPE, c.v)) {
+    let ty = ty.map(|c| c.v);
+    if let Some(i) = ty.and_then(|v| cp_source::enum_index(p::FILTER_TYPE, v)) {
         for c in out
             .knobs
             .iter_mut()
             .filter(|c| c.key == key::src(p::CUTOFF))
         {
             c.safe = kind.cutoff(i).span();
+        }
+    }
+    // Le filtre tire sur OFF (ou rallume) : ses boutons se taisent, ou
+    // reparlent.
+    if let Some(off) = ty.map(rollsafe::filter_off) {
+        for i in rollsafe::FILTER_KNOBS {
+            for c in out.knobs.iter_mut().filter(|c| c.key == key::src(i)) {
+                c.mute = off;
+            }
         }
     }
     for &(l, k, v) in &plan.steps {
@@ -225,9 +299,9 @@ fn put_shape(w: &mut World, n: usize, s: &Shape) {
     if let Some(x) = w.shapes.iter_mut().find(|x| x.0 == n) {
         x.1 = s.clone();
     }
-    for c in rollall::shape_cands(n, s) {
+    for c in rollall::shape_cands(n, s, w.beat_ms) {
         if let Some(k) = w.knobs.iter_mut().find(|k| k.key == c.key) {
-            (k.v, k.law) = (c.v, c.law);
+            (k.v, k.law, k.safe, k.mute) = (c.v, c.law, c.safe, c.mute);
         }
     }
     let code = shapes::code(n);
