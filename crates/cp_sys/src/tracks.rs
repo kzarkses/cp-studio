@@ -1165,13 +1165,10 @@ impl Reaper {
 
     /// Un pas d'annulation pour ce qui vient de changer (des valeurs posees
     /// pendant un geste, sans bloc) : REAPER retient l'etat present, annuler
-    /// revient a celui d'avant le geste.
+    /// revient a celui d'avant le geste. L'etat ENTIER : `Undo_OnStateChange2`
+    /// ne garde que les items, un volume ou un nom ne s'annulait pas.
     pub fn undo_point(&self, label: &str) {
-        type F = unsafe extern "C" fn(P, *const c_char);
-        if let (Some(f), Ok(c)) = (self.tf::<F>(c"Undo_OnStateChange2"), CString::new(label)) {
-            // SAFETY: projet nul = courant ; chaine vivante.
-            unsafe { f(null_mut(), c.as_ptr()) };
-        }
+        self.xc_undo_point(label);
     }
 
     /// Redessine l'arrangement et la liste des pistes.
