@@ -224,6 +224,18 @@ impl Reaper {
         }
     }
 
+    /// Les bornes de la boucle de lecture (secondes) ; rien si elle est vide.
+    pub fn loop_range(&self) -> Option<(f64, f64)> {
+        type F = unsafe extern "C" fn(P, bool, bool, *mut f64, *mut f64, bool);
+        // SAFETY: void GetSet_LoopTimeRange2(ReaProject* proj, bool isSet,
+        // bool isLoop, double* startOut, double* endOut, bool allowautoseek).
+        let f = unsafe { self.api::<F>(c"GetSet_LoopTimeRange2") }?;
+        let (mut a, mut b) = (0.0, 0.0);
+        // SAFETY: projet courant, lecture seule, deux doubles a nous.
+        unsafe { f(null_mut(), false, true, &mut a, &mut b, false) };
+        (b > a).then_some((a, b))
+    }
+
     /// Le nom d'une action de la section principale.
     pub fn command_text(&self, cmd: i32) -> String {
         type F = unsafe extern "C" fn(i32, P) -> *const c_char;

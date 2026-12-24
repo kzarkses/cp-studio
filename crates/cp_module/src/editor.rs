@@ -1359,6 +1359,8 @@ impl App {
         } else {
             let cur = r.time_to_qn(r.cursor_position());
             self.ed.ed.edit_cursor = Some(cur);
+            let lp = r.loop_range().filter(|_| r.repeat());
+            self.ed.ed.repeat = lp.map(|(a, b)| (r.time_to_qn(a), r.time_to_qn(b)));
             if !playing {
                 self.ed.ed.set_playhead(Some(cur), false);
             }

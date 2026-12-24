@@ -633,6 +633,7 @@ impl Ed {
         }
         v.push(head(""));
         v.push(row("Show everything", false, false, EyeOp::Fit));
+        v.push(row("Show the loop", false, false, EyeOp::FitLoop));
         v.push(row("Help", false, false, EyeOp::Help));
         v
     }
@@ -667,6 +668,7 @@ impl Ed {
                 return vec![Act::PanelKeep];
             }
             EyeOp::Fit => self.fit(),
+            EyeOp::FitLoop => self.fit_loop(),
             EyeOp::Help => {
                 self.pan.help = true;
                 self.mark();
@@ -687,5 +689,6 @@ enum EyeOp {
     Isolate,
     Env,
     Fit,
+    FitLoop,
     Help,
 }

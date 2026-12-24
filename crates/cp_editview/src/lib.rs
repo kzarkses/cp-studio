@@ -710,6 +710,8 @@ pub struct Ed {
     pub guide_q: Option<f64>,
     /// Le passage choisi sur la regle (noires).
     pub range: Option<(f64, f64)>,
+    /// La boucle de REAPER, allumee (noires du projet) : celle d'un item.
+    pub repeat: Option<(f64, f64)>,
     pub status: String,
     pub lay: Lay,
     pub scale: f32,
@@ -828,6 +830,7 @@ impl Ed {
             playhead: None,
             playing: false,
             range: None,
+            repeat: None,
             status: String::new(),
             lay: Lay::default(),
             scale: 1.0,
@@ -1616,8 +1619,47 @@ impl Ed {
     /// milieu (fait au prochain dessin, quand la hauteur de la vue est
     /// connue). Seulement a l'ouverture d'un item et sur demande.
     pub fn fit(&mut self) {
+        self.frame_time(self.span());
+    }
+
+    /// Le meme cadrage, sur la boucle seule ([`Ed::loop_of`]).
+    pub fn fit_loop(&mut self) {
+        self.frame_time(self.loop_of(None));
+    }
+
+    /// Ce qui boucle, en noires de la vue : l'accolade d'une case, la region
+    /// d'une case audio, la part de l'item que la boucle de REAPER repasse.
+    /// Sans boucle : le clip. `at` : la tete ; avant l'accolade, la premiere
+    /// passe part du debut du clip ; hors de la boucle de REAPER, l'item se
+    /// joue jusqu'au bout.
+    pub fn loop_of(&self, at: Option<f64>) -> Option<(f64, f64)> {
+        match &self.clip {
+            Clip::None => None,
+            Clip::Midi(m) if m.cell => {
+                let (a, b) = m.loop_span();
+                let (a, b) = (m.qn0 + a, m.qn0 + b);
+                Some(if at.is_some_and(|p| p < a) {
+                    (m.qn0, b)
+                } else {
+                    (a, b)
+                })
+            }
+            Clip::Audio(a) if a.cell.is_some() => Some((a.qn0, a.qn1)),
+            _ => {
+                let (a, b) = self.span()?;
+                let Some((c, d)) = self.repeat else {
+                    return Some((a, b));
+                };
+                let (c, d) = (c.max(a), d.min(b));
+                let out = d < c + 1e-6 || at.is_some_and(|p| p < c || p > d);
+                Some(if out { (a, b) } else { (c, d) })
+            }
+        }
+    }
+
+    fn frame_time(&mut self, span: Option<(f64, f64)>) {
         self.want_fit = true;
-        if let Some((a, b)) = self.span() {
+        if let Some((a, b)) = span {
             let w = if self.lay.sw > 10.0 {
                 self.lay.sw
             } else {
@@ -1909,11 +1951,51 @@ impl Ed {
             }
         }
         if let (true, true, Some(p)) = (self.follow, playing, qn) {
-            let v = self.view_qn();
-            if v > 0.0 && (p < self.scroll || p > self.scroll + v * 0.85) {
-                self.scroll = (p - v * 0.1).max(0.0);
-                self.dirty = true;
-            }
+            self.follow_to(p);
+        }
+    }
+
+    /// La page tourne sous la tete `p`, jamais au-dela de ce qui boucle : la
+    /// fin de la boucle a l'ecran, la vue attend que la tete revienne (elle
+    /// montrait du vide, puis repartait au debut). Une boucle qui tient dans
+    /// la vue s'y pose entiere et n'en bouge plus ; une tete sortie du clip
+    /// ne l'emmene pas.
+    fn follow_to(&mut self, p: f64) {
+        let v = self.view_qn();
+        let Some((a, b)) = self.loop_of(Some(p)) else {
+            return;
+        };
+        // Une prise qui court allonge ce qu'on voit.
+        let b = if self.live.is_some() {
+            f64::INFINITY
+        } else {
+            b
+        };
+        if v <= 0.0 || self.frozen() || p < a - 1e-6 || p > b + 1e-6 {
+            return;
+        }
+        if a >= self.scroll && b <= self.scroll + v {
+            return;
+        }
+        // Un peu d'air de chaque cote.
+        let m = v * 0.03;
+        let (first, last) = ((a - m).max(0.0), b + m - v);
+        let to = if last <= first {
+            self.scroll.clamp(last, first)
+        } else if p < self.scroll || p > self.scroll + v * 0.85 {
+            // La page d'apres, qui s'arrete a la fin.
+            (p - v * 0.1).clamp(first, last)
+        } else {
+            return;
+        };
+        // La derniere page est deja la (ou plus loin : on y voit la tete).
+        let seen = p >= self.scroll && p <= self.scroll + v;
+        if seen && last > first && to <= self.scroll {
+            return;
+        }
+        if (to - self.scroll).abs() > 1e-9 {
+            self.scroll = to.max(0.0);
+            self.dirty = true;
         }
     }
 
@@ -4199,7 +4281,11 @@ impl Ed {
             0x5A if m.ctrl => return vec![Act::Undo],
             0x59 if m.ctrl => return vec![Act::Redo],
             vk::HOME => {
-                self.fit();
+                if m.shift {
+                    self.fit_loop();
+                } else {
+                    self.fit();
+                }
                 return Vec::new();
             }
             0x46 if !m.ctrl => {

@@ -297,6 +297,7 @@ const HELP_VIEW: &[(&str, &str)] = &[
     ("Ctrl + wheel", "row height"),
     ("Middle drag", "move the view"),
     ("Home", "show everything"),
+    ("Shift + Home", "show the loop"),
 ];
 
 const HELP_PANEL: &[(&str, &str)] = &[

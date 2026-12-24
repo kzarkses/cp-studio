@@ -10,6 +10,7 @@ use cp_ui::{Button, Ev, IconCache, Mods, Theme, vk};
 
 use super::*;
 
+mod follow;
 mod panel;
 
 struct Bench {
