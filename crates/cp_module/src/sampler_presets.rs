@@ -23,11 +23,14 @@ use cp_samplerview::{Act, Level, Presets};
 use cp_sys::fxc::Tk;
 use cp_sys::reaper::Reaper;
 use cp_sys::ui::MenuEntry;
-use cp_ui::pop::Pop;
+use cp_ui::pop::{BankAct, BankData, BankItem, BankOut, Pop};
 
 use super::natural_cmp;
 use crate::App;
 use crate::ask::Ask;
+
+/// Les listes de presets : celle des kits, puis celle des pads.
+const POP_BANK: u32 = 1;
 
 /// Ce que la barre montre (les noms vivent ici, la vue les emprunte).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -537,67 +540,64 @@ impl App {
         let own = cur.clone().filter(|n| self.smp_is_user(lv, n));
         let sel = self.smp.sel.min(PADS - 1);
         let has_sound = self.smp.kit.pads[sel].path.is_some();
-        let head = match (lv, &cur) {
-            (Level::Kit, Some(n)) => n.clone(),
-            (Level::Kit, None) => "No kit preset".into(),
-            (Level::Pad, Some(n)) => format!("Pad {}: {n}", sel + 1),
-            (Level::Pad, None) => format!("Pad {}: no preset", sel + 1),
-        };
-        let mut e = vec![
-            MenuEntry::off(head),
-            MenuEntry::item(
-                2,
-                match &own {
-                    Some(n) => format!("Save '{n}'"),
-                    None => "Save…".into(),
-                },
-            ),
-            MenuEntry::item(3, "Save as…"),
+        // La meme liste que celle des sons de la WorkStation : par categories,
+        // et elle reste ouverte pour essayer un kit apres l'autre.
+        let mut acts = vec![
+            (2, "Save", true, true),
+            (3, "Save as…", true, true),
+            (4, "Rename…", own.is_some(), false),
+            (5, "Delete…", own.is_some(), false),
         ];
         if lv == Level::Pad {
-            e.push(MenuEntry::Item {
-                id: 6,
-                text: "Save with the sample…".into(),
-                checked: false,
-                enabled: has_sound,
-            });
+            acts.insert(2, (6, "With the sample…", has_sound, false));
         }
-        let item = |id: u32, n: &str| MenuEntry::check(id, n, cur.as_deref() == Some(n));
-        let user: Vec<MenuEntry> = names
+        let cats: &[&str] = match lv {
+            Level::Kit => &["Mine", "Electronic", "Acoustic"],
+            Level::Pad => &["Mine", "Factory"],
+        };
+        let d = BankData {
+            cats: cats.iter().map(|c| c.to_string()).collect(),
+            items: names
+                .iter()
+                .map(|(n, fac)| BankItem {
+                    name: n.clone(),
+                    cat: match (fac, lv) {
+                        (false, _) => 0,
+                        // Un kit enregistre n'a pas de recette.
+                        (true, Level::Kit) => {
+                            1 + Kits::find(n).is_some_and(|k| k.make.is_none()) as usize
+                        }
+                        (true, Level::Pad) => 1,
+                    },
+                })
+                .collect(),
+            cur: names.iter().position(|(n, _)| cur.as_deref() == Some(n)),
+            acts: acts
+                .into_iter()
+                .map(|(id, text, on, head)| BankAct {
+                    id,
+                    text: text.into(),
+                    on,
+                    head,
+                })
+                .collect(),
+            cat: self.smp.bank_cat[lv as usize],
+        };
+        let entries: Vec<MenuEntry> = d
+            .acts
             .iter()
-            .enumerate()
-            .filter(|(_, (_, f))| !f)
-            .map(|(i, (n, _))| item(100 + i as u32, n))
+            .map(|a| MenuEntry::item(a.id, a.text.clone()))
             .collect();
-        let fac: Vec<MenuEntry> = names
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, f))| *f)
-            .map(|(i, (n, _))| item(100 + i as u32, n))
-            .collect();
-        if !user.is_empty() {
-            e.push(MenuEntry::Sep);
-            if user.len() <= 24 {
-                e.extend(user);
-            } else {
-                e.push(MenuEntry::Sub("Load".into(), user));
+        let id = match self.smp.ask.pick(&entries) {
+            Ask::Ready(id) => id,
+            Ask::Open => {
+                let ctx = POP_BANK + lv as u32;
+                self.smp.view.open_pop(Pop::bank(ctx, d, x, y));
+                self.smp_kick();
+                0
             }
-        }
-        if !fac.is_empty() {
-            e.push(MenuEntry::Sep);
-            e.push(MenuEntry::off("Factory"));
-            e.extend(fac);
-        }
-        e.push(MenuEntry::Sep);
-        for (id, t) in [(4, "Rename…"), (5, "Delete…")] {
-            e.push(MenuEntry::Item {
-                id,
-                text: t.into(),
-                checked: false,
-                enabled: own.is_some(),
-            });
-        }
-        let id = self.smp_tree(x, y, &e);
+            Ask::Skip => 0,
+        };
         match id {
             2 => self.smp_preset_save(lv),
             3 | 6 => {
@@ -612,12 +612,26 @@ impl App {
             }
             4 => self.smp_preset_rename(lv),
             5 => self.smp_preset_delete(lv),
-            i if i >= 100 => {
-                if let Some((n, _)) = names.get((i - 100) as usize).cloned() {
-                    self.smp_preset_load(lv, &n);
+            _ => {}
+        }
+    }
+
+    /// La liste rend un nom ou une categorie : elle reste ouverte.
+    pub(super) fn smp_bank_out(&mut self, ctx: u32, out: BankOut) {
+        let lv = match ctx.checked_sub(POP_BANK) {
+            Some(1) => Level::Pad,
+            _ => Level::Kit,
+        };
+        match out {
+            BankOut::Cat(c) => self.smp.bank_cat[lv as usize] = c,
+            BankOut::Load { name, close } => {
+                self.smp_preset_load(lv, &name);
+                if close {
+                    self.smp.ask.cancel();
+                } else if let Some(p) = &mut self.smp.view.pop {
+                    p.set_bank_cur(&name);
                 }
             }
-            _ => {}
         }
     }
 

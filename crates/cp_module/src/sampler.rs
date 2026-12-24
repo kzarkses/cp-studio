@@ -94,6 +94,8 @@ struct Outs {
 pub(crate) struct SmPart {
     /// Les questions (menus) en popover : le geste a rejouer.
     pub ask: crate::ask::Asker<Act>,
+    /// La categorie ouverte dans la liste des kits, dans celle des pads.
+    pub bank_cat: [Option<usize>; 2],
     pub view: View,
     pub win: Option<SmWin>,
     pub place: Place,
@@ -136,6 +138,7 @@ impl SmPart {
             .unwrap_or(Place::Dock);
         SmPart {
             ask: Default::default(),
+            bank_cat: [None; 2],
             view: View::new(),
             win: None,
             place,
@@ -649,8 +652,10 @@ impl App {
 
     fn smp_act(&mut self, acts: Vec<Act>) {
         for a in acts {
-            if let Act::Pop(_, out) = a {
-                if out == cp_ui::pop::Out::Closed {
+            if let Act::Pop(ctx, out) = a {
+                if let cp_ui::pop::Out::Bank(b) = out {
+                    self.smp_bank_out(ctx, b);
+                } else if out == cp_ui::pop::Out::Closed {
                     self.smp.ask.cancel();
                 } else if let Some(g) = self.smp.ask.answer(&out) {
                     self.smp_act(vec![g]);
