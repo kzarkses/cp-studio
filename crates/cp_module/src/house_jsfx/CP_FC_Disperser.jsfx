@@ -1,0 +1,103 @@
+desc: CP - Disperser (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: disperser allpass phase chirp transient laser
+about:
+  Up to 32 all-pass filters in a row, all tuned to one frequency. Every
+  frequency comes out as loud as it went in, but not at the same time: what is
+  near Frequency arrives last, and a click becomes a chirp, a kick a laser, a
+  bass something elastic. Pinch narrows and stretches the delay around the
+  frequency. Mix lower than 100 combs the sound.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:freq=200<20,20000,0.1:log>Frequency (Hz)
+slider2:amount=16<0,32,0.01>Amount (stages)
+slider3:pinch=0.7<0.5,16,0.01:log>Pinch
+slider4:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Trente-deux passe-tout du second ordre, en serie
+// ============================================================================
+// ⚠ UN PASSE-TOUT NE SE MELANGE PAS : a mi-chemin entre l'entree et la sortie
+// d'un etage, le son s'annule a la frequence d'accord. L'etage qui nait (ou qui
+// s'en va) n'est donc pas fondu, il se RESSERRE : son amortissement part de
+// zero, ou il est transparent, et s'ouvre jusqu'a celui des autres. Amount est
+// continu, et la reponse reste plate a chaque instant.
+// ⚠ LE FILTRE DE SIMPER (deux integrateurs, trois coefficients) porte chaque
+// etage : ses etats gardent leur sens quand Frequency bouge, et la cascade ne
+// s'emballe pas sous une modulation.
+// ⚠ TOUS LES ETAGES PLEINS PARTAGENT LEURS COEFFICIENTS : seul celui qui nait a
+// les siens. Un etage eteint ne coute rien.
+
+@init
+ext_noinit = 1;
+snap = 1;
+memset(0, 0, 128);      // par etage : deux etats a gauche, deux a droite
+na = 0;                 // les etages pleins a cet instant
+
+@slider
+t_lf = log(freq);
+t_amt = max(0, min(32, amount));
+t_lp = log(pinch);
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+ska = 1 - exp(-samplesblock / (0.03 * srate));  // trente-deux etages ne passent pas en 25 ms
+snap ? ( s_lf = u_lf = t_lf; s_amt = u_amt = t_amt; s_lp = u_lp = t_lp; s_mix = u_mix = t_mix; );
+u_lf += (t_lf - u_lf) * ska; s_lf += (u_lf - s_lf) * ska;
+u_amt += (t_amt - u_amt) * ska; s_amt += (u_amt - s_amt) * ska;
+u_lp += (t_lp - u_lp) * sk; s_lp += (u_lp - s_lp) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
+
+ng = tan($pi * min(exp(s_lf), 0.45 * srate) / srate);
+nk = exp(-s_lp);
+snap ? (
+  g = ng; k = nk; am = s_amt; mx = s_mix; gi = ki = ami = mxi = 0;
+) : (
+  isb = 1 / samplesblock;
+  gi = (ng - g) * isb; ki = (nk - k) * isb;
+  ami = (s_amt - am) * isb; mxi = (s_mix - mx) * isb;
+);
+snap = 0;
+// les etats qui s'eteignent ne descendent pas dans les denormaux
+i = 0;
+loop(128, abs(i[0]) < 0.00000000000000000001 ? i[0] = 0; i += 1; );
+
+@sample
+g += gi; k += ki; am += ami; mx += mxi;
+x0 = spl0; x1 = spl1;
+
+n = floor(am + 0.000000001);
+c = 1 / (1 + g * (g + k)); a2 = g * c; a3 = g * a2; k2 = 2 * k;
+p = 0;
+loop(n,
+  v3 = x0 - p[1]; v1 = c * p[0] + a2 * v3; v2 = p[1] + a2 * p[0] + a3 * v3;
+  p[0] = 2 * v1 - p[0]; p[1] = 2 * v2 - p[1]; x0 -= k2 * v1;
+  v3 = x1 - p[3]; v1 = c * p[2] + a2 * v3; v2 = p[3] + a2 * p[2] + a3 * v3;
+  p[2] = 2 * v1 - p[2]; p[3] = 2 * v2 - p[3]; x1 -= k2 * v1;
+  p += 4;
+);
+// l'etage qui nait ou qui s'en va
+fr = am - n;
+n < 32 ? (
+  fr > 0.000001 ? (
+    kf = k * fr * fr * (3 - 2 * fr);
+    c = 1 / (1 + g * (g + kf)); a2 = g * c; a3 = g * a2; k2 = 2 * kf;
+    v3 = x0 - p[1]; v1 = c * p[0] + a2 * v3; v2 = p[1] + a2 * p[0] + a3 * v3;
+    p[0] = 2 * v1 - p[0]; p[1] = 2 * v2 - p[1]; x0 -= k2 * v1;
+    v3 = x1 - p[3]; v1 = c * p[2] + a2 * v3; v2 = p[3] + a2 * p[2] + a3 * v3;
+    p[2] = 2 * v1 - p[2]; p[3] = 2 * v2 - p[3]; x1 -= k2 * v1;
+  ) : p[0] = p[1] = p[2] = p[3] = 0;
+  // ceux d'apres dorment, vides
+  n + 1 < na ? memset(p + 4, 0, 4 * (31 - n));
+);
+na = n + 1;
+
+spl0 += mx * (x0 - spl0);
+spl1 += mx * (x1 - spl1);

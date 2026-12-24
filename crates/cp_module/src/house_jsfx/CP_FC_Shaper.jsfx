@@ -1,0 +1,287 @@
+desc: CP - Shaper (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: waveshaper wavefolder shaper distortion fold octave
+about:
+  A waveshaper whose curve morphs continuously through six shapes: soft, hard,
+  wave folder, sine folder, stairs and rectifier. It bends a quiet sound as
+  much as a loud one, and its loudness stays put whatever the drive or the
+  shape. Bias slides the curve sideways: even harmonics, then the octave.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:drive=12<0,36,0.1>Drive (dB)
+slider2:shape=2<0,5,0.001>Shape Soft-Hard-Fold-Sine-Steps-Rectify
+slider3:bias=0<-100,100,0.1>Bias (%)
+slider4:tone=20000<500,20000,1:log>Tone (Hz)
+slider5:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Six courbes bornees, a huit fois la cadence, a volume constant
+// ============================================================================
+// ⚠ LE SON EST RAMENE A SA CRETE AVANT LA COURBE, et rendu a son niveau apres :
+// un plieur ne plie que ce qui depasse, et une source douce n'y laissait rien.
+// Le suiveur monte tout de suite (la courbe voit une onde qui ne depasse jamais
+// 1) et redescend en une demi-seconde, apres une tenue. ENTRE LES DEUX IL EST
+// LISSE : la crete lue a la cadence tremble d'un millieme, et trente plis en
+// faisaient un souffle a -40 dB. Le niveau rendu est celui que le son avait en entrant (il attend
+// les 28 echantillons du sur-echantillonnage avec lui).
+// ⚠ LE VOLUME SE CALCULE, IL NE SE SUIT PAS : a chaque bloc, 64 points d'une
+// cloche du meme rapport crete / moyenne que le son passent par la courbe ; ce
+// qui en sort dit de combien elle le monte. Un suiveur de la sortie aurait
+// laisse passer une bosse a chaque geste.
+// ⚠ LA FORME EST UN MORPHING, PAS UNE LISTE (un saut de courbe claque), et
+// chaque courbe est jouee par sa PRIMITIVE : la moyenne exacte entre deux
+// points, ce qui depasse Nyquist s'efface avant de se replier.
+// ⚠ BIAS DECALE L'ENTREE ET SE RETRANCHE A LA SORTIE : un silence reste un
+// silence ; un filtre a 8 Hz ne garde que ce que le son fabrique.
+
+@init
+ext_noinit = 1;
+snap = 1;
+HX = 0; HA = 64; HB = 128; WX = 192; VA = 224; VB = 256; RL = 288; ZQ = 320; DX = 352; XX = 416; VC = 432; VD = 448;
+memset(0, 0, 464);
+MB0 = 0.6071444201; MB1 = -0.1370072429; MB2 = 0.0351349416; MB3 = -0.0053231902;
+MC0 = 0.5675693224; MC1 = -0.0678533140;
+hp = wp = 0;
+lv = lz = 0.001; lh = 0; sq = 0.1;
+FS0 = 4 / 3 * log(3); FS3 = 0.5 + 4 / 3 * log(12) - 3;
+// les 32 quantiles positifs d'une cloche (Abramowitz et Stegun 26.2.23)
+i = 0;
+loop(32,
+  t = sqrt(-2 * log((i + 0.5) / 64));
+  ZQ[i] = t - (2.515517 + t * (0.802853 + t * 0.010328))
+            / (1 + t * (1.432788 + t * (0.189269 + t * 0.001308)));
+  i += 1;
+);
+
+function sat(x) (
+  x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
+);
+// La primitive de sat, nulle en 0.
+function fsat(x) local(a) (
+  a = abs(x);
+  (a > 3 ? a + FS3 : x * x / 18 + 1.3333333333333333 * log(x * x + 3)) - FS0;
+);
+// L'onde triangle de periode 4 : le plieur. Bornee a 1 quel que soit x.
+function tri(x) local(u) (
+  u = (x + 1) * 0.25; u -= floor(u);
+  1 - 4 * abs(u - 0.5);
+);
+// L'escalier, une marche par unite, et sa primitive (v >= 0). Ses contremarches
+// ont une largeur : franches, elles se repliaient dans l'audible (-55 dB).
+function stair(v) local(j) (
+  j = floor(v);
+  j + 0.5 + max(-0.5, min(0.5, (v - j - 0.5) * 2.5));
+);
+function fstair(v) local(j, z) (
+  j = floor(v); z = v - j - 0.5;
+  0.5 * j * j + (j + 0.5) * (z + 0.5) - 0.2
+  + (abs(z) < 0.2 ? 1.25 * z * z : 0.5 * abs(z) - 0.05);
+);
+// Le melange des courbes, poids w0..w5. L'escalier est celui du plieur, trois
+// marches de chaque cote, et un filet de pente : le son doux y passe encore.
+function curve(x) local(t, y) (
+  y = 0;
+  w0 ? y += w0 * sat(x);
+  w1 ? y += w1 * max(-1, min(1, x));
+  w2 || w4 || w5 ? (
+    t = tri(x);
+    y += w2 * t + w4 * (0.15 * t + (t < 0 ? -0.2833333333 : 0.2833333333) * stair(3 * abs(t))) + w5 * abs(t);
+  );
+  w3 ? y += w3 * sin(1.5707963267948966 * x);
+  y;
+);
+// La primitive du melange (memes poids que curve) : fermee, continue.
+function prim(x) local(a, u, t, m, f, s, y) (
+  a = abs(x); y = 0;
+  w0 ? y += w0 * fsat(x);
+  w1 ? y += w1 * (a > 1 ? a - 0.5 : 0.5 * x * x);
+  w2 || w4 ? (
+    u = (x + 1) * 0.25; u = 4 * (u - floor(u)) - 1;   // -1 .. 3
+    t = u > 1 ? 2 - u : u;
+    f = 0.5 * t * t;
+    y += (w2 + 0.15 * w4) * (u > 1 ? 1 - f : f);
+    w4 ? (
+      s = 0.0944444444 * fstair(3 * abs(t));
+      y += w4 * (u > 1 ? 0.85 - s : s);
+    );
+  );
+  w3 ? y -= w3 * 0.6366197723675814 * cos(1.5707963267948966 * x);
+  w5 ? (
+    m = floor((a + 1) * 0.5); t = a - 2 * m;
+    f = m + 0.5 * t * abs(t);
+    y += w5 * (x < 0 ? -f : f);
+  );
+  y;
+);
+// Le demi-bande de la cadence (47 points) : a mi-chemin entre les cases
+// hp - 12 et hp - 11.
+function mid(b) (
+  0.6319074578 * (b[(hp - 11) & 31] + b[(hp - 12) & 31])
+  - 0.1984401219 * (b[(hp - 10) & 31] + b[(hp - 13) & 31])
+  + 0.1055571943 * (b[(hp - 9) & 31] + b[(hp - 14) & 31])
+  - 0.0627557208 * (b[(hp - 8) & 31] + b[(hp - 15) & 31])
+  + 0.0379943708 * (b[(hp - 7) & 31] + b[(hp - 16) & 31])
+  - 0.0224998718 * (b[(hp - 6) & 31] + b[(hp - 17) & 31])
+  + 0.0127034551 * (b[(hp - 5) & 31] + b[(hp - 18) & 31])
+  - 0.0066860458 * (b[(hp - 4) & 31] + b[(hp - 19) & 31])
+  + 0.0031957511 * (b[(hp - 3) & 31] + b[(hp - 20) & 31])
+  - 0.0013352886 * (b[(hp - 2) & 31] + b[(hp - 21) & 31])
+  + 0.0004549987 * (b[(hp - 1) & 31] + b[(hp - 22) & 31])
+  - 0.0001072614 * (b[hp] + b[(hp - 23) & 31])
+);
+// Celui du double de la cadence : entre les cases w - 4 et w - 3.
+function mid2(b, w) (
+  MB0 * (b[(w - 3) & 15] + b[(w - 4) & 15])
+  + MB1 * (b[(w - 2) & 15] + b[(w - 5) & 15])
+  + MB2 * (b[(w - 1) & 15] + b[(w - 6) & 15])
+  + MB3 * (b[w & 15] + b[(w - 7) & 15])
+);
+// Celui du quadruple : entre les cases w - 2 et w - 1.
+function mid4(b, w) (
+  MC0 * (b[(w - 1) & 7] + b[(w - 2) & 7]) + MC1 * (b[w & 7] + b[(w - 3) & 7])
+);
+// Un point de la courbe, en moyenne depuis le precedent (`x`, sa primitive `f`).
+function point(p) instance(x, f) local(d, g, y) (
+  p += b; g = prim(p); d = p - x;
+  y = abs(d) < 0.00001 ? curve(0.5 * (p + x)) : (g - f) / d;
+  x = p; f = g;
+  y - cb;
+);
+// Un echantillon au quadruple de la cadence : deux points, un rendu.
+function four(o, in, w) (
+  XX[o + (w & 7)] = in;
+  VC[o + (w & 7)] = this.point(XX[o + ((w - 2) & 7)]);
+  VD[o + (w & 7)] = this.point(mid4(XX + o, w));
+  0.5 * (VC[o + ((w - 2) & 7)] + mid4(VD + o, w - 1));
+);
+// Un echantillon au double de la cadence.
+function pair(o, in, w) (
+  WX[o + (w & 15)] = in;
+  VA[o + (w & 15)] = this.four(o * 0.5, WX[o + ((w - 4) & 15)], 2 * w);
+  VB[o + (w & 15)] = this.four(o * 0.5, mid2(WX + o, w), 2 * w + 1);
+  0.5 * (VA[o + ((w - 4) & 15)] + mid2(VB + o, w - 1));
+);
+// Une voie (`k` : 0 ou 1). La primitive du dernier point se relit avec les
+// poids de cet echantillon-ci.
+function voice(k, in) instance(x, f) local(o) (
+  o = 32 * k; f = prim(x);
+  HX[o + hp] = in;
+  HA[o + hp] = this.pair(16 * k, HX[o + ((hp - 12) & 31)], wp);
+  HB[o + hp] = this.pair(16 * k, mid(HX + o), wp + 1);
+  0.5 * (HA[o + ((hp - 11) & 31)] + mid(HB + o));
+);
+// De combien la courbe monte un son de rapport `q`, a l'attaque `a`.
+function makeup(a, q) local(i, x, y0, y1, s, s2, e, c) (
+  i = s = s2 = e = 0; c = curve(b);
+  loop(32,
+    x = min(1, q * ZQ[i]); e += x * x;
+    y0 = curve(b + x * a) - c; y1 = curve(b - x * a) - c;
+    s += y0 + y1; s2 += y0 * y0 + y1 * y1;
+    i += 1;
+  );
+  s2 = s2 / 64 - sqr(s / 64);
+  sqrt(e / 32 / max(s2, 0.0004));
+);
+
+@slider
+t_drive = drive;
+t_shape = max(0, min(5, shape));
+t_bias = bias / 100;
+t_ltone = log(tone);
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_drive = u_drive = t_drive; s_shape = u_shape = t_shape; s_bias = u_bias = t_bias;
+         s_ltone = u_ltone = t_ltone; s_mix = u_mix = t_mix; );
+u_drive += (t_drive - u_drive) * sk; s_drive += (u_drive - s_drive) * sk;
+u_shape += (t_shape - u_shape) * sk; s_shape += (u_shape - s_shape) * sk;
+u_bias += (t_bias - u_bias) * sk; s_bias += (u_bias - s_bias) * sk;
+u_ltone += (t_ltone - u_ltone) * sk; s_ltone += (u_ltone - s_ltone) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
+
+m = s_shape;
+n0 = max(0, 1 - m);
+n1 = max(0, 1 - abs(m - 1));
+n2 = max(0, 1 - abs(m - 2));
+n3 = max(0, 1 - abs(m - 3));
+n4 = max(0, 1 - abs(m - 4));
+n5 = max(0, m - 4);
+ndg = 0.5 * exp(s_drive * 0.1151292546497023);
+nb = s_bias;
+// Tone : un passe-bas a deux poles (Simper)
+g = tan($pi * min(exp(s_ltone), 0.45 * srate) / srate);
+na1 = 1 / (1 + g * (g + 1.4142135623730951));
+na2 = g * na1;
+na3 = g * na2;
+dcr = 1 - 2 * $pi * 8 / srate;
+lhn = 0.03 * srate;
+lrel = 1 - exp(-1 / (0.5 * srate));
+lzk = 1 - exp(-1 / (0.06 * srate));
+sqk = 1 - exp(-1 / (0.4 * srate));
+
+snap ? (
+  w0 = n0; w1 = n1; w2 = n2; w3 = n3; w4 = n4; w5 = n5; dg = ndg; b = nb;
+  a1 = na1; a2 = na2; a3 = na3; mx = s_mix;
+  w0i = w1i = w2i = w3i = w4i = w5i = dgi = bi = a1i = a2i = a3i = mxi = ogi = 0;
+  og = makeup(dg, sqrt(sq));
+) : (
+  isb = 1 / samplesblock;
+  // le volume de la courbe d'ARRIVEE : il se calcule avec ses poids
+  k0 = w0; k1 = w1; k2 = w2; k3 = w3; k4 = w4; k5 = w5; kb = b;
+  w0 = n0; w1 = n1; w2 = n2; w3 = n3; w4 = n4; w5 = n5; b = nb;
+  ogi = (makeup(ndg, sqrt(max(0.02, min(0.6, sq)))) - og) * isb;
+  w0 = k0; w1 = k1; w2 = k2; w3 = k3; w4 = k4; w5 = k5; b = kb;
+  w0i = (n0 - w0) * isb; w1i = (n1 - w1) * isb; w2i = (n2 - w2) * isb;
+  w3i = (n3 - w3) * isb; w4i = (n4 - w4) * isb; w5i = (n5 - w5) * isb;
+  dgi = (ndg - dg) * isb; bi = (nb - b) * isb;
+  a1i = (na1 - a1) * isb; a2i = (na2 - a2) * isb; a3i = (na3 - a3) * isb;
+  mxi = (s_mix - mx) * isb;
+);
+snap = 0;
+abs(dcyl) < 0.00000000000000000001 ? dcyl = 0; abs(dcyr) < 0.00000000000000000001 ? dcyr = 0;
+abs(s1l) < 0.00000000000000000001 ? s1l = 0; abs(s2l) < 0.00000000000000000001 ? s2l = 0;
+abs(s1r) < 0.00000000000000000001 ? s1r = 0; abs(s2r) < 0.00000000000000000001 ? s2r = 0;
+
+@sample
+w0 += w0i; w1 += w1i; w2 += w2i; w3 += w3i; w4 += w4i; w5 += w5i;
+dg += dgi; b += bi; og += ogi; mx += mxi;
+a1 += a1i; a2 += a2i; a3 += a3i;
+// le repos du bias, retranche : zero entre, zero sort
+cb = curve(b);
+
+// la crete du son, tenue puis relachee
+e = max(abs(spl0), abs(spl1));
+e >= lv ? ( lv = e; lh = lhn; ) : lh > 0 ? lh -= 1 : lv += (0.001 - lv) * lrel;
+lz = max(lz + (lv - lz) * lzk, 0.94 * e);
+il = 1 / lz;
+lv > 0.0012 ? sq += (0.5 * (spl0 * spl0 + spl1 * spl1) * il * il - sq) * sqk;
+
+hp = (hp + 1) & 31;
+wp = (wp + 2) & 15;
+RL[hp] = lz; DX[hp] = spl0; DX[32 + hp] = spl1;
+lw = RL[(hp - 28) & 31] * og;
+
+y = vl.voice(0, spl0 * il * dg) * lw;
+dcyl = y - dcxl + dcr * dcyl; dcxl = y;
+v3 = dcyl - s2l;
+v1 = a1 * s1l + a2 * v3;
+y0 = s2l + a2 * s1l + a3 * v3;
+s1l = 2 * v1 - s1l; s2l = 2 * y0 - s2l;
+
+y = vr.voice(1, spl1 * il * dg) * lw;
+dcyr = y - dcxr + dcr * dcyr; dcxr = y;
+v3 = dcyr - s2r;
+v1 = a1 * s1r + a2 * v3;
+y1 = s2r + a2 * s1r + a3 * v3;
+s1r = 2 * v1 - s1r; s2r = 2 * y1 - s2r;
+
+dry0 = DX[(hp - 28) & 31]; dry1 = DX[32 + ((hp - 28) & 31)];
+spl0 = dry0 + mx * (y0 - dry0);
+spl1 = dry1 + mx * (y1 - dry1);

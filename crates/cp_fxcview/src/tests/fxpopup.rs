@@ -17,7 +17,7 @@ const FAMS: [&str; 9] = [
     "Texture",
 ];
 
-/// Les 32 notres et les tiers de la maquette, ses recents et ses favoris.
+/// Les notres et les tiers de la maquette, ses recents et ses favoris.
 fn mock() -> QuickData {
     let ours: [(&str, u16); 32] = [
         ("Compressor", 0),

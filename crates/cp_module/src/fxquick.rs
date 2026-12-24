@@ -3,7 +3,7 @@
 //! partout ou l'on ajoute un effet : la WorkStation (ROLL, DETACHED, PATCH),
 //! la Session, Guitar Tab.
 //!
-//! - Nos 32 effets d'abord (famille par famille, la table partagee
+//! - Nos effets d'abord (famille par famille, la table partagee
 //!   `cp_fxlist::house`), puis TOUS les tiers du catalogue, par sorte (sa
 //!   premiere categorie de REAPER) ou par editeur. Aucun bouton vers le
 //!   navigateur : tout est la.
@@ -348,21 +348,22 @@ mod tests {
     }
 
     #[test]
-    fn ours_first_every_one_of_the_32_then_every_third_party() {
+    fn ours_first_every_one_then_every_third_party() {
         let c = catalog();
         let d = quick_data(&c, &Store::default());
         let n = names(&d);
-        // Les 32, dans l'ordre de la table, sans « CP ».
+        // Les notres, dans l'ordre de la table, sans « CP ».
         let ours: Vec<&str> = house::HOUSE.iter().map(|h| h.name).collect();
-        assert_eq!(&n[..32], &ours[..]);
-        assert!(d.items[..32].iter().all(|i| i.ours && i.fmt.is_empty()));
+        let k = ours.len();
+        assert_eq!(&n[..k], &ours[..]);
+        assert!(d.items[..k].iter().all(|i| i.ours && i.fmt.is_empty()));
         assert!(
             n.iter()
                 .all(|x| !x.contains("CP") && !x.contains("Constellation"))
         );
         // Puis les tiers, par nom ; jamais un effet du systeme.
         assert_eq!(
-            &n[32..],
+            &n[k..],
             [
                 "Amaranth", "High", "Pro-Q 3", "ReaComp", "ReaEQ", "ReaSynth"
             ]
@@ -371,15 +372,14 @@ mod tests {
         assert_eq!(ty, ["Instruments", "Dynamics", "EQ", "FX chains", "Other"]);
         let ve: Vec<&str> = d.vendors.iter().map(|g| g.label.as_str()).collect();
         assert_eq!(ve, ["Cockos", "FabFilter", "FX chains", "Other"]);
-        let synth = &d.items[37];
+        let synth = &d.items[k + 5];
         assert_eq!(synth.name, "ReaSynth");
         assert_eq!(d.types[synth.group as usize].label, "Instruments");
         assert_eq!(synth.glyph, Glyph::Instrument);
         assert_eq!(synth.tag, "Cockos");
         assert_eq!(synth.fmt, "VSTi");
         // La famille d'un des notres : son groupe, sa pastille, son signe.
-        let tg = &d.items[24];
-        assert_eq!(tg.name, "Trance Gate");
+        let tg = d.items.iter().find(|i| i.name == "Trance Gate").unwrap();
         assert_eq!(tg.tag, "Rhythm & Glitch");
         assert_eq!(d.ours[tg.group as usize].label, "Rhythm & Glitch");
         assert!(tg.hay.contains("rhythm"));
@@ -503,20 +503,21 @@ mod tests {
         let d = quick_data(&c, &st);
         let e = quick_entries(&d);
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(d.items.len(), 3032);
-        assert_eq!(e.len(), 3032);
+        let n = 3000 + cp_fxlist::house::HOUSE.len();
+        assert_eq!(d.items.len(), n);
+        assert_eq!(e.len(), n);
         assert_eq!(d.vendors.len(), 150);
         assert!(ms < 150.0, "{ms:.1} ms");
     }
 
-    /// La table partagee et les fichiers du depot disent les memes 32.
+    /// La table partagee et les fichiers du depot disent les memes.
     #[test]
     fn the_shared_table_names_every_house_jsfx() {
         let files: Vec<&str> = crate::house::HOUSE
             .iter()
             .filter_map(|(f, _)| f.strip_suffix(".jsfx"))
             .collect();
-        assert_eq!(files.len(), 32);
+        assert_eq!(files.len(), house::HOUSE.len());
         for (f, src) in crate::house::HOUSE.iter() {
             let Some(stem) = f.strip_suffix(".jsfx") else {
                 continue;

@@ -1,4 +1,4 @@
-//! Nos effets : les 32 JSFX maison (`CP_FC_*.jsfx`, dans
+//! Nos effets : les 36 JSFX maison (`CP_FC_*.jsfx`, dans
 //! `Effects/CP FX Constellation/`), rangés par famille. UNE table, que lisent
 //! le menu rapide d'ajout d'effet, le navigateur d'effets et la WorkStation
 //! (la maquette `FxPopup.dc.html`).
@@ -72,14 +72,16 @@ const fn fx(file: &'static str, name: &'static str, family: Family) -> HouseFx {
 /// Le dossier de nos effets sous `Effects`.
 pub const DIR: &str = "CP FX Constellation";
 
-/// Nos 32 effets, famille par famille (l'ordre de la maquette).
-pub const HOUSE: [HouseFx; 32] = [
+/// Nos 36 effets, famille par famille (l'ordre de la maquette).
+pub const HOUSE: [HouseFx; 36] = [
     fx("CP_FC_Compressor", "Compressor", Family::Dynamics),
     fx("CP_FC_Gate", "Gate", Family::Dynamics),
     fx("CP_FC_Limiter", "Limiter", Family::Dynamics),
     fx("CP_FC_Transient", "Transient Shaper", Family::Dynamics),
     fx("CP_FC_Filter", "Filter", Family::FilterEq),
     fx("CP_FC_EQ3", "3-Band EQ", Family::FilterEq),
+    fx("CP_FC_Ladder", "Ladder", Family::FilterEq),
+    fx("CP_FC_NonlinFilter", "Nonlinear Filter", Family::FilterEq),
     fx("CP_FC_Chorus", "Chorus", Family::Modulation),
     fx("CP_FC_Ensemble", "Ensemble", Family::Modulation),
     fx("CP_FC_Flanger", "Flanger", Family::Modulation),
@@ -91,6 +93,7 @@ pub const HOUSE: [HouseFx; 32] = [
     fx("CP_FC_Distortion", "Distortion", Family::Distortion),
     fx("CP_FC_LoFi", "Lo-Fi", Family::Distortion),
     fx("CP_FC_PhaseDist", "Phase Distortion", Family::Distortion),
+    fx("CP_FC_Shaper", "Shaper", Family::Distortion),
     fx("CP_FC_Slew", "Slew Limiter", Family::Distortion),
     fx("CP_FC_FreqShift", "Frequency Shifter", Family::Pitch),
     fx("CP_FC_Pitch", "Pitch Shifter", Family::Pitch),
@@ -103,6 +106,7 @@ pub const HOUSE: [HouseFx; 32] = [
     fx("CP_FC_Haas", "Haas", Family::Stereo),
     fx("CP_FC_Stereo", "Stereo", Family::Stereo),
     fx("CP_FC_Comb", "Comb Filter", Family::Texture),
+    fx("CP_FC_Disperser", "Disperser", Family::Texture),
     fx("CP_FC_Granular", "Granular", Family::Texture),
     fx("CP_FC_Resonator", "Resonator", Family::Texture),
     fx("CP_FC_Vowel", "Vowel", Family::Texture),

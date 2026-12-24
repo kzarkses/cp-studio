@@ -1,4 +1,4 @@
-//! Les effets maison (les 32 JSFX « CP - ... (FX Constellation) ») : ce que
+//! Les effets maison (les 36 JSFX « CP - ... (FX Constellation) ») : ce que
 //! la WorkStation en sait pour en faire des devices (la maquette validee
 //! `HouseFx.dc.html`).
 //!
@@ -55,10 +55,15 @@ pub enum Kind {
     Transient,
     Tremolo,
     Vowel,
+    // Ceux du 2026-12-24 : a la fin, les autres gardent leur rang.
+    Shaper,
+    Ladder,
+    NonlinFilter,
+    Disperser,
 }
 
-/// Les 32, dans l'ordre de leurs fichiers.
-pub const ALL: [Kind; 32] = [
+/// Les 36 : les 32 premiers dans l'ordre de leurs fichiers, puis les suivants.
+pub const ALL: [Kind; 36] = [
     Kind::Bitcrusher,
     Kind::Chorus,
     Kind::Comb,
@@ -91,6 +96,10 @@ pub const ALL: [Kind; 32] = [
     Kind::Transient,
     Kind::Tremolo,
     Kind::Vowel,
+    Kind::Shaper,
+    Kind::Ladder,
+    Kind::NonlinFilter,
+    Kind::Disperser,
 ];
 
 /// Les familles du menu rapide (`FxPopup.dc.html`), dans son ordre. Les
@@ -330,14 +339,18 @@ pub const CHORD_NAMES: [&str; 7] = ["Oct+5", "5th", "Maj", "Min", "Sus4", "7th",
 pub const VOWELS: [&str; 5] = ["A", "E", "I", "O", "U"];
 const MORPH: [&str; 4] = ["LP", "BP", "HP", "Notch"];
 const SHAPES: [&str; 4] = ["Soft", "Hard", "Tube", "Fold"];
+/// Les courbes du Shaper, les caracteres du Nonlinear Filter.
+const CURVES: [&str; 6] = ["Soft", "Hard", "Fold", "Sine", "Steps", "Rectify"];
+const CHARS: [&str; 4] = ["Warm", "Diode", "Fuzz", "Metal"];
 
 const KNEES: &[f64] = &[0.0, 3.0, 6.0, 12.0, 24.0];
+const SLOPES: &[f64] = &[6.0, 12.0, 18.0, 24.0];
 const IDX5: &[f64] = &[0.0, 1.0, 2.0, 3.0, 4.0];
 const IDX4: &[f64] = &[0.0, 1.0, 2.0, 3.0];
 const LENGTHS: &[f64] = &[8.0, 12.0, 16.0];
 
 /// Le catalogue, dans l'ordre de [`ALL`].
-pub const SPECS: [Spec; 32] = [
+pub const SPECS: [Spec; 36] = [
     Spec {
         kind: Kind::Bitcrusher,
         file: "CP_FC_Bitcrusher.jsfx",
@@ -875,10 +888,103 @@ pub const SPECS: [Spec; 32] = [
             per_row: 5,
         }]],
     },
+    Spec {
+        kind: Kind::Shaper,
+        file: "CP_FC_Shaper.jsfx",
+        title: "Shaper",
+        band: "SHAPER",
+        cat: Cat::Distortion,
+        show: Show::Transfer,
+        knobs: &[
+            k(0, "Drive"),
+            k(1, "Shape"),
+            kb(2, "Bias"),
+            k(3, "Tone"),
+            k(4, "Mix"),
+        ],
+        tail: &[&[Tail::Seg {
+            p: 1,
+            parts: &[
+                ("SOFT", 0.0),
+                ("HARD", 1.0),
+                ("FOLD", 2.0),
+                ("SINE", 3.0),
+                ("STEP", 4.0),
+                ("RECT", 5.0),
+            ],
+            per_row: 3,
+        }]],
+    },
+    Spec {
+        kind: Kind::Ladder,
+        file: "CP_FC_Ladder.jsfx",
+        title: "Ladder",
+        band: "LADDER",
+        cat: Cat::FilterEq,
+        show: Show::Response,
+        knobs: &[
+            k(0, "Cutoff"),
+            k(1, "Reso"),
+            k(2, "Drive"),
+            k(5, "Bass"),
+            k(6, "Mix"),
+        ],
+        tail: &[
+            &[Tail::Seg {
+                p: 3,
+                parts: &[("LP", 0.0), ("BP", 1.0), ("HP", 2.0)],
+                per_row: 3,
+            }],
+            &[Tail::Cycle {
+                p: 4,
+                vals: SLOPES,
+                names: &[],
+                what: "Slope",
+                after: false,
+            }],
+        ],
+    },
+    Spec {
+        kind: Kind::NonlinFilter,
+        file: "CP_FC_NonlinFilter.jsfx",
+        title: "Nonlinear Filter",
+        band: "NONLINEAR",
+        cat: Cat::FilterEq,
+        show: Show::Response,
+        knobs: &[
+            k(0, "Cutoff"),
+            k(1, "Reso"),
+            k(2, "Drive"),
+            k(4, "Character"),
+            k(5, "Mix"),
+        ],
+        tail: &[
+            &[Tail::Seg {
+                p: 3,
+                parts: &[("LP", 0.0), ("BP", 1.0), ("HP", 2.0), ("NT", 3.0)],
+                per_row: 4,
+            }],
+            &[Tail::Seg {
+                p: 4,
+                parts: &[("WARM", 0.0), ("DIODE", 1.0), ("FUZZ", 2.0), ("METAL", 3.0)],
+                per_row: 4,
+            }],
+        ],
+    },
+    Spec {
+        kind: Kind::Disperser,
+        file: "CP_FC_Disperser.jsfx",
+        title: "Disperser",
+        band: "DISPERSER",
+        cat: Cat::Texture,
+        show: Show::Time,
+        knobs: &[k(0, "Freq"), k(1, "Amount"), k(2, "Pinch"), k(3, "Mix")],
+        tail: &[],
+    },
 ];
 
 /// Le texte de chaque JSFX, tel que CP Studio l'installe.
-const TEXTS: [&str; 32] = [
+const TEXTS: [&str; 36] = [
     include_str!("../../cp_module/src/house_jsfx/CP_FC_Bitcrusher.jsfx"),
     include_str!("../../cp_module/src/house_jsfx/CP_FC_Chorus.jsfx"),
     include_str!("../../cp_module/src/house_jsfx/CP_FC_Comb.jsfx"),
@@ -911,6 +1017,10 @@ const TEXTS: [&str; 32] = [
     include_str!("../../cp_module/src/house_jsfx/CP_FC_Transient.jsfx"),
     include_str!("../../cp_module/src/house_jsfx/CP_FC_Tremolo.jsfx"),
     include_str!("../../cp_module/src/house_jsfx/CP_FC_Vowel.jsfx"),
+    include_str!("../../cp_module/src/house_jsfx/CP_FC_Shaper.jsfx"),
+    include_str!("../../cp_module/src/house_jsfx/CP_FC_Ladder.jsfx"),
+    include_str!("../../cp_module/src/house_jsfx/CP_FC_NonlinFilter.jsfx"),
+    include_str!("../../cp_module/src/house_jsfx/CP_FC_Disperser.jsfx"),
 ];
 
 impl Kind {
@@ -1062,8 +1172,10 @@ pub fn text(kind: Kind, p: usize, v: f64) -> String {
         (Kind::Tremolo, 1) => Some(&TREMOLO_SYNC),
         (Kind::TranceGate, 0) | (Kind::Stutter, 2) => Some(&STEPS),
         (Kind::Stutter, 1) => Some(&INTERVALS),
-        (Kind::Filter, 2) => Some(&MORPH),
+        (Kind::Filter, 2) | (Kind::Ladder, 3) | (Kind::NonlinFilter, 3) => Some(&MORPH),
         (Kind::Distortion, 1) => Some(&SHAPES),
+        (Kind::Shaper, 1) => Some(&CURVES),
+        (Kind::NonlinFilter, 4) => Some(&CHARS),
         (Kind::Resonator, 1) => Some(&CHORD_NAMES),
         (Kind::Vowel, 0) => Some(&VOWELS),
         (Kind::Gain, 3) => Some(&["Normal", "\u{00d8} L", "\u{00d8} R", "\u{00d8} L R"]),
@@ -1081,6 +1193,8 @@ pub fn text(kind: Kind, p: usize, v: f64) -> String {
         (Kind::Compressor, 1) => return format!("{v:.1}:1"),
         (Kind::Compressor, 4) => return format!("{v:.0} dB"),
         (Kind::Phaser, 4) => return format!("{v:.1}"),
+        (Kind::Ladder, 4) => return format!("{v:.0} dB"),
+        (Kind::Disperser, 1) => return format!("{v:.1}"),
         (Kind::Granular, 2) => return format!("{v:.1}x"),
         _ => {}
     }
@@ -1219,14 +1333,16 @@ mod tests {
 
     #[test]
     fn the_families_are_those_of_the_quick_menu() {
-        // Le menu rapide (`FxPopup.dc.html`) : nos 32 effets par famille.
-        let want: [(&str, Cat); 32] = [
+        // Le menu rapide (`FxPopup.dc.html`) : nos effets par famille.
+        let want: [(&str, Cat); 36] = [
             ("Compressor", Cat::Dynamics),
             ("Gate", Cat::Dynamics),
             ("Limiter", Cat::Dynamics),
             ("Transient Shaper", Cat::Dynamics),
             ("Filter", Cat::FilterEq),
             ("3-Band EQ", Cat::FilterEq),
+            ("Ladder", Cat::FilterEq),
+            ("Nonlinear Filter", Cat::FilterEq),
             ("Chorus", Cat::Modulation),
             ("Ensemble", Cat::Modulation),
             ("Flanger", Cat::Modulation),
@@ -1238,6 +1354,7 @@ mod tests {
             ("Distortion", Cat::Distortion),
             ("Lo-Fi", Cat::Distortion),
             ("Phase Distortion", Cat::Distortion),
+            ("Shaper", Cat::Distortion),
             ("Slew Limiter", Cat::Distortion),
             ("Frequency Shifter", Cat::Pitch),
             ("Pitch Shifter", Cat::Pitch),
@@ -1250,6 +1367,7 @@ mod tests {
             ("Haas", Cat::Stereo),
             ("Stereo", Cat::Stereo),
             ("Comb Filter", Cat::Texture),
+            ("Disperser", Cat::Texture),
             ("Granular", Cat::Texture),
             ("Resonator", Cat::Texture),
             ("Vowel", Cat::Texture),
@@ -1277,6 +1395,10 @@ mod tests {
         assert_eq!(text(Kind::Vowel, 0, 3.6), "U");
         assert_eq!(text(Kind::Chorus, 3, -20.0), "-20 %");
         assert_eq!(text(Kind::Pitch, 0, 7.0), "+7.00 st");
+        assert_eq!(text(Kind::Shaper, 1, 4.2), "Steps");
+        assert_eq!(text(Kind::Ladder, 4, 17.8), "18 dB");
+        assert_eq!(text(Kind::Ladder, 3, 2.0), "HP");
+        assert_eq!(text(Kind::NonlinFilter, 4, 0.9), "Diode");
         assert_eq!(text(Kind::Reverb, 1, 2.0), "2.0 s");
         assert_eq!(text(Kind::Delay, 0, 375.0), "375 ms");
         // Le Compressor a trois vu-metres, en fin.

@@ -6,7 +6,7 @@
 //! intacte se reconnait a son sceau (la derniere ligne, l'empreinte du
 //! texte), ou, pour celles d'avant le sceau, a [`BEFORE_SEAL`].
 
-pub(crate) const HOUSE: [(&str, &str); 33] = [
+pub(crate) const HOUSE: [(&str, &str); 37] = [
     (
         "CP_FC_Bitcrusher.jsfx",
         include_str!("house_jsfx/CP_FC_Bitcrusher.jsfx"),
@@ -26,6 +26,10 @@ pub(crate) const HOUSE: [(&str, &str); 33] = [
     (
         "CP_FC_Delay.jsfx",
         include_str!("house_jsfx/CP_FC_Delay.jsfx"),
+    ),
+    (
+        "CP_FC_Disperser.jsfx",
+        include_str!("house_jsfx/CP_FC_Disperser.jsfx"),
     ),
     (
         "CP_FC_Distortion.jsfx",
@@ -65,12 +69,20 @@ pub(crate) const HOUSE: [(&str, &str); 33] = [
         include_str!("house_jsfx/CP_FC_Haas.jsfx"),
     ),
     (
+        "CP_FC_Ladder.jsfx",
+        include_str!("house_jsfx/CP_FC_Ladder.jsfx"),
+    ),
+    (
         "CP_FC_Limiter.jsfx",
         include_str!("house_jsfx/CP_FC_Limiter.jsfx"),
     ),
     (
         "CP_FC_LoFi.jsfx",
         include_str!("house_jsfx/CP_FC_LoFi.jsfx"),
+    ),
+    (
+        "CP_FC_NonlinFilter.jsfx",
+        include_str!("house_jsfx/CP_FC_NonlinFilter.jsfx"),
     ),
     (
         "CP_FC_PhaseDist.jsfx",
@@ -99,6 +111,10 @@ pub(crate) const HOUSE: [(&str, &str); 33] = [
     (
         "CP_FC_RingMod.jsfx",
         include_str!("house_jsfx/CP_FC_RingMod.jsfx"),
+    ),
+    (
+        "CP_FC_Shaper.jsfx",
+        include_str!("house_jsfx/CP_FC_Shaper.jsfx"),
     ),
     (
         "CP_FC_Slew.jsfx",

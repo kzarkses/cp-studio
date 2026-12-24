@@ -260,6 +260,10 @@ pub(crate) fn panes(i: &In) -> Vec<Pane> {
         Kind::Transient => transient(i),
         Kind::Tremolo => tremolo(i),
         Kind::Vowel => vowel(i),
+        Kind::Shaper => shaper(i),
+        Kind::Ladder => ladder(i),
+        Kind::NonlinFilter => nonlin(i),
+        Kind::Disperser => disperser(i),
     }
 }
 
@@ -488,6 +492,153 @@ fn filter(i: &In) -> Vec<Pane> {
     p.marks.push(vec![(cx, 0.0), (cx, 1.0)]);
     p.mark_dash = true;
     p.lab(house::hz(v[0]), cx, true, At::Mark, Tone::Live);
+    vec![p]
+}
+
+/// Les volets d'un filtre : sa reponse, l'aire dessous, sa coupure.
+fn cut_pane(i: &In, f: impl Fn(f64) -> f64) -> Pane {
+    let mut p = resp_pane(20.0, -40.0, 150, f);
+    p.tint = i.band;
+    let cx = fx(i.v[0]);
+    p.marks.push(vec![(cx, 0.0), (cx, 1.0)]);
+    p.mark_dash = true;
+    p.lab(house::hz(i.v[0]), cx, true, At::Mark, Tone::Live);
+    p
+}
+
+/// La pulsation reduite d'un filtre resolu a quatre fois la cadence.
+fn w4x(f: f64, fc: f64) -> f64 {
+    let t = |f: f64| (PI * f.min(0.45 * SR) / (4.0 * SR)).tan();
+    t(f) / t(fc)
+}
+
+/// Ce qu'une saturation laisse passer d'une onde de crete `x` (1 : tout).
+fn yields(x: f64) -> f64 {
+    sat(x) / x.max(1e-9)
+}
+
+/// LA REPONSE DE L'ECHELLE, en dB, a `f` Hz : quatre poles
+/// dans une boucle, lus aux prises que Type et Slope melangent (les memes
+/// poids que le JSFX). Drive use la resonance (cale sur la reponse mesuree).
+pub(crate) fn ladder_db(v: &[f64; MAXP], f: f64) -> f64 {
+    let (reso, ty, slope, bass, mx) = (
+        v[1] / 100.0,
+        v[3].clamp(0.0, 2.0),
+        (v[4] / 6.0).clamp(1.0, 4.0),
+        v[5] / 100.0,
+        v[6] / 100.0,
+    );
+    let u = 0.16 * amp(v[2]);
+    let stage = 0.35 * (1.0 + 1.35 * u * u).sqrt() * (1.0 + v[2] / 30.0);
+    let r = 4.4 * (1.0 - (1.0 - reso).max(0.0).powf(1.3)) * yields(0.75 + 0.2 * stage);
+    let one = C(1.0, 0.0);
+    let l = one.div(C(1.0, w4x(f, v[0])));
+    let taps = [one, l, l.mul(l), l.mul(l).mul(l), l.mul(l).mul(l).mul(l)];
+    let k = slope.floor().min(3.0);
+    let x = slope - k;
+    let mut o = [0.0; 5];
+    o[k as usize] = 1.0 - x;
+    o[k as usize + 1] = x;
+    let (a, p, h) = (
+        (1.0 - ty).max(0.0),
+        1.0 - (ty - 1.0).abs(),
+        (ty - 1.0).max(0.0),
+    );
+    let (z, q, o4) = ((o[1] + o[2]) * 2.0 * p, o[3] * 2.6 * p, o[4] * 4.0 * p);
+    let c = [
+        h,
+        a * o[1] + z + q - h * (o[1] + 2.0 * o[2] + 3.0 * o[3] + 4.0 * o[4]),
+        a * o[2] - z - 2.0 * q + o4 + h * (o[2] + 3.0 * o[3] + 6.0 * o[4]),
+        a * o[3] + q - 2.0 * o4 - h * (o[3] + 4.0 * o[4]),
+        a * o[4] + o4 + h * o[4],
+    ];
+    let wet = taps
+        .iter()
+        .zip(c)
+        .fold(C(0.0, 0.0), |s, (t, c)| s.add(t.k(c)))
+        .k(1.0 + bass * r)
+        .div(one.add(taps[4].k(r)));
+    to_db(one.k(1.0 - mx).add(wet.k(mx)).abs())
+}
+
+fn ladder(i: &In) -> Vec<Pane> {
+    vec![cut_pane(i, |f| ladder_db(&i.v, f))]
+}
+
+/// LA REPONSE DU NONLINEAR FILTER, en dB, a `f` Hz : un filtre d'etat dont
+/// Drive use la resonance (cale sur la reponse mesuree).
+pub(crate) fn nonlin_db(v: &[f64; MAXP], f: f64) -> f64 {
+    let (reso, m, mx) = (v[1] / 100.0, v[3].clamp(0.0, 3.0), v[5] / 100.0);
+    let kb = 2.0 * (1.0 - reso).max(0.0).powf(1.6);
+    // A fond la boucle chante : le dessin s'arrete juste avant.
+    let fold = yields(0.5 * (0.3 * amp(v[2]) + 0.25).sqrt());
+    let k = (2.0 - (2.03 - 1.015 * kb) * fold).max(0.05);
+    let kb = kb.max(0.08);
+    let near = |c: f64| (1.0 - (m - c).abs()).max(0.0);
+    let (wl, wb, wh, wn) = (near(0.0), near(1.0), near(2.0), near(3.0));
+    let w = w4x(f, v[0]);
+    let den = C(1.0 - w * w, k * w);
+    let num = C(wl + wn - (wh + wn) * w * w, wb * kb * w);
+    let wet = num.div(den);
+    to_db(C(1.0 - mx, 0.0).add(wet.k(mx)).abs())
+}
+
+fn nonlin(i: &In) -> Vec<Pane> {
+    let mut p = cut_pane(i, |f| nonlin_db(&i.v, f));
+    p.lab(
+        house::text(Kind::NonlinFilter, 4, i.v[4]),
+        1.0,
+        true,
+        At::Right,
+        Tone::Dim,
+    );
+    vec![p]
+}
+
+/// LE RETARD DU DISPERSER (ms) a `f` Hz : celui de chaque passe-tout, autant
+/// de fois qu'il y a d'etages (celui qui nait, plus etroit, a sa part).
+pub(crate) fn disperser_ms(v: &[f64; MAXP], f: f64) -> f64 {
+    let t = |f: f64| (PI * f.min(0.45 * SR) / SR).tan();
+    let fc = v[0].min(0.45 * SR);
+    // Le retard de groupe : -d(phase)/d(pulsation), phase = -2 atan2(kw, 1-w2).
+    let one = |k: f64| {
+        let ph = |f: f64| {
+            let w = t(f) / t(fc);
+            (k * w).atan2(1.0 - w * w)
+        };
+        let d = f * 0.002;
+        2.0 * (ph(f + d) - ph(f - d)) / (2.0 * PI * 2.0 * d) * 1000.0
+    };
+    let (n, k) = (v[1].floor(), 1.0 / v[2].max(0.01));
+    let part = v[1] - n;
+    n * one(k) + if part > 1e-6 { one(k * part) } else { 0.0 }
+}
+
+fn disperser(i: &In) -> Vec<Pane> {
+    let v = &i.v;
+    // En racine, de 0 a 150 ms : une bosse large et une aiguille se lisent.
+    let y = |ms: f64| (1.0 - (ms.max(0.0) / 150.0).sqrt()).clamp(0.03, 1.0) as f32;
+    let mut p = Pane::flex();
+    freq_grid(&mut p);
+    for g in [5.0, 25.0, 75.0] {
+        p.hline(y(g));
+    }
+    p.tint = i.band;
+    // Avec Mix, le retard moyen du son : la part mouillee seule attend.
+    let line = curve(200, |x| y(disperser_ms(v, xf(x)) * v[3] / 100.0));
+    p.area.push(under(&line, 1.0));
+    p.lines.push(line);
+    let cx = fx(v[0]);
+    p.marks.push(vec![(cx, 0.0), (cx, 1.0)]);
+    p.mark_dash = true;
+    p.lab(house::hz(v[0]), cx, true, At::Mark, Tone::Live);
+    p.lab(
+        house::ms(v[1] * 4.0 * v[2] / (2.0 * PI * v[0]) * 1000.0),
+        1.0,
+        true,
+        At::Right,
+        Tone::Dim,
+    );
     vec![p]
 }
 
@@ -883,6 +1034,87 @@ fn distortion(i: &In) -> Vec<Pane> {
     w.lines.push(outp);
     w.lab(
         house::text(Kind::Distortion, 1, m),
+        0.0,
+        true,
+        At::Left,
+        Tone::Dim,
+    );
+    vec![tf, w]
+}
+
+/// Une contremarche par unite, large de deux cinquiemes (le `stair` du JSFX).
+fn stair(v: f64) -> f64 {
+    let j = v.floor();
+    j + 0.5 + ((v - j - 0.5) * 2.5).clamp(-0.5, 0.5)
+}
+
+/// Les six courbes du Shaper, melangees par `m` (0..5) : le `curve` du JSFX.
+pub(crate) fn shaper_curve(x: f64, m: f64) -> f64 {
+    let near = |c: f64| (1.0 - (m - c).abs()).max(0.0);
+    let u = (x + 1.0) * 0.25;
+    let t = 1.0 - 4.0 * (u - u.floor() - 0.5).abs();
+    near(0.0) * sat(x)
+        + near(1.0) * x.clamp(-1.0, 1.0)
+        + near(2.0) * t
+        + near(3.0) * (PI * 0.5 * x).sin()
+        + near(4.0) * (0.15 * t + t.signum() * 0.85 / 3.0 * stair(3.0 * t.abs()))
+        + near(5.0) * t.abs()
+}
+
+fn shaper(i: &In) -> Vec<Pane> {
+    let v = &i.v;
+    let (dg, m, b, tone, mx) = (
+        0.5 * amp(v[0]),
+        v[1].clamp(0.0, 5.0),
+        v[2] / 100.0,
+        v[3],
+        v[4] / 100.0,
+    );
+    let rest = shaper_curve(b, m);
+    // La courbe elle-meme, pour une onde ramenee a sa crete.
+    let mut tf = Pane::square();
+    tf.hline(0.5);
+    tf.vline(0.5);
+    tf.refs.push(vec![(0.0, 0.95), (1.0, 0.05)]);
+    tf.lines.push(curve(240, |x| {
+        let u = x * 2.0 - 1.0;
+        let y = shaper_curve(u * dg + b, m);
+        (0.5 - (mx * y + (1.0 - mx) * u) * 0.45).clamp(0.0, 1.0) as f32
+    }));
+    // Un sinus, a volume egal : le repos retranche, Tone, la meme force.
+    let mut w = Pane::flex();
+    w.hline(0.5);
+    for x in [0.25, 0.5, 0.75] {
+        w.vline(x);
+    }
+    let f = 150.0;
+    let per = (SR / f) as usize;
+    let sine = |s: usize| (2.0 * PI * f * s as f64 / SR).sin();
+    let (a1, a2, a3) = svf_coef(tone, std::f64::consts::SQRT_2);
+    let mut st = [0.0; 2];
+    let raw: Vec<f64> = (0..4 * per)
+        .map(|s| shaper_curve(sine(s) * dg + b, m) - rest)
+        .collect();
+    let dc = raw[..per].iter().sum::<f64>() / per as f64;
+    let out: Vec<f64> = raw
+        .iter()
+        .map(|y| svf(y - dc, &mut st, a1, a2, a3).1)
+        .collect();
+    let force = raw[..per].iter().map(|y| (y - dc).powi(2)).sum::<f64>() / per as f64;
+    let og = 0.64 / force.max(0.0004).sqrt();
+    let mut inp = Vec::with_capacity(COLS + 1);
+    let mut outp = Vec::with_capacity(COLS + 1);
+    for s in (2 * per..4 * per).step_by((2 * per / COLS).max(1)) {
+        let t = (s - 2 * per) as f32 / (2 * per) as f32;
+        let x = 0.9 * sine(s);
+        let o = x + mx * (out[s] * og - x);
+        inp.push((t, (0.5 - x * 0.33) as f32));
+        outp.push((t, (0.5 - o * 0.33).clamp(0.02, 0.98) as f32));
+    }
+    w.refs.push(inp);
+    w.lines.push(outp);
+    w.lab(
+        house::text(Kind::Shaper, 1, m),
         0.0,
         true,
         At::Left,

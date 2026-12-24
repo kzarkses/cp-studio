@@ -657,7 +657,7 @@ fn boards_of_the_effects_panel() {
 
 #[test]
 fn boards_of_every_device() {
-    // Les 32, six par planche, a leurs reglages par defaut.
+    // Tous, six par planche, a leurs reglages par defaut.
     for (n, chunk) in ALL.chunks(6).enumerate() {
         let mut w = mock_world();
         w.fx = chunk
@@ -774,4 +774,37 @@ fn a_tail_slider_turns_its_parameter() {
         v.event(&down(r.cx(), r.cy(), Button::Right, none())),
         Some(Act::Menu(k, r.cx(), r.cy()))
     );
+}
+
+/// Ce que les quatre derniers effets dessinent est ce qu'ils font (les memes
+/// chiffres que `cp_fxc/tests/effects.rs` mesure sur leur son).
+#[test]
+fn the_new_filters_draw_what_they_do() {
+    let v = |x: &[f64]| {
+        let mut v = [0.0; devdisp::MAXP];
+        v[..x.len()].copy_from_slice(x);
+        v
+    };
+    for (slope, poles) in [(6.0, 1.0), (12.0, 2.0), (18.0, 3.0), (24.0, 4.0)] {
+        let l = |ty, f| devdisp::ladder_db(&v(&[1000.0, 0.0, 0.0, ty, slope, 0.0, 100.0]), f);
+        assert!((l(0.0, 1000.0) + 3.01 * poles).abs() < 0.05, "{slope}");
+        assert!(l(0.0, 30.0).abs() < 0.1 && l(0.0, 8000.0) < -17.0 * poles);
+        assert!(l(2.0, 18000.0).abs() < 0.2 && l(2.0, 100.0) < -19.0 * poles);
+    }
+    let n = |ty, f| devdisp::nonlin_db(&v(&[1000.0, 30.0, 0.0, ty, 0.0, 100.0]), f);
+    assert!(n(0.0, 30.0).abs() < 0.1 && n(0.0, 8000.0) < -30.0);
+    assert!(n(2.0, 100.0) < -30.0 && n(3.0, 1000.0) < -40.0);
+    // Au centre, chaque passe-tout retarde de 4 Pinch / pulsation.
+    let d = |a, f| devdisp::disperser_ms(&v(&[1000.0, a, 2.0, 100.0]), f);
+    let one = 8.0 / (std::f64::consts::TAU * 1000.0) * 1000.0;
+    assert!((d(16.0, 1000.0) / (16.0 * one) - 1.0).abs() < 0.02);
+    assert!(d(0.0, 1000.0).abs() < 1e-9 && d(16.0, 60.0) < 0.15 * d(16.0, 1000.0));
+    // Six courbes, bornees, et qui passent par zero (sauf le redresseur).
+    for m in 0..6 {
+        let c = |x| devdisp::shaper_curve(x, f64::from(m));
+        for i in -400..=400 {
+            assert!(c(f64::from(i) * 0.05).abs() <= 1.0 + 1e-9, "forme {m}");
+        }
+        assert!(c(0.0).abs() < 1e-9 && c(0.6).abs() > 0.4, "forme {m}");
+    }
 }

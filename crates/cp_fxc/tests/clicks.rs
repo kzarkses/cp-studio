@@ -20,7 +20,7 @@
 //! -50 dB du niveau de l'entree, ou un clic ne s'entend plus. Une seconde
 //! entree, deux sinus graves, ne masque rien : les « pops » s'y mesurent.
 //!
-//! Le banc court joue les 32 effets a 128 echantillons par bloc ; le grand
+//! Le banc court joue les effets a 128 echantillons par bloc ; le grand
 //! (`-- --ignored --nocapture`) les joue a 64, 128 et 512, avec plus de
 //! tirages, et ecrit le classement entier.
 //!
@@ -235,6 +235,9 @@ fn context(k: Kind) -> &'static [(usize, f64)] {
         Kind::LoFi => &[(1, 100.0), (4, 0.0), (5, 0.0)],
         Kind::PhaseDist => &[(1, 60.0)],
         Kind::Phaser => &[(4, 60.0)],
+        Kind::Disperser => &[(2, 24.0)],
+        Kind::Ladder => &[(2, 60.0), (3, 12.0)],
+        Kind::NonlinFilter => &[(2, 60.0)],
         Kind::Pitch => &[(1, 5.0)],
         Kind::Reverser => &[(1, 120.0)],
         Kind::Stutter => &[(1, 100.0), (6, 3.0)],

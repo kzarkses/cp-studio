@@ -448,9 +448,9 @@ fn les_sources_ont_une_cle() {
 }
 
 #[test]
-fn nos_trente_deux_effets_ont_chacun_leur_famille() {
+fn nos_trente_six_effets_ont_chacun_leur_famille() {
     use house::{Family, HOUSE};
-    assert_eq!(HOUSE.len(), 32);
+    assert_eq!(HOUSE.len(), 36);
     // Un fichier, un nom : jamais deux fois.
     for (i, a) in HOUSE.iter().enumerate() {
         for b in &HOUSE[i + 1..] {
@@ -465,7 +465,7 @@ fn nos_trente_deux_effets_ont_chacun_leur_famille() {
         .iter()
         .map(|f| HOUSE.iter().filter(|h| h.family == *f).count())
         .collect();
-    assert_eq!(n, [4, 2, 5, 2, 5, 3, 4, 3, 4]);
+    assert_eq!(n, [4, 4, 5, 2, 6, 3, 4, 3, 5]);
     for (k, f) in Family::ALL.iter().enumerate() {
         assert_eq!(f.index(), k);
     }
@@ -504,7 +504,8 @@ fn un_des_notres_se_reconnait_par_tous_ses_noms() {
 }
 
 #[test]
-fn nos_effets_se_montrent_sans_cp_et_tous_les_trente_deux() {
+fn nos_effets_se_montrent_sans_cp_et_tous() {
+    use crate::house::HOUSE;
     let mut inst = installed();
     inst.push((
         "JS: CP - Compressor (FX Constellation)".into(),
@@ -527,13 +528,13 @@ fn nos_effets_se_montrent_sans_cp_et_tous_les_trente_deux() {
     assert_eq!(c.plugins[idx(&c, "VST: ReaEQ (Cockos)")].house, None);
     // Ceux que REAPER n'a pas encore vus se posent par leur fichier.
     let n0 = c.plugins.len();
-    assert_eq!(c.add_missing_house(), 30);
-    assert_eq!(c.plugins.len(), n0 + 30);
+    assert_eq!(c.add_missing_house(), HOUSE.len() - 2);
+    assert_eq!(c.plugins.len(), n0 + HOUSE.len() - 2);
     assert_eq!(c.add_missing_house(), 0, "une seule fois");
     let g = idx(&c, "JS:CP FX Constellation/CP_FC_Granular.jsfx");
     assert_eq!(c.plugins[g].label, "Granular");
     assert_eq!(c.plugins[g].kind, Kind::Js);
-    let mut seen = [false; 32];
+    let mut seen = [false; HOUSE.len()];
     for p in &c.plugins {
         if let Some(k) = p.house {
             assert!(!seen[k as usize], "un seul exemplaire");

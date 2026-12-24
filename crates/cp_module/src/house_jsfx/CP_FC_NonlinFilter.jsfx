@@ -1,0 +1,238 @@
+desc: CP - Nonlinear Filter (FX Constellation)
+author: CP Studio
+version: 1.0
+tags: filter nonlinear state variable drive growl screaming
+about:
+  A state-variable filter that bends inside its own loop: the harder the sound
+  leans on it, the more the cutoff and the resonance move with the wave.
+  Character morphs between four ways to bend: Warm, Diode, Fuzz and Metal.
+  Drive digs as deep into a quiet sound as into a loud one, and its loudness
+  stays put. Type morphs from low-pass to band-pass, high-pass and notch.
+  Built to be randomized and modulated by FX Constellation.
+
+slider1:cutoff=900<20,20000,0.1:log>Cutoff (Hz)
+slider2:reso=40<0,100,0.1>Resonance (%)
+slider3:drive=12<0,36,0.1>Drive (dB)
+slider4:type=0<0,3,0.001>Type LP-BP-HP-Notch
+slider5:char=0<0,3,0.001>Character Warm-Diode-Fuzz-Metal
+slider6:mix=100<0,100,0.1>Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+// ============================================================================
+// Un filtre d'etat dont chaque piece plie avec l'onde
+// ============================================================================
+// ⚠ TROIS PIECES PLIENT : l'integrateur du passe-bande, celui du passe-bas, et
+// le retour de la resonance. Chacune est un GAIN lu sur l'etat, donc le systeme
+// reste lineaire dans l'echantillon et se resout sans retard, d'un coup.
+//   Warm   les deux integrateurs saturent (tanh) : la coupure se ferme quand
+//          l'onde est haute, la resonance s'arrondit ;
+//   Diode  seul le retour ecrete, une moitie plus tot que l'autre : elle crie ;
+//   Fuzz   les integrateurs ecretent sec, de travers : ca ronfle ;
+//   Metal  la coupure du second ondule avec l'onde, et le retour se replie :
+//          le filtre se module lui-meme, des partiels de cloche naissent.
+// ⚠ TOUJOURS STABLE : les gains des integrateurs restent positifs, et
+// l'amortissement ne passe sous zero que pour une onde faible -- la resonance
+// d'un reglage a fond chante, et sa propre force la borne.
+// ⚠ LES SEUILS SUIVENT LA CRETE DU SON (le meme pli sur une source douce), et
+// ce que le pli retire est rendu a la sortie : Drive ne monte pas le volume.
+// ⚠ A QUATRE FOIS LA CADENCE : le son sort 27 echantillons plus tard, le son sec
+// l'attend.
+
+@init
+ext_noinit = 1;
+snap = 1;
+HX = 0; HA = 64; HB = 128; RL = 192; WX = 224; VA = 256; VB = 288; memset(0, 0, 320);
+MB0 = 0.6071444201; MB1 = -0.1370072429; MB2 = 0.0351349416; MB3 = -0.0053231902;
+hp = wp = 0;
+lv = lz = 0.0003; lh = 0; sq = 0.1;
+
+// tanh(x) / x, pour x * x.
+function tgain(q) (
+  q < 9 ? (27 + q) / (27 + 9 * q) : 1 / sqrt(q);
+);
+// La primitive de tanh (de la meme fraction).
+function fsat(x) local(q) (
+  q = x * x;
+  q < 9 ? q * 0.0555555555555556 + 1.3333333333333333 * log(q + 3) : abs(x) + 0.8132088663840005;
+);
+// L'entree sature en MOYENNE depuis l'echantillon d'avant (le rapport des deux
+// primitives) : une onde aigue poussee a fond ne se replie plus dans l'audible.
+function push(x) instance(xo, fo) local(q, d, y) (
+  q = fsat(x); d = x - xo;
+  y = abs(d) < 0.0001 ? ( d = 0.5 * (x + xo); d * tgain(d * d) ) : (q - fo) / d;
+  xo = x; fo = q;
+  y;
+);
+// Lineaire jusqu'a 1,5, puis une courbe qui tend vers 3 sans cassure de pente.
+function soft(y) local(a) (
+  a = abs(y);
+  a <= 1.5 ? y : (y > 0 ? 1 : -1) * (1.5 + (a - 1.5) / (1 + (a - 1.5) * 0.6666667));
+);
+// Un pas du filtre. `ki`, `kl` : l'inverse du seuil de l'entree et de la
+// boucle (plus bas, meme sans Drive : il borne la resonance) ; g : la coupure ;
+// kr : la force du retour ; w0..w3 : les quatre caracteres.
+function step(in) instance(s1, s2, h1) local(b, h, a, t, ga, gb, gn, k, hh, bp, lp) (
+  h = h1 * kl; b = s1 * kl;
+  // l'entree plie elle aussi : Drive s'entend sans resonance
+  in = this.push(in * ki) * ik;
+  ga = gb = gn = 0;
+  w0 ? (
+    t = tgain(b * b);
+    ga += w0 * tgain(h * h); gb += w0 * t; gn += w0 * t;
+  );
+  w1 ? (
+    ga += w1; gb += w1;
+    gn += w1 / (1 + (b > 0 ? 1.6 * b : -0.4 * b));
+  );
+  w2 ? (
+    a = h + 0.35; a *= a; ga += w2 / sqrt(sqrt(1 + 2.44 * a * a));
+    a = b + 0.35; a *= a; t = 1 / sqrt(sqrt(1 + 7.72 * a * a));
+    gb += w2 * t; gn += w2 * t;
+  );
+  w3 ? (
+    ga += w3;
+    gb += w3 * (0.58 + 0.42 * cos(3.2 * b));
+    a = abs(b) * 1.8; gn += w3 * (a < 0.01 ? 1 : sin(a) / a);
+  );
+  ga *= g; gb *= g;
+  k = 2 - kr * gn;
+  hh = (in - (k + gb) * s1 - s2) / (1 + ga * (k + gb));
+  bp = s1 + ga * hh;
+  lp = s2 + gb * bp;
+  s1 = 2 * bp - s1;
+  s2 = 2 * lp - s2;
+  h1 = hh;
+  wl * lp + wb * kb * bp + wh * hh + wn * (lp + hh);
+);
+
+// Le demi-bande de la cadence (47 points) : a mi-chemin entre les cases
+// hp - 12 et hp - 11.
+function mid(b) (
+  0.6319074578 * (b[(hp - 11) & 31] + b[(hp - 12) & 31])
+  - 0.1984401219 * (b[(hp - 10) & 31] + b[(hp - 13) & 31])
+  + 0.1055571943 * (b[(hp - 9) & 31] + b[(hp - 14) & 31])
+  - 0.0627557208 * (b[(hp - 8) & 31] + b[(hp - 15) & 31])
+  + 0.0379943708 * (b[(hp - 7) & 31] + b[(hp - 16) & 31])
+  - 0.0224998718 * (b[(hp - 6) & 31] + b[(hp - 17) & 31])
+  + 0.0127034551 * (b[(hp - 5) & 31] + b[(hp - 18) & 31])
+  - 0.0066860458 * (b[(hp - 4) & 31] + b[(hp - 19) & 31])
+  + 0.0031957511 * (b[(hp - 3) & 31] + b[(hp - 20) & 31])
+  - 0.0013352886 * (b[(hp - 2) & 31] + b[(hp - 21) & 31])
+  + 0.0004549987 * (b[(hp - 1) & 31] + b[(hp - 22) & 31])
+  - 0.0001072614 * (b[hp] + b[(hp - 23) & 31])
+);
+// Celui du double de la cadence : entre les cases w - 4 et w - 3.
+function mid2(b, w) (
+  MB0 * (b[(w - 3) & 15] + b[(w - 4) & 15])
+  + MB1 * (b[(w - 2) & 15] + b[(w - 5) & 15])
+  + MB2 * (b[(w - 1) & 15] + b[(w - 6) & 15])
+  + MB3 * (b[w & 15] + b[(w - 7) & 15])
+);
+// Un echantillon au double de la cadence : deux pas, un rendu.
+function pair(o, in, w) (
+  WX[o + (w & 15)] = in;
+  VA[o + (w & 15)] = this.step(WX[o + ((w - 4) & 15)]);
+  VB[o + (w & 15)] = this.step(mid2(WX + o, w));
+  0.5 * (VA[o + ((w - 4) & 15)] + mid2(VB + o, w - 1));
+);
+function voice(o, in) instance(dx, dy) local(y) (
+  HX[o + hp] = in;
+  HA[o + hp] = this.pair(o >> 1, HX[o + ((hp - 12) & 31)], wp);
+  HB[o + hp] = this.pair(o >> 1, mid(HX + o), wp + 1);
+  y = 0.5 * (HA[o + ((hp - 11) & 31)] + mid(HB + o));
+  // Diode et Fuzz plient de travers : le continu qu'ils fabriquent s'en va
+  dy = y - dx + dcr * dy; dx = y;
+  soft(dy * og);
+);
+function calm() instance(s1, s2, h1, dy) (
+  abs(s1) + abs(s2) < 0.0000000000000001 ? s1 = s2 = h1 = 0;
+  abs(dy) < 0.00000000000000000001 ? dy = 0;
+);
+
+@slider
+t_lf = log(cutoff);
+t_res = reso / 100;
+t_drive = drive;
+t_type = max(0, min(3, type));
+t_char = max(0, min(3, char));
+t_mix = mix / 100;
+
+@block
+sk = 1 - exp(-samplesblock / (0.0125 * srate));
+snap ? ( s_lf = u_lf = t_lf; s_res = u_res = t_res; s_drive = u_drive = t_drive;
+         s_type = u_type = t_type; s_char = u_char = t_char; s_mix = u_mix = t_mix; );
+u_lf += (t_lf - u_lf) * sk; s_lf += (u_lf - s_lf) * sk;
+u_res += (t_res - u_res) * sk; s_res += (u_res - s_res) * sk;
+u_drive += (t_drive - u_drive) * sk; s_drive += (u_drive - s_drive) * sk;
+u_type += (t_type - u_type) * sk; s_type += (u_type - s_type) * sk;
+u_char += (t_char - u_char) * sk; s_char += (u_char - s_char) * sk;
+u_mix += (t_mix - u_mix) * sk; s_mix += (u_mix - s_mix) * sk;
+
+ng = tan($pi * min(exp(s_lf), 0.45 * srate) / (4 * srate));
+// l'amortissement au repos : de 2 a -0,03 (a fond, elle chante)
+nkb = 2 * exp(1.6 * log(max(1 - s_res, 0.0000001)));
+nkr = 2.03 - nkb * 1.015;
+nkb = max(nkb, 0.08);
+ndg = 0.3 * exp(s_drive * 0.1151292546497023);
+u = ndg * sqrt(max(0.02, min(0.5, sq)));
+nog = sqrt(1 + u * u * 1.35);
+m = s_type;
+nwl = max(0, 1 - m);
+nwb = max(0, 1 - abs(m - 1));
+nwh = max(0, 1 - abs(m - 2));
+nwn = max(0, m - 2);
+m = s_char;
+n0 = max(0, 1 - m);
+n1 = max(0, 1 - abs(m - 1));
+n2 = max(0, 1 - abs(m - 2));
+n3 = max(0, m - 2);
+nog *= 1 + 0.4 * n3 * u / (1 + u);   // Metal perd plus que les autres
+dcr = 1 - 2 * $pi * 5 / srate;
+
+lhn = 0.03 * srate;
+lrel = 1 - exp(-1 / (0.4 * srate));
+lzk = 1 - exp(-1 / (0.06 * srate));
+sqk = 1 - exp(-1 / (0.4 * srate));
+
+snap ? (
+  g = ng; kr = nkr; kb = nkb; dg = ndg; og = nog; wl = nwl; wb = nwb; wh = nwh; wn = nwn;
+  w0 = n0; w1 = n1; w2 = n2; w3 = n3; mx = s_mix;
+  gi = kri = kbi = dgi = ogi = wli = wbi = whi = wni = w0i = w1i = w2i = w3i = mxi = 0;
+) : (
+  isb = 1 / samplesblock;
+  gi = (ng - g) * isb; kri = (nkr - kr) * isb; kbi = (nkb - kb) * isb;
+  dgi = (ndg - dg) * isb; ogi = (nog - og) * isb;
+  wli = (nwl - wl) * isb; wbi = (nwb - wb) * isb; whi = (nwh - wh) * isb; wni = (nwn - wn) * isb;
+  w0i = (n0 - w0) * isb; w1i = (n1 - w1) * isb; w2i = (n2 - w2) * isb; w3i = (n3 - w3) * isb;
+  mxi = (s_mix - mx) * isb;
+);
+snap = 0;
+vl.calm(); vr.calm();
+
+@sample
+g += gi; kr += kri; kb += kbi; dg += dgi; og += ogi; mx += mxi;
+wl += wli; wb += wbi; wh += whi; wn += wni;
+w0 += w0i; w1 += w1i; w2 += w2i; w3 += w3i;
+
+// la crete du son : tenue, relachee, lissee
+e = max(abs(spl0), abs(spl1));
+e >= lv ? ( lv = e; lh = lhn; ) : lh > 0 ? lh -= 1 : lv += (0.0003 - lv) * lrel;
+lz = max(lz + (lv - lz) * lzk, 0.94 * e);
+lv > 0.0004 ? sq += (0.5 * (spl0 * spl0 + spl1 * spl1) / (lz * lz) - sq) * sqk;
+
+hp = (hp + 1) & 31;
+wp = (wp + 2) & 15;
+RL[hp] = lz;
+x = 1 / RL[(hp - 14) & 31];
+ki = dg * x; ik = 1 / ki; kl = (dg + 0.25) * x;
+
+y0 = vl.voice(0, spl0);
+y1 = vr.voice(32, spl1);
+
+dry0 = HX[(hp - 27) & 31]; dry1 = HX[32 + ((hp - 27) & 31)];
+spl0 = dry0 + mx * (y0 - dry0);
+spl1 = dry1 + mx * (y1 - dry1);
