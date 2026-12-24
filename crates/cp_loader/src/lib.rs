@@ -1506,6 +1506,12 @@ fn on_load(instance: isize, r: Reaper) -> bool {
     if !r.register_accelerator(views::on_key) {
         log(LOG_ERROR, "crochet clavier refuse");
     }
+    if !r.register_global_keys(views::on_global_key) {
+        log(
+            LOG_ERROR,
+            "raccourcis globaux : REAPER ne demande pas (7.23 au moins)",
+        );
+    }
     // La boite « Add FX to ... » de REAPER : vue quand elle se montre ou
     // change de titre (le crochet d'activation ne la voyait pas).
     if !cp_sys::rui::install_show_hook(add_fx_window) {
@@ -1530,6 +1536,7 @@ fn on_unload() {
         r.unregister_timer();
         r.unregister_command_hook();
         r.unregister_accelerator();
+        r.unregister_global_keys();
         r.unregister_toggle_state();
     }
     cp_sys::rui::remove_mouse_hook();

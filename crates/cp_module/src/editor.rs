@@ -4,7 +4,8 @@
 //!
 //! - L'item ouvert suit la selection de REAPER (fenetre ouverte).
 //! - Chaque geste s'ecrit dans l'item en UN pas d'annulation ; Ctrl+Z est
-//!   celui de REAPER.
+//!   celui de REAPER. Une case de la Session a son histoire a elle
+//!   (`cellhist`).
 //! - Une note modifiee ailleurs (l'editeur de REAPER, Guitar Tab) est relue.
 //! - Tenir une note la fait entendre par sa piste (un apercu de piste).
 
@@ -12,13 +13,14 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use cp_abi::{
-    PLACE_ARRANGE, PLACE_HELD, VIEW_DOCK, VIEW_FLOAT, VIEW_PLACED, WM_CP_ACCEL, WM_CP_FRAME,
+    KEY_GLOBAL, PLACE_ARRANGE, PLACE_HELD, VIEW_DOCK, VIEW_FLOAT, VIEW_PLACED, WM_CP_ACCEL,
+    WM_CP_FRAME,
 };
 use cp_editview::cp_roll::expr::{self, Expr};
 use cp_editview::cp_roll::{NAMES, Roll, SCALES, Scale};
 use cp_editview::keys::{self, Bind, KeyMap};
 use cp_editview::{Act, Audio, Cell, Clip, Colors, Ed, GRIDS, Hit, LiveNote, Midi, Rows};
-use cp_session::Kind;
+use cp_session::{Clip as SClip, Kind};
 use cp_sys::audio::Audition;
 use cp_sys::items::{EdEv, EdNote, ItemInfo};
 use cp_sys::module::key_event;
@@ -27,6 +29,7 @@ use cp_sys::ui::{self, MenuItem};
 use cp_sys::win::{self, Hwnd, WinMsg};
 use cp_ui::{Button, Ev, Theme};
 
+use crate::cellhist::{CellHist, CellState};
 use crate::gtab::{LOOK, selftest};
 use crate::modkey::reaper_mods_of;
 use crate::{App, Place, SECTION, WinOp, hi16, lo16, msg};
@@ -80,12 +83,9 @@ pub(crate) struct EPart {
     /// Une case audio ouverte : son fichier dans le moteur (rien tant qu'il
     /// se charge).
     cell_src: Option<CellSrc>,
-    /// L'annulation d'une case (elle vit dans la Session, pas dans celle de
-    /// REAPER) : ce que la case etait avant chaque geste, et le refaire.
-    cell_undo: Vec<(String, Kind)>,
-    cell_redo: Vec<(String, Kind)>,
-    /// La case telle qu'au dernier geste (cle, contenu).
-    cell_last: Option<(String, Kind)>,
+    /// L'annulation des cases (elle vit dans la Session, pas dans celle de
+    /// REAPER).
+    pub(crate) hist: CellHist,
     /// Une prise MIDI de la Session, suivie en direct.
     pub(crate) live: Option<LiveRec>,
 }
@@ -155,9 +155,7 @@ impl EPart {
             key_down: None,
             missing: std::collections::HashSet::new(),
             cell_src: None,
-            cell_undo: Vec::new(),
-            cell_redo: Vec::new(),
-            cell_last: None,
+            hist: CellHist::default(),
             live: None,
         }
     }
@@ -238,6 +236,7 @@ impl App {
     /// vivent dans le projet). Ce qui s'y ecrit revient a la case, et
     /// s'entend tout de suite si elle joue.
     pub(crate) fn ed_open_cell(&mut self, guid: &str, scene: usize, clip: &cp_session::Clip) {
+        self.ed.hist.open(clip.id, CellState::of(clip));
         self.ed_cell_view(guid, scene, clip, true);
         self.queue(WinOp::EdOpen);
     }
@@ -268,7 +267,6 @@ impl App {
             .filter(|(_, n)| n.prob < 100)
             .map(|(i, n)| (i as u64 + 1, n.prob))
             .collect();
-        self.ed_cell_undo_open(&cell_key(guid, scene), &clip.kind);
         self.ed.ed.edit_cursor = None;
         let (_, sig, bpm) = r.measure_at(r.cursor_position());
         self.ed.ed.sig = sig;
@@ -316,6 +314,14 @@ impl App {
         let (_, sig, bpm) = r.measure_at(r.cursor_position());
         self.ed.ed.sig = sig;
         self.ed.ed.bpm = bpm;
+        // Ctrl+Z apres la prise rendra ce qui est la maintenant.
+        match self.ed_cell_clip(guid, scene) {
+            Some(c) => self.ed.hist.open(c.id, CellState::of(&c)),
+            None => {
+                let bars = len / self.ses.ses.tl.qpb.max(1e-6);
+                self.ed.hist.open(0, CellState::empty(bars));
+            }
+        }
         self.ed_row_names(guid);
         let roll = Roll::new();
         let expr = Expr::new(&roll.notes, &[]);
@@ -388,7 +394,10 @@ impl App {
                         .filter(|c| c.is_midi())
                         .cloned();
                     match clip {
-                        Some(c) => self.ed_cell_view(&p.guid, p.scene, &c, false),
+                        Some(c) => {
+                            self.ed.hist.landed(c.id, CellState::of(&c));
+                            self.ed_cell_view(&p.guid, p.scene, &c, false);
+                        }
                         None => {
                             // Rien de joue dans une case vide : rien a montrer.
                             self.ses.editing = None;
@@ -408,7 +417,10 @@ impl App {
                         .filter(|c| c.is_midi())
                         .cloned();
                     match (l.dub, clip) {
-                        (true, Some(c)) => self.ed_cell_view(g, l.scene, &c, true),
+                        (true, Some(c)) => {
+                            self.ed.hist.open(c.id, CellState::of(&c));
+                            self.ed_cell_view(g, l.scene, &c, true);
+                        }
                         _ => self.ed_open_rec(g, l.scene, l.len),
                     }
                 }
@@ -468,8 +480,9 @@ impl App {
 
     /// La case ouverte, changee ailleurs (un overdub qui s'y fond, une prise
     /// posee, sa longueur reglee dans la Session) : la vue la relit, sans
-    /// bouger. Ce que l'editeur y a ecrit lui-meme est deja dans
-    /// `cell_last`.
+    /// bouger, et ce changement est un pas (Ctrl+Z retire la passe d'un
+    /// overdub). Ce que l'editeur y a ecrit lui-meme est deja dans
+    /// l'histoire.
     fn ed_cell_watch(&mut self) {
         let Some((g, scene)) = self.ses.editing.clone() else {
             return;
@@ -496,13 +509,9 @@ impl App {
             return;
         };
         let qpb = self.ses.ses.qpb();
-        let same_kind = self
-            .ed
-            .cell_last
-            .as_ref()
-            .is_some_and(|(k, kind)| *k == m.item && *kind == clip.kind);
         let same_len = ((m.qn1 - m.qn0) - clip.len_beats(qpb)).abs() < 1e-6;
-        if !same_kind || !same_len {
+        if !self.ed.hist.is_now(clip.id, &clip) || !same_len {
+            self.ed.hist.follow(clip.id, CellState::of(&clip));
             self.ed_cell_view(&g, scene, &clip, false);
             // Un overdub : la passe qui vient de se fondre est dans le clip ;
             // seules les notes encore tenues restent rouges.
@@ -553,7 +562,7 @@ impl App {
         self.ed.pending = None;
         self.ed.last_sel = r.selected_item_guid();
         self.ses.editing = Some((guid.to_string(), scene));
-        self.ed_cell_undo_open(&cell_key(guid, scene), &clip.kind);
+        self.ed.hist.open(clip.id, CellState::of(clip));
         self.ed_cell_sync();
         self.ed.ed.mark();
         self.queue(WinOp::EdOpen);
@@ -597,6 +606,10 @@ impl App {
         if self.ed.ed.dragging() {
             return;
         }
+        // Reglee ailleurs (la Session) : un pas aussi.
+        if !self.ed.hist.is_now(clip.id, &clip) {
+            self.ed.hist.follow(clip.id, CellState::of(&clip));
+        }
         let total = view.src.frames as f64 / cs.srate;
         let end = if a.len > 0.0 {
             (a.offs + a.len).min(total)
@@ -633,91 +646,83 @@ impl App {
         }
     }
 
-    /// Une case s'ouvre : une autre case repart d'une annulation vide ; la
-    /// meme (rouverte apres une annulation) garde la sienne.
-    fn ed_cell_undo_open(&mut self, key: &str, kind: &Kind) {
-        if self.ed.cell_last.as_ref().is_none_or(|(k, _)| k != key) {
-            self.ed.cell_undo.clear();
-            self.ed.cell_redo.clear();
-        }
-        self.ed.cell_last = Some((key.to_string(), kind.clone()));
+    /// Le clip d'une case, tel que la Session le tient.
+    fn ed_cell_clip(&self, g: &str, scene: usize) -> Option<SClip> {
+        let col = self.ses.ses.col_of(g)?;
+        self.ses.ses.clip(col, scene).cloned()
     }
 
     /// Un geste vient d'ecrire la case : ce qu'elle etait part dans
-    /// l'annulation.
-    fn ed_cell_undo_push(&mut self, key: &str) {
-        let Some((g, scene)) = parse_cell(key) else {
+    /// l'annulation (sa longueur et sa boucle comprises).
+    fn ed_cell_step(&mut self, key: &str) {
+        let Some(c) = parse_cell(key).and_then(|(g, scene)| self.ed_cell_clip(&g, scene)) else {
             return;
         };
-        let Some(now) = self
-            .ses
-            .ses
-            .col_of(&g)
-            .and_then(|c| self.ses.ses.clip(c, scene))
-            .map(|c| c.kind.clone())
-        else {
-            return;
-        };
-        if let Some((k, before)) = self.ed.cell_last.take() {
-            if k == key && before != now {
-                self.ed.cell_undo.push((k, before));
-                if self.ed.cell_undo.len() > 200 {
-                    self.ed.cell_undo.remove(0);
-                }
-                self.ed.cell_redo.clear();
-            }
+        self.ed.hist.follow(c.id, CellState::of(&c));
+        // La Session a pu recaler la boucle sur la longueur.
+        if let Some(m) = self.ed.ed.midi_mut().filter(|m| m.item == key) {
+            (m.loop_a, m.loop_b) = (c.loop_a, c.loop_b);
         }
-        self.ed.cell_last = Some((key.to_string(), now));
+    }
+
+    /// La case ouverte s'enregistre-t-elle (pas un overdub) ? Sa prise
+    /// remplacera tout : rien ne s'y ecrit, rien ne s'y annule.
+    fn ed_cell_taking(&self, g: &str, scene: usize) -> bool {
+        self.ed
+            .live
+            .as_ref()
+            .is_some_and(|l| !l.dub && l.guid == g && l.scene == scene)
     }
 
     /// Ctrl+Z (ou Ctrl+Y) dans une case : elle revient a ce qu'elle etait,
-    /// dans la Session (ce qui joue l'entend) et dans la vue.
+    /// dans la Session (ce qui joue l'entend) et dans la vue, qui ne bouge
+    /// pas.
     fn ed_cell_undo(&mut self, undo: bool) {
-        let Some(key) = self.ed.ed.item().map(str::to_string) else {
+        let Some((g, scene)) = self.ed.ed.item().and_then(parse_cell) else {
             return;
         };
-        let (from, to) = if undo {
-            (&mut self.ed.cell_undo, &mut self.ed.cell_redo)
-        } else {
-            (&mut self.ed.cell_redo, &mut self.ed.cell_undo)
+        let say = |app: &mut App, t: &str| {
+            app.ed.ed.status = t.into();
+            app.ed.ed.mark();
         };
-        let Some(pos) = from.iter().rposition(|(k, _)| *k == key) else {
-            self.ed.ed.status = if undo {
-                "Nothing to undo"
-            } else {
-                "Nothing to redo"
-            }
-            .into();
-            self.ed.ed.mark();
+        if self.ed_cell_taking(&g, scene) {
+            say(self, "Recording: the take will replace the clip");
             return;
-        };
-        let (_, kind) = from.remove(pos);
-        if let Some(cur) = self.ed.cell_last.take() {
-            to.push(cur);
         }
-        let Some((g, scene)) = parse_cell(&key) else {
+        // Un geste en cours n'est pas encore un pas.
+        if self.ed.ed.dragging() {
+            return;
+        }
+        // Ce qui a change ailleurs a l'instant est un pas aussi ; un autre
+        // clip a sa place a son histoire a lui.
+        let Some(c) = self.ed_cell_clip(&g, scene) else {
+            say(self, "Nothing to undo");
             return;
         };
-        self.ses_set_cell_kind(&g, scene, kind.clone());
-        self.ed.cell_last = Some((key.clone(), kind));
-        // La vue relit la case.
-        let clip = self
-            .ses
-            .ses
-            .col_of(&g)
-            .and_then(|c| self.ses.ses.clip(c, scene))
-            .cloned();
-        match clip {
-            Some(c) if c.is_midi() => {
-                let cur = self.ed.ed.edit_cursor;
-                self.ed_open_cell(&g, scene, &c);
-                self.ed.ed.edit_cursor = cur;
-            }
+        self.ed.hist.follow(c.id, CellState::of(&c));
+        let back = if undo {
+            self.ed.hist.undo()
+        } else {
+            self.ed.hist.redo()
+        };
+        let Some(state) = back else {
+            say(
+                self,
+                if undo {
+                    "Nothing to undo"
+                } else {
+                    "Nothing to redo"
+                },
+            );
+            return;
+        };
+        self.ses_set_cell(&g, scene, &state);
+        match self.ed_cell_clip(&g, scene) {
+            Some(c) if c.is_midi() => self.ed_cell_view(&g, scene, &c, false),
             Some(_) => self.ed_cell_sync(),
             None => {}
         }
-        self.ed.ed.status = if undo { "Undo" } else { "Redo" }.into();
-        self.ed.ed.mark();
+        say(self, if undo { "Undo" } else { "Redo" });
     }
 
     /// Ou en est la case ouverte (la tete de l'editeur) : une case audio, la
@@ -873,12 +878,7 @@ impl App {
         let Some(m) = self.ed.ed.midi() else { return };
         if let Some((g, scene)) = parse_cell(&m.item) {
             // Une case qui s'enregistre : la prise posee la remplacera.
-            if self
-                .ed
-                .live
-                .as_ref()
-                .is_some_and(|l| !l.dub && l.guid == g && l.scene == scene)
-            {
+            if self.ed_cell_taking(&g, scene) {
                 self.ed.ed.status = "Recording: the take will replace the clip".into();
                 return;
             }
@@ -900,7 +900,7 @@ impl App {
                 .collect();
             let key = m.item.clone();
             self.ses_cell_notes(&g, scene, notes);
-            self.ed_cell_undo_push(&key);
+            self.ed_cell_step(&key);
             return;
         }
         let notes: Vec<EdNote> = m
@@ -1124,11 +1124,13 @@ impl App {
                 Act::CellLoop(a) => {
                     if let Some((g, scene)) = self.ed.ed.item().and_then(parse_cell) {
                         self.ses_cell_loop(&g, scene, a);
+                        self.ed_cell_step(&cell_key(&g, scene));
                     }
                 }
                 Act::CellLen(beats) => {
                     if let Some((g, scene)) = self.ed.ed.item().and_then(parse_cell) {
                         self.ses_cell_len(&g, scene, beats);
+                        self.ed_cell_step(&cell_key(&g, scene));
                     }
                 }
                 Act::AudioCommit(label) => {
@@ -1140,7 +1142,7 @@ impl App {
                             r.undo_point(label);
                             self.ed_load(&g, false);
                         } else {
-                            self.ed_cell_undo_push(&g);
+                            self.ed_cell_step(&g);
                         }
                     }
                 }
@@ -1655,7 +1657,9 @@ impl App {
         if reopen {
             let keep = self.ed.ed.item().map(str::to_string);
             self.ed_close(false);
-            self.ed.pending = keep;
+            // Une case reste ouverte dans la vue ; ce n'est pas un item a
+            // relire (la vue se vidait en changeant de place).
+            self.ed.pending = keep.filter(|k| parse_cell(k).is_none());
         }
         self.ed_open();
     }
@@ -1829,7 +1833,9 @@ impl App {
     /// Une touche : l'action que REAPER y lie dans son editeur MIDI. Rend
     /// vrai si l'editeur la prend ; une touche libre va a REAPER (comme son
     /// editeur MIDI la passe a la fenetre principale).
-    fn ed_key(&mut self, vk: u32, ext: bool, md: cp_ui::Mods) -> bool {
+    /// `global` : REAPER la tient pour un raccourci global. Une action qu'on
+    /// ne reprend pas encore la lui laisse (elle ne ferait rien ici).
+    fn ed_key(&mut self, vk: u32, ext: bool, md: cp_ui::Mods, global: bool) -> bool {
         self.ed_keymap();
         // D'abord les editions au survol de la fenetre principale de Cedric
         // (Q, D, S, Z : sur la note sous la souris ; A, E : les fondus d'un
@@ -1884,7 +1890,7 @@ impl App {
                 true
             }
             // « Close window if not docked, otherwise pass to main window ».
-            None if bind == Bind::Cmd(40477) => false,
+            None if bind == Bind::Cmd(40477) || global => false,
             None => {
                 let what = match &bind {
                     Bind::Cmd(c) => format!(
@@ -1991,7 +1997,7 @@ impl App {
                 }
                 Some(match k.message {
                     msg::KEYDOWN | msg::SYSKEYDOWN => {
-                        let took = self.ed_key(vk, ext, md);
+                        let took = self.ed_key(vk, ext, md, k.redirected & KEY_GLOBAL != 0);
                         self.ed.key_down = took.then_some(vk);
                         took as isize
                     }
@@ -2115,6 +2121,101 @@ impl App {
                 None
             }
             _ => None,
+        }
+    }
+
+    /// L'auto-test de Ctrl+Z dans une case (`step piste`) : `open`, un clip de
+    /// quatre notes ouvert dans l'editeur ; `edit`, trois gestes par la vue
+    /// (transposer, effacer, la longueur), l'etat apres chacun ; `state`, la
+    /// case, ce que la vue en montre et le dernier pas de REAPER ; `close`.
+    pub(crate) fn ed_undo_selftest(&mut self, what: &str) -> String {
+        const SCENE: usize = 3;
+        let r = self.r;
+        let Some((step, g)) = what.split_once(' ') else {
+            return "undo args=0".into();
+        };
+        self.ses_refresh_tracks();
+        let Some(col) = self.ses.ses.col_of(g) else {
+            return "undo col=0".into();
+        };
+        // La case de la Session (la verite), et la vue d'accord avec elle.
+        let state = |a: &App| -> String {
+            let Some(c) = a.ed_cell_clip(g, SCENE) else {
+                return "gone".into();
+            };
+            let sum: u32 = c.notes().iter().map(|n| n.pitch as u32).sum();
+            let same = a.ed.ed.midi().is_some_and(|m| {
+                let v: i32 = m.roll.notes.iter().map(|n| n.pitch).sum();
+                m.roll.notes.len() == c.notes().len()
+                    && v == sum as i32
+                    && (m.qn1 - m.qn0 - c.len_beats(a.ses.ses.qpb())).abs() < 1e-6
+            });
+            format!("n{}p{sum}b{}v{}", c.notes().len(), c.bars, same as u8)
+        };
+        match step {
+            "open" => {
+                let id = self.ses.ses.fresh_id();
+                let notes = (0..4).map(|k| cp_session::Note {
+                    start: k as f64,
+                    len: 0.5,
+                    pitch: 60 + k as u8,
+                    vel: 100,
+                    chan: 0,
+                    prob: 100,
+                    mute: false,
+                });
+                let c = SClip::midi(id, 1.0, notes.collect());
+                self.ses.ses.put(col, SCENE, c.clone());
+                self.ed_open_cell(g, SCENE, &c);
+                "undo opened".into()
+            }
+            "edit" => {
+                let mut out = vec![state(self)];
+                for k in 0..3 {
+                    let ed = &mut self.ed.ed;
+                    let key = |vk| Ev::Key {
+                        vk,
+                        mods: cp_ui::Mods::default(),
+                        text: None,
+                    };
+                    if let Some(m) = ed.midi_mut() {
+                        m.roll.select_all();
+                        if let (1, Some(n)) = (k, m.roll.notes.first().copied()) {
+                            m.roll.select_only(n.id);
+                        }
+                    }
+                    let acts = match k {
+                        0 => ed.event(&key(cp_ui::vk::UP)),
+                        1 => ed.event(&key(cp_ui::vk::DELETE)),
+                        _ => ed.set_cell_len(ed.bar_qn() * 4.0),
+                    };
+                    // (Sans l'ecoute : l'auto-test est muet.)
+                    let acts = acts
+                        .into_iter()
+                        .filter(|a| matches!(a, Act::Commit(_) | Act::CellLen(_)));
+                    self.ed_act(acts.collect());
+                    out.push(state(self));
+                }
+                let h = self.ed.win.as_ref().map_or(0, |w| w.hwnd.0);
+                format!(
+                    "undo hwnd={h} states={} label={}",
+                    out.join("|"),
+                    r.xc_undo_label().replace(' ', "_")
+                )
+            }
+            "state" => format!(
+                "undo state={} label={} said={}",
+                state(self),
+                r.xc_undo_label().replace(' ', "_"),
+                self.ed.ed.status.replace(' ', "_")
+            ),
+            _ => {
+                self.ses.ses.cells.remove(&(g.to_string(), SCENE));
+                self.ses.editing = None;
+                self.ed.ed.close();
+                self.queue(WinOp::EdClose);
+                "undo closed".into()
+            }
         }
     }
 

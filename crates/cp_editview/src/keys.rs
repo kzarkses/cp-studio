@@ -56,8 +56,16 @@ pub struct KeyMap {
 impl KeyMap {
     /// `defaults` : (touche, action, drapeaux) de la section ; `ini` : le
     /// texte de `reaper-kb.ini`.
+    ///
+    /// Ctrl+Y retablit aussi : REAPER n'y lie rien dans cette section, la
+    /// touche partait a la fenetre principale (« Insert virtual
+    /// instrument » chez Cedric). `ini` peut la reprendre.
     pub fn build(defaults: &[(u32, u32, u32)], ini: &str) -> KeyMap {
-        KeyMap::build_for(SECTION, defaults, ini)
+        let mut d = defaults.to_vec();
+        if !d.is_empty() && !d.iter().any(|k| (k.0, k.2 | 1) == (0x59, 9)) {
+            d.push((0x59, 40014, 9));
+        }
+        KeyMap::build_for(SECTION, &d, ini)
     }
 
     /// La table d'une section de REAPER (0 : la fenetre principale).

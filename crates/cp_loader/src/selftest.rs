@@ -203,6 +203,9 @@ enum Phase {
     /// ReaSynth, une case audio dans une autre ; le son mesure dans chaque
     /// piste.
     Session,
+    /// Ctrl+Z dans l'editeur ancre, sur une case de la Session, par le vrai
+    /// chemin des touches (un raccourci global de REAPER passait devant).
+    EditUndo,
     /// Le navigateur d'effets : ajouter, deplacer, contourner, copier, le de,
     /// la recherche ; « View: Show FX browser window » passe par lui.
     FxBrowser,
@@ -1376,6 +1379,7 @@ impl SelfTest {
             | Phase::Band
             | Phase::GuitarTab
             | Phase::Session
+            | Phase::EditUndo
             | Phase::FxBrowser
             | Phase::Fxc
             | Phase::Sampler
@@ -1737,6 +1741,13 @@ impl SelfTest {
             }
             Phase::Session => {
                 if self.session_tick(r) {
+                    self.keys_step = 0;
+                    self.ui_at = Some(Instant::now());
+                    self.phase = Phase::EditUndo;
+                }
+            }
+            Phase::EditUndo => {
+                if self.edit_undo_tick(r) {
                     self.keys_step = 0;
                     self.ui_at = Some(Instant::now());
                     self.phase = Phase::FxBrowser;
@@ -3113,6 +3124,148 @@ impl SelfTest {
             }
             _ => return true,
         }
+        false
+    }
+
+    /// Une case ouverte dans l'editeur ancre, trois gestes, puis Ctrl+Z tape
+    /// comme une main : la case revient pas a pas, exactement, et REAPER
+    /// n'annule rien (un pas temoin reste le dernier). Un Ctrl+Z de trop ne
+    /// fait rien ; Ctrl+Maj+Z et Ctrl+Y refont tout.
+    fn edit_undo_tick(&mut self, r: &cp_sys::reaper::Reaper) -> bool {
+        use cp_sys::ui;
+        const WITNESS: &str = "CPS_undo_witness";
+        /// (Maj, touche, l'etat attendu apres).
+        const KEYS: [(bool, u16, usize); 7] = [
+            (false, 0x5A, 2),
+            (false, 0x5A, 1),
+            (false, 0x5A, 0),
+            (false, 0x5A, 0),
+            (true, 0x5A, 1),
+            (false, 0x59, 2),
+            (true, 0x5A, 3),
+        ];
+        let t = self.ui_at.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        let ask = |step: &str, g: &str| -> String {
+            r.ext_set(
+                "CP_Studio",
+                "selftest_session",
+                &format!("undo {step} {g}"),
+                false,
+            );
+            let c = r.named_command("_CPSTUDIO_SESSION_SELFTEST");
+            if c != 0 {
+                r.main_on_command(c);
+            }
+            r.ext_get("CP_Studio", "selftest_session")
+                .unwrap_or_default()
+        };
+        let field = |st: &str, k: &str| -> String {
+            st.split_whitespace()
+                .find_map(|w| w.strip_prefix(&format!("{k}=")))
+                .unwrap_or_default()
+                .to_string()
+        };
+        // `key_args` : la piste, la fenetre, les quatre etats.
+        let args: Vec<String> = self.key_args.split(' ').map(str::to_string).collect();
+        match self.keys_step {
+            0 => {
+                let n = r.session_tracks(false).len() as i32;
+                let Some(g) = r.insert_track(n, "CPS undo") else {
+                    self.say(false, "Annuler : piste de test non creee".into());
+                    return true;
+                };
+                r.undo_point(&WITNESS.replace('_', " "));
+                let st = ask("open", &g);
+                if st != "undo opened" {
+                    self.say(false, format!("Annuler : la case ne s'ouvre pas ({st})"));
+                    return true;
+                }
+                self.key_args = g;
+                self.keys_step = 1;
+            }
+            1 => {
+                if t < 1.0 {
+                    return false;
+                }
+                let st = ask("edit", &args[0]);
+                let states = field(&st, "states");
+                let v: Vec<&str> = states.split('|').collect();
+                let h: isize = field(&st, "hwnd").parse().unwrap_or(0);
+                let ok = v.len() == 4 && v.windows(2).all(|w| w[0] != w[1]);
+                self.say(
+                    ok && h != 0 && v.iter().all(|s| s.ends_with("v1")),
+                    format!("Annuler : trois gestes dans une case ouverte ; {st}"),
+                );
+                if !ok || h == 0 {
+                    ask("close", &args[0]);
+                    r.delete_track(&args[0]);
+                    return true;
+                }
+                // Comme apres un clic dans l'editeur.
+                ui::set_foreground(Hwnd(h));
+                ui::set_focus(Hwnd(h));
+                crate::views::set_claim(Hwnd(h));
+                self.key_args = format!("{} {h} {states}", args[0]);
+                self.keys_step = 10;
+            }
+            k @ 10..=39 => {
+                let (i, part) = ((k - 10) as usize / 3, (k - 10) % 3);
+                let Some(&(shift, vk, want)) = KEYS.get(i) else {
+                    ask("close", &args[0]);
+                    r.delete_track(&args[0]);
+                    crate::views::set_claim(Hwnd(0));
+                    return true;
+                };
+                let h = Hwnd(args[1].parse().unwrap_or(0));
+                match part {
+                    0 if t > 0.1 => {
+                        // Tapee : Windows la livre a la fenetre qui a le
+                        // focus. REAPER derriere une autre application : la
+                        // meme touche, deposee par message.
+                        let mut keys = vec![(0x11, true)];
+                        if shift {
+                            keys.push((0x10, true));
+                        }
+                        keys.push((vk, true));
+                        if !ui::type_keys(&keys) {
+                            ui::pretend_mods(true, shift);
+                            win::post_message(h, 0x100, vk as usize, 1);
+                        }
+                    }
+                    1 if t > 0.25 => {
+                        ui::type_keys(&[(vk, false), (0x10, false), (0x11, false)]);
+                        ui::pretend_mods(false, false);
+                    }
+                    2 if t > 0.3 => {
+                        let st = ask("state", &args[0]);
+                        let states: Vec<&str> = args[2].split('|').collect();
+                        let name = match (shift, vk) {
+                            (false, 0x5A) => "Ctrl+Z",
+                            (true, _) => "Ctrl+Maj+Z",
+                            _ => "Ctrl+Y",
+                        };
+                        let label = field(&st, "label");
+                        self.say(
+                            field(&st, "state") == states[want] && label == WITNESS,
+                            format!(
+                                "Annuler : {name} (touche {}, {}) rend l'etat {want} et REAPER n'annule rien ; {st} (attendu {})",
+                                i + 1,
+                                if ui::foreground_is_ours() {
+                                    "tapee"
+                                } else {
+                                    "deposee, REAPER derriere"
+                                },
+                                states[want]
+                            ),
+                        );
+                    }
+                    _ => return false,
+                }
+                self.keys_step = k + 1;
+            }
+            _ => return true,
+        }
+        self.ui_at = Some(Instant::now());
         false
     }
 

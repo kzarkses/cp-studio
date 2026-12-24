@@ -120,6 +120,14 @@ le dit (« fil audio ... : loin du coeur 0 »).
   dans le pas : des points passes par gmem ne s'annulent que si un curseur est
   reecrit au relachement, dans le bloc (`App::shape_put`).
 
+- LES TOUCHES GLOBALES. Un raccourci que l'utilisateur a declare « global »
+  dans REAPER (section 102 de `reaper-kb.ini` : Ctrl+Z chez Cedric) part AVANT
+  le crochet « accelerator » : aucune vue ne le voyait. Le chargeur repond a
+  `hwnd_info` (`cp_loader/src/views.rs`, `Early`) : la vue visee traite la
+  touche tout de suite, et ce qu'elle ne prend pas reste global. Rien a faire
+  dans une vue neuve : son crochet clavier suffit. Une case de la Session
+  s'annule par son histoire (`cp_module/src/cellhist.rs`), jamais par REAPER.
+
 - LES MODIFICATEURS DE LA SOURIS, les memes dans toutes les vues : Maj = fin (ou
   sans aimant), Ctrl + glisser = copier, Ctrl + clic = basculer, Alt + clic =
   enlever, double-clic = le defaut, clic droit = le menu. AltGr vaut Alt a la

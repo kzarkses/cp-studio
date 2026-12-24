@@ -62,6 +62,8 @@ unsafe extern "system" {
     fn GetKeyState(vk: i32) -> i16;
     fn GetAsyncKeyState(vk: i32) -> i16;
     fn GetKeyboardState(state: *mut u8) -> i32;
+    fn SetKeyboardState(state: *const u8) -> i32;
+    fn SendInput(n: u32, inputs: *const KeyInput, size: i32) -> u32;
     fn ToUnicode(vk: u32, scan: u32, state: *const u8, buf: *mut u16, n: i32, flags: u32) -> i32;
     fn SetFocus(h: Raw) -> Raw;
     fn GetFocus() -> Raw;
@@ -480,6 +482,57 @@ pub fn foreground_is_ours() -> bool {
     unsafe {
         let f = GetForegroundWindow();
         !f.is_null() && GetWindowThreadProcessId(f, null_mut()) == GetCurrentThreadId()
+    }
+}
+
+/// `INPUT` de Windows, pour une touche (l'union y fait 32 octets).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct KeyInput {
+    kind: u32,
+    vk: u16,
+    scan: u16,
+    flags: u32,
+    time: u32,
+    extra: usize,
+    rest: usize,
+}
+
+/// Tape des touches comme une main (`SendInput`) : (touche, enfoncee). Pour
+/// l'auto-test. Un appui ne part que si REAPER est au premier plan (il irait
+/// a une autre application) ; un relachement part toujours.
+pub fn type_keys(keys: &[(u16, bool)]) -> bool {
+    if keys.iter().any(|k| k.1) && !foreground_is_ours() {
+        return false;
+    }
+    let v: Vec<KeyInput> = keys
+        .iter()
+        .map(|&(vk, down)| KeyInput {
+            kind: 1,
+            vk,
+            scan: 0,
+            flags: if down { 0 } else { 2 },
+            time: 0,
+            extra: 0,
+            rest: 0,
+        })
+        .collect();
+    let size = std::mem::size_of::<KeyInput>() as i32;
+    // SAFETY: `v` : autant de INPUT que dit, a la taille de INPUT (40).
+    unsafe { SendInput(v.len() as u32, v.as_ptr(), size) == v.len() as u32 }
+}
+
+/// L'auto-test quand REAPER n'est pas au premier plan : Ctrl et Maj tenus
+/// pour ce fil seulement, le temps d'une touche deposee par message.
+pub fn pretend_mods(ctrl: bool, shift: bool) {
+    let mut st = [0u8; 256];
+    // SAFETY: 256 octets, la taille que ces fonctions attendent.
+    unsafe {
+        GetKeyboardState(st.as_mut_ptr());
+        for (vk, on) in [(0x11, ctrl), (0xA2, ctrl), (0x10, shift), (0xA0, shift)] {
+            st[vk] = if on { 0x80 } else { 0 };
+        }
+        SetKeyboardState(st.as_ptr());
     }
 }
 

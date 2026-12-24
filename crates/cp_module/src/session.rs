@@ -657,6 +657,7 @@ impl App {
                 });
             }
         }
+        self.ed.hist.clear();
         // Ce qui jouait (ports, voix) reste au moteur ; la nouvelle grille
         // ne joue rien.
         let tracks = self.ses_tracks();
@@ -1632,7 +1633,7 @@ impl App {
         cols.chain(self.ses.master.then(|| MASTER.into())).collect()
     }
 
-    fn ses_refresh_tracks(&mut self) {
+    pub(crate) fn ses_refresh_tracks(&mut self) {
         let tr = self.ses_tracks();
         self.ses_with(|s, e| s.set_tracks(e, tr));
         self.ses.state_seen = self.r.state_count();
@@ -1792,18 +1793,22 @@ impl App {
         self.ses.view.mark();
     }
 
-    /// Remet le contenu d'une case (l'annulation de l'editeur) ; ce qui joue
-    /// l'entend tout de suite.
-    pub(crate) fn ses_set_cell_kind(&mut self, guid: &str, scene: usize, kind: Kind) {
+    /// Remet une case dans un etat d'avant (l'annulation de l'editeur) ; ce
+    /// qui joue l'entend tout de suite.
+    pub(crate) fn ses_set_cell(
+        &mut self,
+        guid: &str,
+        scene: usize,
+        state: &crate::cellhist::CellState,
+    ) {
         let Some(col) = self.ses.ses.col_of(guid) else {
             return;
         };
-        let audio = matches!(kind, Kind::Audio(_));
         match self.ses.ses.clip_mut(col, scene) {
-            Some(c) => c.kind = kind,
+            Some(c) => state.put(c),
             None => return,
         }
-        if audio {
+        if state.is_audio() {
             self.ses_with(|s, e| s.audio_changed(e, col, scene));
         } else {
             self.ses_with(|s, e| s.clip_changed(e, col, scene));
@@ -3393,6 +3398,11 @@ impl App {
         }
         if let Some(what) = prev.strip_prefix("key ") {
             let out = self.ses_key_selftest(what);
+            r.ext_set(SECTION, "selftest_session", &out, false);
+            return;
+        }
+        if let Some(what) = prev.strip_prefix("undo ") {
+            let out = self.ed_undo_selftest(what);
             r.ext_set(SECTION, "selftest_session", &out, false);
             return;
         }

@@ -575,6 +575,18 @@ fn les_raccourcis_de_reaper() {
         "ACT 0 32060 \"f988\" \"Custom: Delete note under mouse cursor\" 40001 40002\n",
     );
     let km = KeyMap::build(&defs, ini);
+    // Retablir : Ctrl+Y aussi, que REAPER ne lie pas dans cette section (elle
+    // partait a la fenetre principale) ; `reaper-kb.ini` peut la reprendre.
+    let c = Mods { ctrl: true, ..m0() };
+    assert_eq!(km.get(0x59, false, c), Some(&Bind::Cmd(40014)));
+    let own = KeyMap::build(&defs, "KEY 9 89 40001 32060\n");
+    assert_eq!(own.get(0x59, false, c), Some(&Bind::Cmd(40001)));
+    let off = KeyMap::build(&defs, "KEY 9 89 0 32060\n");
+    assert_eq!(off.get(0x59, false, c), None);
+    assert!(KeyMap::build(&[], "").is_empty(), "sans REAPER : rien");
+    let mut v = Ed::new();
+    assert_eq!(v.command(40013), Some(vec![Act::Undo]));
+    assert_eq!(v.command(40014), Some(vec![Act::Redo]));
     assert_eq!(km.get(vk::DELETE, true, m0()), Some(&Bind::Cmd(40667)));
     assert_eq!(
         km.get(vk::UP, true, m0()),

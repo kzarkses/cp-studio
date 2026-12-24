@@ -43,6 +43,8 @@ struct CustomAction {
 struct Fake {
     timer: Option<usize>,
     hook: Option<usize>,
+    /// `hwnd_info` : REAPER demande avant de prendre une touche globale.
+    hwnd_info: Option<usize>,
     actions: Vec<(String, String, i32)>,
     console: String,
     next_cmd: i32,
@@ -54,6 +56,7 @@ struct Fake {
 static FAKE: Mutex<Fake> = Mutex::new(Fake {
     timer: None,
     hook: None,
+    hwnd_info: None,
     actions: Vec::new(),
     console: String::new(),
     next_cmd: 40000,
@@ -88,6 +91,8 @@ unsafe extern "C" fn fake_register(name: *const c_char, info: *mut c_void) -> i3
         "-timer" => f.timer = None,
         "hookcommand2" => f.hook = Some(info as usize),
         "-hookcommand2" => f.hook = None,
+        "hwnd_info" => f.hwnd_info = Some(info as usize),
+        "-hwnd_info" => f.hwnd_info = None,
         "custom_action" => {
             // SAFETY: pour "custom_action", REAPER recoit un
             // custom_action_register_t (c'est ce que le test verifie).
@@ -111,6 +116,10 @@ extern "C" fn fake_resource_path() -> *const c_char {
         .unwrap()
         .as_ref()
         .map_or(null(), |c| c.as_ptr())
+}
+
+extern "C" fn fake_app_version() -> *const c_char {
+    c"7.75/win64".as_ptr()
 }
 
 extern "C" fn fake_console(msg: *const c_char) {
@@ -161,6 +170,7 @@ unsafe extern "C" fn fake_get_func(name: *const c_char) -> *mut c_void {
     // SAFETY: nom termine par zero.
     match unsafe { cstr(name) }.as_str() {
         "GetResourcePath" => fake_resource_path as *const () as *mut c_void,
+        "GetAppVersion" => fake_app_version as *const () as *mut c_void,
         "ShowConsoleMsg" => fake_console as *const () as *mut c_void,
         "Audio_RegHardwareHook" => fake_reg_hook as *const () as *mut c_void,
         "PlayPreviewEx" => fake_play_preview as *const () as *mut c_void,
@@ -225,6 +235,35 @@ fn run_action(cmd: i32) -> bool {
     // SAFETY: adresse enregistree sous "hookcommand2", signature du SDK.
     let f: Hook = unsafe { std::mem::transmute(h) };
     f(null_mut(), cmd, 0, 0, 0, null_mut())
+}
+
+/// La question de REAPER avant une touche globale (Ctrl+Z, enfoncee sur la
+/// fenetre `hwnd`) : 1, la fenetre la garde.
+fn ask_global(kind: isize, hwnd: isize, with_msg: bool) -> i32 {
+    let h = FAKE
+        .lock()
+        .unwrap()
+        .hwnd_info
+        .expect("hwnd_info enregistre");
+    // SAFETY: adresse enregistree sous "hwnd_info", signature du SDK (7.23) :
+    // int (*)(HWND, INT_PTR, const MSG*).
+    let f: extern "C" fn(*mut c_void, isize, *const cp_sys::rui::Msg) -> i32 =
+        unsafe { std::mem::transmute(h) };
+    let m = cp_sys::rui::Msg {
+        hwnd,
+        message: 0x100,
+        wp: 0x5A,
+        lp: 1,
+        time: 1,
+        pt_x: 0,
+        pt_y: 0,
+        private: 0,
+    };
+    f(
+        hwnd as *mut c_void,
+        kind,
+        if with_msg { &m } else { null() },
+    )
 }
 
 fn cmd_of(id: &str) -> i32 {
@@ -338,6 +377,12 @@ fn le_vrai_chargeur_dans_un_faux_reaper() {
         "journal :\n{log}"
     );
 
+    // Un raccourci global de REAPER : le chargeur est consulte avant ; ce qui
+    // ne vise pas une de nos vues, il ne le retient jamais.
+    for (kind, with_msg) in [(1, true), (1, false), (0, true)] {
+        assert_eq!(ask_global(kind, 0x1234, with_msg), 0);
+    }
+
     // Une action inconnue n'est pas a nous.
     assert!(!run_action(12345));
 
@@ -446,7 +491,7 @@ fn le_vrai_chargeur_dans_un_faux_reaper() {
     {
         let f = FAKE.lock().unwrap();
         assert!(
-            f.timer.is_none() && f.hook.is_none(),
+            f.timer.is_none() && f.hook.is_none() && f.hwnd_info.is_none(),
             "tout est desenregistre"
         );
         assert!(f.audio_hook.is_none(), "crochet audio retire");
