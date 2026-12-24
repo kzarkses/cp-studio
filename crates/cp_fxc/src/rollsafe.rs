@@ -18,7 +18,7 @@
 //! reste (deux boutons sages, muets ensemble) : l'oreille,
 //! `crate::rollear`.
 
-use crate::house::Kind;
+use crate::house::{Kind, is_aside};
 use crate::rollall::{PadK, key};
 
 /// Ce qu'un tirage peut faire d'un bouton.
@@ -216,6 +216,10 @@ pub fn of_key(k: &str, step: Option<f64>) -> Safe {
 /// ensemble (la sortie contre l'entree, le meme son).
 pub fn house(k: Kind, p: usize) -> Safe {
     use Safe::Range;
+    // Ce qu'il ecoute d'une autre piste se choisit dans la Session.
+    if k.slider(p).is_some_and(|s| is_aside(&s.label)) {
+        return Safe::Never(0.0, 1.0);
+    }
     match (k, p) {
         (Kind::Bitcrusher, 0) => Range(0.2, 1.0),
         (Kind::Bitcrusher, 1) => Range(0.35, 1.0),
@@ -369,6 +373,25 @@ mod tests {
             }
         }
         let _ = AMP_ENV;
+    }
+
+    /// Aucun caractere ne tire la cle d'un effet, ni un vu-metre.
+    #[test]
+    fn no_roll_touches_the_key() {
+        let mut n = 0;
+        for k in crate::house::ALL {
+            for s in k.sliders().iter().filter(|s| is_aside(&s.label)) {
+                for kind in crate::rollkind::KINDS {
+                    assert!(
+                        !crate::rollfx::safe(kind, k, s.n - 1).rolls(),
+                        "{k:?} {}",
+                        s.label
+                    );
+                    n += 1;
+                }
+            }
+        }
+        assert!(n >= 3 * 7 * 19, "{n}");
     }
 
     #[test]

@@ -226,7 +226,7 @@ fn draw(k: Kind, rng: &mut Rng) -> Vec<f64> {
             let (lo, hi) = safe.span().unwrap_or((0.0, 1.0));
             safe = Safe::Range(lo.max(0.35).min(hi), hi);
         }
-        if house::is_meter(&s.label) || !safe.rolls() {
+        if house::is_aside(&s.label) || !safe.rolls() {
             continue;
         }
         let law = Law::House { kind: k, p };

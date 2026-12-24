@@ -53,7 +53,7 @@ fn fx(kind: RollKind, k: Kind) -> Vec<Cand> {
         let law = Law::House { kind: k, p };
         let safe = rollfx::safe(kind, k, p);
         let c = Cand::new(pkey(&format!("{{{k:?}}}"), p), k.norm_default(p), law);
-        (!house::is_meter(&s.label)).then(|| c.with_safe(safe))
+        (!house::is_aside(&s.label)).then(|| c.with_safe(safe))
     };
     k.sliders().iter().enumerate().filter_map(of).collect()
 }
