@@ -735,12 +735,16 @@ impl Reaper {
     /// Recharge un effet (hors ligne puis en ligne, ses reglages gardes) :
     /// un JSFX dont le fichier a change est recompile.
     pub fn track_fx_reload(&self, guid: &str, fx: i32) -> bool {
+        self.track_fx_offline(guid, fx, true) && self.track_fx_offline(guid, fx, false)
+    }
+
+    /// Met un effet hors ligne, ou l'en sort.
+    pub fn track_fx_offline(&self, guid: &str, fx: i32, off: bool) -> bool {
         type Off = unsafe extern "C" fn(P, i32, bool);
         match (self.track_of(guid), self.tf::<Off>(c"TrackFX_SetOffline")) {
             // SAFETY: piste vivante, effet a son rang.
             (Some(tr), Some(f)) => unsafe {
-                f(tr, fx, true);
-                f(tr, fx, false);
+                f(tr, fx, off);
                 true
             },
             _ => false,

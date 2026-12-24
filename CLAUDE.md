@@ -125,11 +125,19 @@ le dit (« fil audio ... : loin du coeur 0 »).
 - LA PRISE DE SCOPE (`cp_sys::fxtap`, `cp_module/src/scope/tap.rs`). Regarder
   une piste pose un JSFX au bout de sa chaine ; le module l'ignore A LA SOURCE :
   tout compte d'effets de `cp_sys` passe par `chain_len`, tout ajout a la fin
-  par `chain_slot` (un essai le garde). Elle est posee et retiree sans bloc
-  d'annulation, et son identite se LIT, jamais ne s'ecrit. La maitre n'a aucun
+  par `chain_slot` (un essai le garde). Son identite se LIT, jamais ne
+  s'ecrit. La maitre n'a aucun
   effet : le chargeur garde ce qui sort de la carte (`cp_audio::outtap`, EXT 3)
   et `App::scp_master` rend la source unique que toutes les vues partagent ;
   `App::scp_eq` rend ce qui entre dans un EQ 3.
+- UN EFFET POSE SANS PAS D'ANNULATION passe par le TEXTE de la piste
+  (`cp_sys::taptext`). `TrackFX_AddByName`, `TrackFX_CopyToTrack` et
+  `TrackFX_Delete` posent chacun un pas, meme dans un bloc clos a 0 ;
+  `SetTrackStateChunk` n'en pose aucun, garde Refaire, et ne recharge rien
+  (chaque effet se reconnait a son `FXID`). Un effet qui tourne part vide de
+  son contenu, sinon il relit son etat. ⚠ Un effet HORS LIGNE ou MANQUANT part
+  EN ENTIER, sinon ses reglages sont perdus : le signe sur est `fx_ident` vide.
+  Apres coup tout est relu, et la piste reprend son texte au moindre manque.
 - LES PISTES SE CALCULENT EN AVANCE (deux dixiemes de seconde) : ce qu'un JSFX
   ecrit dans gmem n'est pas encore entendu. `scope/ring.rs` lit par la
   `play_position` de chaque bloc, sinon une piste devancerait la maitre. gmem se

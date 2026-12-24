@@ -1312,7 +1312,7 @@ mod tests {
     #[test]
     fn la_prise_et_son_texte_vont_ensemble() {
         assert!(TAP_TEXT.contains(&format!("import {}", crate::house::SCOPE_INC)));
-        assert!(cp_sys::fxtap::TAP_ADD.ends_with(TAP_FILE));
+        assert_eq!(cp_sys::fxtap::TAP_FILE, TAP_FILE);
         assert!(TAP_TEXT.starts_with(&format!("desc:{}\n", cp_sys::fxtap::TAP)));
     }
 }

@@ -9,8 +9,9 @@
 //! voient donc pas, et aucun numero d'effet ne change quand elle vient ou
 //! s'en va.
 //!
-//! Un ajout ou un retrait par l'API ne cree pas de pas d'annulation : rien
-//! ici n'en ouvre, et rien n'ecrit un parametre.
+//! Elle se pose et s'enleve par le texte de la piste (`taptext`) : l'API des
+//! effets ajoute un pas d'annulation a chaque ajout et a chaque retrait.
+//! Rien n'ecrit un parametre.
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr::null_mut;
@@ -18,12 +19,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::fxc::Tk;
 use crate::reaper::Reaper;
+use crate::taptext;
 
 type P = *mut c_void;
 
-/// Le nom que REAPER lui donne (sa ligne `desc:`) et celui de l'ajout.
+/// Le nom que REAPER lui donne (sa ligne `desc:`).
 pub const TAP: &str = "CP Scope Tap";
-pub const TAP_ADD: &str = "JS:CP_Studio/cp_scope_tap.jsfx";
+pub use crate::taptext::FILE as TAP_FILE;
 
 /// Une prise existe peut-etre : sinon, aucun nom ne se lit.
 static WATCH: AtomicBool = AtomicBool::new(false);
@@ -120,16 +122,8 @@ impl Reaper {
     /// devant : un autre onglet. Un projet ferme, une piste partie : rien.
     pub fn taps_clear_in(&self, project: usize, tracks: &[Tk]) {
         type Valid = unsafe extern "C" fn(P, P, *const c_char) -> bool;
-        type Delete = unsafe extern "C" fn(P, i32) -> bool;
-        // SAFETY: bool ValidatePtr2(ReaProject*, void*, const char*) ;
-        // bool TrackFX_Delete(MediaTrack*, int).
-        let fns = unsafe {
-            (
-                self.api::<Valid>(c"ValidatePtr2"),
-                self.api::<Delete>(c"TrackFX_Delete"),
-            )
-        };
-        let (Some(valid), Some(delete)) = fns else {
+        // SAFETY: bool ValidatePtr2(ReaProject*, void*, const char*).
+        let Some(valid) = (unsafe { self.api::<Valid>(c"ValidatePtr2") }) else {
             return;
         };
         let p = project as P;
@@ -144,11 +138,8 @@ impl Reaper {
             if tr.is_null() || !unsafe { valid(p, tr, c"MediaTrack*".as_ptr()) } {
                 continue;
             }
-            for i in (0..self.chain_raw(tr)).rev() {
-                if self.chain_is_tap(tr, i) {
-                    // SAFETY: piste vivante, effet qui existe.
-                    unsafe { delete(tr, i) };
-                }
+            if (0..self.chain_raw(tr)).any(|i| self.chain_is_tap(tr, i)) {
+                let _ = self.tap_put_raw(tr, false);
             }
         }
     }
@@ -214,27 +205,94 @@ impl Reaper {
         out_pair(v as i32)
     }
 
-    /// Pose la prise au bout de la chaine, sans ouvrir sa fenetre ; rend sa
-    /// place.
-    pub fn tap_add(&self, t: Tk) -> Option<usize> {
-        type F = unsafe extern "C" fn(P, *const c_char, bool, i32) -> i32;
-        let tr = self.xp(t)?;
-        // SAFETY: int TrackFX_AddByName(MediaTrack*, const char*, bool, int).
-        let f: F = unsafe { self.api(c"TrackFX_AddByName") }?;
-        let c = CString::new(TAP_ADD).ok()?;
+    /// Pose la prise au bout de la chaine (une seule), ou l'enleve. Par le
+    /// texte de la piste : aucun pas d'annulation, « Refaire » reste, le son
+    /// ne bronche pas (`taptext`). Si quoi que ce soit manque apres coup, la
+    /// piste reprend le texte qu'elle avait. `Err` : rien n'a change.
+    pub fn tap_put(&self, t: Tk, on: bool) -> Result<(), &'static str> {
+        let tr = self.xp(t).ok_or("no track")?;
         chain_watch(true);
-        // « Auto-float newly created FX windows » ouvrirait sa fenetre DANS
-        // l'appel.
-        let float = self.config_int("fxfloat_focus").filter(|&v| v != 0);
-        if float.is_some() {
-            self.set_config_int("fxfloat_focus", 0);
+        self.tap_put_raw(tr, on)?;
+        let n = self.chain_raw(tr);
+        if !on || (n > 0 && self.chain_is_tap(tr, n - 1)) {
+            return Ok(());
         }
-        // SAFETY: piste vivante ; nom termine par zero ; -1 = a la fin.
-        let k = unsafe { f(tr, c.as_ptr(), false, -1) };
-        if let Some(v) = float {
-            self.set_config_int("fxfloat_focus", v);
+        // Un effet « manquant » : le fichier de la prise n'est pas la.
+        self.tap_put_raw(tr, false)?;
+        Err("its effect is missing")
+    }
+
+    fn tap_put_raw(&self, tr: P, on: bool) -> Result<(), &'static str> {
+        let before = self.tap_text(tr).ok_or("no text")?;
+        let live: Vec<bool> = (0..self.chain_raw(tr))
+            .map(|i| self.chain_runs(tr, i))
+            .collect();
+        let guid = if on {
+            Some(self.xc_new_guid().ok_or("no guid")?)
+        } else {
+            None
+        };
+        let text = taptext::put(&before, &live, guid.as_deref()).ok_or("text not understood")?;
+        let ok = self.tap_write(tr, &text);
+        let after = self.tap_text(tr).unwrap_or_default();
+        if ok && taptext::kept(&before, &after, &live) {
+            return Ok(());
         }
-        (k >= 0).then_some(k as usize)
+        self.tap_write(tr, &before);
+        Err("an effect came back incomplete, the track is as it was")
+    }
+
+    /// L'effet tourne : REAPER sait d'ou il vient. Hors ligne ou manquant,
+    /// `fx_ident` est vide ; un conteneur ne se juge pas (ce qu'il porte peut
+    /// etre hors ligne).
+    fn chain_runs(&self, tr: P, fx: i32) -> bool {
+        type F = unsafe extern "C" fn(P, i32, *const c_char, *mut c_char, i32) -> bool;
+        // SAFETY: bool TrackFX_GetNamedConfigParm(MediaTrack*, int, const
+        // char*, char*, int).
+        let Some(f) = (unsafe { self.api::<F>(c"TrackFX_GetNamedConfigParm") }) else {
+            return false;
+        };
+        let mut buf = [0 as c_char; 2048];
+        // SAFETY: piste vivante ; REAPER verifie l'indice ; 2048 octets.
+        if !unsafe { f(tr, fx, c"fx_ident".as_ptr(), buf.as_mut_ptr(), 2048) } {
+            return false;
+        }
+        // SAFETY: chaine terminee par zero, dans notre tampon.
+        let s = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_bytes();
+        !s.is_empty() && !s.starts_with(b"__builtin")
+    }
+
+    /// Le texte de la piste, a l'octet pres (`None` : pas de l'UTF-8, on n'y
+    /// toucherait pas sans l'abimer).
+    fn tap_text(&self, tr: P) -> Option<String> {
+        type F = unsafe extern "C" fn(P, *mut c_char, i32, bool) -> bool;
+        // SAFETY: bool GetTrackStateChunk(MediaTrack*, char*, int, bool).
+        let f: F = unsafe { self.api(c"GetTrackStateChunk") }?;
+        let mut cap: usize = 1 << 20;
+        while cap <= 1 << 28 {
+            let mut buf = vec![0u8; cap];
+            // SAFETY: piste vivante ; tampon de `cap` octets ; false = l'etat
+            // complet.
+            let ok = unsafe { f(tr, buf.as_mut_ptr() as *mut c_char, cap as i32, false) };
+            let n = buf.iter().position(|&b| b == 0).unwrap_or(cap);
+            if ok && n + 1 < cap {
+                buf.truncate(n);
+                return String::from_utf8(buf).ok();
+            }
+            cap *= 4;
+        }
+        None
+    }
+
+    fn tap_write(&self, tr: P, text: &str) -> bool {
+        type F = unsafe extern "C" fn(P, *const c_char, bool) -> bool;
+        // SAFETY: bool SetTrackStateChunk(MediaTrack*, const char*, bool).
+        let f: Option<F> = unsafe { self.api(c"SetTrackStateChunk") };
+        let (Some(f), Ok(c)) = (f, CString::new(text)) else {
+            return false;
+        };
+        // SAFETY: piste vivante ; chaine terminee par zero.
+        unsafe { f(tr, c.as_ptr(), false) }
     }
 }
 

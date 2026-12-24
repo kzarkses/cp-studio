@@ -2,12 +2,14 @@
 //! pistes regardees, retirees ensuite, balayees quand un projet enregistre ou
 //! une annulation en ramene une.
 //!
-//! - RIEN ICI N'OUVRE UN BLOC D'ANNULATION, rien n'ecrit un parametre : poser
-//!   ou retirer la prise n'est pas un geste de l'utilisateur.
+//! - POSER OU RETIRER LA PRISE N'EST PAS UN GESTE : aucun pas d'annulation,
+//!   « Refaire » reste. L'API des effets en ajoute un a chaque ajout et a
+//!   chaque retrait, meme dans un bloc ; tout passe donc par le texte de la
+//!   piste (`cp_sys::fxtap::tap_put`), qui se verifie et rend la piste telle
+//!   quelle au moindre manque. La piste n'est alors plus jamais touchee.
 //! - Une prise que plus personne ne regarde est inerte tout de suite (elle
-//!   n'ecrit que si on la demande). Pendant la lecture, elle ne quitte la
-//!   chaine qu'a l'arret : retirer un effet refait la chaine de la piste, et
-//!   peut s'entendre (la regle de `fxc_restructure`).
+//!   n'ecrit que si on la demande). Elle ne quitte la chaine qu'a l'arret de
+//!   la lecture (la regle de `fxc_restructure`).
 //! - Elle reste la derniere : un effet pose apres elle par REAPER la fait
 //!   revenir au bout.
 
@@ -31,39 +33,19 @@ pub(super) struct Taps {
     want: Vec<Tk>,
     /// Pour l'auto-test : (posees, retirees).
     pub count: (u32, u32),
-    refused: bool,
+    /// Les pistes dont le texte n'est pas revenu entier.
+    refused: Vec<Tk>,
 }
 
-/// Ce qu'il faut faire de la chaine d'une piste regardee : ses prises, sa
-/// longueur entiere.
-#[derive(Debug, PartialEq, Eq)]
-enum Fix {
-    Nothing,
-    Add,
-    /// Oter celles-ci (de la derniere a la premiere), puis en poser une si
-    /// `true`.
-    Remove(Vec<usize>, bool),
+/// Une seule prise, au bout d'une chaine de `n` effets.
+fn right(at: &[usize], n: usize) -> bool {
+    at.len() == 1 && at[0] + 1 == n
 }
 
-fn fix(at: &[usize], n: usize) -> Fix {
-    match at.split_last() {
-        None => Fix::Add,
-        // Celle du bout reste, les autres partent.
-        Some((l, rest)) if l + 1 == n => {
-            if rest.is_empty() {
-                Fix::Nothing
-            } else {
-                Fix::Remove(rest.iter().rev().copied().collect(), false)
-            }
-        }
-        Some(_) => Fix::Remove(at.iter().rev().copied().collect(), true),
-    }
-}
-
-/// Oter ces prises deplace-t-il un autre effet ? (`at` : de la derniere a la
-/// premiere.)
+/// Une de ces prises a-t-elle un autre effet derriere elle ? L'oter le
+/// deplacerait.
 fn inside(at: &[usize], n: usize) -> bool {
-    at.iter().enumerate().any(|(k, i)| i + k + 1 != n)
+    at.first().is_some_and(|i| i + at.len() != n)
 }
 
 impl App {
@@ -137,44 +119,34 @@ impl App {
             return;
         }
         let (at, n) = r.taps(k);
-        let add = match fix(&at, n) {
-            Fix::Nothing => return,
-            Fix::Add => true,
-            Fix::Remove(at, add) => {
-                self.scp_untap(k, &at, n);
-                add
-            }
-        };
-        if !add {
+        if right(&at, n) || self.scp.tap.refused.contains(&k) {
             return;
         }
         super::install_jsfx(&r, &self.host);
-        let t = &mut self.scp.tap;
-        if r.tap_add(k).is_some() {
+        if self.scp_tap_put(k, &at, n, true) {
+            let t = &mut self.scp.tap;
             t.used = true;
             t.count.0 += 1;
             if !t.held.contains(&k) {
                 t.held.push(k);
             }
-        } else if !std::mem::replace(&mut t.refused, true) {
-            self.host
-                .error("Scope : la prise n'a pas pu etre posee (cp_scope_tap.jsfx)");
         }
     }
 
-    /// Retire ces prises (`at` : de la derniere a la premiere). Une prise au
-    /// milieu de la chaine (une annulation, un effet pose apres elle) :
-    /// l'enlever decale les effets d'apres, donc les liens de la WorkStation
-    /// se recalent.
-    fn scp_untap(&mut self, k: Tk, at: &[usize], n: usize) {
+    /// Une prise au bout, ou aucune. Celle du milieu de la chaine (une
+    /// annulation, un effet pose apres elle) : l'enlever decale les effets
+    /// d'apres, donc les liens de la WorkStation se recalent.
+    fn scp_tap_put(&mut self, k: Tk, at: &[usize], n: usize, on: bool) -> bool {
         let snap = inside(at, n).then(|| self.fxc_snapshot_links(k));
-        for &i in at {
-            self.r.xc_fx_delete(k, i);
-            self.scp.tap.count.1 += 1;
+        if let Err(why) = self.r.tap_put(k, on) {
+            self.scp.tap.refused.push(k);
+            self.host.error(&format!("Scope : {why}"));
+            return false;
         }
         if let Some(s) = snap {
             self.fxc_repair_links(k, &s);
         }
+        true
     }
 
     /// Les prises que plus personne ne regarde.
@@ -188,15 +160,19 @@ impl App {
             if want.contains(&k) {
                 continue;
             }
-            let (mut at, n) = r.taps(k);
+            let (at, n) = r.taps(k);
             if at.is_empty() {
                 continue;
             }
             found = true;
+            if self.scp.tap.refused.contains(&k) {
+                continue;
+            }
             if still {
-                at.reverse();
-                self.scp_untap(k, &at, n);
-                self.scp.tap.held.retain(|h| *h != k);
+                if self.scp_tap_put(k, &at, n, false) {
+                    self.scp.tap.count.1 += 1;
+                    self.scp.tap.held.retain(|h| *h != k);
+                }
             } else {
                 late = true;
             }
@@ -214,10 +190,9 @@ impl App {
     /// Le module s'en va : rien de lui ne reste dans le projet.
     pub(super) fn scp_taps_stop(&mut self) {
         for k in std::mem::take(&mut self.scp.tap.held) {
-            let (mut at, n) = self.r.taps(k);
-            at.reverse();
+            let (at, n) = self.r.taps(k);
             if !at.is_empty() {
-                self.scp_untap(k, &at, n);
+                self.scp_tap_put(k, &at, n, false);
             }
         }
     }
@@ -229,21 +204,20 @@ mod tests {
 
     #[test]
     fn la_prise_reste_une_et_au_bout() {
-        assert_eq!(fix(&[], 0), Fix::Add);
-        assert_eq!(fix(&[], 4), Fix::Add);
-        assert_eq!(fix(&[4], 5), Fix::Nothing);
-        // Deux prises (une piste degelee, une annulation) : celle du bout
-        // reste.
-        assert_eq!(fix(&[1, 3, 4], 5), Fix::Remove(vec![3, 1], false));
-        // Un effet pose apres elle : elle repart au bout.
-        assert_eq!(fix(&[2], 5), Fix::Remove(vec![2], true));
+        assert!(right(&[0], 1) && right(&[4], 5));
+        // Deux prises (une piste degelee, une annulation), un effet pose
+        // apres elle : a refaire.
+        for at in [&[][..], &[3, 4], &[2]] {
+            assert!(!right(at, 5));
+        }
     }
 
     #[test]
     fn oter_celle_du_bout_ne_deplace_personne() {
+        assert!(!inside(&[], 5));
         assert!(!inside(&[4], 5));
-        assert!(!inside(&[4, 3], 5));
+        assert!(!inside(&[3, 4], 5));
         assert!(inside(&[3], 5));
-        assert!(inside(&[4, 1], 5));
+        assert!(inside(&[1, 4], 5));
     }
 }

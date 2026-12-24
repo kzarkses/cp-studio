@@ -9,12 +9,14 @@
 
 use std::time::Instant;
 
+use cp_sys::fxtap::chain_watch;
 use cp_sys::reaper::Reaper;
 
 use super::SelfTest;
 
 /// Le ton de l'essai (`selftest_session_wav`) : une sinusoide a 0,4.
 const TONE: f64 = 0.4 * std::f64::consts::FRAC_1_SQRT_2;
+const EQ3: &str = "JS:CP FX Constellation/CP_FC_EQ3.jsfx";
 const PLAY: i32 = 1007;
 const STOP: i32 = 1016;
 const UNDO: i32 = 40029;
@@ -184,7 +186,10 @@ impl SelfTest {
                 );
                 r.set_track_value(&g, "B_MUTE", 0.0);
                 r.set_track_value(&g, "D_VOL", 1.0);
-                let k = r.track_fx_add(&g, "JS:CP FX Constellation/CP_FC_EQ3.jsfx");
+                // Comme nos vues le font : elles savent qu'une prise est la.
+                chain_watch(true);
+                let k = r.track_fx_add(&g, EQ3);
+                chain_watch(false);
                 let st = fx(r);
                 self.say(
                     k == Some(0) && has(&st, &["taps=1", "last=1", "raw=2", "seen=1"]),
@@ -201,14 +206,18 @@ impl SelfTest {
                 );
                 ask(r, "eq");
                 r.main_on_command(STOP);
+                // Comme REAPER le fait : apres la prise.
+                let k = r.track_fx_add(&g, EQ3);
+                self.say(k == Some(2), format!("Scope : un effet apres elle ({k:?})"));
                 r.set_track_name(&g, "CPS scope B");
                 r.undo_point("CPS rename");
             }
             8 => {
                 let st = fx(r);
                 self.say(
-                    field(&st, "undo") == "CPS_rename",
-                    format!("Scope : le dernier pas est le geste, pas la prise ; {st}"),
+                    field(&st, "undo") == "CPS_rename"
+                        && has(&st, &["taps=1", "last=1", "raw=3", "seen=2"]),
+                    format!("Scope : la prise revient au bout, le dernier pas est le geste ; {st}"),
                 );
                 r.main_on_command(UNDO);
             }
@@ -259,7 +268,7 @@ impl SelfTest {
                 let st = fx(r);
                 self.say(
                     has(&ask(r, "state"), &["open=0"])
-                        && has(&st, &["taps=0", "raw=1"])
+                        && has(&st, &["taps=0", "raw=2"])
                         && field(&st, "undo") == "CPS_rename",
                     format!("Scope : fermee, la prise est partie sans pas d'annulation ; {st}"),
                 );
@@ -281,6 +290,11 @@ impl SelfTest {
                     name_of(r, &g) == "CPS scope B",
                     "Scope : Refaire apres la pose rend le geste".into(),
                 );
+                // Un effet qui tourne et un effet hors ligne, chacun son
+                // reglage : retirer la prise ne perd ni l'un ni l'autre.
+                r.set_track_fx_param(&g, 0, 0, 3.0);
+                r.set_track_fx_param(&g, 1, 0, -5.0);
+                r.track_fx_offline(&g, 1, true);
                 ask(r, "close");
             }
             _ => {
@@ -288,6 +302,12 @@ impl SelfTest {
                 self.say(
                     has(&st, &["taps=0"]),
                     format!("Scope : rien ne reste sur la piste ; {st}"),
+                );
+                r.track_fx_offline(&g, 1, false);
+                let v = [0, 1].map(|k| r.track_fx_param(&g, k, 0).unwrap_or(0.0));
+                self.say(
+                    v == [3.0, -5.0],
+                    format!("Scope : les reglages sont restes, hors ligne aussi ({v:?})"),
                 );
                 r.delete_track(&g);
                 return true;

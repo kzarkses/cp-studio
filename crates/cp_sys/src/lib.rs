@@ -60,6 +60,7 @@ pub mod setup;
 pub mod shell;
 pub mod shm;
 pub mod tab;
+mod taptext;
 pub mod theme;
 pub mod tracks;
 pub mod transport;
