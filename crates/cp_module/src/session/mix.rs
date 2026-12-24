@@ -1,6 +1,6 @@
 //! La tranche de mixage de la Session, ses gestes dans REAPER : les effets
 //! (ouvrir, contourner, retirer, deplacer, copier), les envois (le panneau,
-//! le menu), le sidechain porte sur un effet, le solo et le fader.
+//! le menu), le solo et le fader. L'ecoute d'une autre piste est dans `key`.
 //!
 //! Une rangee d'effet de la tranche n'est pas sa place dans la chaine : les
 //! effets du systeme (en tete d'une piste de la WorkStation : le clavier, le
@@ -28,17 +28,13 @@ impl App {
 
     /// La vraie place, dans la chaine, de l'effet montre `shown`.
     pub(super) fn ses_real_fx(&self, col: usize, shown: usize) -> Option<usize> {
-        self.ses
-            .strip_fx
-            .get(col)
-            .and_then(|m| m.get(shown))
-            .copied()
+        self.dev_now(col, shown).map(|(_, d)| d.fx)
     }
 
     /// La place d'arrivee dans la chaine de la colonne (`n` effets) : avant
     /// l'effet montre `at`, ou juste apres le dernier montre (aucun : a la
     /// fin). Les effets du systeme ne bougent pas.
-    fn ses_real_slot(&self, col: usize, at: Option<usize>, n: usize) -> usize {
+    pub(super) fn ses_real_slot(&self, col: usize, at: Option<usize>, n: usize) -> usize {
         let map = self.ses.strip_fx.get(col);
         match at {
             Some(k) => map.and_then(|m| m.get(k)).copied().unwrap_or(n),
@@ -73,12 +69,15 @@ impl App {
         }
     }
 
-    /// Alt+clic : retirer l'effet (un pas d'annulation).
+    /// Alt+clic : retirer l'effet, et l'envoi qu'il etait seul a ecouter (un
+    /// pas d'annulation).
     pub(super) fn ses_fx_remove(&mut self, col: usize, fx: usize) {
         let r = self.r;
         if let (Some(t), Some(k)) = (self.ses_tk(col), self.ses_real_fx(col, fx)) {
             r.xc_undo("CP Session: remove FX", || {
-                crate::fxc_soft::delete(&r, t, k)
+                if crate::fxc_soft::delete(&r, t, k) {
+                    self.ses_key_gone(col, fx);
+                }
             });
             self.ses_strips(true);
         }
@@ -107,7 +106,11 @@ impl App {
             } else {
                 "CP Session: move FX"
             },
-            || r.xc_fx_copy_to(a, k, b, slot, !copy),
+            || {
+                if r.xc_fx_copy_to(a, k, b, slot, !copy) && a != b {
+                    self.ses_key_moved(from.0, from.1, to.0, (b, slot), !copy);
+                }
+            },
         );
         self.ses_strips(true);
     }
@@ -223,9 +226,7 @@ impl App {
                     r.xc_send_set(t, k, c"D_VOL", 1.0)
                 });
             }
-            4 => {
-                r.xc_undo("CP Session: remove send", || r.xc_send_remove(t, k));
-            }
+            4 => return self.ses_send_remove(col, k),
             5 => {
                 if let Some(g) = self.ses_guid(col) {
                     r.select_only_track(&g);
@@ -235,57 +236,6 @@ impl App {
             _ => {}
         }
         self.ses_strips(false);
-    }
-
-    /// La sortie de `col` lachee sur l'effet montre `fx` de `dest` : un
-    /// envoi 1/2 -> 3/4 sans MIDI, la piste d'arrivee a 4 canaux, les
-    /// entrees 3/4 de l'effet sur ces canaux s'il en a (un pas d'annulation).
-    pub(super) fn ses_sidechain(&mut self, col: usize, dest: usize, fx: usize) {
-        let r = self.r;
-        let (Some(a), Some(b), Some(k)) = (
-            self.ses_tk(col),
-            self.ses_tk(dest),
-            self.ses_real_fx(dest, fx),
-        ) else {
-            return;
-        };
-        let name = self
-            .ses
-            .strips
-            .get(dest)
-            .and_then(|s| s.fx.get(fx))
-            .map_or_else(|| r.xc_fx_name(b, k), |f| f.0.clone());
-        let plan = route::sidechain(
-            r.xc_track_value(b, "I_NCHAN") as i32,
-            r.xc_fx_io(b, k).map(|io| io.0),
-        );
-        let made = r.xc_undo("CP Session: sidechain", || {
-            let i = r.xc_send_add(a, b)?;
-            r.xc_send_set(a, i, c"I_SRCCHAN", plan.src_chan as f64);
-            r.xc_send_set(a, i, c"I_DSTCHAN", plan.dst_chan as f64);
-            r.xc_send_set(a, i, c"I_MIDIFLAGS", plan.midi_flags as f64);
-            if let Some(n) = plan.nchan {
-                r.xc_set_track_value(b, "I_NCHAN", n as f64);
-            }
-            for &(pin, mask) in &plan.pins {
-                r.xc_fx_set_pin(b, k, false, pin, mask);
-            }
-            Some(i)
-        });
-        let to = self
-            .ses
-            .ses
-            .cols
-            .get(dest)
-            .map_or(String::new(), |c| c.track.name.clone());
-        self.ses_say(match (made, plan.hears()) {
-            (None, _) => "No send".to_string(),
-            (Some(_), true) => format!("Sidechain \u{2192} {name} ({to} 3/4)"),
-            (Some(_), false) => {
-                format!("Send \u{2192} {to} 3/4 · {name} has no sidechain input")
-            }
-        });
-        self.ses_strips(true);
     }
 
     /// Solo, comme le bouton de REAPER : en place par defaut (son reglage

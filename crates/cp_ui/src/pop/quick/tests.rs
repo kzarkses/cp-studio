@@ -104,6 +104,7 @@ fn data() -> QuickData {
         fav: false,
         rolls: true,
         kinds: 7,
+        hears: false,
         hay: format!("{name} {}", FAMS[fam as usize]).to_lowercase(),
     };
     let third = |id: u32, name: &str, vendor: u16, ty: u16| {
@@ -121,6 +122,7 @@ fn data() -> QuickData {
             fav: false,
             rolls: true,
             kinds: 6,
+            hears: false,
             hay: format!("{name} {v} {t}").to_lowercase(),
         }
     };
@@ -484,6 +486,7 @@ fn thousands_of_effects_open_and_scroll_at_once() {
             fav: k % 500 == 0,
             rolls: true,
             kinds: 6,
+            hears: false,
         });
     }
     let mut t = text();

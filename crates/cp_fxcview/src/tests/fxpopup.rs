@@ -113,6 +113,7 @@ fn mock() -> QuickData {
             fav: false,
             rolls: true,
             kinds: ours_mask(n),
+            hears: false,
             hay: format!("{n} {}", FAMS[*f as usize]).to_lowercase(),
         })
         .collect();
@@ -133,6 +134,7 @@ fn mock() -> QuickData {
             fav: false,
             rolls: true,
             kinds: cp_fxc::rollfx::THIRD,
+            hears: false,
             hay: format!("{n} {v} {}", types[*t]).to_lowercase(),
         });
     }

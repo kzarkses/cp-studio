@@ -1,6 +1,7 @@
 //! Les envois d'une tranche, purs : ce que le panneau d'un envoi propose
-//! (ses canaux, son mode) et le plan d'un sidechain. Le module l'applique
-//! dans REAPER (`I_SRCCHAN`, `I_DSTCHAN`, `I_NCHAN`, les broches).
+//! (ses canaux, son mode), et ou brancher une piste qu'un effet va ecouter
+//! ([`key_plan`]). Le module l'applique dans REAPER (`I_SRCCHAN`,
+//! `I_DSTCHAN`, `I_NCHAN`, `C_MAINSEND_NCH`, les broches).
 
 use std::ffi::CStr;
 
@@ -85,46 +86,166 @@ pub fn nchan_for(dest_nchan: i32, dst: i32) -> Option<i32> {
     (dest_nchan < need).then_some(need.min(128))
 }
 
-/// Le plan d'un sidechain : un envoi de la source (ses canaux 1/2) vers les
-/// canaux 3/4 de la destination, sans MIDI.
+/// Un envoi qui arrive sur la piste qui ecoute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Arrive {
+    /// Son rang chez la source qu'on branche ; aucun : il vient d'ailleurs.
+    pub mine: Option<usize>,
+    /// `I_SRCCHAN`, `I_DSTCHAN`.
+    pub src: i32,
+    pub dst: i32,
+    pub mute: bool,
+}
+
+/// La paire laterale ou arrive un envoi (2 : 3/4, 4 : 5/6...) ; aucune : il
+/// s'entend (1/2) ou ne porte pas de son.
+pub fn side_pair(src: i32, dst: i32) -> Option<i32> {
+    let p = (dst & 1023) & !1;
+    (src >= 0 && dst >= 0 && p >= 2).then_some(p)
+}
+
+/// Le bit d'une paire (0 : 1/2, 2 : 3/4...) dans un ensemble de paires.
+pub fn pair_bit(pair: i32) -> u32 {
+    1u32.checked_shl((pair.max(0) / 2) as u32).unwrap_or(0)
+}
+
+/// Les paires que touchent des broches (un masque de canaux chacune).
+pub fn pairs_of(masks: impl IntoIterator<Item = u64>) -> u32 {
+    masks.into_iter().fold(0, |a, m| {
+        (0..32).fold(a, |a, k| a | if m >> (2 * k) & 3 != 0 { 1 << k } else { 0 })
+    })
+}
+
+/// Ce que la piste qui ecoute est deja.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Room {
+    /// `I_NCHAN`.
+    pub nchan: i32,
+    /// `B_MAINSEND` ; `C_MAINSEND_NCH` (0 : tous ses canaux).
+    pub main: bool,
+    pub main_n: i32,
+    pub arrives: Vec<Arrive>,
+    /// Les paires qu'un effet d'avant remplit (ses sorties) : on n'y arrive
+    /// jamais.
+    pub filled: u32,
+    /// Celles qu'un autre effet ecoute : on les laisse tant qu'il en reste.
+    pub heard: u32,
+}
+
+/// Le plan d'une ecoute : la piste source arrive sur une paire a elle de la
+/// piste qui ecoute, sans se meler a son son ni a celui d'une autre source.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Sidechain {
-    /// `I_SRCCHAN` : la paire 1/2 de la source.
-    pub src_chan: i32,
-    /// `I_DSTCHAN` : la paire 3/4 de la destination.
-    pub dst_chan: i32,
-    /// `I_MIDIFLAGS` : 31, l'envoi MIDI coupe (un sidechain vers un synthe
-    /// ne doit pas le faire jouer).
-    pub midi_flags: i32,
-    /// Les canaux a poser sur la destination (`None` : elle en a deja 4).
+pub struct KeyPlan {
+    /// La paire : 2 pour 3/4 (`I_DSTCHAN`).
+    pub pair: i32,
+    /// L'envoi deja la, reutilise (son rang chez la source).
+    pub reuse: Option<usize>,
+    /// Les canaux a poser sur la piste (`None` : elle en a assez).
     pub nchan: Option<i32>,
-    /// Les broches d'entree de l'effet vise et leurs canaux : la 3 et la 4
-    /// (indices 2 et 3) sur les canaux 3 et 4. Vide quand l'effet n'a pas
-    /// d'entree laterale (moins de 4 entrees) ou qu'aucun n'est vise.
-    pub pins: Vec<(usize, u64)>,
+    /// `C_MAINSEND_NCH` a poser : ce qui va au dossier ou au master s'arrete
+    /// avant la paire (sinon la source s'y entendrait).
+    pub main: Option<i32>,
 }
 
-impl Sidechain {
-    /// L'effet vise a-t-il une entree laterale ?
-    pub fn hears(&self) -> bool {
-        !self.pins.is_empty()
+/// Un envoi neuf qui ne s'entend pas : `I_SRCCHAN` (1/2), `I_MIDIFLAGS` (pas
+/// de MIDI : il ferait jouer un synthe), `I_SENDMODE` (apres les effets,
+/// avant le fader : baisser la source ne change pas ce qu'on ecoute).
+pub const KEY_SRC: i32 = 0;
+pub const KEY_MIDI: i32 = 31;
+pub const KEY_MODE: i32 = 3;
+
+impl KeyPlan {
+    /// Les broches de l'effet (la 3 et la 4) et leurs canaux.
+    pub fn pins(&self) -> [(usize, u64); 2] {
+        pins_on(self.pair)
     }
 }
 
-/// Le plan : `dest_nchan` les canaux de la destination, `fx_inputs` les
-/// entrees de l'effet vise (`TrackFX_GetIOSize`), s'il y en a un.
-pub fn sidechain(dest_nchan: i32, fx_inputs: Option<i32>) -> Sidechain {
-    let dst_chan = 2;
-    Sidechain {
-        src_chan: 0,
-        dst_chan,
-        midi_flags: 31,
-        nchan: nchan_for(dest_nchan, dst_chan),
-        pins: match fx_inputs {
-            Some(n) if n >= 4 => vec![(2, 1 << 2), (3, 1 << 3)],
-            _ => Vec::new(),
-        },
+/// Les broches 3 et 4 d'un effet sur la paire `pair`.
+pub fn pins_on(pair: i32) -> [(usize, u64); 2] {
+    let bit = |c: i32| 1u64.checked_shl(c as u32).unwrap_or(0);
+    [(2, bit(pair)), (3, bit(pair + 1))]
+}
+
+/// Ou brancher la source : la paire ou elle arrive deja, sinon la premiere
+/// libre. Rien : la piste n'a plus un canal a donner (64).
+pub fn key_plan(room: &Room) -> Option<KeyPlan> {
+    let ours = room.arrives.iter().find_map(|a| {
+        let p = side_pair(a.src, a.dst)?;
+        let clean = !a.mute && a.src == KEY_SRC && a.dst == p;
+        (clean && a.mine.is_some()).then_some((p, a.mine))
+    });
+    let taken = room
+        .arrives
+        .iter()
+        .filter_map(|a| side_pair(a.src, a.dst))
+        .fold(room.filled, |t, p| t | pair_bit(p));
+    let free = |no: u32| (1..32).map(|k| 2 * k).find(|p| no & pair_bit(*p) == 0);
+    let (pair, reuse) = match ours {
+        Some(o) => o,
+        None => (free(taken | room.heard).or_else(|| free(taken))?, None),
+    };
+    Some(KeyPlan {
+        pair,
+        reuse,
+        nchan: nchan_for(room.nchan, pair),
+        main: (room.main && (room.main_n == 0 || room.main_n > pair)).then_some(pair),
+    })
+}
+
+/// Pour chaque piste de `cols`, les autres pistes de `cols` ou son signal
+/// arrive, de pres ou de loin (`edges` : envois et dossiers, de la source a
+/// l'arrivee). Les rangs rendus sont ceux de `cols`.
+pub fn feeds(cols: &[Option<usize>], edges: &[(usize, usize)]) -> Vec<Vec<usize>> {
+    let n = edges
+        .iter()
+        .map(|e| e.0.max(e.1) + 1)
+        .chain(cols.iter().flatten().map(|c| c + 1))
+        .max()
+        .unwrap_or(0);
+    let mut out = vec![Vec::new(); n];
+    for &(a, b) in edges {
+        out[a].push(b);
     }
+    cols.iter()
+        .map(|c| {
+            let Some(c) = *c else { return Vec::new() };
+            let mut seen = vec![false; n];
+            let mut todo = vec![c];
+            while let Some(a) = todo.pop() {
+                for &b in &out[a] {
+                    if !std::mem::replace(&mut seen[b], true) {
+                        todo.push(b);
+                    }
+                }
+            }
+            cols.iter()
+                .enumerate()
+                .filter(|(_, d)| d.is_some_and(|d| d != c && seen[d]))
+                .map(|(k, _)| k)
+                .collect()
+        })
+        .collect()
+}
+
+/// Le parent de chaque piste, lu des `I_FOLDERDEPTH` dans l'ordre du projet.
+pub fn parents(depth: &[i32]) -> Vec<Option<usize>> {
+    let mut stack: Vec<usize> = Vec::new();
+    depth
+        .iter()
+        .enumerate()
+        .map(|(i, &d)| {
+            let up = stack.last().copied();
+            if d > 0 {
+                stack.push(i);
+            } else {
+                for _ in 0..d.unsigned_abs() {
+                    stack.pop();
+                }
+            }
+            up
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -409,27 +530,126 @@ mod tests {
         assert_eq!((e.set[0].1, e.done), (0.0, false));
     }
 
+    fn stereo() -> Room {
+        Room {
+            nchan: 2,
+            main: true,
+            ..Room::default()
+        }
+    }
+
+    fn at(mine: Option<usize>, dst: i32) -> Arrive {
+        Arrive {
+            mine,
+            src: 0,
+            dst,
+            mute: false,
+        }
+    }
+
     #[test]
-    fn le_plan_d_un_sidechain() {
-        // Une piste stereo et un compresseur a entree laterale : 4 canaux,
-        // les broches 3/4 sur les canaux 3/4, l'envoi 1/2 -> 3/4 sans MIDI.
-        let p = sidechain(2, Some(4));
-        assert_eq!(p.src_chan, 0);
-        assert_eq!(p.dst_chan, 2);
-        assert_eq!(dst_label(p.dst_chan), "3/4");
-        assert_eq!(p.midi_flags & 31, 31);
-        assert_eq!(p.nchan, Some(4));
-        assert_eq!(p.pins, vec![(2, 0b0100), (3, 0b1000)]);
-        assert!(p.hears());
-        // Deja 4 canaux (ou plus) : rien a changer.
-        assert_eq!(sidechain(4, Some(4)).nchan, None);
-        assert_eq!(sidechain(8, Some(6)).nchan, None);
-        // Un egaliseur stereo : l'envoi seul, aucune broche.
-        let p = sidechain(2, Some(2));
-        assert!(p.pins.is_empty() && !p.hears());
-        assert_eq!(p.nchan, Some(4));
-        // Pas d'effet vise (lache sur la tranche) : l'envoi 3/4 seul.
-        assert!(sidechain(2, None).pins.is_empty());
+    fn une_ecoute_prend_une_paire_a_elle() {
+        // Une piste stereo : 3/4, quatre canaux, et rien de tout cela ne part
+        // vers le dossier.
+        let p = key_plan(&stereo()).unwrap();
+        assert_eq!(
+            p,
+            KeyPlan {
+                pair: 2,
+                reuse: None,
+                nchan: Some(4),
+                main: Some(2)
+            }
+        );
+        assert_eq!(p.pins(), [(2, 0b0100), (3, 0b1000)]);
+        assert_eq!(dst_label(p.pair), "3/4");
+        // Une autre source est en 3/4 : la suivante va en 5/6, et le dossier
+        // ne recoit toujours que 1/2.
+        let mut room = Room {
+            nchan: 4,
+            main_n: 2,
+            arrives: vec![at(None, 2)],
+            ..stereo()
+        };
+        let p = key_plan(&room).unwrap();
+        assert_eq!((p.pair, p.nchan, p.main), (4, Some(6), None));
+        assert_eq!(p.pins(), [(2, 1 << 4), (3, 1 << 5)]);
+        // La meme source envoie deja en 5/6 : le meme envoi sert, meme si un
+        // autre effet l'ecoute.
+        room.arrives.push(at(Some(3), 4));
+        room.nchan = 6;
+        room.heard = pair_bit(4);
+        let p = key_plan(&room).unwrap();
+        assert_eq!((p.pair, p.reuse, p.nchan), (4, Some(3), None));
+        // Coupe, ou d'un seul canal : il ne sert pas.
+        room.arrives[1].mute = true;
+        assert_eq!(key_plan(&room).unwrap().pair, 6);
+        room.arrives[1] = Arrive {
+            src: 1024,
+            ..at(Some(3), 4)
+        };
+        assert_eq!(key_plan(&room).unwrap().pair, 6);
+        // Son envoi audible (1/2) n'est pas une ecoute.
+        let room = Room {
+            arrives: vec![at(Some(0), 0)],
+            ..stereo()
+        };
+        assert_eq!(key_plan(&room).unwrap().reuse, None);
+    }
+
+    #[test]
+    fn une_paire_occupee_se_laisse() {
+        // Un effet d'avant remplit 3/4 ; un autre ecoute 5/6 : 7/8.
+        let room = Room {
+            nchan: 8,
+            main: false,
+            filled: pairs_of([0b11, 0b1100]),
+            heard: pairs_of([1 << 4, 1 << 5]),
+            ..Room::default()
+        };
+        let p = key_plan(&room).unwrap();
+        assert_eq!((p.pair, p.nchan, p.main), (6, None, None));
+        // Tout est ecoute : une paire que personne ne remplit suffit.
+        let room = Room {
+            heard: u32::MAX,
+            ..stereo()
+        };
+        assert_eq!(key_plan(&room).unwrap().pair, 2);
+        // Tout est rempli : non.
+        let room = Room {
+            filled: u32::MAX,
+            ..stereo()
+        };
+        assert_eq!(key_plan(&room), None);
+        // Un dossier a qui l'on donnait quatre canaux en garde quatre quand
+        // la source arrive en 5/6.
+        let room = Room {
+            nchan: 4,
+            main_n: 4,
+            arrives: vec![at(None, 2)],
+            ..stereo()
+        };
+        assert_eq!(key_plan(&room).unwrap().main, None);
+    }
+
+    #[test]
+    fn qui_arrive_ou() {
+        assert_eq!(side_pair(0, 2), Some(2));
+        assert_eq!(side_pair(0, 1024 + 5), Some(4));
+        assert_eq!(side_pair(0, 0), None);
+        assert_eq!(side_pair(-1, 2), None);
+        assert_eq!(pairs_of([0b0001, 0b1000]), 0b11);
+        // 0 dossier (1, 2) ; 3 seule ; 1 -> 3 par un envoi.
+        assert_eq!(parents(&[1, 0, -1, 0]), [None, Some(0), Some(0), None]);
+        let edges = [(1, 0), (2, 0), (1, 3)];
+        let cols = [Some(0), Some(1), None, Some(3), Some(2)];
+        let f = feeds(&cols, &edges);
+        assert_eq!(f[1], [0, 3]);
+        assert_eq!(f[4], [0]);
+        assert!(f[0].is_empty() && f[2].is_empty() && f[3].is_empty());
+        // De loin, et une boucle ne bloque pas.
+        let f = feeds(&[Some(0), Some(2)], &[(0, 1), (1, 2), (2, 1)]);
+        assert_eq!(f, [vec![1], vec![]]);
     }
 
     #[test]

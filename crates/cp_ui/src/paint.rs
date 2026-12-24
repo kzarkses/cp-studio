@@ -3,6 +3,7 @@
 //! quatre coins par le rasteriseur. Le chemin general tramait toute la
 //! surface d'une carte (26 ms par image dans FX Constellation, 2026-11-25).
 
+use cp_gfx::path::Path;
 use cp_gfx::{Canvas, Color};
 
 /// Un rectangle arrondi plein.
@@ -68,6 +69,92 @@ pub fn rline(cv: &mut Canvas<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, t: f32
             cv.stroke_round_rect(x0, y0, x1 - x0, y1 - y0, r, t, c);
         }
         cv.pop_clip();
+    }
+}
+
+/// Le point d'un bouton rond pour la valeur `v` (270 degres, l'ecart en
+/// bas).
+fn dial_pt(cx: f32, cy: f32, r: f32, v: f64) -> (f32, f32) {
+    let a = (-135.0 + 270.0 * v.clamp(0.0, 1.0)) as f32 * std::f32::consts::PI / 180.0;
+    (cx + r * a.sin(), cy - r * a.cos())
+}
+
+/// L'arc d'un bouton rond, de `v0` a `v1` (0..1), epais de `w`, les bouts
+/// ronds. Un seul polygone : ni recouvrement, ni trait a tramer.
+pub fn arc(cv: &mut Canvas<'_>, cx: f32, cy: f32, r: f32, v0: f64, v1: f64, w: f32, c: Color) {
+    let (a, b) = (v0.min(v1).max(0.0), v0.max(v1).min(1.0));
+    if b - a < 4e-3 || c.a == 0 {
+        return;
+    }
+    let n = ((b - a) * (r as f64).max(8.0) * 1.5)
+        .ceil()
+        .clamp(4.0, 96.0) as usize;
+    let (ro, ri) = (r + w * 0.5, (r - w * 0.5).max(0.0));
+    let ang = |v: f64| (-135.0 + 270.0 * v) as f32 * std::f32::consts::PI / 180.0;
+    let mut p = Path::new();
+    let (x, y) = dial_pt(cx, cy, ro, a);
+    p.move_to(x, y);
+    for i in 1..=n {
+        let (x, y) = dial_pt(cx, cy, ro, a + (b - a) * i as f64 / n as f64);
+        p.line_to(x, y);
+    }
+    // Un bout rond : un demi-cercle du bord exterieur au bord interieur,
+    // bombe dans le sens `s` de la course.
+    let cap = |p: &mut Path, v: f64, out: bool| {
+        let t = ang(v);
+        let (rx, ry) = (t.sin(), -t.cos());
+        let (tx, ty) = (t.cos(), t.sin());
+        let s = if out { 1.0 } else { -1.0 };
+        let (mx, my) = (cx + r * rx, cy + r * ry);
+        for k in 1..6 {
+            let g = k as f32 / 6.0 * std::f32::consts::PI;
+            let (u, w2) = (g.cos() * s, g.sin() * s);
+            p.line_to(
+                mx + w * 0.5 * (rx * u + tx * w2),
+                my + w * 0.5 * (ry * u + ty * w2),
+            );
+        }
+    };
+    cap(&mut p, b, true);
+    for i in (0..=n).rev() {
+        let (x, y) = dial_pt(cx, cy, ri, a + (b - a) * i as f64 / n as f64);
+        p.line_to(x, y);
+    }
+    cap(&mut p, a, false);
+    p.close();
+    cv.fill_path(&p, c);
+}
+
+/// Un petit bouton rond : sa piste, son arc, ce qu'une autre piste en fait,
+/// son chapeau et son aiguille (la maquette `SideChain.dc.html`).
+#[derive(Clone, Copy, Debug)]
+pub struct Dial {
+    /// La valeur, d'ou part l'arc (0, ou 0.5 pour un bouton a deux cotes).
+    pub v: f64,
+    pub from: f64,
+    /// Jusqu'ou une autre piste le pousse, et sa couleur.
+    pub to: Option<(f64, Color)>,
+    /// L'epaisseur de l'arc sur la grille de 42 de la maquette.
+    pub weight: f32,
+    pub track: Color,
+    pub arc: Color,
+    pub cap: Color,
+    pub hand: Color,
+}
+
+impl Dial {
+    /// Dessine le bouton dans un carre de `d` px centre en (cx, cy).
+    pub fn draw(&self, cv: &mut Canvas<'_>, cx: f32, cy: f32, d: f32) {
+        let k = d / 42.0;
+        let (r, w) = (16.0 * k, self.weight * k);
+        arc(cv, cx, cy, r, 0.0, 1.0, w, self.track);
+        arc(cv, cx, cy, r, self.from, self.v, w, self.arc);
+        if let Some((to, c)) = self.to {
+            arc(cv, cx, cy, r, self.v, to, w, c);
+        }
+        cv.fill_circle(cx, cy, 9.5 * k, self.cap);
+        let (x, y) = dial_pt(cx, cy, 9.0 * k, self.v);
+        cv.line(cx, cy, x, y, (2.6 * k).max(1.2), self.hand);
     }
 }
 

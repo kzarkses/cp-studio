@@ -136,6 +136,7 @@ pub(crate) fn quick_data(cat: &Catalog, st: &Store) -> QuickData {
             fav: st.is_fav(cat, i),
             rolls: true,
             kinds: kinds_of(st, p),
+            hears: cp_fxc::house::Kind::of_name(h.name).is_some_and(cp_fxc::key::hears),
             hay: p.haystack().to_string(),
         });
     }
@@ -187,6 +188,7 @@ pub(crate) fn quick_data(cat: &Catalog, st: &Store) -> QuickData {
             fav: st.is_fav(cat, i),
             rolls: p.kind != Kind::Chain && !p.instrument,
             kinds: kinds_of(st, p),
+            hears: false,
             hay: p.haystack().to_string(),
         });
     }
@@ -333,6 +335,24 @@ impl App {
     pub(crate) fn fx_quick_data(&mut self) -> QuickData {
         self.fxb_load();
         quick_data(&self.fxb.cat, &self.fxb.st)
+    }
+
+    /// Ce que montre le menu d'ajout de la Session : le meme catalogue, nos
+    /// effets sous leur nom de tranche, l'oreille sur ceux qui savent ecouter
+    /// une autre piste (les tiers : ceux qu'on a deja vus en avoir une).
+    pub(crate) fn fx_shelf_data(&mut self) -> QuickData {
+        let mut d = self.fx_quick_data();
+        let ears = self.ses_ears();
+        for it in &mut d.items {
+            if it.ours {
+                if let Some(k) = cp_fxc::house::Kind::of_name(&it.name) {
+                    it.name = cp_sessionview::dev::nick(k).to_string();
+                }
+            } else if let Some(i) = quick_plugin(&self.fxb.cat, it.id) {
+                it.hears = ears.contains(&self.fxb.cat.plugins[i].name);
+            }
+        }
+        d
     }
 
     /// Le choix du menu rapide, pour la piste `guid` : l'effet pose au bout

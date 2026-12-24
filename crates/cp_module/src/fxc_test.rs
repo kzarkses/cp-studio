@@ -1768,17 +1768,20 @@ impl App {
             snaps.push(now);
         }
         // Le retour : le caractere, le lot, les reglages.
-        let same = |a: &App, i: usize| {
+        // Une forme nee d'un tirage reste ; le reste se compare comme ROLL le
+        // fait lui-meme.
+        let off = |a: &App, i: usize| -> Option<String> {
+            let e = a.fxc.hist.get(&track)?.entries.get(i)?;
             let loose = a.fxc_roll_loose();
-            let s = a.fxc_roll_snap(None);
-            let far = |k: &String, v: &f64| {
-                !loose.contains(k) && s.vals.get(k).is_none_or(|x| (x - v).abs() > 2e-3)
+            let now = cp_fxc::rollall::Snap {
+                vals: a.fxc_roll_snap(None).vals,
+                ..e.snap.clone()
             };
-            let want = a.fxc.hist.get(&track).and_then(|h| h.entries.get(i));
-            want.is_some_and(|e| !e.snap.vals.iter().any(|(k, v)| far(k, v)))
+            rollear::differs(&now, &e.snap, &|k| loose.contains(k))
         };
         let last = tiles(self);
         let mut pre = None;
+        let mut why = Vec::new();
         for (i, k, n) in [
             (1, RollKind::Musical, 0),
             (3, RollKind::Apocalypse, 3),
@@ -1792,7 +1795,11 @@ impl App {
             let at = format!("back{i}_{n}");
             out.push((format!("{at}_kind"), self.fxc.roll.kind() == k));
             out.push((format!("{at}_fx"), tiles(self).len() == n && mine(self)));
-            out.push((format!("{at}_vals"), same(self, i)));
+            let d = off(self, i);
+            out.push((format!("{at}_vals"), d.is_none()));
+            if let Some(d) = d {
+                why.push(format!("{at}:{d}").replace(' ', "_"));
+            }
         }
         out.push(("back_new".into(), tiles(self) != last));
         // Un seul Ctrl+Z : tout ce que le retour a remis repart.
@@ -1823,7 +1830,7 @@ impl App {
         let ok = out.iter().all(|o| o.1);
         let bad: Vec<&str> = out.iter().filter(|o| !o.1).map(|o| o.0.as_str()).collect();
         format!(
-            "kinds {} checks={} bad={} ms={ms:.0} far={}",
+            "kinds {} checks={} bad={} ms={ms:.0} why={} far={}",
             if ok { "OK" } else { "FAIL" },
             out.len(),
             if bad.is_empty() {
@@ -1831,6 +1838,7 @@ impl App {
             } else {
                 bad.join(",")
             },
+            why.join(","),
             far.map_or("-".into(), |d| d.replace(' ', "_")),
         )
     }
