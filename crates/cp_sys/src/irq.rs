@@ -493,6 +493,22 @@ mod tests {
         assert!(set_policy(r"PCI\VEN_0000&DEV_0000\nope", Policy::on(1)).is_err());
     }
 
+    /// Ecrit pour de vrai, relit, rend. Droits d'administrateur, et le
+    /// controleur a essayer dans `CP_IRQ_TEST` :
+    /// `cargo test -p cp_sys -- --ignored a_real_policy`.
+    #[test]
+    #[ignore = "ecrit dans le registre de ce PC (administrateur)"]
+    fn a_real_policy_is_written_and_given_back() {
+        let id = std::env::var("CP_IRQ_TEST").expect("CP_IRQ_TEST");
+        let was = policy(&id);
+        let wrote = set_policy(&id, Policy::on(3));
+        let seen = (policy(&id), pending(&id));
+        let back = set_policy(&id, was);
+        assert_eq!((wrote, back), (Ok(()), Ok(())));
+        assert_eq!(seen, (Policy::on(3), true));
+        assert_eq!(policy(&id), was);
+    }
+
     /// Le vrai PC : tout ce qui est propose est porte par un vrai PCI.
     #[test]
     fn every_card_of_this_pc_has_a_controller() {
