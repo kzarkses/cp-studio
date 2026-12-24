@@ -209,6 +209,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cp_scope"
+version = "0.1.0"
+dependencies = [
+ "cp_gfx",
+ "cp_sys",
+ "cp_ui",
+]
+
+[[package]]
 name = "cp_session"
 version = "0.1.0"
 dependencies = [

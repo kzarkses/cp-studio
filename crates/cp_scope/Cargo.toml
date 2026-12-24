@@ -1,0 +1,17 @@
+[package]
+name = "cp_scope"
+description = "Scope : voir le son. L'analyse (spectre, sonie, notes, image stereo) et la vue, sans REAPER ni Windows"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+cp_gfx = { path = "../cp_gfx" }
+cp_ui = { path = "../cp_ui" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+cp_sys = { path = "../cp_sys" }
