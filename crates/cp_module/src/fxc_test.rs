@@ -1644,7 +1644,8 @@ impl App {
             (ps.base, ps.range) = (0.4, 0.0);
             let _ = ps.add_source(301);
             self.fxc_apply();
-            selftest_wait(|| (vals(&g).get(p).copied().unwrap_or(0.0) - 0.4).abs() < 1e-2);
+            // (Au plus juste : un tirage tombe pres de 0,4 ne vaut pas la base.)
+            selftest_wait(|| (vals(&g).get(p).copied().unwrap_or(0.0) - 0.4).abs() < 2e-4);
         }
         let led = |a: &App, g: &str| {
             let p = cp_fxc::model::split_pkey(&k).map_or(0, |x| x.1);
