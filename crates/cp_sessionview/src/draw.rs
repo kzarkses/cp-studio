@@ -115,16 +115,21 @@ impl View {
             let sel = strips.get(i).is_some_and(|st| st.selected);
             let tint = self.hover == Hit::Tint(i);
             let hov = tint || self.hover == Hit::Header(i);
-            let up = if sel {
-                12
+            // Une bande de titre, celle des panneaux de la WorkStation : son
+            // fond, son trait dessous.
+            let bg = if sel {
+                tk.c.panel
             } else if hov {
-                6
+                tk.hover(tk.c.bar)
             } else {
-                1
+                tk.c.bar
             };
-            cv.fill_rect(x, y, l.col_w, hh, shift(tk.c.bg, up));
+            cv.fill_rect(x, y, l.col_w, hh, bg);
             if sel {
-                cv.fill_rect(x, y + hh - 2.0, l.col_w, (2.0 * s).round(), th.accent);
+                let t = (2.0 * s).round();
+                cv.fill_rect(x, y + hh - t, l.col_w, t, th.accent);
+            } else {
+                cv.fill_rect(x, y + hh - 1.0, l.col_w, 1.0, tk.c.seam);
             }
             // La couleur de la piste, un trait en haut.
             let line = if c.track.color.is_some() {

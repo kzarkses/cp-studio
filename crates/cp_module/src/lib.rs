@@ -61,6 +61,7 @@ mod fxc_srcamp;
 mod fxc_srcmod;
 mod fxc_sync;
 mod fxc_test;
+mod fxc_track;
 mod fxc_usine;
 mod fxquick;
 mod fxwin;

@@ -40,9 +40,11 @@ pub mod seqpats;
 pub mod shapes;
 mod source;
 mod start;
+pub mod topbar;
 
 pub use source::{band, band_layer};
 pub use start::Blank;
+pub use topbar::Tag;
 
 /// L'effet avant lequel tombe un depot (voir [`View::drop_place`]) : le
 /// premier en-tete d'effet plus bas que le point.
@@ -218,6 +220,12 @@ pub struct Data<'a> {
     /// Elle n'a pas de WorkStation : l'etat vide a la place des panneaux
     /// ([`start`]).
     pub blank: Option<Blank>,
+    /// Son numero (0 : la maitre) et sa couleur.
+    pub track_num: u32,
+    pub track_color: Option<Color>,
+    /// La piste choisie dans REAPER, quand c'est une autre (la vue est
+    /// verrouillee, ou ne suit pas la maitre).
+    pub away: Option<&'a Tag>,
     /// Son GUID (PATCH y range ses places et ses parametres montres).
     pub track_guid: &'a str,
     /// La crete de sa sortie (0..1+, lineaire), lue seulement quand PATCH
@@ -517,6 +525,11 @@ pub enum Ctl {
     SnapField,
     SnapAdd,
     Lock,
+    // La piste : la precedente, la liste, la suivante, celle de REAPER.
+    TrackPrev,
+    TrackField,
+    TrackNext,
+    TrackAway,
     /// La capture : le menu de ce qu'on arme.
     Capture,
     Granular(bool),
@@ -849,6 +862,14 @@ pub enum Act {
     Pop(u32, Out),
     /// Un clic sur un controle (bouton, pastille, puce).
     Click(Ctl, Mods),
+    /// Changer de piste, d'autant : `wrap`, la derniere mene a la premiere
+    /// (une touche ; la molette, elle, s'arrete aux bouts).
+    TrackStep {
+        by: i32,
+        wrap: bool,
+    },
+    /// Double-clic sur le nom de la piste : la renommer.
+    TrackName,
     /// Un menu a ouvrir pour ce controle, a ce point de l'ecran (vue).
     Menu(Ctl, f32, f32),
     /// Une valeur 0..1 (bouton tourne, curseur).
@@ -1269,6 +1290,8 @@ pub struct View {
     /// cran (la valeur lue, celle ecrite : deux crans dans la meme image
     /// s'ajoutent, la voie n'est relue qu'a la suivante).
     wheel_acc: f32,
+    /// La molette sur la piste : ce qui reste d'un cran.
+    track_acc: f32,
     wheel_at: Option<(u8, u8)>,
     wheel_last: Option<(f64, f64)>,
     /// Une voie vient de s'ouvrir : le panneau defile jusqu'a elle.
@@ -1384,6 +1407,7 @@ impl View {
             seq_key: String::new(),
             hover_step: None,
             wheel_acc: 0.0,
+            track_acc: 0.0,
             wheel_at: None,
             wheel_last: None,
             reveal: false,
@@ -1928,6 +1952,9 @@ impl View {
                 cp_ui::pop::KeyRoute::Pass => KeyUse::NotMine,
             };
         }
+        if self.track_key(vk_code, m).is_some() {
+            return KeyUse::Eat;
+        }
         // Le grand editeur : Echap le ferme ; le reste va a REAPER (rien ne
         // touche a ce qui est dessous : PATCH et ses touches).
         if self.big.is_open() {
@@ -2042,6 +2069,10 @@ impl View {
                 text: None,
             });
         }
+        // Changer de piste : aussi depuis une piste sans WorkStation.
+        if let Some(by) = self.track_key(vk_code, m) {
+            return Some(Act::TrackStep { by, wrap: true });
+        }
         if self.blank {
             return None;
         }
@@ -2144,6 +2175,19 @@ impl View {
         Some(Act::Changed)
     }
 
+    /// Alt + fleche gauche ou droite : la piste precedente, la suivante (pas
+    /// pendant qu'on tape).
+    fn track_key(&self, vk_code: u32, m: Mods) -> Option<i32> {
+        if self.solo || self.typing() || !m.alt || m.ctrl || m.shift || m.win {
+            return None;
+        }
+        match vk_code {
+            vk::LEFT => Some(-1),
+            vk::RIGHT => Some(1),
+            _ => None,
+        }
+    }
+
     fn look_of(&self, c: &Ctl) -> Option<&Look> {
         self.items
             .iter()
@@ -2159,6 +2203,21 @@ impl View {
                 // Le presse-papiers d'une saisie passe par `key`.
                 Ev::Key { vk, mods, .. } => return self.key(vk, mods),
                 Ev::Move { x, y, .. } => self.mouse = (x, y),
+                // Le premier clic d'un double-clic sur le nom de la piste a
+                // ouvert la liste : le second la referme et renomme.
+                Ev::Down {
+                    x,
+                    y,
+                    b: Button::Left,
+                    dbl: true,
+                    ..
+                } if self.pop.as_ref().is_some_and(Pop::is_tracks)
+                    && self.hit(x, y) == Ctl::TrackField =>
+                {
+                    self.pop = None;
+                    self.mark();
+                    return Some(Act::TrackName);
+                }
                 _ => {}
             }
             return self.pop_event(ev);
@@ -3435,6 +3494,17 @@ impl View {
             || matches!(c, Ctl::SeqPats(k) if k.floats())
         {
             return None;
+        }
+        // La piste de la barre : une piste par cran, elle s'arrete aux bouts
+        // (les crans d'un pave tactile s'additionnent).
+        if matches!(c, Ctl::TrackPrev | Ctl::TrackField | Ctl::TrackNext) {
+            self.track_acc += dy;
+            let by = -self.track_acc.trunc();
+            self.track_acc += by;
+            return (by != 0.0).then_some(Act::TrackStep {
+                by: by as i32,
+                wrap: false,
+            });
         }
         // Le grand editeur ouvert : seuls ses boutons tournent, rien ne
         // defile dessous.

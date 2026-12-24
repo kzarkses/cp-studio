@@ -22,6 +22,7 @@ mod tests;
 
 use cp_session::{CellState, Session};
 use cp_ui::pop::{Out, Pop};
+use cp_ui::topbar::TopBar;
 use cp_ui::{Button, Ev, Mods, Theme};
 
 pub use cp_ui::gesture::SoloHow;
@@ -527,7 +528,6 @@ pub const MASTER_BUTTONS: [Part; 2] = [Part::Mute, Part::Auto];
 
 /// Les mesures de la maquette (a 96 DPI).
 pub mod geo {
-    pub const TOOLBAR: f32 = 28.0;
     pub const HEADER: f32 = 26.0;
     pub const GUTTER: f32 = 26.0;
     /// La gouttiere quand une scene a un nom.
@@ -944,7 +944,9 @@ impl View {
     pub fn layout(&self, th: &Theme, w: f32, h: f32) -> Layout {
         let s = th.scale;
         let k = |v: f32| (v * s).round();
-        let header_y = k(geo::TOOLBAR);
+        // La barre du haut et l'air qui la suit : les colonnes partent de la
+        // meme hauteur que les panneaux de la WorkStation.
+        let header_y = TopBar::at(s).below(1);
         let grid_y = header_y + k(geo::HEADER);
         let status_y = h - k(geo::STATUS);
         // La hauteur d'origine laisse toujours une part a la grille ; tiree a
@@ -1028,9 +1030,10 @@ impl View {
             return Hit::DockHandle;
         }
         if y < l.header_y {
-            let by = (2.0 * l.s).round();
+            let m = TopBar::at(l.s);
+            let (y0, y1) = (m.y(0) - m.step, m.y(0) + m.cell + m.step);
             for (t, tx, tw) in self.tools(ses, &l) {
-                if x >= tx && x < tx + tw && y >= by {
+                if x >= tx && x < tx + tw && y >= y0 && y < y1 {
                     return Hit::Tool(t);
                 }
             }

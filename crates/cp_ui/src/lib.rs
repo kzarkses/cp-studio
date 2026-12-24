@@ -8,6 +8,7 @@
 //! - [`scroll`] : la geometrie d'une barre de defilement.
 //! - [`tokens`] : les jetons de dessin (rayons, hauteurs, polices, couleurs)
 //!   que partagent la WorkStation, les menus, les infobulles et les champs.
+//! - [`topbar`] : la barre du haut (mesures et dessin), la meme partout.
 
 // Le dessin prend naturellement x, y, w, h, rayon, epaisseur, couleur... : des
 // parametres positionnels nombreux sont la forme juste ici.
@@ -25,6 +26,7 @@ pub mod scroll;
 pub mod svg;
 pub mod textfield;
 pub mod tokens;
+pub mod topbar;
 
 pub use icons::{Icon, IconCache};
 pub use textfield::TextField;

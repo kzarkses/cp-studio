@@ -23,6 +23,8 @@ use crate::{App, Place, WinOp};
 pub(crate) const POP_ASK: u32 = 1;
 pub(crate) const POP_SETTINGS: u32 = 2;
 pub(crate) const POP_HELP: u32 = 3;
+/// La liste des pistes (`fxc_track.rs`).
+pub(crate) const POP_TRACKS: u32 = 4;
 
 /// Les sections, dans l'ordre du rail (Parameters...).
 pub(crate) const SECTION_PARAMS: usize = 0;

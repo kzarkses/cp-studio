@@ -53,13 +53,16 @@ impl Bench {
         }
     }
     fn shot(&mut self, v: &mut View, d: &Data, name: &str) {
+        self.render(v, d);
+        let p = std::env::temp_dir().join(format!("cp_fxc_{name}.png"));
+        std::fs::write(&p, png::encode(&self.s)).unwrap();
+    }
+    fn render(&mut self, v: &mut View, d: &Data) {
         let (w, h) = (self.s.w as f32, self.s.h as f32);
         v.layout(d, &self.th, w, h);
         v.layout_pop(&self.th, &mut self.t);
         let mut cv = Canvas::new(&mut self.s, &mut self.k);
         v.draw(&mut cv, &mut self.t, &mut self.icons, &self.th);
-        let p = std::env::temp_dir().join(format!("cp_fxc_{name}.png"));
-        std::fs::write(&p, png::encode(&self.s)).unwrap();
     }
 }
 
@@ -229,6 +232,9 @@ fn data<'a>(w: &'a World, p: &'a cp_fxc::links::Plan) -> Data<'a> {
     Data {
         track: Some("Synth lead"),
         blank: None,
+        track_num: 3,
+        track_color: Some(cp_gfx::hex(0x4C8DD6)),
+        away: None,
         track_guid: "{TRACK}",
         peak: None,
         locked: true,
@@ -738,6 +744,9 @@ fn a_blank_track_says_so_and_offers_two_starts() {
     let mut b = Bench::new(1500, 820);
     let th = Theme::dark(1.0);
     let bar = [
+        Ctl::TrackPrev,
+        Ctl::TrackField,
+        Ctl::TrackNext,
         Ctl::Lock,
         Ctl::PresetPrev,
         Ctl::PresetField,
@@ -767,7 +776,7 @@ fn a_blank_track_says_so_and_offers_two_starts() {
             v.items().iter().any(is)
         };
         assert!(says("Bass") && says("No WorkStation on this track"));
-        // Rien au clavier.
+        // Rien au clavier, sauf changer de piste.
         assert_eq!(v.key(cp_ui::vk::DELETE, none()), None);
         for c in [Ctl::StartSynth, Ctl::StartFx] {
             let r = rect(&v, &c);

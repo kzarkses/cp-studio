@@ -3,6 +3,7 @@
 
 use cp_fxc::house::Kind;
 use cp_ui::pop::{Entry, Pop};
+use cp_ui::topbar::TopBar;
 
 use super::sidechain::{bench, mock, ours, ready, world};
 use super::*;
@@ -85,7 +86,8 @@ fn la_barre_tient_a_toutes_les_largeurs() {
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let th = Theme::dark(scale);
             let mut before = usize::MAX;
-            for w in (160..1400).step_by(7) {
+            let mut titled = false;
+            for w in (160..1900).step_by(7) {
                 let mut v = View::new();
                 v.set_strips(&st);
                 v.size = (w as f32 * scale, 900.0 * scale);
@@ -117,6 +119,51 @@ fn la_barre_tient_a_toutes_les_largeurs() {
                 }
                 assert!(off.len() <= before, "plus large, plus d'outils");
                 before = off.len();
+                // Le titre : apres les outils de tous les jours, devant tout
+                // le reste, et il ne clignote pas quand la vue s'elargit.
+                let title = v.bar(&ses, &l).title;
+                assert!(title || !titled, "{w} : le titre s'en va");
+                titled = title;
+                if title {
+                    let m = TopBar::at(scale);
+                    assert!(on[0].1 >= m.edge + m.title_w("Session"), "{w}");
+                    let rare = [Tool::Panic, Tool::Capture];
+                    assert!(off.iter().all(|t| rare.contains(t)), "{w} : {off:?}");
+                }
+            }
+        }
+    }
+}
+
+/// La barre est celle de la WorkStation : ses cases sont sur la meme ligne,
+/// les colonnes partent d'ou partent ses panneaux ; le titre tient dans sa
+/// vue ancree, le retour a l'arrangement ne le chasse pas.
+#[test]
+fn la_barre_est_celle_de_la_workstation() {
+    let (_, mut ses, st) = with_master();
+    let th = mock();
+    let m = TopBar::at(1.0);
+    for hushed in [false, true] {
+        if hushed {
+            ses.hushed.push(cp_session::Hush {
+                track: "A".into(),
+                mode: 0,
+                plays: vec![],
+            });
+        }
+        let mut b = bench(396, 900);
+        let mut v = View::new();
+        b.draw(&mut v, &ses, &st, 0);
+        let l = v.layout(&th, 396.0, 900.0);
+        assert_eq!(l.header_y, m.below(1));
+        assert!(v.bar(&ses, &l).title, "{hushed}");
+        for (t, x, w) in v.tools(&ses, &l) {
+            // Toute la case se clique, ni le vide dessus ni celui dessous.
+            for y in [m.y(0), m.y(0) + m.cell - 1.0] {
+                assert_eq!(v.hit(&ses, &th, x + w * 0.5, y), Hit::Tool(t));
+            }
+            for y in [0.0, l.header_y - 1.0] {
+                assert_eq!(v.hit(&ses, &th, x + w * 0.5, y), Hit::None, "{t:?}");
             }
         }
     }
