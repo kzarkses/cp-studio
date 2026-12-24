@@ -13,6 +13,19 @@ pub use cp_palette::{Cat, Glyph, Op, bend_curve, euclid_hits};
 
 use crate::{Clip, Ed, HBox, Hit, Midi};
 
+/// Les groupes d'une case : ceux de l'editeur sans les bends (elle n'a que
+/// des notes, aucun ne s'y garde).
+const CELL: [Cat; 8] = [
+    Cat::Select,
+    Cat::Edit,
+    Cat::Time,
+    Cat::Vel,
+    Cat::Chord,
+    Cat::Arp,
+    Cat::Euclid,
+    Cat::More,
+];
+
 /// La palette ouverte de l'editeur : son apercu, ce que donneraient les notes.
 pub type Palette = cp_palette::Palette<Midi>;
 
@@ -133,6 +146,9 @@ impl Ed {
         if let Some(o) = v.iter_mut().find(|o| o.id == 61) {
             o.setting = Some(self.step_input);
         }
+        if self.is_cell() {
+            v.retain(|o| !(100..=107).contains(&o.id));
+        }
         v
     }
 
@@ -153,7 +169,8 @@ impl Ed {
         if !matches!(self.clip, Clip::Midi(_)) {
             return;
         }
-        self.palette = Some(Palette::new(x, y, &Cat::EDITOR, self.pal_last));
+        let cats: &'static [Cat] = if self.is_cell() { &CELL } else { &Cat::EDITOR };
+        self.palette = Some(Palette::new(x, y, cats, self.pal_last));
         self.pal_refresh();
         self.dirty = true;
     }

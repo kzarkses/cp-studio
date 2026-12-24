@@ -229,6 +229,26 @@ impl Adsr {
             r: c(self.r, 4.0),
         }
     }
+
+    /// Le niveau (0..1) a la seconde `t` d'un son de `len` secondes. La fin
+    /// tombe au bout du son, d'ou qu'elle parte.
+    pub fn at(&self, t: f64, len: f64) -> f64 {
+        let hold = |t: f64| {
+            if t < self.a {
+                (t / self.a).max(0.0).powf(0.8)
+            } else if t < self.a + self.d {
+                self.s + (1.0 - self.s) * (1.0 - (t - self.a) / self.d).powi(2)
+            } else {
+                self.s
+            }
+        };
+        let r = self.r.min(len);
+        if r > 0.0 && t > len - r {
+            hold(len - r) * ((len - t) / r).clamp(0.0, 1.0).powf(1.6)
+        } else {
+            hold(t)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -355,5 +375,29 @@ mod tests {
         let wild = Feel::of_text("900,x,-4,NaN,1e9,50,1");
         assert_eq!(wild, wild.clean());
         assert_eq!((wild.transpose, wild.vel, wild.chance), (24, 0, 50.0));
+    }
+
+    #[test]
+    fn the_envelope_goes_through_its_points() {
+        let e = Adsr {
+            a: 0.1,
+            d: 0.4,
+            s: 0.5,
+            r: 0.5,
+        };
+        for (t, v) in [
+            (0.0, 0.0),
+            (0.1, 1.0),
+            (0.5, 0.5),
+            (1.0, 0.5),
+            (1.5, 0.5),
+            (2.0, 0.0),
+        ] {
+            assert!((e.at(t, 2.0) - v).abs() < 1e-9, "{t}: {}", e.at(t, 2.0));
+        }
+        // Un son plus court que sa fin : elle part du debut.
+        assert!(e.at(0.05, 0.2) <= 1.0 && e.at(0.2, 0.2).abs() < 1e-9);
+        // Eteinte d'usine : plein niveau jusqu'a la fin.
+        assert!((Adsr::default().at(0.0, 2.0) - 1.0).abs() < 1e-9);
     }
 }

@@ -55,7 +55,9 @@ impl Ed {
         if self.zoom != h.zoom {
             h.qn = self.lay.sw as f64 / (self.zoom * h.scale) as f64;
         }
-        h.left = self.scroll;
+        if self.scroll != h.scroll {
+            h.left = self.scroll;
+        }
         self.hold_seen();
     }
 
@@ -75,7 +77,7 @@ impl Ed {
         let first = self.hold.gh <= 0.0;
         self.hold_note();
         let h = self.hold;
-        if !first && (self.dragging() || (h.sw, h.gh, h.scale) == (sw, gh, s)) {
+        if !first && (self.frozen() || (h.sw, h.gh, h.scale) == (sw, gh, s)) {
             return false;
         }
         (self.hold.sw, self.hold.gh, self.hold.scale) = (sw, gh, s);

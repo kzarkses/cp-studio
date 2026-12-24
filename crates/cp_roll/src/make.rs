@@ -70,8 +70,9 @@ pub const RATES: [(&str, f64); 6] = [
 pub const EUCLID_STEP: f64 = 0.25;
 const EUCLID_LEN: f64 = 0.21;
 
-/// Des notes parties a moins de cela l'une de l'autre font un accord.
-const TOGETHER: f64 = 0.07;
+/// Des notes parties a moins de cela l'une de l'autre font un accord (moins
+/// qu'une quadruple croche : un trait rapide n'est pas un accord).
+const TOGETHER: f64 = 0.06;
 
 /// Les reglages de tous les outils.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -455,6 +456,25 @@ impl Make {
     }
 }
 
+/// Lie : chaque note de `acts` tient jusqu'a la note suivante du clip
+/// (`all`), la derniere jusqu'a sa fin. Les notes d'un accord, meme gratte,
+/// vont ensemble jusqu'au suivant.
+pub fn legato(acts: &mut [Note], all: &[Note], end: f64) {
+    let mut starts: Vec<f64> = all.iter().map(|n| n.qn0).collect();
+    starts.sort_by(f64::total_cmp);
+    starts.dedup_by(|b, a| *b - *a < TOGETHER);
+    for n in acts {
+        let next = starts
+            .iter()
+            .copied()
+            .find(|q| *q > n.qn0 + TOGETHER)
+            .unwrap_or(end);
+        if next > n.qn0 + MIN_LEN {
+            n.len = next - n.qn0;
+        }
+    }
+}
+
 /// Une note ne recouvre pas la suivante de la meme hauteur : son relachement
 /// couperait l'autre.
 fn apart(out: &mut [Made]) {
@@ -740,6 +760,27 @@ mod tests {
             }
             assert!(seen.len() > 10, "{tool:?}");
         }
+    }
+
+    #[test]
+    fn lier_garde_les_accords_ensemble() {
+        let r = roll(&[
+            (0.0, 0.2, 60),
+            (0.03, 0.2, 64),
+            (1.0, 0.2, 67),
+            (3.0, 0.2, 60),
+        ]);
+        let mut v = r.notes.clone();
+        legato(&mut v, &r.notes, 4.0);
+        let ends: Vec<f64> = v
+            .iter()
+            .map(|n| (n.end() * 100.0).round() / 100.0)
+            .collect();
+        assert_eq!(ends, [1.0, 1.0, 3.0, 4.0]);
+        // Une seule note choisie : jusqu'a la suivante du clip.
+        let mut one = vec![r.notes[2]];
+        legato(&mut one, &r.notes, 4.0);
+        assert!((one[0].end() - 3.0).abs() < 1e-9);
     }
 
     #[test]
