@@ -1996,7 +1996,7 @@ impl App {
     /// Une case audio jouee, ecrite sur `track` a partir de `q0` (noires du
     /// projet), avec tout ce qu'un item sait porter de ses reglages
     /// ([`cp_session::arrange`]). Rend le nombre d'items.
-    fn ses_put_audio(
+    pub(crate) fn ses_put_audio(
         &self,
         p: &cp_session::Played,
         a: &cp_session::Audio,
@@ -3348,6 +3348,11 @@ impl App {
         }
         if let Some(what) = prev.strip_prefix("undo ") {
             let out = self.ed_undo_selftest(what);
+            r.ext_set(SECTION, "selftest_session", &out, false);
+            return;
+        }
+        if let Some(what) = prev.strip_prefix("panel ") {
+            let out = self.ed_panel_selftest(what);
             r.ext_set(SECTION, "selftest_session", &out, false);
             return;
         }

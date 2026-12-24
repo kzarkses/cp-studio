@@ -206,6 +206,9 @@ enum Phase {
     /// Ctrl+Z dans l'editeur ancre, sur une case de la Session, par le vrai
     /// chemin des touches (un raccourci global de REAPER passait devant).
     EditUndo,
+    /// Le panneau de l'editeur : FEEL sur une case qui joue, le cadenas, un
+    /// item et une case audio relus dans REAPER.
+    EditPanel,
     /// Le navigateur d'effets : ajouter, deplacer, contourner, copier, le de,
     /// la recherche ; « View: Show FX browser window » passe par lui.
     FxBrowser,
@@ -1380,6 +1383,7 @@ impl SelfTest {
             | Phase::GuitarTab
             | Phase::Session
             | Phase::EditUndo
+            | Phase::EditPanel
             | Phase::FxBrowser
             | Phase::Fxc
             | Phase::Sampler
@@ -1748,6 +1752,13 @@ impl SelfTest {
             }
             Phase::EditUndo => {
                 if self.edit_undo_tick(r) {
+                    self.keys_step = 0;
+                    self.ui_at = Some(Instant::now());
+                    self.phase = Phase::EditPanel;
+                }
+            }
+            Phase::EditPanel => {
+                if self.edit_panel_tick(r) {
                     self.keys_step = 0;
                     self.ui_at = Some(Instant::now());
                     self.phase = Phase::FxBrowser;
@@ -3265,6 +3276,137 @@ impl SelfTest {
             }
             _ => return true,
         }
+        self.ui_at = Some(Instant::now());
+        false
+    }
+
+    /// Le panneau de l'editeur, de bout en bout. Une case d'un ancien projet,
+    /// ouverte et reecrite, reste la meme ; elle joue, et FEEL (la chance de
+    /// tout le clip a zero) tarit ce que la lane envoie a la piste ;
+    /// l'annulation le fait revenir. Puis le cadenas, un item audio, une case
+    /// audio ecrite dans l'arrangement.
+    fn edit_panel_tick(&mut self, r: &cp_sys::reaper::Reaper) -> bool {
+        let t = self.ui_at.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        let ask = |step: &str, g: &str| -> String {
+            let what = format!("panel {step} {g}");
+            r.ext_set("CP_Studio", "selftest_session", &what, false);
+            let c = r.named_command("_CPSTUDIO_SESSION_SELFTEST");
+            if c != 0 {
+                r.main_on_command(c);
+            }
+            r.ext_get("CP_Studio", "selftest_session")
+                .unwrap_or_default()
+        };
+        let has = |st: &str, k: &str| st.split_whitespace().any(|w| w == k);
+        let sent = |g: &str| -> i64 {
+            ask("count", g)
+                .split_whitespace()
+                .find_map(|w| w.strip_prefix("sent="))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(-1)
+        };
+        // `key_args` : la piste, le dernier compte.
+        let args: Vec<String> = self.key_args.split(' ').map(str::to_string).collect();
+        let g = args[0].clone();
+        let was: i64 = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(0);
+        // Chaque etape attend que la lane ait eu le temps de jouer (huit
+        // coups par mesure).
+        let wait = [0.0, 1.5, 1.5, 0.6, 1.5, 1.5, 0.0];
+        if t < wait.get(self.keys_step as usize).copied().unwrap_or(0.0) {
+            return false;
+        }
+        match self.keys_step {
+            0 => {
+                let n = r.session_tracks(false).len() as i32;
+                let Some(g) = r.insert_track(n, "CPS panel") else {
+                    self.say(false, "Panneau : piste de test non creee".into());
+                    return true;
+                };
+                let st = ask("open", &g);
+                self.say(
+                    has(&st, "old=1") && has(&st, "info=1"),
+                    format!("Panneau : une case d'un ancien projet, ouverte et reecrite, reste la meme ; {st}"),
+                );
+                self.key_args = g;
+            }
+            1 => self.key_args = format!("{g} {}", sent(&g)),
+            2 => {
+                let n = sent(&g);
+                self.say(
+                    n > was + 4,
+                    format!("Panneau : la case joue (notes envoyees {was} puis {n})"),
+                );
+                let st = ask("feel", &g);
+                self.say(
+                    has(&st, "feel=0"),
+                    format!("Panneau : FEEL s'ecrit dans la case ; {st}"),
+                );
+            }
+            // Ce qui etait deja date finit.
+            3 => self.key_args = format!("{g} {}", sent(&g)),
+            4 => {
+                let n = sent(&g);
+                self.say(
+                    n == was,
+                    format!(
+                        "Panneau : la chance a zero, la lane n'envoie plus rien ({was} puis {n})"
+                    ),
+                );
+                let st = ask("undo", &g);
+                self.say(
+                    has(&st, "feel=100") && has(&st, "seen=100"),
+                    format!("Panneau : l'annulation rend FEEL, dans la case et dans la vue ; {st}"),
+                );
+                self.key_args = format!("{g} {n}");
+            }
+            5 => {
+                let n = sent(&g);
+                self.say(
+                    n > was + 4,
+                    format!("Panneau : annule, la case se rentend ({was} puis {n})"),
+                );
+                let st = ask("lock", &g);
+                self.say(
+                    has(&st, "locked=1") && has(&st, "freed=1"),
+                    format!("Panneau : le cadenas garde le clip ouvert ; {st}"),
+                );
+                let wav = r
+                    .ext_get("CP_Studio", "selftest_session_wav")
+                    .unwrap_or_default();
+                let st = match r.insert_audio_item(&g, &wav, 10.0) {
+                    Some(item) => {
+                        // L'annulation revient a ce point, item compris.
+                        r.undo_point("CPS panel item");
+                        ask("item", &format!("{g} {item}"))
+                    }
+                    None => "pas d'item".into(),
+                };
+                self.say(
+                    ["reverse=1", "rate=1", "pan=1", "back=1"]
+                        .iter()
+                        .all(|k| has(&st, k)),
+                    format!("Panneau : un item audio a l'envers, etire (sa longueur suit), a droite, puis annule ; {st}"),
+                );
+            }
+            6 => {
+                let wav = r
+                    .ext_get("CP_Studio", "selftest_session_wav")
+                    .unwrap_or_default();
+                let st = ask("arr", &format!("{g} {wav}"));
+                if has(&st, "arr=wait") && t < 5.0 {
+                    return false;
+                }
+                self.say(
+                    has(&st, "arr=1"),
+                    format!("Panneau : une case audio ecrite dans l'arrangement garde sens, volume, pan, hauteur et fondus ; {st}"),
+                );
+                ask("close", &g);
+                r.delete_track(&g);
+                return true;
+            }
+            _ => return true,
+        }
+        self.keys_step += 1;
         self.ui_at = Some(Instant::now());
         false
     }

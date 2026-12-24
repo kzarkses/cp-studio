@@ -35,6 +35,7 @@ use crate::session::REVERSE;
 use crate::{App, Place, SECTION, WinOp, hi16, lo16, msg};
 
 mod panel;
+mod test;
 
 use panel::{CellSrc, cell_name, midi_of};
 
@@ -1027,12 +1028,14 @@ impl App {
                 Act::AudioReverse | Act::AudioNormalize => {
                     if let Some(g) = self.ed.ed.item().map(str::to_string) {
                         // Inverser la prise ; normaliser l'item.
-                        let cmd = if a == Act::AudioReverse {
-                            REVERSE
+                        let (cmd, label) = if a == Act::AudioReverse {
+                            (REVERSE, "Reverse")
                         } else {
-                            40108
+                            (40108, "Normalize")
                         };
+                        r.undo_begin();
                         r.act_on_items(std::slice::from_ref(&g), cmd);
+                        r.undo_end(label, -1);
                         if let Some(au) = self.ed.ed.audio_mut() {
                             au.pk = (0.0, 0.0, 0);
                         }
