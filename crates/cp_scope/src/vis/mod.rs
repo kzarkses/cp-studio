@@ -118,8 +118,10 @@ pub(crate) struct Env<'a> {
     pub target: f32,
     /// Le plein ecran.
     pub show: bool,
-    /// L'echelle de l'ecran.
+    /// L'echelle des reperes : celle de l'ecran, un peu plus en grand.
     pub s: f32,
+    /// L'echelle de l'ecran (l'epaisseur des traits, le pas du temps).
+    pub u: f32,
     /// La vue vient d'apparaitre, ou regarde autre chose : elle repart.
     pub fresh: bool,
     /// L'image est figee : une vue neuve se remplit d'un coup.
@@ -132,6 +134,14 @@ pub(crate) struct Pen<'a, 'b> {
     pub tx: &'a mut TextCache,
     pub k: Ink,
     pub s: f32,
+    pub u: f32,
+}
+
+/// Combien les reperes grandissent dans `w` x `h` px : pas dans un panneau,
+/// de moitie en plein ecran, ou l'on regarde de plus loin.
+fn zoom(w: i32, h: i32, u: f32) -> f32 {
+    let (w, h) = (w as f32 / u, h as f32 / u);
+    (w / 720.0).min(h / 480.0).clamp(1.0, 1.5)
 }
 
 /// La police des signes ♯ et ♭ (Segoe UI n'en a pas).
@@ -229,7 +239,7 @@ impl Pen<'_, '_> {
 
     /// L'epaisseur d'un filet.
     pub fn hair(&self) -> i32 {
-        self.s.floor().max(1.0) as i32
+        self.u.floor().max(1.0) as i32
     }
 }
 
@@ -272,6 +282,10 @@ impl Vis {
         if w < 8 || h < 8 {
             return false;
         }
+        let e = &Env {
+            s: e.u * zoom(w, h, e.u),
+            ..*e
+        };
         match k {
             Kind::Spectrum => self.spectrum.advance(e, w),
             Kind::Loudness => self.loud.advance(e),
@@ -290,17 +304,10 @@ impl Vis {
         if r.w < 8 || r.h < 8 {
             return;
         }
+        p.s = p.u * zoom(r.w, r.h, p.u);
         match k {
             Kind::Spectrum => self.spectrum.draw(p, r, e, cur),
-            Kind::Loudness => {
-                // Seule a l'ecran, elle se lit de loin.
-                let s = p.s;
-                if e.show {
-                    p.s *= 1.6;
-                }
-                self.loud.draw(p, r, e, cur);
-                p.s = s;
-            }
+            Kind::Loudness => self.loud.draw(p, r, e, cur),
             Kind::Goniometer => self.gonio.draw(p, r, e, cur),
             Kind::Wave => self.wave.draw(p, r, e, cur),
             Kind::Spectrogram => self.gram.draw(p, r, e, cur),

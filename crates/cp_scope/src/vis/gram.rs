@@ -176,7 +176,7 @@ impl Gram {
             return moved;
         }
         let end = i.src.count();
-        let step = sr / (60.0 * e.s as f64);
+        let step = sr / (60.0 * e.u as f64);
         let n = size(8192, sr);
         let mut burst = BURST;
         if e.fresh {

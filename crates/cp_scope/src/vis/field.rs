@@ -62,7 +62,11 @@ impl Field {
             // La lumiere d'une image a sa duree : la meme a 30 et a 144
             // images par seconde.
             let gain = if e.fresh { 3.0 } else { (e.dt * 36.0).min(2.0) };
-            let z = cw.min(ch) / 300.0 * k;
+            // En grand, l'image s'etale : ses lumieres sont plus larges, et
+            // les faibles plus fortes (les fortes satureraient en blanc).
+            let side = cw.min(ch) * e.s / e.u;
+            let far = ((side - 340.0) / 300.0).clamp(0.0, 1.0);
+            let z = cw.min(ch) / 300.0 * k * (1.0 + 0.4 * far);
             let (tw, th) = (self.t.w as f32, self.t.h as f32);
             let (top, hh) = margins(ch);
             for &(b, y, tl, c) in &self.rows {
@@ -73,7 +77,8 @@ impl Field {
                 }
                 let x = 0.5 + (sp.pan[b] * 1.15).clamp(-1.0, 1.0) * (0.5 - 22.0 / cw);
                 let y = (top + hh * y) / ch;
-                let c = light(c, (0.05 + 0.22 * d) * gain);
+                let up = 1.0 + 2.0 * far * (1.0 - d);
+                let c = light(c, (0.05 + 0.22 * d) * gain * up);
                 self.t.disc(x * tw, y * th, (1.0 + 9.0 * d * d) * z, c);
             }
         }

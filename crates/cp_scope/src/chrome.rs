@@ -500,10 +500,10 @@ impl View {
                 tk.c.bright
             }
             .fade(a);
-            match i {
-                9 => draw_inks(cv, c, 18.0 * s, a),
-                10 => glyph(cv, icons, UNFULL, 1.9, c, 18.0 * s, ink),
-                _ => glyph(cv, icons, SCOPE[i], 1.9, c, 18.0 * s, ink),
+            match SCOPE.get(i) {
+                Some(d) => glyph(cv, icons, d, 1.9, c, 18.0 * s, ink),
+                None if i == 9 => draw_inks(cv, c, 18.0 * s, a),
+                None => glyph(cv, icons, UNFULL, 1.9, c, 18.0 * s, ink),
             }
         }
     }

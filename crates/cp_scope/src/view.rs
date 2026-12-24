@@ -499,6 +499,7 @@ impl View {
                 target: self.keep.target as f32,
                 show: self.full,
                 s: self.s,
+                u: self.s,
                 fresh,
                 still: self.held.is_some(),
             };
@@ -614,6 +615,7 @@ impl View {
                 target: self.keep.target as f32,
                 show: self.full,
                 s: self.s,
+                u: self.s,
                 fresh: false,
                 still: self.held.is_some(),
             };
@@ -626,6 +628,7 @@ impl View {
                     tx: &mut *text,
                     k: self.ink,
                     s: self.s,
+                    u: self.s,
                 };
                 self.vis.draw(k, &mut p, *r, &e, cur);
                 if !self.full {

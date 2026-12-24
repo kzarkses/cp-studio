@@ -47,6 +47,10 @@ fn geo(w: f32, h: f32, s: f32) -> Geo {
 
 /// Une trace plus grande se calcule a la moitie : la lumiere est douce.
 const FULL: i32 = 800;
+/// Le rayon (px, a 100 %) jusqu'ou la figure garde ses points de la maquette.
+/// Au-dela tout grossit avec elle, les points comme les traits : la meme
+/// lumiere sur une plus grande surface s'eteindrait.
+const NEAR: f32 = 150.0;
 
 impl Trace {
     /// Ajoute le nuage de `n` echantillons neufs autour de (`cx`, `cy`).
@@ -97,7 +101,15 @@ impl Trace {
 
 impl Gonio {
     pub fn advance(&mut self, e: &Env, w: i32, h: i32) -> bool {
-        let half = if w.max(h) > FULL { 0.5 } else { 1.0 };
+        let g = geo(w as f32, h as f32, e.s);
+        let near = g.r / e.u / NEAR;
+        let half = if near > 1.0 {
+            1.0 / (near * e.u).max(1.0)
+        } else if w.max(h) > FULL {
+            0.5
+        } else {
+            1.0
+        };
         let (tw, th) = ((w as f32 * half) as i32, (h as f32 * half) as i32);
         if (tw, th) != (self.t.w, self.t.h) {
             self.t.resize(tw, th);
@@ -112,7 +124,6 @@ impl Gonio {
         }
         let lit = !self.t.dark();
         self.t.fade(fade_of(e.dt * 9.0));
-        let g = geo(w as f32, h as f32, e.s);
         let k = std::f32::consts::FRAC_1_SQRT_2 * g.r * half;
         let at = (g.cx * half, g.cy * half, k * 1.15, k * 0.86);
         let mut moved = lit || e.fresh;
@@ -123,24 +134,30 @@ impl Gonio {
                 (i.ana.new as usize).min(i.src.scaled(4410))
             };
             // Plus la figure est petite, plus ses points se recouvrent.
-            let al = 0.6 * (g.r / e.s / 138.0).sqrt().clamp(0.5, 1.0);
-            let dot = 1.2 * e.s * half;
+            let al = 0.6 * (g.r / e.u / 138.0).sqrt().clamp(0.5, 1.0);
+            let dot = 1.2 * e.u * near.max(1.0) * half;
             self.t
                 .cloud(i.src, n, i.c, at, dot, al, &mut self.last[j], true);
+            // Rien a comparer quand la source se tait, ou ne vient plus.
             let read = i.src.correlation(i.src.scaled(1400));
-            if i.ana.mute() {
-                // Au silence, l'aiguille revient au milieu, puis s'en va.
-                if let Some(v) = self.co[j] {
-                    let v = v * (1.0 - (e.dt * 5.0).min(1.0));
-                    self.co[j] = (v.abs() > 0.01).then_some(v);
-                    moved = true;
+            let k = (e.dt * 5.0).min(1.0);
+            self.co[j] = match (read.filter(|_| !i.ana.mute()), self.co[j]) {
+                (Some(v), Some(v0)) => {
+                    let v1 = v0 + (v - v0) * k;
+                    moved |= (v1 - v0).abs() > 0.001;
+                    Some(v1)
                 }
-            } else if let Some(v) = read {
-                let v0 = self.co[j].unwrap_or(v);
-                let v1 = v0 + (v - v0) * (e.dt * 5.0).min(1.0);
-                moved |= (v1 - v0).abs() > 0.001 || self.co[j].is_none();
-                self.co[j] = Some(v1);
-            }
+                (Some(v), None) => {
+                    moved = true;
+                    Some(v)
+                }
+                // L'aiguille revient au milieu, puis s'en va.
+                (None, Some(v0)) => {
+                    moved = true;
+                    Some(v0 * (1.0 - k)).filter(|v| v.abs() > 0.01)
+                }
+                (None, None) => None,
+            };
         }
         moved || !self.t.dark()
     }
@@ -157,7 +174,7 @@ impl Gonio {
         );
         {
             let mut px = p.cv.pixels();
-            let (c, lw) = (p.k.grid, p.s.floor().max(1.0));
+            let (c, lw) = (p.k.grid, p.u.floor().max(1.0));
             let m = d * 0.5;
             for (a, b) in [
                 ((cx, cy - d), (cx + d, cy)),
