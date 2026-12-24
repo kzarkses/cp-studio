@@ -84,7 +84,6 @@ version = "0.1.0"
 dependencies = [
  "cp_fxc",
  "cp_gfx",
- "cp_scope",
  "cp_session",
  "cp_sessionview",
  "cp_shape",
