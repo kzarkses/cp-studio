@@ -1304,6 +1304,14 @@ pub(crate) mod test_access {
     use super::*;
 
     impl View {
+        /// L'accord que montre la vue des notes.
+        pub(crate) fn chord(&self) -> Option<String> {
+            self.vis
+                .notes
+                .name()
+                .map(|(r, q)| format!("{}{q}", crate::tone::NOTES[r]))
+        }
+
         pub(crate) fn spot(&self, t: T) -> Option<(f32, f32)> {
             let (w, h) = (self.w as i32, self.h as i32);
             (0..h)

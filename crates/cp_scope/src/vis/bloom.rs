@@ -99,7 +99,6 @@ impl Bloom {
     }
 
     pub fn draw(&mut self, p: &mut Pen, r: IRect, _: &Env) {
-        p.block(r.x, r.y, r.w, r.h, p.k.deep);
-        self.t.draw(&mut p.cv.pixels(), r, true);
+        self.t.draw_on(&mut p.cv.pixels(), r, p.k.deep);
     }
 }

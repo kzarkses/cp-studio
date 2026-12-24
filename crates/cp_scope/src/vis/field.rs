@@ -111,7 +111,7 @@ impl Field {
             p.small(x0 + 22.0 * s, y, "L", p.k.dim, Align::Left);
             p.small(x0 + w - 8.0 * s, y, "R", p.k.dim, Align::Right);
         }
-        self.t.draw(&mut p.cv.pixels(), r, true);
+        self.t.draw(&mut p.cv.pixels(), r);
         if let Some((x, y)) = cur.filter(|c| c.1 >= top && c.1 <= top + hh) {
             let f = hz_at(1.0 - (y - top) / hh);
             p.veil(r.x, r.y + y as i32, r.w, hair, p.k.hi.fade(0.45));

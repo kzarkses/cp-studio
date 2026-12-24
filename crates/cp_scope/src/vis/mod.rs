@@ -171,7 +171,7 @@ impl Pen<'_, '_> {
             } else {
                 f
             };
-            w += self.tx.measure(f, p);
+            w += self.tx.measure(f, p) + self.gap(s);
         }
         w
     }
@@ -195,9 +195,14 @@ impl Pen<'_, '_> {
             } else {
                 f
             };
-            x += self.tx.draw(self.cv, f, x, base, p, c);
+            x += self.tx.draw(self.cv, f, x, base, p, c) + self.gap(s);
         }
         w
+    }
+
+    /// L'air apres un bemol ou un diese : sa police colle au chiffre.
+    fn gap(&self, sign: bool) -> f32 {
+        if sign { self.s.round().max(1.0) } else { 0.0 }
     }
 
     /// Une legende (10 / 400).
@@ -237,7 +242,7 @@ pub(crate) struct Vis {
     wave: wave::WaveView,
     gram: gram::Gram,
     field: field::Field,
-    notes: notes::NotesView,
+    pub(crate) notes: notes::NotesView,
     terrain: terrain::Terrain,
     bloom: bloom::Bloom,
 }
@@ -287,7 +292,15 @@ impl Vis {
         }
         match k {
             Kind::Spectrum => self.spectrum.draw(p, r, e, cur),
-            Kind::Loudness => self.loud.draw(p, r, e, cur),
+            Kind::Loudness => {
+                // Seule a l'ecran, elle se lit de loin.
+                let s = p.s;
+                if e.show {
+                    p.s *= 1.6;
+                }
+                self.loud.draw(p, r, e, cur);
+                p.s = s;
+            }
             Kind::Goniometer => self.gonio.draw(p, r, e, cur),
             Kind::Wave => self.wave.draw(p, r, e, cur),
             Kind::Spectrogram => self.gram.draw(p, r, e, cur),

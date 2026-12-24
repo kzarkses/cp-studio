@@ -7,11 +7,53 @@ use cp_gfx::{Color, IRect, Pixels};
 
 const M: u32 = 0x00FF_00FF;
 
+/// Huit pixels en trente-deux octets : ce que SSE2 traite d'un coup. Les
+/// calculs sont en `wrapping` : leurs bornes sont sues, et un essai de
+/// debordement par octet empecherait de les grouper.
+type Lane = [u8; 32];
+
+#[inline(always)]
+fn bytes(a: &[u32]) -> Lane {
+    let mut x = [0u8; 32];
+    for (x, a) in x.chunks_exact_mut(4).zip(a) {
+        x.copy_from_slice(&a.to_ne_bytes());
+    }
+    x
+}
+
+#[inline(always)]
+fn words(d: &mut [u32], o: &Lane) {
+    for (d, o) in d.iter_mut().zip(o.chunks_exact(4)) {
+        *d = u32::from_ne_bytes([o[0], o[1], o[2], o[3]]);
+    }
+}
+
+/// `x` vers `y`, de `w` / 256 (un poids par octet), arrondi.
+#[inline(always)]
+fn mix8(x: &Lane, y: &Lane, w: &[u16; 32]) -> Lane {
+    let mut o = [0u8; 32];
+    for i in 0..32 {
+        let a = (x[i] as u16).wrapping_mul(256u16.wrapping_sub(w[i]));
+        let b = (y[i] as u16).wrapping_mul(w[i]);
+        o[i] = (a.wrapping_add(b).wrapping_add(128) >> 8) as u8;
+    }
+    o
+}
+
+#[inline(always)]
+fn plus8(x: &Lane, y: &Lane) -> Lane {
+    let mut o = [0u8; 32];
+    for i in 0..32 {
+        o[i] = x[i].saturating_add(y[i]);
+    }
+    o
+}
+
 /// Un pixel premultiplie multiplie par `k` / 256.
 #[inline(always)]
 pub(crate) fn scale(p: u32, k: u32) -> u32 {
-    let rb = ((p & M) * k >> 8) & M;
-    let ag = (((p >> 8) & M) * k) & !M;
+    let rb = ((p & M).wrapping_mul(k) >> 8) & M;
+    let ag = ((p >> 8) & M).wrapping_mul(k) & !M;
     rb | ag
 }
 
@@ -20,10 +62,10 @@ pub(crate) fn scale(p: u32, k: u32) -> u32 {
 pub(crate) fn add(d: u32, s: u32) -> u32 {
     let sat = |v: u32| {
         let c = v & 0x0100_0100;
-        (v | (c - (c >> 8))) & M
+        (v | c.wrapping_sub(c >> 8)) & M
     };
-    let rb = sat((d & M) + (s & M));
-    let ag = sat(((d >> 8) & M) + ((s >> 8) & M));
+    let rb = sat((d & M).wrapping_add(s & M));
+    let ag = sat(((d >> 8) & M).wrapping_add((s >> 8) & M));
     rb | ag << 8
 }
 
@@ -37,10 +79,14 @@ pub(crate) fn over(d: u32, s: u32) -> u32 {
 /// `d` vers la couleur opaque `c`, de `k` / 256.
 #[inline(always)]
 pub(crate) fn mix(d: u32, c: u32, k: u32) -> u32 {
-    let j = 256 - k;
-    let rb = (((d & M) * j + (c & M) * k + 0x0080_0080) >> 8) & M;
-    let ag = (((d >> 8) & M) * j + ((c >> 8) & M) * k + 0x0080_0080) & !M;
-    rb | ag
+    let j = 256u32.wrapping_sub(k);
+    let two = |d: u32, c: u32| {
+        let v = (d & M)
+            .wrapping_mul(j)
+            .wrapping_add((c & M).wrapping_mul(k));
+        v.wrapping_add(0x0080_0080)
+    };
+    ((two(d, c) >> 8) & M) | (two(d >> 8, c >> 8) & !M)
 }
 
 /// La couleur, opaque.
@@ -289,10 +335,40 @@ impl Curve<'_> {
         let c = solid(c);
         let (stride, ox, oy) = (p.stride, p.ox, p.oy);
         let last = (n - 2) as f32;
+        let inv = 1.0 / self.dx;
+        let end = self.x0 + (n - 1) as f32 * self.dx;
+        // Le segment du moment : sa pente, sa longueur par colonne.
+        let (mut seg, mut m, mut l) = (usize::MAX, 0.0f32, 1.0f32);
         for x in xa.max(bd.x)..xb.min(bd.right()) {
             let xc = x as f32 + 0.5;
-            let i0 = ((xc - e - self.x0) / self.dx).clamp(0.0, last) as usize;
-            let i1 = ((xc + e - self.x0) / self.dx).clamp(0.0, last) as usize;
+            let i0 = ((xc - e - self.x0) * inv).clamp(0.0, last) as usize;
+            let i1 = ((xc + e - self.x0) * inv).clamp(0.0, last) as usize;
+            if i0 == i1 && xc - e >= self.x0 && xc + e <= end {
+                // Un seul segment pres d'ici : la distance a sa droite.
+                if seg != i0 {
+                    seg = i0;
+                    m = (self.y[i0 + 1] - self.y[i0]) * inv;
+                    l = (1.0 + m * m).sqrt();
+                }
+                let v = self.y[i0] + (xc - self.x0 - i0 as f32 * self.dx) * m;
+                let y0 = ((v - e * l).floor() as i32).max(bd.y);
+                let mut y1 = ((v + e * l).ceil() as i32).min(bd.bottom());
+                if let Some(u) = under {
+                    y1 = y1.min(u[(x - xa) as usize] as i32);
+                }
+                if y0 >= y1 {
+                    continue;
+                }
+                let k = 1.0 / l;
+                let mut at = (y0 + oy) as usize * stride + (x + ox) as usize;
+                for y in y0..y1 {
+                    let q = (y as f32 + 0.5 - v).abs() * k;
+                    let d = &mut p.px[at];
+                    *d = mix(*d, c, k256(cover(r, q) * al));
+                    at += stride;
+                }
+                continue;
+            }
             // Les hauteurs que la courbe prend pres de cette colonne.
             let (ya, yb) = (self.at(xc - e), self.at(xc + e));
             let (mut lo, mut hi) = (ya.min(yb), ya.max(yb));
@@ -439,7 +515,7 @@ pub(crate) struct Trace {
 impl Trace {
     /// Change la taille ; l'image suit (au plus proche).
     pub fn resize(&mut self, w: i32, h: i32) {
-        let (w, h) = (w.max(1), h.max(1));
+        let (w, h) = (w.max(2), h.max(2));
         if (w, h) == (self.w, self.h) {
             return;
         }
@@ -699,8 +775,8 @@ impl Trace {
         std::mem::swap(&mut self.px, &mut self.spare);
     }
 
-    /// Pose la trace sur `r` : ajoutee (`plus`) ou par-dessus.
-    pub fn draw(&mut self, p: &mut Pixels, r: IRect, plus: bool) {
+    /// Ajoute la trace a ce qui est deja dans `r`.
+    pub fn draw(&mut self, p: &mut Pixels, r: IRect) {
         if r.is_empty() || self.w <= 0 {
             return;
         }
@@ -711,18 +787,27 @@ impl Trace {
                     let at = (y * self.w) as usize;
                     if let Some((x, row)) = p.row(r.x + a, r.x + b, r.y + y) {
                         let i = at + (x - r.x) as usize;
-                        lay(row, &self.px[i..i + row.len()], plus);
+                        lay(row, &self.px[i..i + row.len()]);
                     }
                 }
             }
             return;
         }
-        self.draw_wide(p, r, plus);
+        self.draw_wide(p, r, None);
+    }
+
+    /// La trace sur un fond uni : `r` entier s'ecrit, sans se relire.
+    pub fn draw_on(&mut self, p: &mut Pixels, r: IRect, bg: Color) {
+        if r.is_empty() || self.w <= 0 || (r.w, r.h) == (self.w, self.h) {
+            fill(p, r, solid(bg));
+            return self.draw(p, r);
+        }
+        self.draw_wide(p, r, Some(solid(bg)));
     }
 
     /// Agrandie : chaque ligne de la trace s'etire une fois, deux lignes
     /// etirees se fondent ensuite pour chaque ligne d'ecran.
-    fn draw_wide(&mut self, p: &mut Pixels, r: IRect, plus: bool) {
+    fn draw_wide(&mut self, p: &mut Pixels, r: IRect, bg: Option<u32>) {
         let (w, h) = (self.w, self.h);
         if self.map_of != (w, r.w) {
             self.map_of = (w, r.w);
@@ -751,7 +836,12 @@ impl Trace {
                 self.span[(j + 1).min(h - 1) as usize],
             );
             let (a, b) = match (sa.0 < sa.1, sb.0 < sb.1) {
-                (false, false) => continue,
+                (false, false) => {
+                    if let (Some(c), Some((_, row))) = (bg, p.row(r.x, r.right(), y)) {
+                        row.fill(c);
+                    }
+                    continue;
+                }
                 (true, false) => sa,
                 (false, true) => sb,
                 (true, true) => (sa.0.min(sb.0), sa.1.max(sb.1)),
@@ -763,45 +853,41 @@ impl Trace {
                     self.stretch(j, slot, r.w);
                 }
             }
-            // La plage vivante, a l'ecran.
-            let z = r.w as f32 / w as f32;
-            let xa = (((a - 1) as f32 * z).floor() as i32).max(0);
-            let xb = (((b + 1) as f32 * z).ceil() as i32).min(r.w);
+            // La plage vivante, a l'ecran ; sur un fond uni, toute la ligne.
+            let (xa, xb) = match bg {
+                Some(_) => (0, r.w),
+                None => self.reach(a, b, r.w),
+            };
             let Some((x, row)) = p.row(r.x + xa, r.x + xb, y) else {
                 continue;
             };
             let i = (x - r.x) as usize;
             let (s0, s1) = ((j & 1) as usize, ((j + 1).min(h - 1) & 1) as usize);
             let n = row.len();
-            lay_two(
-                row,
-                &self.wide[s0][i..i + n],
-                &self.wide[s1][i..i + n],
-                f,
-                plus,
-            );
+            let (a, b) = (&self.wide[s0][i..i + n], &self.wide[s1][i..i + n]);
+            lay_two(row, a, b, f, bg);
         }
     }
 
     fn stretch(&mut self, j: i32, slot: usize, rw: i32) {
         let w = self.w as usize;
         let (a, b) = self.span[j as usize];
-        let out = &mut self.wide[slot];
-        out.fill(0);
+        self.wide[slot].fill(0);
         if a >= b {
             return;
         }
         let row = &self.px[j as usize * w..(j as usize + 1) * w];
-        let z = rw as f32 / w as f32;
-        let xa = (((a - 1) as f32 * z).floor() as i32).max(0) as usize;
-        let xb = (((b + 1) as f32 * z).ceil() as i32).min(rw) as usize;
-        for (o, &(i, f)) in out[xa..xb].iter_mut().zip(&self.map[xa..xb]) {
-            let i = i as usize;
-            let (p, q) = (row[i], row[(i + 1).min(w - 1)]);
-            if p | q != 0 {
-                *o = mix(p, q, f);
-            }
-        }
+        let (xa, xb) = self.reach(a, b, rw);
+        let (xa, xb) = (xa as usize, xb as usize);
+        widen(&mut self.wide[slot][xa..xb], &self.map[xa..xb], row);
+    }
+
+    /// Les colonnes d'ecran (de `rw`) que touchent les colonnes `a..b`.
+    fn reach(&self, a: i32, b: i32, rw: i32) -> (i32, i32) {
+        let z = rw as f32 / self.w as f32;
+        let xa = ((a - 1) as f32 * z).floor() as i32;
+        let xb = ((b + 1) as f32 * z).ceil() as i32;
+        (xa.max(0), xb.min(rw))
     }
 
     /// Pose la lumiere d'une trace blanche sur `r`, de la couleur `c` : une
@@ -875,33 +961,49 @@ fn four(p: [u32; 4], fu: u32, fv: u32, k: u32) -> u32 {
     ((rb >> 8) & M) | (ag & !M)
 }
 
-fn lay(row: &mut [u32], s: &[u32], plus: bool) {
-    if plus {
-        for (d, &s) in row.iter_mut().zip(s) {
-            *d = add(*d, s & 0x00FF_FFFF);
-        }
-    } else {
-        for (d, &s) in row.iter_mut().zip(s) {
-            *d = over(*d, s);
-        }
+fn lay(row: &mut [u32], s: &[u32]) {
+    for (d, &s) in row.iter_mut().zip(s) {
+        *d = add(*d, s);
     }
 }
 
-fn lay_two(row: &mut [u32], a: &[u32], b: &[u32], f: u32, plus: bool) {
-    let j = 256 - f;
-    let two = |a: u32, b: u32| {
-        let rb = (((a & M) * j + (b & M) * f) >> 8) & M;
-        let ag = (((a >> 8) & M) * j + ((b >> 8) & M) * f) & !M;
-        rb | ag
-    };
-    if plus {
-        for ((d, &a), &b) in row.iter_mut().zip(a).zip(b) {
-            *d = add(*d, two(a, b) & 0x00FF_FFFF);
+/// `a` vers `b` de `f` / 256, ajoute a la ligne (ou pose sur le fond `bg`).
+fn lay_two(row: &mut [u32], a: &[u32], b: &[u32], f: u32, bg: Option<u32>) {
+    let w = [f as u16; 32];
+    let bed = bg.map(|c| bytes(&[c; 8]));
+    let mut it = row.chunks_exact_mut(8);
+    for ((d, p), q) in (&mut it).zip(a.chunks_exact(8)).zip(b.chunks_exact(8)) {
+        let m = mix8(&bytes(p), &bytes(q), &w);
+        let under = match &bed {
+            Some(c) => *c,
+            None => bytes(d),
+        };
+        words(d, &plus8(&under, &m));
+    }
+    let n = a.len() / 8 * 8;
+    for ((d, &p), &q) in it.into_remainder().iter_mut().zip(&a[n..]).zip(&b[n..]) {
+        *d = add(bg.unwrap_or(*d), mix(p, q, f));
+    }
+}
+
+/// Etire une ligne : `map` dit, pour chaque colonne, ses deux voisins (le
+/// premier, le suivant) et le poids du second.
+fn widen(out: &mut [u32], map: &[(u32, u32)], row: &[u32]) {
+    let mut it = out.chunks_exact_mut(8);
+    let mut ms = map.chunks_exact(8);
+    for (o, m) in (&mut it).zip(&mut ms) {
+        let (mut x, mut y, mut w) = ([0u8; 32], [0u8; 32], [0u16; 32]);
+        for (i, m) in m.iter().enumerate() {
+            let s = &row[m.0 as usize..m.0 as usize + 2];
+            x[i * 4..i * 4 + 4].copy_from_slice(&s[0].to_ne_bytes());
+            y[i * 4..i * 4 + 4].copy_from_slice(&s[1].to_ne_bytes());
+            w[i * 4..i * 4 + 4].copy_from_slice(&[m.1 as u16; 4]);
         }
-    } else {
-        for ((d, &a), &b) in row.iter_mut().zip(a).zip(b) {
-            *d = over(*d, two(a, b));
-        }
+        words(o, &mix8(&x, &y, &w));
+    }
+    for (o, m) in it.into_remainder().iter_mut().zip(ms.remainder()) {
+        let s = &row[m.0 as usize..m.0 as usize + 2];
+        *o = mix(s[0], s[1], m.1);
     }
 }
 
@@ -1060,7 +1162,7 @@ mod tests {
         t.disc(20.0, 15.0, 6.0, light(rgb(200, 200, 200), 1.0));
         let area = |z: i32, t: &mut Trace| {
             let s = board(40 * z, 30 * z, |p| {
-                t.draw(p, IRect::new(0, 0, 40 * z, 30 * z), true);
+                t.draw(p, IRect::new(0, 0, 40 * z, 30 * z));
             });
             sum(&s) / (z * z) as f32
         };

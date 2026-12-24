@@ -87,11 +87,15 @@ impl Spectrum {
         let two = e.on.len() > 1;
         let mut ys = [[0.0f32; NB]; 2];
         let mut fills = [0u32; 2];
+        // Tout au plancher : la courbe s'efface au lieu d'y trainer.
+        let mut seen = [0.0f32; 2];
         for (k, i) in e.on.iter().take(2).enumerate() {
             for (y, b) in ys[k].iter_mut().zip(&i.ana.bands.b) {
                 *y = r.y as f32 + top + y_db(*b, hh);
             }
-            fills[k] = light(i.c, if two { 0.2 } else { 0.24 });
+            let m = i.ana.bands.peak.iter().copied().fold(FLOOR, f32::max);
+            seen[k] = ((m - FLOOR) / 6.0).min(1.0);
+            fills[k] = light(i.c, seen[k] * if two { 0.2 } else { 0.24 });
         }
         let dx = w / NB as f32;
         let curve = |y: &'_ [f32; NB], x: f32| {
@@ -156,9 +160,9 @@ impl Spectrum {
                 }
                 let x0 = r.x as f32 + 0.5 * dx;
                 let c = Curve { y: &pk, x0, dx };
-                c.stroke(&mut px, r.x, r.right(), s, i.c, 0.42, None);
+                c.stroke(&mut px, r.x, r.right(), s, i.c, 0.42 * seen[k], None);
                 let c = Curve { y: &ys[k], x0, dx };
-                c.stroke(&mut px, r.x, r.right(), 1.6 * s, i.c, 1.0, None);
+                c.stroke(&mut px, r.x, r.right(), 1.6 * s, i.c, seen[k], None);
             }
         }
         scale(p, r.x, r.w, r.y, r.h);

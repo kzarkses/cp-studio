@@ -6,7 +6,7 @@ use cp_gfx::text::Align;
 use cp_ui::paint::rrect;
 
 use super::{Env, Pen};
-use crate::px::{Curve, light, over};
+use crate::px::{Curve, light, over, solid};
 use crate::src::NONE_DB;
 use crate::tone::Txt;
 
@@ -19,6 +19,8 @@ const NOTHING: f32 = -90.0;
 pub(crate) struct Loud {
     now: Option<f32>,
     ys: Vec<f32>,
+    /// La premiere ligne d'ecran de la surface, par colonne.
+    tops: Vec<i32>,
 }
 
 impl Loud {
@@ -99,8 +101,8 @@ impl Loud {
         let hi = e.target + 8.0;
         let yy = |v: f32| y0 + (gy + gh * ((hi - v) / 24.0).clamp(0.0, 1.0)) * s;
         let hair = p.hair();
-        for k in 0..3 {
-            let y = yy(hi - 6.0 - 6.0 * k as f32).round() as i32;
+        let lines = [6.0, 12.0, 18.0].map(|d| yy(hi - d).round() as i32);
+        for y in lines {
             p.block(r.x, y, r.w, hair, p.k.grid);
         }
         let ty = yy(e.target);
@@ -113,17 +115,22 @@ impl Loud {
                 let (a, b) = (i.src.momentary_at(j), i.src.momentary_at(j + 1));
                 yy(a.max(-99.0) * (1.0 - t) + b.max(-99.0) * t)
             }));
-            // La surface laisse voir le quadrillage : trois fonds a lire.
+            // La surface laisse voir le quadrillage : deux fonds, deux tons.
             let foot = (y0 + (gy + gh) * s).round() as i32;
             let c = light(i.c, 0.18);
+            let (bg, grid) = (solid(p.k.bg), solid(p.k.grid));
+            self.tops.clear();
+            self.tops
+                .extend(self.ys.iter().map(|y| (y - 0.5).ceil() as i32));
             let mut px = p.cv.pixels();
             for y in (y0 + gy * s) as i32..foot {
                 if let Some((x, row)) = px.row(r.x, r.right(), y) {
                     let a = (x - r.x) as usize;
-                    for (d, t) in row.iter_mut().zip(&self.ys[a..]) {
-                        if y as f32 + 0.5 >= *t {
-                            *d = over(*d, c);
-                        }
+                    let on = lines.iter().any(|l| (*l..*l + hair).contains(&y));
+                    let base = if on { grid } else { bg };
+                    let full = over(base, c);
+                    for (d, t) in row.iter_mut().zip(&self.tops[a..]) {
+                        *d = if y >= *t { full } else { base };
                     }
                 }
             }

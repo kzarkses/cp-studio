@@ -127,11 +127,15 @@ impl Gonio {
             let dot = 1.2 * e.s * half;
             self.t
                 .cloud(i.src, n, i.c, at, dot, al, &mut self.last[j], true);
-            if let Some(v) = i
-                .src
-                .correlation(i.src.scaled(1400))
-                .filter(|_| !i.ana.mute())
-            {
+            let read = i.src.correlation(i.src.scaled(1400));
+            if i.ana.mute() {
+                // Au silence, l'aiguille revient au milieu, puis s'en va.
+                if let Some(v) = self.co[j] {
+                    let v = v * (1.0 - (e.dt * 5.0).min(1.0));
+                    self.co[j] = (v.abs() > 0.01).then_some(v);
+                    moved = true;
+                }
+            } else if let Some(v) = read {
                 let v0 = self.co[j].unwrap_or(v);
                 let v1 = v0 + (v - v0) * (e.dt * 5.0).min(1.0);
                 moved |= (v1 - v0).abs() > 0.001 || self.co[j].is_none();
@@ -172,7 +176,7 @@ impl Gonio {
             p.small(cx - m, y, "L", p.k.dim, Align::Center);
             p.small(cx + m, y, "R", p.k.dim, Align::Center);
         }
-        self.t.draw(&mut p.cv.pixels(), r, true);
+        self.t.draw(&mut p.cv.pixels(), r);
         if !g.bar {
             return;
         }

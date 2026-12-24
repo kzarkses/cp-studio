@@ -148,6 +148,11 @@ impl NotesView {
         moved || self.name != self.next
     }
 
+    #[cfg(test)]
+    pub fn name(&self) -> Chord {
+        self.name
+    }
+
     pub fn draw(&mut self, p: &mut Pen, r: IRect, e: &Env, cur: Option<(f32, f32)>) {
         let s = p.s;
         p.block(r.x, r.y, r.w, r.h, if e.show { p.k.deep } else { p.k.bg });
@@ -216,17 +221,16 @@ impl NotesView {
             if let Some((i, d)) = near.filter(|n| n.1 < (14.0 * s).powi(2)) {
                 let _ = d;
                 let f = hz_of(LOW + i as f32 * 12.0 / PER as f32);
-                let t = Txt::new()
-                    .note(f)
-                    .add("   ")
-                    .hz(f)
-                    .add("   ")
-                    .db(self.db[i], -90.0);
+                // Deux lignes : une seule irait sous les lettres du bas.
+                let t = Txt::new().hz(f).add("   ").db(self.db[i], -90.0);
                 let (px, py) = g.at(i, &self.turn);
                 glow(&mut p.cv.pixels(), px, py, 3.0 * s, light(p.k.hi, 0.8));
                 let y = r.bottom() as f32 - 10.0 * s;
                 let t = t.add(" dB");
-                p.read(r.x as f32 + 8.0 * s, y, t.as_str(), p.k.hi, Align::Left);
+                let x = r.x as f32 + 8.0 * s;
+                p.read(x, y, t.as_str(), p.k.hi, Align::Left);
+                let t = Txt::new().note(f);
+                p.read(x, y - 15.0 * s, t.as_str(), p.k.hi, Align::Left);
             }
         }
     }

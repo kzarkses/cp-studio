@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use cp_gfx::text::TextCache;
 use cp_gfx::{Canvas, Color, Scratch, Surface, png, rgb};
 use cp_sys::font::GdiGlyphs;
+use cp_ui::Tokens;
 use cp_ui::pop::{KeyRoute, R};
 use cp_ui::{Button, Ev, IconCache, Mods, Pointer, Theme, vk};
 
@@ -373,10 +374,14 @@ impl Bench {
     fn shot(&mut self, name: &str) {
         self.v.mark();
         self.paint();
-        let p = std::env::temp_dir().join(format!("cp_scope_{name}.png"));
-        std::fs::write(&p, png::encode(&self.s)).unwrap();
-        println!("{}", p.display());
+        save(&self.s, name);
     }
+}
+
+fn save(s: &Surface, name: &str) {
+    let p = std::env::temp_dir().join(format!("cp_scope_{name}.png"));
+    std::fs::write(&p, png::encode(s)).unwrap();
+    println!("{}", p.display());
 }
 
 const MIX: [Kind; 5] = [
@@ -979,4 +984,175 @@ fn plates_of_the_hover() {
         b.mv(x, y);
         b.shot(&format!("hover_{n}"));
     }
+}
+
+/// Les petites vues, aux places de la maquette (transport, Master, EQ 3).
+#[test]
+fn plates_of_the_minis() {
+    let s = 1.5;
+    let mut b = Bench::new(396.0, 300.0, 1.0, &[0]);
+    let mut m = mini::Mini::default();
+    for _ in 0..240 {
+        b.push(SR / 60);
+        m.advance(&b.srcs[0].1, 1.0 / 60.0);
+    }
+    let tk = Tokens::of(&Theme::dark(s));
+    let mut out = Surface::new(1100, 360);
+    let mut k = Scratch::default();
+    let mut cv = Canvas::new(&mut out, &mut k);
+    cv.fill_rect(0.0, 0.0, 1100.0, 360.0, cp_gfx::rgb(58, 58, 58));
+    let at = |x: f32, y: f32, w: f32, h: f32| R::new(x * s, y * s, w * s, h * s);
+    let bed = |cv: &mut Canvas, r: R| {
+        cv.fill_rect(r.x, r.y, r.w, r.h, cp_gfx::rgb(36, 36, 36));
+    };
+    bed(&mut cv, at(10.0, 10.0, 240.0, 28.0));
+    m.bars(&mut cv, &tk, at(12.0, 13.0, 236.0, 23.0), None);
+    bed(&mut cv, at(256.0, 10.0, 28.0, 28.0));
+    m.gonio(&mut cv, &tk, at(256.0, 10.0, 28.0, 28.0), tk.c.accent);
+    bed(&mut cv, at(10.0, 60.0, 70.0, 70.0));
+    m.gonio(&mut cv, &tk, at(10.0, 60.0, 70.0, 70.0), tk.c.accent);
+    bed(&mut cv, at(10.0, 136.0, 70.0, 34.0));
+    m.bars(&mut cv, &tk, at(12.0, 139.0, 67.0, 29.0), None);
+    bed(&mut cv, at(100.0, 60.0, 160.0, 34.0));
+    m.bars(
+        &mut cv,
+        &tk,
+        at(102.0, 63.0, 156.0, 29.0),
+        Some(tk.c.accent),
+    );
+    // La courbe, comme derriere un egaliseur.
+    let r = at(300.0, 10.0, 420.0, 220.0);
+    bed(&mut cv, r);
+    let mut c = vec![0.0f32; r.w as usize];
+    m.curve(20.0, 20_000.0, &mut c);
+    for (x, v) in c.iter().enumerate() {
+        let y = r.h * (1.0 - ((v + 66.0) / 66.0).clamp(0.0, 1.0));
+        cv.fill_rect(r.x + x as f32, r.y + y, 1.0, r.h - y, tk.c.accent.fade(0.3));
+    }
+    save(&out, "minis");
+}
+
+/// Des accords joues (trois harmoniques par note), nommes par la vue.
+#[test]
+fn played_chords_are_named() {
+    let songs: [(&[i32], &str); 6] = [
+        (&[38, 53, 57, 60], "Dm7"),
+        (&[43, 58, 62, 65], "Gm7"),
+        (&[36, 52, 55, 59], "Cmaj7"),
+        (&[43, 59, 62, 65], "G7"),
+        (&[45, 57, 60, 64], "Am"),
+        (&[53, 57, 60], "F"),
+    ];
+    for sr in [44_100, 48_000, 96_000] {
+        for (notes, name) in songs {
+            let mut b = Bench::new(396.0, 700.0, 1.0, &[0]).views(MIX);
+            b.sound = false;
+            let n = sr / 60;
+            let mut x = vec![0.0f32; n];
+            for k in 0..150 {
+                for (i, x) in x.iter_mut().enumerate() {
+                    let t = (k * n + i) as f64 / sr as f64;
+                    *x = notes
+                        .iter()
+                        .flat_map(|m| (1..4).map(move |h| (*m, h)))
+                        .map(|(m, h)| {
+                            let f = hz(m) as f64 * h as f64;
+                            ((f * t).fract() as f32 * TAU).sin() * 0.12 / (h * h) as f32
+                        })
+                        .sum();
+                }
+                b.srcs[0].1.push(sr as f64, &x, &x, Beat::default());
+                b.data(|v, d, _| v.advance(d, 1.0 / 60.0));
+                b.paint();
+            }
+            assert_eq!(b.v.chord().as_deref(), Some(name), "{sr} Hz");
+        }
+    }
+}
+
+/// Ce que coute une image, dessinee entiere (la copie a l'ecran en plus).
+/// `cargo test -p cp_scope --release -- --ignored --nocapture cost`
+#[test]
+#[ignore = "une mesure, pas une verite"]
+fn cost_of_a_frame() {
+    let run = |name: &str, mut b: Bench| {
+        b.pos = LEN;
+        b.paint();
+        for _ in 0..90 {
+            b.frame(1.0 / 60.0);
+        }
+        let mut t = Vec::new();
+        for _ in 0..240 {
+            b.push(SR / 60);
+            let t0 = std::time::Instant::now();
+            b.data(|v, d, _| v.advance(d, 1.0 / 60.0));
+            let t1 = t0.elapsed();
+            b.paint();
+            t.push((t0.elapsed().as_secs_f64() * 1e3, t1.as_secs_f64() * 1e3));
+        }
+        t.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (m, w) = (t[t.len() / 2], t[t.len() * 95 / 100]);
+        println!(
+            "{name:<34} {:6.2} ms  (calcul {:5.2})  95 % {:6.2}",
+            m.0, m.1, w.0
+        );
+    };
+    for k in Kind::ALL {
+        let mut b = Bench::new(480.0, 300.0, 1.0, &[0]);
+        b.v.set_full(true);
+        b.v.set_text(&format!("scope1|full={}", k.name().to_lowercase()));
+        run(&format!("{} 480x300", k.name()), b);
+    }
+    let rest = [
+        Kind::Wave,
+        Kind::Field,
+        Kind::Terrain,
+        Kind::Bloom,
+        Kind::Loudness,
+    ];
+    run(
+        "Fenetre 1500x960",
+        Bench::new(1500.0, 960.0, 1.5, &[0]).views(MIX),
+    );
+    run(
+        "  les autres vues",
+        Bench::new(1500.0, 960.0, 1.5, &[0]).views(rest),
+    );
+    run(
+        "  deux sources",
+        Bench::new(1500.0, 960.0, 1.5, &[1, 2]).views(MIX),
+    );
+    run(
+        "Docker 1900x260",
+        Bench::new(1900.0, 260.0, 1.0, &[0]).views(MIX),
+    );
+    for k in Kind::ALL {
+        let mut b = Bench::new(2560.0, 1440.0, 1.5, &[0]);
+        b.v.set_full(true);
+        b.v.set_text(&format!("scope1|full={}", k.name().to_lowercase()));
+        run(&format!("{} 2560x1440", k.name()), b);
+    }
+    // Les petites vues, et le repos.
+    let mut b = Bench::new(396.0, 300.0, 1.0, &[0]);
+    let mut m = mini::Mini::default();
+    let mut t = std::time::Duration::ZERO;
+    for _ in 0..240 {
+        b.push(SR / 60);
+        let t0 = std::time::Instant::now();
+        m.advance(&b.srcs[0].1, 1.0 / 60.0);
+        t += t0.elapsed();
+    }
+    println!(
+        "mini, une image                    {:6.3} ms",
+        t.as_secs_f64() * 1e3 / 240.0
+    );
+    let mut s = Source::new();
+    let (l, r) = (&song()[0][0], &song()[0][1]);
+    let t0 = std::time::Instant::now();
+    s.push(SR as f64, l, r, Beat::default());
+    let n = l.len() as f64 / SR as f64;
+    println!(
+        "Source::push, une seconde de son   {:6.3} ms",
+        t0.elapsed().as_secs_f64() * 1e3 / n
+    );
 }

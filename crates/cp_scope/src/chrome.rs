@@ -160,14 +160,30 @@ impl Bar {
             }
         }
         self.hidden = take.iter().filter(|t| !**t).count();
-        // Trop pour la place, meme seules : elles se serrent.
+        // Trop pour la place, meme seules : les plus longues se coupent, les
+        // courtes (« Master ») restent entieres.
         let tail = if self.hidden > 0 { more_w } else { 0.0 };
-        let squeeze = ((room - tail) / sum(&take).max(1.0)).min(1.0);
+        let seen = n - self.hidden;
+        let room = room - tail - gap * seen as f32;
+        let mut most = f32::MAX;
+        let shown = || (0..n).filter(|i| take[*i]).map(|i| ws[i]);
+        if shown().sum::<f32>() > room {
+            most = room / seen as f32;
+            // Ce que les courtes laissent va aux longues.
+            for _ in 0..seen {
+                let short: f32 = shown().filter(|w| *w < most).sum();
+                let long = shown().filter(|w| *w >= most).count();
+                if long == 0 {
+                    break;
+                }
+                most = (room - short) / long as f32;
+            }
+        }
         self.chips.clear();
         let x0 = x;
         for i in 0..n {
             if take[i] {
-                let cw = (ws[i] * squeeze).floor();
+                let cw = ws[i].min(most).max(1.0).floor();
                 self.chips.push((i, d.chips[i].id, R::new(x, y, cw, c)));
                 x += cw + gap;
             }
