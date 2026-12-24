@@ -44,12 +44,9 @@ fn all() -> impl Iterator<Item = &'static (&'static Kit, Vec<Hit>)> {
     hits().iter().chain(rec)
 }
 
-/// Un dossier neuf pour un essai.
-fn fresh(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("cp_drums_{name}_{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
+#[path = "../tests/room/mod.rs"]
+mod room;
+use room::Room;
 
 #[test]
 fn le_meme_rendu_a_chaque_fois() {
@@ -206,7 +203,7 @@ fn le_wav_se_relit_et_sa_marque_aussi() {
 
 #[test]
 fn les_fichiers_se_font_se_refont_et_ne_s_ecrasent_pas() {
-    let data = fresh("fichiers");
+    let data = Room::new("fichiers");
     let kit = Kit::find("minimal").unwrap();
     let all: Vec<usize> = (0..PADS).collect();
     assert!(files::ready(&data, kit));
@@ -243,7 +240,7 @@ fn les_fichiers_se_font_se_refont_et_ne_s_ecrasent_pas() {
 
 #[test]
 fn les_kits_enregistres_se_posent_sans_rien_ecraser() {
-    let data = fresh("installes");
+    let data = Room::new("installes");
     let jazz = Kit::find("Jazz").unwrap();
     assert_eq!(files::install(repo(), &data).unwrap(), 32);
     assert!(files::ready(&data, jazz));
@@ -276,7 +273,7 @@ fn les_kits_enregistres_se_posent_sans_rien_ecraser() {
 #[test]
 #[ignore = "une mesure de temps : a lancer seule"]
 fn un_kit_se_fait_en_un_clin_d_oeil() {
-    let data = fresh("temps");
+    let data = Room::new("temps");
     let all: Vec<usize> = (0..PADS).collect();
     for (k, _) in synths() {
         let t = std::time::Instant::now();

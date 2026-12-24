@@ -14,6 +14,8 @@ use std::process::Command;
 use cp_drums::{KITS, Kit, Role, SR, files, measure, preset};
 use cp_sampler::{P, PADS, param};
 
+mod room;
+
 const KID: u32 = 4242;
 /// La double croche a 120 battements par minute.
 const STEP: usize = SR / 8;
@@ -67,11 +69,8 @@ fn pattern() -> Vec<(usize, Role, u8)> {
 }
 
 /// Les sons du kit dans un dossier `Data` neuf, comme le module les pose.
-fn data(kit: &Kit) -> PathBuf {
-    let d = std::env::temp_dir()
-        .join(format!("cp_drums_effet_{}", std::process::id()))
-        .join(kit.name)
-        .join("Data");
+fn data(room: &Path, kit: &Kit) -> PathBuf {
+    let d = room.join(kit.name).join("Data");
     std::fs::create_dir_all(d.join(files::DIR)).unwrap();
     let all: Vec<usize> = (0..PADS).collect();
     if kit.make.is_some() {
@@ -168,10 +167,11 @@ fn le_meme_motif_sur_chaque_kit() {
         eprintln!("eelrun introuvable (tools/eel_real/build.cmd) : essai passe");
         return;
     };
+    let room = room::Room::new("effet");
     let mut waves = Vec::new();
     let mut loud = Vec::new();
     for kit in &KITS {
-        let d = data(kit);
+        let d = data(&room, kit);
         let (l, r, [loaded, errors]) = play(&run, kit, &d, &pattern());
         assert_eq!((loaded, errors), (0xFFFF, 0), "{}", kit.name);
         let peak = measure::db(measure::peak(&l).max(measure::peak(&r)));
