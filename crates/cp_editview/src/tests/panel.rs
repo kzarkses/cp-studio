@@ -816,6 +816,50 @@ fn l_enveloppe_se_tire_sur_l_onde() {
     b.shot(&mut e, "a_envers");
 }
 
+/// Une enveloppe a peine allumee : ses poignees aux bords de l'onde.
+#[test]
+fn l_enveloppe_du_depart() {
+    let mut b = Bench::new(1900, 420);
+    let mut e = audio_cell();
+    wave(&mut b, &mut e);
+    open(&mut b, &mut e, Sec::Amp);
+    click(&mut b, &mut e, pan(Pb::Power));
+    for p in [EnvPt::Attack, EnvPt::Decay, EnvPt::Release] {
+        let h = pan(Pb::Wave(p));
+        let (x, y) = at(&e, h);
+        assert_eq!(e.hit(x, y), h, "{p:?} est couverte");
+    }
+    b.shot(&mut e, "a_depart");
+}
+
+/// Une section plus haute que le panneau : son curseur se tire, et
+/// s'arrete aux deux bouts.
+#[test]
+fn le_curseur_du_panneau_se_tire() {
+    let mut b = Bench::new(1900, 200);
+    let mut e = cell();
+    let mut seen = 0;
+    for sec in [Sec::Clip, Sec::Feel, Sec::Notes, Sec::Time, Sec::Make] {
+        open(&mut b, &mut e, sec);
+        let h = pan(Pb::Thumb(0));
+        if e.rect_of(h).is_none() {
+            continue;
+        }
+        seen += 1;
+        let y0 = at(&e, h).1;
+        let (live, end) = drag(&mut b, &mut e, h, (0.0, 20.0), m0());
+        assert!(live.is_empty() && end.is_empty(), "defiler n'ecrit rien");
+        assert!(at(&e, h).1 > y0, "{sec:?}");
+        drag(&mut b, &mut e, h, (0.0, 900.0), m0());
+        let low = at(&e, h).1;
+        drag(&mut b, &mut e, h, (0.0, 900.0), m0());
+        assert_eq!(at(&e, h).1, low, "{sec:?} depasse");
+        drag(&mut b, &mut e, h, (0.0, -900.0), m0());
+        assert_eq!(at(&e, h).1, y0);
+    }
+    assert!(seen > 0, "aucune section ne defile a 200 px");
+}
+
 /// La rampe se tire dans la voie du bas.
 #[test]
 fn la_rampe_se_tire_dans_la_voie() {

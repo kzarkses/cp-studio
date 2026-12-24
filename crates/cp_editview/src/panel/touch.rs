@@ -1210,6 +1210,8 @@ impl Ed {
             Pb::Env(p) | Pb::Wave(p) => match p {
                 EnvPt::Attack => "Attack \u{00b7} drag sideways",
                 EnvPt::Decay => "Decay and sustain",
+                // Une boucle tient : la fin ne sonne qu'apres le stop.
+                EnvPt::Release if self.env_tail().is_some() => "Release \u{00b7} after the stop",
                 EnvPt::Release => "Release and sustain",
             }
             .into(),
