@@ -9,6 +9,7 @@
 //!
 //! Plan et etat : `ROADMAP_Session.md`.
 
+pub mod arrange;
 pub mod clip;
 pub mod session;
 #[cfg(test)]
@@ -20,8 +21,9 @@ pub use clip::{
     color_rgb,
 };
 pub use session::{
-    AudioSrc, AudioView, CellClock, CellState, ColRun, Column, Engine, Hush, Input, LaneClip,
-    Motion, Play, Played, RecLive, RecPoll, SceneMeta, Session, Take, TrackInfo, Undone, unfold,
+    AudioSrc, AudioView, CellClock, CellState, ColRun, Column, ENV_CURVES, Engine, Hush, Input,
+    LaneClip, Motion, Play, Played, RecLive, RecPoll, SceneMeta, Session, Shape, Take, TrackInfo,
+    Undone, unfold,
 };
 pub use time::{ClockMode, Quant, Timeline};
 

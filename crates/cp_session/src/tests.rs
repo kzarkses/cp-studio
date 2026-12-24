@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::clip::{TempoMode, bars_for, tempo_from_length, tempo_from_name};
+use crate::session::{Shape, lane_clip};
 
 mod prises;
 
@@ -95,6 +96,8 @@ struct Fake {
     /// La longueur des prises audio finies, par clip.
     rec_len: HashMap<u32, i64>,
     take_max: i64,
+    /// Les reglages des voix (balance, hauteur, fondus).
+    set: reglages::Sets,
 }
 
 impl Fake {
@@ -114,6 +117,7 @@ impl Fake {
             rec_start: HashMap::new(),
             rec_len: HashMap::new(),
             take_max: i64::MAX / 4,
+            set: Default::default(),
         }
     }
     fn take(&mut self) -> Vec<Call> {
@@ -197,13 +201,23 @@ impl Engine for Fake {
         });
         Some(v)
     }
-    fn voice_stop(&mut self, voice: u32, at: Option<i64>, _fade_s: f64) {
+    fn voice_stop(&mut self, voice: u32, at: Option<i64>, fade_s: f64) {
+        self.set.stops.push((voice, at, fade_s));
         self.calls.push(Call::VoiceStop { v: voice, at });
     }
     fn voice_keep(&mut self, voice: u32) {
         self.calls.push(Call::VoiceKeep { v: voice });
     }
-    fn voice_rate(&mut self, _voice: u32, _rate: f64) {}
+    fn voice_rate(&mut self, voice: u32, rate: f64) {
+        self.set.rates.push((voice, rate));
+    }
+    fn voice_elastic(&mut self, voice: u32, tempo: f64, shift: f64) -> bool {
+        self.set.elastic.push((voice, tempo, shift));
+        self.set.shifters
+    }
+    fn voice_shape(&mut self, voice: u32, s: &Shape, old: Option<&Shape>) {
+        self.set.shapes.push((voice, *s, old.copied()));
+    }
     fn voice_region(&mut self, voice: u32, start: i64, end: i64, looped: bool, _gain: f64) {
         self.calls.push(Call::VoiceRegion {
             v: voice,
@@ -1201,7 +1215,7 @@ fn arrange_rec_note_ce_qui_joue_et_le_rend_a_l_arret() {
     assert_eq!((log[1].start_b, log[1].end_b), (4.0, Some(10.0)));
     // Deplie : 6 noires d'un clip d'une mesure = deux passes (la seconde
     // coupee).
-    let n = unfold(&log[1].clip, log[1].from, log[1].span, 6.0);
+    let n = unfold(&log[1].clip, 4.0, log[1].from, log[1].span, 6.0);
     assert_eq!(
         n.iter().map(|n| n.start).collect::<Vec<_>>(),
         vec![0.0, 4.0]
@@ -1217,7 +1231,7 @@ fn deplier_une_accolade_et_un_depart() {
     );
     c.loop_a = 4.0;
     c.loop_b = 6.0;
-    let n = unfold(&c, 0.0, c.span(4.0), 9.0);
+    let n = unfold(&c, 4.0, 0.0, c.span(4.0), 9.0);
     // Premiere passe 0..6 : 60 a 1, 62 a 4, 64 a 5 (coupee a 6) ; puis la
     // zone 4..6 : 62 a 6, 64 a 7 (coupee), 62 a 8.
     let v: Vec<(f64, u8, f64)> = n.iter().map(|n| (n.start, n.pitch, n.len)).collect();
@@ -1965,3 +1979,71 @@ fn les_couleurs_gardees_et_la_palette() {
             .any(|c| c.color == Some(crate::color_id(20)))
     );
 }
+
+/// Tout ce que le panneau de l'editeur regle se garde dans la case ; un clip
+/// d'avant se relit au repos.
+#[test]
+fn the_panel_settings_are_kept() {
+    use cp_roll::Scale;
+    use cp_roll::feel::{Adsr, Feel};
+    let note = Note {
+        start: 0.25,
+        len: 0.25,
+        pitch: 61,
+        vel: 90,
+        chan: 0,
+        prob: 100,
+        mute: false,
+    };
+    let mut c = Clip::midi(7, 1.0, vec![note]);
+    let plain = c.to_cpc1();
+    for k in ["feel", "scale", "once"] {
+        assert!(!plain.contains(&format!("|{k}=")), "{plain}");
+    }
+    c.feel = Feel {
+        transpose: 1,
+        gate: 50.0,
+        swing: 100.0,
+        in_scale: true,
+        ..Feel::default()
+    };
+    c.scale = Some(Scale { root: 0, kind: 2 });
+    c.once = true;
+    let back = Clip::from_cpc1(&c.to_cpc1(), &mut || 1).unwrap();
+    assert_eq!(back, c);
+    // La note ecrite n'a pas bouge ; celle qu'on entend, si. La lane et
+    // l'arrangement jouent la meme.
+    let p = back.played(4.0);
+    assert_eq!((p[0].pitch, p[0].len, p[0].start), (62, 0.125, 0.375));
+    let l = lane_clip(&back, 4.0);
+    assert_eq!((l.notes[0].0, l.notes[0].3, l.looped), (0.375, 62, false));
+    assert_eq!(unfold(&back, 4.0, 0.0, back.span(4.0), 12.0), p);
+
+    // Aucune chance : elle ne joue pas (le chargeur lit 0 comme « toujours »).
+    c.feel = Feel {
+        chance: 0.0,
+        ..Feel::default()
+    };
+    assert!(lane_clip(&c, 4.0).notes.is_empty());
+
+    let mut a = Clip::audio(9, "C:/x/loop.wav");
+    let plain = a.to_cpc1();
+    assert_eq!(Clip::from_cpc1(&plain, &mut || 1).unwrap(), a);
+    if let Kind::Audio(x) = &mut a.kind {
+        x.pan = -0.25;
+        x.pitch = 3.5;
+        x.reverse = true;
+        x.fade_in = 0.02;
+        x.fade_out = 0.5;
+        x.xfade = 0.01;
+        x.env = Some(Adsr {
+            a: 0.01,
+            d: 0.3,
+            s: 0.4,
+            r: 0.7,
+        });
+    }
+    assert_eq!(Clip::from_cpc1(&a.to_cpc1(), &mut || 1).unwrap(), a);
+}
+
+mod reglages;

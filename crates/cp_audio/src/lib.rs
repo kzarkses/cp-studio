@@ -1366,6 +1366,7 @@ impl AudioHost {
         }
         let v = self.ctl.voice_alloc(port)?;
         let sets = [
+            (Param::Soft, 1.0),
             (Param::LoopStart, start.max(0) as f64),
             (Param::LoopEnd, end.max(0) as f64),
         ];
@@ -1620,3 +1621,6 @@ impl Drop for AudioHost {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod soft_tests;

@@ -18,6 +18,7 @@
 //! celle-ci se trouve maintenant (`anchor`) ; voir [`expr`].
 
 pub mod expr;
+pub mod feel;
 
 /// Les gammes : un nom et ses intervalles depuis la tonique.
 pub const SCALES: [(&str, &[i32]); 13] = [

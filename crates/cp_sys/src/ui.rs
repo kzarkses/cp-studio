@@ -853,6 +853,8 @@ pub enum MenuEntry {
         enabled: bool,
     },
     Sep,
+    /// Un titre de groupe (ne se choisit pas).
+    Head(String),
     /// Un sous-menu.
     Sub(String, Vec<MenuEntry>),
     /// Des pastilles de couleur, huit par rangee : le choix `base` + leur
@@ -877,6 +879,7 @@ impl MenuEntry {
                 enabled,
             } => Entry::check(*id, text.clone(), *checked).enabled(*enabled),
             MenuEntry::Sep => Entry::Sep,
+            MenuEntry::Head(t) => Entry::head(t.clone()),
             MenuEntry::Sub(t, v) => Entry::sub(t.clone(), v.iter().map(|e| e.to_pop()).collect()),
             MenuEntry::Colors { base, colors, on } => Entry::Colors {
                 base: *base,

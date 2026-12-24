@@ -13,19 +13,35 @@ use cp_session::{Clip, Kind};
 /// Ce que l'editeur change d'une case : tout ce qu'un pas doit rendre.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CellState {
+    name: String,
+    color: Option<u8>,
     kind: Kind,
     bars: f64,
     loop_a: f64,
     loop_b: f64,
+    sig: Option<(u32, u32)>,
+    phase_lock: bool,
+    phase: f64,
+    once: bool,
+    feel: cp_editview::cp_roll::feel::Feel,
+    scale: Option<cp_editview::cp_roll::Scale>,
 }
 
 impl CellState {
     pub fn of(c: &Clip) -> CellState {
         CellState {
+            name: c.name.clone(),
+            color: c.color,
             kind: c.kind.clone(),
             bars: c.bars,
             loop_a: c.loop_a,
             loop_b: c.loop_b,
+            sig: c.sig,
+            phase_lock: c.phase_lock,
+            phase: c.phase,
+            once: c.once,
+            feel: c.feel,
+            scale: c.scale,
         }
     }
 
@@ -34,16 +50,20 @@ impl CellState {
         CellState::of(&Clip::midi(0, bars, Vec::new()))
     }
 
-    /// Remet le clip dans cet etat ; son nom et sa couleur restent.
+    /// Remet le clip dans cet etat (il garde son numero).
     pub fn put(&self, c: &mut Clip) {
+        c.name = self.name.clone();
+        c.color = self.color;
         c.kind = self.kind.clone();
         c.bars = self.bars;
         c.loop_a = self.loop_a;
         c.loop_b = self.loop_b;
-    }
-
-    pub fn is_audio(&self) -> bool {
-        matches!(self.kind, Kind::Audio(_))
+        c.sig = self.sig;
+        c.phase_lock = self.phase_lock;
+        c.phase = self.phase;
+        c.once = self.once;
+        c.feel = self.feel;
+        c.scale = self.scale;
     }
 }
 
@@ -124,6 +144,17 @@ impl CellHist {
             Some(l) if l.id == id => l.step(state),
             _ => self.open(id, state),
         }
+    }
+
+    /// Le numero du clip ouvert (0 : une case encore vide, ou rien).
+    pub fn id(&self) -> u64 {
+        self.lines.last().map_or(0, |l| l.id)
+    }
+
+    /// Le clip ouvert a son dernier pas : ce qu'il etait avant le geste en
+    /// cours.
+    pub fn now(&self, id: u64) -> Option<&CellState> {
+        self.lines.last().filter(|l| l.id == id).map(|l| &l.now)
     }
 
     /// La case ouverte telle que l'histoire la connait.

@@ -140,4 +140,8 @@ pub enum Param {
     /// precede son debut, et le saut ne s'entend plus. Borne par la matiere
     /// avant le debut de la boucle et par la moitie de la boucle. 0 = sans.
     LoopXfade,
+    /// 1 = ce qui change pendant que la voix sonne (region, sens, balance,
+    /// enveloppe, etireur prete) se fond en 5 ms au lieu de sauter. Eteint
+    /// par defaut : c'est l'ancien moteur, que l'oracle compare bit pour bit.
+    Soft,
 }

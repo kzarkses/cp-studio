@@ -307,7 +307,12 @@ fn l_audio_free_finit_sa_mesure_et_boucle_juste() {
         panic!("{calls:?}")
     };
     // En phase : la voix entre la ou en est la grille.
-    assert_eq!((*start, *rate), (2000 + lat(), 1.0));
+    assert_eq!((*start, *rate), (0, 1.0));
+    let pos = calls.iter().find_map(|c| match c {
+        Call::VoiceSeek { pos, .. } => Some(*pos),
+        _ => None,
+    });
+    assert_eq!(pos, Some((2000 + lat()) as f64));
 }
 
 #[test]

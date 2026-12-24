@@ -2,6 +2,8 @@
 //! Session : `CPC1|kind=..|cle=valeur|...`, les caracteres reserves en
 //! `%XX`, une cle inconnue ignoree).
 
+use cp_roll::Scale;
+use cp_roll::feel::{Adsr, Ev, Feel};
 use std::fmt::Write as _;
 
 /// Les couleurs des clips (1..8), celles de l'ancienne Session.
@@ -125,6 +127,38 @@ pub struct Audio {
     /// Faux : la region rejoue une fois par passe (one-shot) ; vrai : la
     /// matiere boucle sur la region.
     pub looped: bool,
+    /// -1 (gauche) .. 1 (droite).
+    pub pan: f64,
+    /// Demi-tons (des fractions : les centiemes), sans changer la duree.
+    pub pitch: f64,
+    pub reverse: bool,
+    /// Les fondus, et celui de la boucle, en secondes.
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub xfade: f64,
+    /// L'enveloppe ; `None` : eteinte.
+    pub env: Option<Adsr>,
+}
+
+impl Default for Audio {
+    fn default() -> Audio {
+        Audio {
+            path: String::new(),
+            offs: 0.0,
+            len: 0.0,
+            src_bpm: None,
+            tempo: TempoMode::Repitch,
+            gain: 1.0,
+            looped: true,
+            pan: 0.0,
+            pitch: 0.0,
+            reverse: false,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            xfade: 0.0,
+            env: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,6 +189,13 @@ pub struct Clip {
     /// n'importe quelle mesure) : sa phase verrouillee compte d'ici, sinon
     /// elle le ferait tourner par rapport a ce qui jouait quand on l'a pris.
     pub phase: f64,
+    /// Vrai : la case joue une seule fois et se tait ; faux : elle boucle.
+    pub once: bool,
+    /// Le jeu des notes ([`cp_roll::feel`]) ; les notes ecrites ne bougent
+    /// pas.
+    pub feel: Feel,
+    /// La gamme du clip : le dessin de l'editeur, et FEEL.
+    pub scale: Option<Scale>,
     pub kind: Kind,
 }
 
@@ -170,6 +211,9 @@ impl Clip {
             loop_b: 0.0,
             phase_lock: false,
             phase: 0.0,
+            once: false,
+            feel: Feel::default(),
+            scale: None,
             kind: Kind::Midi(notes),
         }
     }
@@ -189,14 +233,12 @@ impl Clip {
             loop_b: 0.0,
             phase_lock: false,
             phase: 0.0,
+            once: false,
+            feel: Feel::default(),
+            scale: None,
             kind: Kind::Audio(Audio {
                 path: path.to_string(),
-                offs: 0.0,
-                len: 0.0,
-                src_bpm: None,
-                tempo: TempoMode::Repitch,
-                gain: 1.0,
-                looped: true,
+                ..Audio::default()
             }),
         }
     }
@@ -210,6 +252,39 @@ impl Clip {
             Kind::Midi(n) => n,
             Kind::Audio(_) => &[],
         }
+    }
+
+    /// Les notes telles qu'on les entend : FEEL passe dessus. Les muettes et
+    /// celles qui n'ont aucune chance ne sont pas la ; au repos, ce sont les
+    /// notes ecrites.
+    pub fn played(&self, qpb: f64) -> Vec<Note> {
+        let notes = self.notes();
+        let mut ev: Vec<Ev> = notes
+            .iter()
+            .map(|n| Ev {
+                q: n.start,
+                len: n.len,
+                pitch: n.pitch as i32,
+                chan: n.chan as i32,
+                vel: n.vel as i32,
+                prob: n.prob as f64,
+            })
+            .collect();
+        let len = self.len_beats(qpb);
+        self.feel.play(&mut ev, self.scale, len, self.span(qpb));
+        notes
+            .iter()
+            .zip(ev)
+            .map(|(n, e)| Note {
+                start: e.q,
+                len: e.len,
+                pitch: e.pitch as u8,
+                vel: e.vel as u8,
+                prob: e.prob.round() as u8,
+                ..*n
+            })
+            .filter(|n| !n.mute && n.prob > 0)
+            .collect()
     }
 
     /// Les noires d'une mesure du clip (`qpb` : celles du projet).
@@ -227,9 +302,12 @@ impl Clip {
     }
 
     /// La zone qui boucle, en noires : l'accolade si elle tient, sinon la
-    /// passe entiere.
+    /// passe entiere. Une case « une fois » ne boucle pas : tout le clip.
     pub fn span(&self, qpb: f64) -> (f64, f64) {
         let len = self.len_beats(qpb);
+        if self.once {
+            return (0.0, len);
+        }
         let a = self.loop_a.max(0.0);
         let b = self.loop_b.min(len);
         if b > a + 1e-9 { (a, b) } else { (0.0, len) }
@@ -336,6 +414,15 @@ impl Clip {
         if self.phase > 1e-9 {
             kv("phase", &num(self.phase));
         }
+        if self.once {
+            kv("once", "1");
+        }
+        if !self.feel.is_off() {
+            kv("feel", &self.feel.to_text());
+        }
+        if let Some(s) = self.scale {
+            kv("scale", &format!("{},{}", s.root, s.kind));
+        }
         match &self.kind {
             Kind::Midi(notes) => {
                 let mut s = String::new();
@@ -372,6 +459,26 @@ impl Clip {
                     kv("gain", &num(a.gain));
                 }
                 kv("lmode", if a.looped { "loop" } else { "oneshot" });
+                for (k, v) in [
+                    ("pan", a.pan),
+                    ("pitch", a.pitch),
+                    ("fin", a.fade_in),
+                    ("fout", a.fade_out),
+                    ("xfade", a.xfade),
+                ] {
+                    if v.abs() > 1e-9 {
+                        kv(k, &num(v));
+                    }
+                }
+                if a.reverse {
+                    kv("rev", "1");
+                }
+                if let Some(e) = a.env {
+                    kv(
+                        "adsr",
+                        &format!("{},{},{},{}", num(e.a), num(e.d), num(e.s), num(e.r)),
+                    );
+                }
             }
         }
         o
@@ -403,6 +510,19 @@ impl Clip {
                     gain: f("gain").unwrap_or(1.0),
                     // L'ancienne Session : one-shot par defaut.
                     looped: get.get("lmode").map(String::as_str) == Some("loop"),
+                    pan: f("pan").unwrap_or(0.0).clamp(-1.0, 1.0),
+                    pitch: f("pitch").unwrap_or(0.0).clamp(-24.0, 24.0),
+                    reverse: get.get("rev").map(String::as_str) == Some("1"),
+                    fade_in: f("fin").unwrap_or(0.0).max(0.0),
+                    fade_out: f("fout").unwrap_or(0.0).max(0.0),
+                    xfade: f("xfade").unwrap_or(0.0).max(0.0),
+                    env: get.get("adsr").and_then(|s| {
+                        let v: Vec<f64> = s.split(',').filter_map(|x| x.parse().ok()).collect();
+                        let &[a, d, s, r] = v.as_slice() else {
+                            return None;
+                        };
+                        Some(Adsr { a, d, s, r }.clean())
+                    }),
                 })
             }
             _ => {
@@ -478,6 +598,17 @@ impl Clip {
             loop_b: f("loop_b").unwrap_or(0.0),
             phase_lock: get.get("launch").map(String::as_str) == Some("sync"),
             phase: f("phase").unwrap_or(0.0).max(0.0),
+            once: get.get("once").map(String::as_str) == Some("1"),
+            feel: get
+                .get("feel")
+                .map_or_else(Feel::default, |s| Feel::of_text(s)),
+            scale: get.get("scale").and_then(|s| {
+                let (r, k) = s.split_once(',')?;
+                Some(Scale {
+                    root: r.parse::<i32>().ok()?.rem_euclid(12),
+                    kind: k.parse().ok().filter(|k| *k < cp_roll::SCALES.len())?,
+                })
+            }),
             kind,
         })
     }

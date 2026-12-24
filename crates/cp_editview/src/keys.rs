@@ -59,7 +59,7 @@ impl KeyMap {
     ///
     /// Ctrl+Y retablit aussi : REAPER n'y lie rien dans cette section, la
     /// touche partait a la fenetre principale (« Insert virtual
-    /// instrument » chez Cedric). `ini` peut la reprendre.
+    /// instrument » dans sa configuration). `ini` peut la reprendre.
     pub fn build(defaults: &[(u32, u32, u32)], ini: &str) -> KeyMap {
         let mut d = defaults.to_vec();
         if !d.is_empty() && !d.iter().any(|k| (k.0, k.2 | 1) == (0x59, 9)) {

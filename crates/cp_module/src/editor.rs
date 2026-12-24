@@ -9,7 +9,6 @@
 //! - Une note modifiee ailleurs (l'editeur de REAPER, Guitar Tab) est relue.
 //! - Tenir une note la fait entendre par sa piste (un apercu de piste).
 
-use std::collections::HashMap;
 use std::time::Instant;
 
 use cp_abi::{
@@ -32,7 +31,13 @@ use cp_ui::{Button, Ev, Theme};
 use crate::cellhist::{CellHist, CellState};
 use crate::gtab::{LOOK, selftest};
 use crate::modkey::reaper_mods_of;
+use crate::session::REVERSE;
 use crate::{App, Place, SECTION, WinOp, hi16, lo16, msg};
+
+mod panel;
+mod test;
+
+use panel::{CellSrc, cell_name, midi_of};
 
 const TITLE: &str = "Editor";
 const IDENT: &str = "cp_studio_editor";
@@ -88,6 +93,10 @@ pub(crate) struct EPart {
     pub(crate) hist: CellHist,
     /// Une prise MIDI de la Session, suivie en direct.
     pub(crate) live: Option<LiveRec>,
+    /// Un reglage tire attend l'image pour s'ecrire ([`App::ed_flush`]).
+    put: bool,
+    /// Ce que la vue demande apres le geste en cours.
+    after: Vec<Act>,
 }
 
 /// Une prise MIDI de la Session que l'editeur montre en direct : sa case,
@@ -103,17 +112,6 @@ pub(crate) struct LiveRec {
     notes: Vec<LiveNote>,
     /// Les notes tenues : (hauteur, rang dans `notes`).
     held: Vec<(i32, usize)>,
-}
-
-/// Le fichier d'une case audio ouverte, dans le moteur.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct CellSrc {
-    clip: u32,
-    srate: f64,
-    /// Les noires d'une seconde du fichier, a la vitesse de la case.
-    qn_per_s: f64,
-    /// La voix qui le joue, si la case joue.
-    voice: Option<u32>,
 }
 
 impl EPart {
@@ -136,6 +134,7 @@ impl EPart {
         ed.vel_lane = get("ed_vel") != "0";
         ed.hear = get("ed_hear") != "0";
         ed.isolate = get("ed_isolate") == "1";
+        ed.set_panel_text(&get("ed_panel"));
         EPart {
             ph: Default::default(),
             ed,
@@ -157,6 +156,8 @@ impl EPart {
             cell_src: None,
             hist: CellHist::default(),
             live: None,
+            put: false,
+            after: Vec::new(),
         }
     }
 }
@@ -199,6 +200,12 @@ fn parse_cell(item: &str) -> Option<(String, usize)> {
     Some((g.to_string(), s.parse().ok()?))
 }
 
+/// La longueur d'un item dont la vitesse change : le meme morceau de sa
+/// source.
+fn stretched_len(i: &ItemInfo, rate: f64) -> f64 {
+    (i.len * i.rate / rate).max(0.001)
+}
+
 fn vol_of(db: f32) -> f64 {
     if db <= -60.0 {
         0.0
@@ -220,7 +227,7 @@ impl App {
 
     /// L'action et l'icone : ouvrir l'editeur sur l'item choisi dans REAPER.
     pub(crate) fn ed_start(&mut self) {
-        if let Some(g) = self.r.selected_item_guid() {
+        if let Some(g) = self.r.selected_item_guid().filter(|_| !self.ed_locked()) {
             self.ed.pending = Some(g);
         }
         self.queue(WinOp::EdOpen);
@@ -236,6 +243,12 @@ impl App {
     /// vivent dans le projet). Ce qui s'y ecrit revient a la case, et
     /// s'entend tout de suite si elle joue.
     pub(crate) fn ed_open_cell(&mut self, guid: &str, scene: usize, clip: &cp_session::Clip) {
+        if self.ed_refuses(guid, scene) {
+            self.ed_say("Locked");
+            self.queue(WinOp::EdOpen);
+            return;
+        }
+        self.ed_flush();
         self.ed.hist.open(clip.id, CellState::of(clip));
         self.ed_cell_view(guid, scene, clip, true);
         self.queue(WinOp::EdOpen);
@@ -244,64 +257,31 @@ impl App {
     /// Montre une case MIDI dans la vue. `fresh` : une autre case (la vue
     /// se recadre) ; sinon la meme relue (elle reste ou elle est).
     fn ed_cell_view(&mut self, guid: &str, scene: usize, clip: &cp_session::Clip, fresh: bool) {
+        self.ed_cell_time(clip.sig);
+        if !fresh && self.ed_cell_same_notes(&cell_key(guid, scene), clip, scene) {
+            return;
+        }
         let r = self.r;
-        let qpb = self.ses.ses.qpb();
-        let len = clip.len_beats(qpb);
-        let roll = Roll::from_notes(clip.notes().iter().map(|n| {
-            (
-                n.start,
-                n.len.max(1e-3),
-                n.pitch as i32,
-                n.chan as i32,
-                n.vel as i32,
-                false,
-                n.mute,
-            )
-        }));
-        // Les numeros de la vue suivent l'ordre lu (1, 2, ...) : la
-        // probabilite de chaque note y est rangee.
-        let probs: HashMap<u64, u8> = clip
-            .notes()
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.prob < 100)
-            .map(|(i, n)| (i as u64 + 1, n.prob))
-            .collect();
-        self.ed.ed.edit_cursor = None;
-        let (_, sig, bpm) = r.measure_at(r.cursor_position());
-        self.ed.ed.sig = sig;
-        self.ed.ed.bpm = bpm;
-        let expr = Expr::new(&roll.notes, &[]);
-        let name = if clip.name.is_empty() {
-            format!("Clip {}", scene + 1)
-        } else {
-            clip.name.clone()
-        };
-        self.ed_row_names(guid);
-        let cur = self.ed.ed.edit_cursor;
-        self.ed.ed.open_midi(
-            Midi {
-                roll,
-                name,
-                item: cell_key(guid, scene),
-                qn0: 0.0,
-                qn1: len,
-                expr,
-                cell: true,
-                probs,
-                loop_a: clip.loop_a,
-                loop_b: clip.loop_b,
-            },
-            fresh,
+        // La meme case relue garde son curseur.
+        let cur = self.ed.ed.edit_cursor.take().filter(|_| !fresh);
+        let m = midi_of(
+            clip,
+            cell_key(guid, scene),
+            cell_name(clip, scene),
+            self.ses.ses.qpb(),
         );
+        self.ed_row_names(guid);
+        self.ed.ed.open_midi(m, fresh);
         if !fresh {
             self.ed.ed.edit_cursor = cur;
         }
         self.ed.info = None;
         self.ed.hash = None;
         self.ed.pending = None;
+        self.ed.cell_src = None;
         self.ed.last_sel = r.selected_item_guid();
         self.ses.editing = Some((guid.to_string(), scene));
+        self.ed_info_sync();
         self.ed.ed.mark();
     }
 
@@ -311,9 +291,7 @@ impl App {
     fn ed_open_rec(&mut self, guid: &str, scene: usize, len: f64) {
         let r = self.r;
         self.ed.ed.edit_cursor = None;
-        let (_, sig, bpm) = r.measure_at(r.cursor_position());
-        self.ed.ed.sig = sig;
-        self.ed.ed.bpm = bpm;
+        self.ed_cell_time(None);
         // Ctrl+Z apres la prise rendra ce qui est la maintenant.
         match self.ed_cell_clip(guid, scene) {
             Some(c) => self.ed.hist.open(c.id, CellState::of(&c)),
@@ -376,6 +354,8 @@ impl App {
                 break;
             }
         }
+        // Le cadenas : une prise dans une autre case n'ouvre pas la sienne.
+        let found = found.filter(|(g, l)| !self.ed_refuses(g, l.scene));
         let same = match (&found, &self.ed.live) {
             (Some((g, l)), Some(p)) => p.guid == *g && p.scene == l.scene && p.id == l.id,
             _ => false,
@@ -398,11 +378,8 @@ impl App {
                             self.ed.hist.landed(c.id, CellState::of(&c));
                             self.ed_cell_view(&p.guid, p.scene, &c, false);
                         }
-                        None => {
-                            // Rien de joue dans une case vide : rien a montrer.
-                            self.ses.editing = None;
-                            self.ed.ed.close();
-                        }
+                        // Rien de joue dans une case vide : rien a montrer.
+                        None => self.ed_gone(),
                     }
                 }
             }
@@ -487,25 +464,17 @@ impl App {
         let Some((g, scene)) = self.ses.editing.clone() else {
             return;
         };
-        let Some(m) = self.ed.ed.midi() else {
-            return;
-        };
-        if self
-            .ed
-            .live
-            .as_ref()
-            .is_some_and(|l| !l.dub && l.guid == g && l.scene == scene)
-        {
+        if self.ed.put || self.ed.ed.midi().is_none() || self.ed_cell_taking(&g, scene) {
             return;
         }
-        let Some(clip) = self
-            .ses
-            .ses
-            .col_of(&g)
-            .and_then(|c| self.ses.ses.clip(c, scene))
-            .filter(|c| c.is_midi())
-            .cloned()
-        else {
+        let clip = self.ed_cell_clip(&g, scene);
+        let moved = |c: &SClip| c.id != self.ed.hist.id() && self.ed_elsewhere();
+        let Some(clip) = clip.filter(|c| c.is_midi() && !moved(c)) else {
+            // La case a ete videe, ou son clip est ailleurs.
+            self.ed_cell_lost();
+            return;
+        };
+        let Some(m) = self.ed.ed.midi() else {
             return;
         };
         let qpb = self.ses.ses.qpb();
@@ -532,18 +501,25 @@ impl App {
     /// qui joue, sa boucle et son gain. Ce qui s'y regle revient a la case,
     /// et s'entend tout de suite si elle joue.
     pub(crate) fn ed_open_audio_cell(&mut self, guid: &str, scene: usize, clip: &cp_session::Clip) {
+        if self.ed_refuses(guid, scene) {
+            self.ed_say("Locked");
+            self.queue(WinOp::EdOpen);
+            return;
+        }
+        self.ed_flush();
+        self.ed.hist.open(clip.id, CellState::of(clip));
+        self.ed_audio_view(guid, scene, clip);
+        self.queue(WinOp::EdOpen);
+    }
+
+    /// Montre une case audio dans la vue ; son fichier vient des qu'il est
+    /// charge ([`App::ed_cell_sync`]).
+    fn ed_audio_view(&mut self, guid: &str, scene: usize, clip: &cp_session::Clip) {
         let r = self.r;
-        let (_, sig, bpm) = r.measure_at(r.cursor_position());
-        self.ed.ed.sig = sig;
-        self.ed.ed.bpm = bpm;
-        let name = if clip.name.is_empty() {
-            format!("Clip {}", scene + 1)
-        } else {
-            clip.name.clone()
-        };
+        self.ed_cell_time(clip.sig);
         self.ed.ed.open_audio(
             Audio {
-                name,
+                name: cell_name(clip, scene),
                 item: cell_key(guid, scene),
                 qn0: 0.0,
                 qn1: 4.0,
@@ -551,6 +527,7 @@ impl App {
                 cell: Some(Cell {
                     src_qn: 0.0,
                     looped: true,
+                    ..Cell::default()
                 }),
                 ..Audio::default()
             },
@@ -562,88 +539,9 @@ impl App {
         self.ed.pending = None;
         self.ed.last_sel = r.selected_item_guid();
         self.ses.editing = Some((guid.to_string(), scene));
-        self.ed.hist.open(clip.id, CellState::of(clip));
         self.ed_cell_sync();
+        self.ed_info_sync();
         self.ed.ed.mark();
-        self.queue(WinOp::EdOpen);
-    }
-
-    /// La case audio ouverte, relue dans la Session : son fichier (des qu'il
-    /// est charge), sa vitesse, sa region, sa boucle, sa voix. Jamais
-    /// pendant un geste (le geste ecrit, la relecture suivrait en retard).
-    fn ed_cell_sync(&mut self) {
-        let Some((g, scene)) = self.ed.ed.audio().and_then(|a| parse_cell(&a.item)) else {
-            return;
-        };
-        let clip = self
-            .ses
-            .ses
-            .col_of(&g)
-            .and_then(|col| Some((col, self.ses.ses.clip(col, scene)?.clone())));
-        let Some((col, clip)) = clip.filter(|(_, c)| !c.is_midi()) else {
-            // La case a ete videe, ou sa colonne n'est plus la.
-            self.ed.ed.close();
-            self.ed.cell_src = None;
-            return;
-        };
-        let Kind::Audio(a) = &clip.kind else { return };
-        let Some(view) = self.ses_with(|s, e| s.audio_view(e, col, scene)) else {
-            return;
-        };
-        let k = view.qn_per_s;
-        let cs = CellSrc {
-            clip: view.src.clip,
-            srate: view.src.srate.max(1.0),
-            qn_per_s: k,
-            voice: view.voice,
-        };
-        let first = self.ed.cell_src.is_none();
-        let new_scale = self
-            .ed
-            .cell_src
-            .is_none_or(|c| c.clip != cs.clip || (c.qn_per_s - k).abs() > 1e-9);
-        self.ed.cell_src = Some(cs);
-        if self.ed.ed.dragging() {
-            return;
-        }
-        // Reglee ailleurs (la Session) : un pas aussi.
-        if !self.ed.hist.is_now(clip.id, &clip) {
-            self.ed.hist.follow(clip.id, CellState::of(&clip));
-        }
-        let total = view.src.frames as f64 / cs.srate;
-        let end = if a.len > 0.0 {
-            (a.offs + a.len).min(total)
-        } else {
-            total
-        };
-        let want = (a.offs * k, end * k, db_of(a.gain), total * k, a.looped);
-        let Some(au) = self.ed.ed.audio_mut() else {
-            return;
-        };
-        let have = (
-            au.qn0,
-            au.qn1,
-            au.gain_db,
-            au.cell.as_ref().map_or(0.0, |c| c.src_qn),
-            au.cell.as_ref().is_some_and(|c| c.looped),
-        );
-        if have != want || new_scale {
-            au.qn0 = want.0;
-            au.qn1 = want.1;
-            au.gain_db = want.2;
-            au.cell = Some(Cell {
-                src_qn: want.3,
-                looped: want.4,
-            });
-            if new_scale {
-                au.peaks.clear();
-                au.pk = (0.0, 0.0, 0);
-            }
-            if first {
-                self.ed.ed.fit();
-            }
-            self.ed.ed.mark();
-        }
     }
 
     /// Le clip d'une case, tel que la Session le tient.
@@ -689,8 +587,9 @@ impl App {
             say(self, "Recording: the take will replace the clip");
             return;
         }
+        self.ed_flush();
         // Un geste en cours n'est pas encore un pas.
-        if self.ed.ed.dragging() {
+        if self.ed.ed.busy() {
             return;
         }
         // Ce qui a change ailleurs a l'instant est un pas aussi ; un autre
@@ -717,11 +616,7 @@ impl App {
             return;
         };
         self.ses_set_cell(&g, scene, &state);
-        match self.ed_cell_clip(&g, scene) {
-            Some(c) if c.is_midi() => self.ed_cell_view(&g, scene, &c, false),
-            Some(_) => self.ed_cell_sync(),
-            None => {}
-        }
+        self.ed_cell_reread(&g, scene);
         say(self, if undo { "Undo" } else { "Redo" });
     }
 
@@ -756,11 +651,11 @@ impl App {
     fn ed_cell_head(&self, g: &str, scene: usize) -> Option<f64> {
         if self.ed.ed.audio().is_some() {
             let cs = self.ed.cell_src?;
-            return self
-                .host
-                .audio_voice(cs.voice?)
-                .filter(|&(_, st)| st == 2 || st == 3)
-                .map(|(p, _)| p / cs.srate * cs.qn_per_s);
+            let ses = &self.ses.ses;
+            let (now, sr) = (self.host.audio_now(), self.host.audio_srate());
+            return ses
+                .audio_head(ses.col_of(g)?, scene, now, sr)
+                .map(|s| s * cs.span.file);
         }
         self.ses_cell_pos(g, scene)
     }
@@ -768,6 +663,9 @@ impl App {
     /// Lit un item dans la vue. `fresh` : un autre item (la vue se recadre).
     fn ed_load(&mut self, guid: &str, fresh: bool) -> bool {
         let r = self.r;
+        if self.ed.ed.item() != Some(guid) {
+            self.ed_flush();
+        }
         self.ses.editing = None;
         self.ed.cell_src = None;
         let Some(info) = r.item_info(guid) else {
@@ -835,18 +733,14 @@ impl App {
             let same_span = self.ed.ed.audio().is_some_and(|a| {
                 a.item == guid && (a.qn0 - qn0).abs() < 1e-9 && (a.qn1 - qn1).abs() < 1e-9
             }) && self.ed.info.as_ref().is_some_and(|i| {
-                (i.offs - info.offs).abs() < 1e-9 && (i.rate - info.rate).abs() < 1e-9
+                (i.offs - info.offs).abs() < 1e-9
+                    && (i.rate - info.rate).abs() < 1e-9
+                    && i.reverse == info.reverse
             });
             let (peaks, pk) = match (same_span, self.ed.ed.audio()) {
                 (true, Some(a)) => (a.peaks.clone(), a.pk),
                 _ => (Vec::new(), (0.0, 0.0, 0)),
             };
-            let reverse = self
-                .ed
-                .ed
-                .audio()
-                .filter(|a| a.item == guid)
-                .is_some_and(|a| a.reverse);
             self.ed.ed.open_audio(
                 Audio {
                     name: info.name.clone(),
@@ -858,16 +752,18 @@ impl App {
                     fade_out: fade(info.fade_out, info.pos + info.len - info.fade_out),
                     pitch: info.pitch,
                     rate: info.rate,
-                    reverse,
+                    reverse: info.reverse,
+                    pan: info.pan,
                     peaks,
                     pk,
-                    cell: None,
+                    ..Audio::default()
                 },
                 fresh,
             );
             self.ed.hash = None;
         }
         self.ed.info = Some(info);
+        self.ed.ed.info = None;
         self.ed.ed.mark();
         true
     }
@@ -875,34 +771,11 @@ impl App {
     /// Les notes de la vue, ecrites dans l'item (un pas d'annulation).
     fn ed_commit(&mut self, label: &str) {
         let r = self.r;
-        let Some(m) = self.ed.ed.midi() else { return };
-        if let Some((g, scene)) = parse_cell(&m.item) {
-            // Une case qui s'enregistre : la prise posee la remplacera.
-            if self.ed_cell_taking(&g, scene) {
-                self.ed.ed.status = "Recording: the take will replace the clip".into();
-                return;
-            }
-            let notes: Vec<cp_session::Note> = m
-                .roll
-                .notes
-                .iter()
-                .map(|n| cp_session::Note {
-                    start: n.qn0.max(0.0),
-                    len: (n.end() - n.qn0).max(1e-3),
-                    pitch: n.pitch.clamp(0, 127) as u8,
-                    vel: n.vel.clamp(1, 127) as u8,
-                    chan: n.chan.clamp(0, 15) as u8,
-                    // La probabilite lue ou reglee (une copie : celle de
-                    // son origine) ; une note neuve : toujours.
-                    prob: m.prob(n),
-                    mute: n.mute,
-                })
-                .collect();
-            let key = m.item.clone();
-            self.ses_cell_notes(&g, scene, notes);
-            self.ed_cell_step(&key);
+        if self.ed_cell().is_some() {
+            self.ed_cell_commit();
             return;
         }
+        let Some(m) = self.ed.ed.midi() else { return };
         let notes: Vec<EdNote> = m
             .roll
             .notes
@@ -964,28 +837,30 @@ impl App {
     }
 
     /// Le clip audio : ses valeurs posees dans l'item (pendant un geste).
-    fn ed_audio_apply(&mut self) {
+    fn ed_item_put(&mut self) {
         let r = self.r;
-        // Une case audio : sa region, son gain et sa boucle reviennent a la
-        // Session (et a sa voix, si elle joue).
-        if let Some(a) = self.ed.ed.audio().cloned() {
-            if let (Some((g, scene)), Some(cs), Some(c)) =
-                (parse_cell(&a.item), self.ed.cell_src, a.cell.clone())
-            {
-                let k = cs.qn_per_s.max(1e-9);
-                let offs = (a.qn0 / k).max(0.0);
-                let len = ((a.qn1 - a.qn0) / k).max(0.001);
-                self.ses_cell_audio(&g, scene, offs, len, vol_of(a.gain_db), c.looped);
-                return;
-            }
-        }
+        self.ed.put = false;
         let (Some(a), Some(info)) = (self.ed.ed.audio().cloned(), self.ed.info.clone()) else {
             return;
         };
         let g = a.item.as_str();
-        let pos = r.qn_to_time(a.qn0);
-        let end = r.qn_to_time(a.qn1);
-        if (pos - info.pos).abs() > 1e-9 || (end - (info.pos + info.len)).abs() > 1e-9 {
+        // Etire comme REAPER le fait : le meme son, plus long ou plus court.
+        let rate = a.rate.max(1e-3);
+        let stretched = (rate - info.rate).abs() > 1e-9;
+        let (pos, end) = if stretched {
+            (info.pos, info.pos + stretched_len(&info, rate))
+        } else {
+            (r.qn_to_time(a.qn0), r.qn_to_time(a.qn1))
+        };
+        let mut qn1 = a.qn1;
+        if stretched {
+            qn1 = r.time_to_qn(end);
+            if let Some(au) = self.ed.ed.audio_mut() {
+                au.qn1 = qn1;
+                au.pk = (0.0, 0.0, 0);
+            }
+            r.set_item_value(g, "D_LENGTH", end - pos);
+        } else if (pos - info.pos).abs() > 1e-9 || (end - (info.pos + info.len)).abs() > 1e-9 {
             // Rogner le debut decale la source d'autant : le son reste ou il
             // sonne.
             r.set_item_value(g, "D_POSITION", pos);
@@ -995,11 +870,12 @@ impl App {
         }
         r.set_item_value(g, "D_VOL", vol_of(a.gain_db));
         let fi = r.qn_to_time(a.qn0 + a.fade_in) - pos;
-        let fo = end - r.qn_to_time(a.qn1 - a.fade_out);
+        let fo = end - r.qn_to_time(qn1 - a.fade_out);
         r.set_item_value(g, "D_FADEINLEN", fi.max(0.0));
         r.set_item_value(g, "D_FADEOUTLEN", fo.max(0.0));
         r.set_active_take_value(g, "D_PITCH", a.pitch);
-        r.set_active_take_value(g, "D_PLAYRATE", a.rate);
+        r.set_active_take_value(g, "D_PAN", a.pan.clamp(-1.0, 1.0));
+        r.set_active_take_value(g, "D_PLAYRATE", rate);
         r.refresh_arrange();
     }
 
@@ -1035,6 +911,10 @@ impl App {
             let top = self.ed.ph.ask.begin(&a);
             self.ed_act_one(a);
             self.ed.ph.ask.end(top);
+            if top {
+                let next = std::mem::take(&mut self.ed.after);
+                self.ed_act(next);
+            }
         }
     }
 
@@ -1043,6 +923,18 @@ impl App {
         {
             match a {
                 Act::Commit(label) => self.ed_commit(label),
+                // Ce qu'on tire s'ecrit a l'image, la fin du geste tout de
+                // suite.
+                Act::CellLive | Act::AudioLive => self.ed.put = true,
+                Act::CellCommit(_) | Act::CellLen(_) | Act::CellLoop(_) => self.ed_cell_commit(),
+                Act::CellName { .. }
+                | Act::Pick { .. }
+                | Act::CellColor { .. }
+                | Act::CellSig { .. }
+                | Act::CellTempo(_)
+                | Act::CellBpm(_)
+                | Act::Lock(_)
+                | Act::PanelKeep => self.ed_panel_act(a),
                 // Une case a son propre temps : son curseur reste dans
                 // l'editeur (celui de REAPER, et la lecture, ne bougent pas).
                 Act::Seek(q) if self.ed.ed.item().is_some_and(|g| parse_cell(g).is_some()) => {
@@ -1117,38 +1009,30 @@ impl App {
                         }
                     }
                 }
-                Act::AudioLive => self.ed_audio_apply(),
-                Act::CellLoop(a) => {
-                    if let Some((g, scene)) = self.ed.ed.item().and_then(parse_cell) {
-                        self.ses_cell_loop(&g, scene, a);
-                        self.ed_cell_step(&cell_key(&g, scene));
-                    }
+                // Une case : sa propre annulation.
+                Act::AudioCommit(_) | Act::AudioReverse if self.ed_cell().is_some() => {
+                    self.ed_cell_commit()
                 }
-                Act::CellLen(beats) => {
-                    if let Some((g, scene)) = self.ed.ed.item().and_then(parse_cell) {
-                        self.ses_cell_len(&g, scene, beats);
-                        self.ed_cell_step(&cell_key(&g, scene));
-                    }
-                }
+                Act::AudioNormalize if self.ed_cell().is_some() => self.ed_cell_normalize(),
+                // Un item : un pas de REAPER, puis relu.
                 Act::AudioCommit(label) => {
-                    self.ed_audio_apply();
-                    // Un item : un pas d'annulation, puis relu. Une case :
-                    // elle est deja dans la Session (son annulation a elle).
+                    self.ed_item_put();
                     if let Some(g) = self.ed.ed.item().map(str::to_string) {
-                        if parse_cell(&g).is_none() {
-                            r.undo_point(label);
-                            self.ed_load(&g, false);
-                        } else {
-                            self.ed_cell_step(&g);
-                        }
+                        r.undo_point(label);
+                        self.ed_load(&g, false);
                     }
                 }
                 Act::AudioReverse | Act::AudioNormalize => {
                     if let Some(g) = self.ed.ed.item().map(str::to_string) {
-                        if r.select_only_item(&g) {
-                            // Inverser la prise ; normaliser l'item.
-                            r.main_on_command(if a == Act::AudioReverse { 41051 } else { 40108 });
-                        }
+                        // Inverser la prise ; normaliser l'item.
+                        let (cmd, label) = if a == Act::AudioReverse {
+                            (REVERSE, "Reverse")
+                        } else {
+                            (40108, "Normalize")
+                        };
+                        r.undo_begin();
+                        r.act_on_items(std::slice::from_ref(&g), cmd);
+                        r.undo_end(label, -1);
                         if let Some(au) = self.ed.ed.audio_mut() {
                             au.pk = (0.0, 0.0, 0);
                         }
@@ -1166,13 +1050,7 @@ impl App {
     /// Un menu en popover : 0 tant que le choix n'est pas fait ; le choix
     /// rejoue le geste (`crate::ask`).
     fn ed_menu(&mut self, x: f32, y: f32, items: &[Option<MenuItem<'_>>]) -> u32 {
-        let e = ui::flat_to_tree(items);
-        let id = self.ed.ph.menu(x, y, &e);
-        if self.ed.ph.pop.is_some() {
-            self.ed.ed.mark();
-            self.ed_kick();
-        }
-        id
+        self.ed_tree(x, y, &ui::flat_to_tree(items))
     }
 
     fn ed_grid_menu(&mut self, x: f32, y: f32) {
@@ -1195,10 +1073,16 @@ impl App {
         }
     }
 
-    /// Une case MIDI : sa longueur en mesures, choisie dans un menu.
+    /// Une case : sa longueur (audio : sa region) en mesures, choisie dans un
+    /// menu.
     fn ed_len_menu(&mut self, x: f32, y: f32) {
         let bq = self.ed.ed.bar_qn().max(1e-6);
-        let cur = self.ed.ed.midi().map_or(0.0, |m| (m.qn1 - m.qn0) / bq);
+        let len = match &self.ed.ed.clip {
+            Clip::Midi(m) => m.qn1 - m.qn0,
+            Clip::Audio(a) => a.qn1 - a.qn0,
+            Clip::None => return,
+        };
+        let cur = len / bq;
         const BARS: [(&str, f64); 7] = [
             ("1 bar", 1.0),
             ("2 bars", 2.0),
@@ -1257,20 +1141,22 @@ impl App {
                 enabled: true,
             }));
         }
-        match self.ed_menu(x, y, &items) {
-            1 => self.ed.ed.set_scale(None),
-            k @ 100..=111 => {
-                let kind = cur.map_or(2, |s| s.kind);
-                self.ed.ed.set_scale(Some(Scale {
-                    root: (k - 100) as i32,
-                    kind,
-                }));
-            }
-            k @ 201..=299 => self.ed.ed.set_scale(Some(Scale {
+        let scale = match self.ed_menu(x, y, &items) {
+            1 => None,
+            k @ 100..=111 => Some(Scale {
+                root: (k - 100) as i32,
+                kind: cur.map_or(2, |s| s.kind),
+            }),
+            k @ 201..=299 => Some(Scale {
                 root,
                 kind: (k - 200) as usize,
-            })),
-            _ => {}
+            }),
+            _ => return,
+        };
+        self.ed.ed.set_scale(scale);
+        // Une case garde sa gamme (et FEEL s'y cale) ; un item n'en a pas.
+        if self.ed_cell().is_some() {
+            self.ed_cell_commit();
         }
     }
 
@@ -1279,6 +1165,7 @@ impl App {
     // -----------------------------------------------------------------------
 
     pub(crate) fn ed_tick(&mut self) {
+        self.ed_flush();
         if let Some(t) = self.ed.aud_off {
             if Instant::now() >= t {
                 self.ed_audition_off();
@@ -1305,8 +1192,10 @@ impl App {
         // L'item a ouvrir (action, Guitar Tab, rechargement).
         if let Some(g) = self.ed.pending.take() {
             let fresh = self.ed.ed.item() != Some(g.as_str());
-            if !self.ed_load(&g, fresh) {
-                self.ed.ed.close();
+            if fresh && self.ed_locked() {
+                self.ed_say("Locked");
+            } else if !self.ed_load(&g, fresh) {
+                self.ed_gone();
             }
             self.ed.last_sel = r.selected_item_guid();
         }
@@ -1320,7 +1209,9 @@ impl App {
             let sel = r.selected_item_guid();
             if sel != self.ed.last_sel {
                 self.ed.last_sel = sel.clone();
-                if let Some(g) = sel {
+                // Le cadenas : la vue garde ce clip (l'ouvrir ne saute pas
+                // non plus a l'item choisi entre-temps).
+                if let Some(g) = sel.filter(|_| !self.ed_locked()) {
                     if self.ed.ed.item() != Some(g.as_str()) && r.item_info(&g).is_some() {
                         self.ed_load(&g, true);
                     }
@@ -1335,7 +1226,7 @@ impl App {
             self.ed.state_seen = sc;
             if let Some(g) = self.ed.ed.item().map(str::to_string) {
                 match r.item_info(&g) {
-                    None => self.ed.ed.close(),
+                    None => self.ed_gone(),
                     Some(info) => {
                         // Une note bouge avec son item : la place de l'item
                         // compte autant que ses notes.
@@ -1368,7 +1259,7 @@ impl App {
             // L'item ouvert, modifie ailleurs (ou efface) : le filet.
             if let Some(g) = self.ed.ed.item().filter(|_| !cell).map(str::to_string) {
                 match r.item_info(&g) {
-                    None => self.ed.ed.close(),
+                    None => self.ed_gone(),
                     Some(info) => {
                         let changed = match &self.ed.ed.clip {
                             Clip::Midi(_) => r.midi_hash(&g) != self.ed.hash,
@@ -1420,12 +1311,11 @@ impl App {
                 self.ed_keep("ed_isolate", i);
             }
         }
-        // Un geste qui sort de la vue : elle defile au bord, le geste suit.
-        if self.ed.ed.dragging() {
-            let acts = self.ed.ed.tick();
-            if !acts.is_empty() {
-                self.ed_act(acts);
-            }
+        // Un geste qui sort de la vue : elle defile au bord, le geste suit ;
+        // et ce qu'un reglage a la molette laisse a finir.
+        let acts = self.ed.ed.tick();
+        if !acts.is_empty() {
+            self.ed_act(acts);
         }
         // La forme d'onde du clip, a la resolution de la vue.
         if let (Some((q0, q1, cols)), Some(g)) = (
@@ -1436,8 +1326,9 @@ impl App {
                 // Une case : les cretes de son fichier, dans le moteur (rien
                 // tant qu'il se charge ou que ses cretes se calculent).
                 if let Some(cs) = self.ed.cell_src {
-                    let fpp = (q1 - q0) / cols as f64 / cs.qn_per_s * cs.srate;
-                    let start = q0 / cs.qn_per_s * cs.srate;
+                    let per_qn = cs.srate / cs.span.file.max(1e-9);
+                    let fpp = (q1 - q0) / cols as f64 * per_qn;
+                    let start = q0 * per_qn;
                     let (mut lo, mut hi) = (vec![0f32; cols], vec![0f32; cols]);
                     let n = self
                         .host
@@ -1465,6 +1356,7 @@ impl App {
             if self.ticks % 5 == 0 && !self.ed.ed.busy() {
                 self.ed_cell_watch();
             }
+            self.ed_info_sync();
             let pos = live_pos.or_else(|| self.ed_cell_head(&g, scene));
             self.ed.ed.set_playhead(pos, pos.is_some());
             if pos.is_some() {
@@ -1933,6 +1825,7 @@ impl App {
         let md = reaper_mods_of(m);
         match m.msg {
             WM_CP_FRAME => {
+                self.ed_flush();
                 let r = self.r;
                 let ps = r.play_state();
                 let mut playing = ps & (play::PLAYING | play::RECORDING) != 0;
@@ -2187,9 +2080,9 @@ impl App {
                         _ => ed.set_cell_len(ed.bar_qn() * 4.0),
                     };
                     // (Sans l'ecoute : l'auto-test est muet.)
-                    let acts = acts
-                        .into_iter()
-                        .filter(|a| matches!(a, Act::Commit(_) | Act::CellLen(_)));
+                    let acts = acts.into_iter().filter(|a| {
+                        matches!(a, Act::Commit(_) | Act::CellCommit(_) | Act::CellLen(_))
+                    });
                     self.ed_act(acts.collect());
                     out.push(state(self));
                 }
@@ -2208,8 +2101,7 @@ impl App {
             ),
             _ => {
                 self.ses.ses.cells.remove(&(g.to_string(), SCENE));
-                self.ses.editing = None;
-                self.ed.ed.close();
+                self.ed_gone();
                 self.queue(WinOp::EdClose);
                 "undo closed".into()
             }
