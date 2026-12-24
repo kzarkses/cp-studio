@@ -412,7 +412,7 @@ impl App {
         let Some((g, scene)) = self.ed.ed.audio().and_then(|a| parse_cell(&a.item)) else {
             return;
         };
-        if self.ed.cell_src.is_some() && (self.ed.ed.dragging() || self.ed.put) {
+        if self.ed.cell_src.is_some() && (self.ed.ed.busy() || self.ed.put) {
             return;
         }
         let clip = self.ed_cell_clip(&g, scene);
@@ -486,7 +486,7 @@ impl App {
     /// mesures, la signature, l'entree, « une fois ». Relu a chaque
     /// battement : la Session les change aussi.
     pub(super) fn ed_info_sync(&mut self) {
-        if self.ed.ed.dragging() || self.ed.put {
+        if self.ed.ed.busy() || self.ed.put {
             return;
         }
         let want = self

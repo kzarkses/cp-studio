@@ -589,7 +589,7 @@ impl App {
         }
         self.ed_flush();
         // Un geste en cours n'est pas encore un pas.
-        if self.ed.ed.dragging() {
+        if self.ed.ed.busy() {
             return;
         }
         // Ce qui a change ailleurs a l'instant est un pas aussi ; un autre
