@@ -1410,6 +1410,13 @@ impl App {
             let tile = Ctl::SeqPats(P::Tile(at as u8));
             let lit = self.fxc.view.items().iter().any(|i| i.ctl == tile)
                 && self.fxc.view.pats.playing() == Some(at);
+            let has = |c: Ctl| self.fxc.view.items().iter().any(|i| i.ctl == c) as u8;
+            let seen = format!(
+                "tile={},open={},on={:?}/{at}",
+                has(tile),
+                has(Ctl::SeqPats(P::Open(lane))),
+                self.fxc.view.pats.playing()
+            );
             r.xc_undo_point("CPC test: a pattern");
             r.main_on_command(40029);
             let back = selftest_wait(|| {
@@ -1421,7 +1428,7 @@ impl App {
             if !(laid && !rest && lit && back) {
                 let kept = !rest;
                 return Err(format!(
-                    "{name}:laid={laid},kept={kept},lit={lit},back={back}"
+                    "{name}:laid={laid},kept={kept},lit={lit},back={back},{seen}"
                 ));
             }
         }
