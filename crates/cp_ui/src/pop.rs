@@ -625,6 +625,15 @@ impl Pop {
         }
     }
 
+    /// La liste des presets ouverte : combien de noms elle porte (meme avant
+    /// son premier dessin), et le nom charge.
+    pub fn bank_holds(&self) -> Option<(usize, Option<&str>)> {
+        match &self.kind {
+            Kind::Bank(b) => Some((b.d.items.len(), b.cur_name())),
+            _ => None,
+        }
+    }
+
     /// Les presets que la liste montre, dans l'ordre.
     pub fn bank_shown(&self) -> Vec<String> {
         match &self.kind {

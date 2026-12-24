@@ -101,7 +101,7 @@ enum Hit {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Bank {
-    d: BankData,
+    pub(crate) d: BankData,
     pub(crate) field: TextField,
     words: Vec<String>,
     /// La colonne de gauche : (la place, la categorie, combien).
@@ -193,6 +193,10 @@ impl Bank {
             .filter_map(|k| self.name(*k))
             .map(str::to_string)
             .collect()
+    }
+
+    pub(crate) fn cur_name(&self) -> Option<&str> {
+        self.d.items.get(self.d.cur?).map(|i| i.name.as_str())
     }
 
     fn name(&self, k: usize) -> Option<&str> {
