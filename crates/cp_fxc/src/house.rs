@@ -1051,12 +1051,12 @@ impl Kind {
     }
 
     /// Les rangs de ses vu-metres (« (meter) » dans leur nom : jamais un
-    /// bouton, jamais suivis).
+    /// bouton, jamais suivis), sans celui de la cle ([`crate::key`]).
     pub fn meters(self) -> impl Iterator<Item = usize> {
         self.sliders()
             .iter()
             .enumerate()
-            .filter(|(_, s)| is_meter(&s.label))
+            .filter(|(_, s)| is_meter(&s.label) && !crate::key::is_key(&s.label))
             .map(|(i, _)| i)
     }
 
@@ -1096,6 +1096,12 @@ impl Kind {
 /// Un vu-metre (une sortie de l'effet, jamais un reglage).
 pub fn is_meter(label: &str) -> bool {
     label.to_lowercase().contains("(meter)")
+}
+
+/// Un curseur que rien ne montre, ne tire ni ne lie : un vu-metre, ou un
+/// curseur de la cle ([`crate::key`]).
+pub fn is_aside(label: &str) -> bool {
+    is_meter(label) || crate::key::is_key(label)
 }
 
 /// L'unite d'un libelle : ce qui est entre ses dernieres parentheses.
@@ -1270,7 +1276,7 @@ mod tests {
             let mut held = vec![false; sl.len()];
             for kn in sp.knobs {
                 let s = &sl[kn.p];
-                assert!(!is_meter(&s.label), "{kind:?} {}", s.label);
+                assert!(!is_aside(&s.label), "{kind:?} {}", s.label);
                 assert!(!held[kn.p], "{kind:?} : {} deux fois", s.label);
                 held[kn.p] = true;
                 if let Some(q) = kn.sync {
@@ -1317,13 +1323,13 @@ mod tests {
                             continue;
                         }
                     };
-                    assert!(!is_meter(&sl[p].label), "{kind:?}");
+                    assert!(!is_aside(&sl[p].label), "{kind:?}");
                     held[p] = true;
                 }
             }
             for (i, s) in sl.iter().enumerate() {
                 assert!(
-                    held[i] || is_meter(&s.label),
+                    held[i] || is_aside(&s.label),
                     "{kind:?} : « {} » n'a pas de place",
                     s.label
                 );

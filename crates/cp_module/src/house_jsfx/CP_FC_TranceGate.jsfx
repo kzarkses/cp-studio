@@ -1,6 +1,6 @@
 desc: CP - Trance Gate (FX Constellation)
 author: CP Studio
-version: 1.1
+version: 1.2
 tags: modulation gate rhythm tempo
 about:
   Rhythmic volume gate locked to the tempo. The pattern is generated: Density
@@ -16,11 +16,23 @@ slider5:gate=60<5,100,0.1>Gate (%)
 slider6:attack=2<0.5,50,0.01:log>Attack (ms)
 slider7:release=20<1,500,0.1:log>Release (ms)
 slider8:depth=100<0,100,0.1>Depth (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider9:key_to=0<0,3,1>-Key Target
+slider10:key_amt=60<-100,100,0.1>-Key Amount (%)
+slider11:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider12:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider13:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider14:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider15:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // cp-test: nomix          la profondeur EST le melange d'un gate
 
@@ -44,12 +56,20 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(3, 0);
 g = gs = 1; last = -1; on = 1; pos = 0;
 
 // La valeur fixe d'un pas : un hache, pas un tirage (rejouable a l'identique).
 function hash(k) local(x) (
   x = sin(k * 12.9898 + seed * 78.233 + 1.618) * 43758.5453;
   x - floor(x);
+);
+
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+function key_move() (
+  key_cur == 1 ? k_gate = key_at(1, l_gate, s_gate, 0.05, 1) :
+  key_cur == 2 ? k_depth = key_at(2, l_depth, s_depth, 0, 1);
 );
 
 @slider
@@ -67,11 +87,13 @@ t_depth = depth / 100;
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
 snap ? ( s_dens = u_dens = t_dens; s_gate = u_gate = t_gate; s_attack = u_attack = t_attack;
          s_release = u_release = t_release; s_depth = u_depth = t_depth; );
+l_gate = s_gate; l_depth = s_depth;
 u_dens += (t_dens - u_dens) * sk; s_dens += (u_dens - s_dens) * sk;
 u_gate += (t_gate - u_gate) * sk; s_gate += (u_gate - s_gate) * sk;
 u_attack += (t_attack - u_attack) * sk; s_attack += (u_attack - s_attack) * sk;
 u_release += (t_release - u_release) * sk; s_release += (u_release - s_release) * sk;
 u_depth += (t_depth - u_depth) * sk; s_depth += (u_depth - s_depth) * sk;
+k_gate = s_gate; k_depth = s_depth;
 aa = 1 - exp(-1 / (s_attack * 0.001 * srate));
 ar = 1 - exp(-1 / (s_release * 0.001 * srate));
 ak = 1 - exp(-1 / (0.0007 * srate));
@@ -79,8 +101,10 @@ bpm = tempo > 1 ? tempo : 120;
 pinc = bpm / 60 / srate;
 (play_state & 1) ? pos = beat_position;
 snap = 0;
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 u = pos / sl;
 k = floor(u);
 fr = u - k;
@@ -89,9 +113,10 @@ idx != last ? (
   last = idx;
   on = s_dens > 0 && (idx == 0 || hash(idx) < s_dens);
 );
-tg = (on && fr < s_gate) ? 1 : (1 - s_depth) * (1 - s_depth);
+tg = (on && fr < k_gate) ? 1 : (1 - k_depth) * (1 - k_depth);
 g += (tg - g) * (tg > g ? aa : ar);
 gs += (g - gs) * ak;
 pos += pinc;
 spl0 *= gs;
 spl1 *= gs;
+key_run ? key_out();

@@ -1,6 +1,6 @@
 desc: CP - Nonlinear Filter (FX Constellation)
 author: CP Studio
-version: 1.0
+version: 1.1
 tags: filter nonlinear state variable drive growl screaming
 about:
   A state-variable filter that bends inside its own loop: the harder the sound
@@ -16,11 +16,23 @@ slider3:drive=12<0,36,0.1>Drive (dB)
 slider4:type=0<0,3,0.001>Type LP-BP-HP-Notch
 slider5:char=0<0,3,0.001>Character Warm-Diode-Fuzz-Metal
 slider6:mix=100<0,100,0.1>Mix (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider7:key_to=0<0,4,1>-Key Target
+slider8:key_amt=40<-100,100,0.1>-Key Amount (%)
+slider9:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider10:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider11:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider12:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider13:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // ============================================================================
 // Un filtre d'etat dont chaque piece plie avec l'onde
@@ -45,6 +57,7 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(4, 0);
 HX = 0; HA = 64; HB = 128; RL = 192; WX = 224; VA = 256; VB = 288; memset(0, 0, 320);
 MB0 = 0.6071444201; MB1 = -0.1370072429; MB2 = 0.0351349416; MB3 = -0.0053231902;
 hp = wp = 0;
@@ -153,6 +166,23 @@ function calm() instance(s1, s2, h1, dy) (
   abs(dy) < 0.00000000000000000001 ? dy = 0;
 );
 
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+function key_move() local(x, u) (
+  key_cur == 1 ? (
+    x = key_at(1, l_lf, s_lf, 2.995732273553991, 9.903487552536127);
+    gi = (tan($pi * min(exp(x), 0.45 * srate) / (4 * srate)) - g) * 0.0625;
+  ) : key_cur == 2 ? (
+    x = 2 * exp(1.6 * log(max(1 - key_at(2, l_res, s_res, 0, 1), 0.0000001)));
+    kri = (2.03 - x * 1.015 - kr) * 0.0625; kbi = (max(x, 0.08) - kb) * 0.0625;
+  ) : key_cur == 3 ? (
+    u = 0.3 * exp(key_at(3, l_drive, s_drive, 0, 36) * 0.1151292546497023);
+    dgi = (u - dg) * 0.0625;
+    u *= sqrt(max(0.02, min(0.5, sq)));
+    ogi = (sqrt(1 + u * u * 1.35) * (1 + 0.4 * n3 * u / (1 + u)) - og) * 0.0625;
+  );
+);
+
 @slider
 t_lf = log(cutoff);
 t_res = reso / 100;
@@ -165,6 +195,7 @@ t_mix = mix / 100;
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
 snap ? ( s_lf = u_lf = t_lf; s_res = u_res = t_res; s_drive = u_drive = t_drive;
          s_type = u_type = t_type; s_char = u_char = t_char; s_mix = u_mix = t_mix; );
+l_lf = s_lf; l_res = s_res; l_drive = s_drive;
 u_lf += (t_lf - u_lf) * sk; s_lf += (u_lf - s_lf) * sk;
 u_res += (t_res - u_res) * sk; s_res += (u_res - s_res) * sk;
 u_drive += (t_drive - u_drive) * sk; s_drive += (u_drive - s_drive) * sk;
@@ -212,8 +243,10 @@ snap ? (
 );
 snap = 0;
 vl.calm(); vr.calm();
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 g += gi; kr += kri; kb += kbi; dg += dgi; og += ogi; mx += mxi;
 wl += wli; wb += wbi; wh += whi; wn += wni;
 w0 += w0i; w1 += w1i; w2 += w2i; w3 += w3i;
@@ -236,3 +269,4 @@ y1 = vr.voice(32, spl1);
 dry0 = HX[(hp - 27) & 31]; dry1 = HX[32 + ((hp - 27) & 31)];
 spl0 = dry0 + mx * (y0 - dry0);
 spl1 = dry1 + mx * (y1 - dry1);
+key_run ? key_out();

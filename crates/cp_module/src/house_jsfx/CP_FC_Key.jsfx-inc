@@ -1,0 +1,167 @@
+// ============================================================================
+// CP_FC_Key.jsfx-inc -- un effet maison qui ecoute une autre piste
+// ============================================================================
+// Importee par le prologue d'un effet (`import CP_FC_Key.jsfx-inc`), comme
+// CP_FC_View.jsfx-inc : des FONCTIONS seulement. L'effet declare les sept
+// curseurs `key_*` (caches, A LA FIN, dans l'ordre de `cp_fxc::key::Field`) et
+// deux entrees de plus : l'autre piste arrive en 3 et 4.
+//
+// CE QUE L'EFFET APPELLE
+//   @init    key_init(volume, retour)   les rangs de ces cibles (0 : aucune)
+//   @block   key_block();               A LA FIN, apres ses propres rampes
+//   @sample  key_run ? ( key_hear() ? key_move(); );    en tete
+//            key_run ? key_out();                       a la fin
+// `key_move` est a l'effet : tous les 16 echantillons, elle refait les
+// coefficients du reglage que la cle bouge, et leurs rampes sur 16
+// echantillons (elles remplacent celles du bloc).
+//
+// ⚠ `Key Target` A 0 : `key_run` EST NUL, ET L'EFFET SONNE AU BIT PRES COMME
+// SANS LA CLE. Rien d'autre que ces tests ne tourne ; `key_g` vaut 1.
+// ⚠ LE NIVEAU SE RAPPORTE A SA PROPRE CRETE RECENTE : un kick a -20 dB pousse
+// autant qu'un kick a -6. La crete monte tout de suite, tient 4 s, puis
+// redescend de 3 dB par seconde, jamais sous -36 dB : le souffle d'une piste
+// qui ne joue pas ne pousse rien.
+// ⚠ TOUT CHANGEMENT PASSE PAR ZERO : une autre cible, la cle retiree, le poids
+// de la cle descend en 10 ms, et la cible ne change qu'au bloc d'apres (les
+// rampes du bloc ont alors repris le reglage quitte).
+// ⚠ TOUTE VARIABLE D'UN JSFX EST GLOBALE : tout, ici, commence par `key_`.
+
+@init
+// Un passe-bas et un passe-haut d'ordre 2 (Simper), k = racine de 2.
+function key_svf(x, a1, a2, a3) instance(s1, s2, hp) local(v1, v2, v3) (
+  v3 = x - s2;
+  v1 = a1 * s1 + a2 * v3;
+  v2 = s2 + a2 * s1 + a3 * v3;
+  s1 = 2 * v1 - s1;
+  s2 = 2 * v2 - s2;
+  hp = x - 1.4142135623730951 * v1 - v2;
+  v2;
+);
+// Un etat trop petit (un denormal) ou fou (une entree qui n'est pas un nombre)
+// repart de zero.
+function key_calm() instance(s1, s2) local(a) (
+  a = abs(s1) + abs(s2);
+  a > 0.00000000000000000001 && a < 1000000 ? 0 : s1 = s2 = 0;
+);
+
+function key_init(volume, retour) (
+  key_vol = volume; key_wet = retour;
+  key_run = key_cur = key_want = 0;
+  key_w = key_a = key_ab = key_e = key_env = key_v = 0;
+  key_g = 1; key_gv = 1; key_lw = 0; key_tk = 0; key_fr = 1; key_i = 0;
+  key_l = key_r = key_rel_lev = 0;
+  // Listen ne se garde pas : le premier bloc le remet a zero.
+  key_new = 1;
+);
+
+// L'ecoute part du silence.
+function key_wake(k) (
+  key_run = 1; key_cur = k;
+  key_w = key_e = key_env = key_v = 0;
+  key_a = key_ab = key_amt * 0.01;
+  key_pk = 0; key_ph = 0; key_ref = 0.016; key_rh = 0; key_rel_lev = 0;
+  key_wl = key_band == 1; key_wh = key_band == 2;
+  key_f1.s1 = key_f1.s2 = key_f2.s1 = key_f2.s2 = 0;
+  key_f3.s1 = key_f3.s2 = key_f4.s1 = key_f4.s2 = 0;
+);
+
+function key_block() local(k, g) (
+  key_new ? ( key_new = 0; key_ear ? key_ear = 0; );
+  k = max(0, min(key_vol, floor(key_to + 0.5)));
+  k && !key_run ? key_wake(k);
+  key_run ? (
+    key_want = k;
+    key_w <= 0 ? ( key_cur = k; key_g = key_gv = 1; );
+    !k && key_w <= 0 && key_lw <= 0 ? (
+      key_run = 0; key_v = 0; key_lev = 0;
+    ) : (
+      key_st = 1 / (0.010 * srate);                        // les poids : 10 ms
+      key_sa = 1 - exp(-1 / (0.006 * srate));              // l'intensite
+      key_ka = 1 - exp(-1000 / (max(0.05, key_att) * srate));
+      key_kr = exp(-1000 / (max(1, key_rel) * srate));
+      key_ks = 1 - exp(-1 / (0.0005 * srate));             // l'angle du depart
+      key_hn = 0.010 * srate;                              // la crete tient 10 ms
+      key_pf = exp(-1 / (0.020 * srate));
+      key_rn = 4 * srate;                                  // la crete recente
+      key_rf = exp(-0.3453877639491069 / srate);           // 3 dB par seconde
+      g = tan($pi * 150 / srate);
+      key_l1 = 1 / (1 + g * (g + 1.4142135623730951)); key_l2 = g * key_l1; key_l3 = g * key_l2;
+      g = tan($pi * 2500 / srate);
+      key_h1 = 1 / (1 + g * (g + 1.4142135623730951)); key_h2 = g * key_h1; key_h3 = g * key_h2;
+      key_f1.key_calm(); key_f2.key_calm(); key_f3.key_calm(); key_f4.key_calm();
+      key_gl = key_band == 1; key_gh = key_band == 2;
+      key_env < 0.0000001 ? key_env = 0;
+      key_e < 0.0000001 ? key_e = 0;
+      key_i = 0; key_tk = 0; key_isb = 1 / samplesblock;
+      key_lev = key_env;
+    );
+  );
+);
+
+// Un echantillon de l'autre piste. Rend 1 quand `key_move` doit passer.
+function key_hear() local(a, l, r, x) (
+  key_l = abs(spl2) < 1000 ? spl2 : 0;
+  key_r = abs(spl3) < 1000 ? spl3 : 0;
+  key_wl != key_gl ? key_wl = key_gl ? min(1, key_wl + key_st) : max(0, key_wl - key_st);
+  key_wh != key_gh ? key_wh = key_gh ? min(1, key_wh + key_st) : max(0, key_wh - key_st);
+  key_wl + key_wh > 0 ? (
+    l = key_l * (1 - key_wl - key_wh); r = key_r * (1 - key_wl - key_wh);
+    key_wl > 0 ? (
+      l += key_wl * key_f1.key_svf(key_l, key_l1, key_l2, key_l3);
+      r += key_wl * key_f2.key_svf(key_r, key_l1, key_l2, key_l3);
+    );
+    key_wh > 0 ? (
+      key_f3.key_svf(key_l, key_h1, key_h2, key_h3); l += key_wh * key_f3.hp;
+      key_f4.key_svf(key_r, key_h1, key_h2, key_h3); r += key_wh * key_f4.hp;
+    );
+    key_l = l; key_r = r;
+  );
+  // La crete (elle tient d'une alternance a l'autre), et la crete recente.
+  a = max(abs(key_l), abs(key_r));
+  a >= key_pk ? ( key_pk = a; key_ph = key_hn; ) : key_ph > 0 ? key_ph -= 1 : key_pk *= key_pf;
+  key_pk >= key_ref ? ( key_ref = key_pk; key_rh = key_rn; ) :
+  key_rh > 0 ? key_rh -= 1 : key_ref = max(0.016, key_ref * key_rf);
+  key_rel_lev = key_pk / key_ref;
+  // Sous un dixieme de la crete recente (-20 dB) : rien.
+  x = max(0, min(1, (key_rel_lev - 0.1) * 1.3));
+  x > key_env ? key_env += (x - key_env) * key_ka : key_env = max(x, key_env * key_kr);
+  key_e += (key_env - key_e) * key_ks;
+  // Le poids de la cle et son intensite.
+  key_cur == key_want && key_cur ? ( key_w < 1 ? key_w = min(1, key_w + key_st) ) :
+  key_w > 0 ? key_w = max(0, key_w - key_st);
+  key_ab += (key_amt * 0.01 - key_ab) * key_sa;
+  key_a += (key_ab - key_a) * key_sa;
+  a = key_w * key_a;
+  key_v = a * key_e;
+  // Le volume et le retour (echos, queue) : a l'echantillon. A l'envers
+  // (intensite negative) ils ne montent jamais au-dessus du reglage : ils
+  // attendent en bas, et l'autre piste les ouvre.
+  key_cur == key_vol ? (
+    key_gv = a >= 0 ? exp(-3.453877639491069 * key_v) : 1 + a * (1 - min(1, 1.6 * key_e));
+  ) : key_wet && key_cur == key_wet ? (
+    key_g = a >= 0 ? 1 - key_v : 1 + a * (1 - min(1, 1.6 * key_e));
+  );
+  // Le reglage : tous les 16 echantillons, ou en est le bloc a la fin du pas.
+  key_tk <= 0 ? (
+    key_tk = 15; key_i += 16; key_fr = min(1, key_i * key_isb);
+    1;
+  ) : ( key_tk -= 1; 0; );
+);
+
+// La place d'un reglage a la fin du pas : le curseur lisse, de sa valeur du
+// bloc d'avant a celle de ce bloc, et la cle par-dessus si elle le bouge (le
+// rang `k`). 100 % : toute la course, `lo`..`hi`, jamais au-dela.
+function key_at(k, last, now, lo, hi) local(x) (
+  x = last + (now - last) * key_fr;
+  key_cur == k ? max(lo, min(hi, x + key_v * (hi - lo))) : x;
+);
+
+// La sortie : le volume, puis Listen (ce que l'effet entend, filtre).
+function key_out() (
+  key_cur == key_vol ? ( spl0 *= key_gv; spl1 *= key_gv; );
+  key_ear && key_want ? key_lw = min(1, key_lw + key_st) : key_lw > 0 ? key_lw = max(0, key_lw - key_st);
+  key_lw > 0 ? (
+    spl0 += key_lw * (key_l - spl0);
+    spl1 += key_lw * (key_r - spl1);
+  );
+);

@@ -1,6 +1,6 @@
 desc: CP - Phase Distortion (FX Constellation)
 author: CP Studio
-version: 2.0
+version: 2.1
 tags: distortion phase fm
 about:
   Distortion without clipping: the signal modulates its own delay, so it bends
@@ -16,11 +16,23 @@ slider3:bias=0<-100,100,0.1>Bias (%)
 slider4:spread=0<0,100,0.1>Stereo (%)
 slider5:mix=100<0,100,0.1>Mix (%)
 slider6:norm=60<0,100,0.1>Normalize (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider7:key_to=0<0,4,1>-Key Target
+slider8:key_amt=60<-100,100,0.1>-Key Amount (%)
+slider9:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider10:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider11:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider12:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider13:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // ============================================================================
 // Un retard que le signal lui-meme fait varier
@@ -47,6 +59,7 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(4, 0);
 N = ceil(0.011 * srate) + 8;
 bl = 0; br = N;
 memset(0, 0, 2 * N);
@@ -75,6 +88,18 @@ function rd(buf, d) local(p, i, f, i0, i1, i2, a, b, c, e) (
   b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)));
 );
 
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+function key_move() local(x) (
+  key_cur == 1 ? (
+    x = key_at(1, l_drive, s_drive, 0, 1);
+    devi = (x * (0.5 + 0.5 * x) * 0.004 * srate - dev) * 0.0625;
+  ) : key_cur == 2 ? (
+    x = min(exp(key_at(2, l_ltone, s_ltone, 4.605170185988092, 9.210340371976182)), 0.45 * srate);
+    tai = (1 - exp(-2 * $pi * x / srate) - ta) * 0.0625;
+  ) : key_cur == 3 ? mxi = (key_at(3, l_mix, s_mix, 0, 1) - mx) * 0.0625;
+);
+
 @slider
 t_drive = drive / 100;
 t_ltone = log(tone);
@@ -86,6 +111,7 @@ t_norm = norm / 100;
 @block
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
 snap ? ( s_drive = u_drive = t_drive; s_ltone = u_ltone = t_ltone; s_bias = u_bias = t_bias; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; s_norm = u_norm = t_norm; );
+l_drive = s_drive; l_ltone = s_ltone; l_mix = s_mix;
 u_drive += (t_drive - u_drive) * sk; s_drive += (u_drive - s_drive) * sk;
 u_ltone += (t_ltone - u_ltone) * sk; s_ltone += (u_ltone - s_ltone) * sk;
 u_bias += (t_bias - u_bias) * sk; s_bias += (u_bias - s_bias) * sk;
@@ -107,8 +133,10 @@ snap = 0;
 abs(m1) < 0.00000000000000000001 ? m1 = 0; abs(m2) < 0.00000000000000000001 ? m2 = 0;
 abs(ml) < 0.00000000000000000001 ? ml = 0; abs(mr) < 0.00000000000000000001 ? mr = 0;
 env < 0.00000000000000000001 ? env = 0; abs(apy) < 0.00000000000000000001 ? ( apx = apy = 0; );
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 ta += tai; dev += devi; b += bi; ct += cti; st += sti; mx += mxi;
 dry0 = spl0; dry1 = spl1;
 bl[wp] = abs(dry0) < 0.0000000000000000000000001 ? 0 : dry0;
@@ -146,3 +174,4 @@ loop(16,
 wp += 1; wp >= N ? wp = 0;
 spl0 = dry0 + mx * (yl - dry0);
 spl1 = dry1 + mx * (yr - dry1);
+key_run ? key_out();

@@ -6,7 +6,7 @@
 //! intacte se reconnait a son sceau (la derniere ligne, l'empreinte du
 //! texte), ou, pour celles d'avant le sceau, a [`BEFORE_SEAL`].
 
-pub(crate) const HOUSE: [(&str, &str); 37] = [
+pub(crate) const HOUSE: [(&str, &str); 38] = [
     (
         "CP_FC_Bitcrusher.jsfx",
         include_str!("house_jsfx/CP_FC_Bitcrusher.jsfx"),
@@ -67,6 +67,10 @@ pub(crate) const HOUSE: [(&str, &str); 37] = [
     (
         "CP_FC_Haas.jsfx",
         include_str!("house_jsfx/CP_FC_Haas.jsfx"),
+    ),
+    (
+        "CP_FC_Key.jsfx-inc",
+        include_str!("house_jsfx/CP_FC_Key.jsfx-inc"),
     ),
     (
         "CP_FC_Ladder.jsfx",

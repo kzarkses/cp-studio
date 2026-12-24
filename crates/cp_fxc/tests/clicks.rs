@@ -35,21 +35,16 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use cp_fxc::house::{ALL, Kind, is_meter};
+use cp_fxc::house::{ALL, Kind, is_aside};
 use cp_fxc::jsfx::Slider;
+
+mod ear;
+use ear::{Hp, eelrun};
 
 const SR: usize = 48000;
 
 /// Au-dela de ce rapport (en dB) au regime etabli, un geste CLIQUE.
 const LIMIT: f64 = 6.0;
-
-fn eelrun() -> Option<PathBuf> {
-    let p = match std::env::var_os("EELRUN") {
-        Some(p) => PathBuf::from(p),
-        None => std::env::temp_dir().join("cp_eel_real").join("eelrun.exe"),
-    };
-    p.is_file().then_some(p)
-}
 
 /// CLICS_GARDE : les scenarios et les sons restent, pour les regarder.
 fn keep() -> bool {
@@ -297,7 +292,7 @@ fn scenario(k: Kind, block: usize, rolls: usize, low: bool) -> Bench {
         block,
         shots: Vec::new(),
     };
-    let sl: Vec<&Slider> = k.sliders().iter().filter(|s| !is_meter(&s.label)).collect();
+    let sl: Vec<&Slider> = k.sliders().iter().filter(|s| !is_aside(&s.label)).collect();
     let base = |s: &Slider| -> f64 {
         if let Some((_, v)) = context(k).iter().find(|(n, _)| *n == s.n) {
             *v
@@ -440,46 +435,6 @@ fn scenario(k: Kind, block: usize, rolls: usize, low: bool) -> Bench {
     b
 }
 
-/// Un passe-haut de Butterworth d'ordre 8 a 10 kHz : 56 dB a 5 kHz.
-struct Hp {
-    c: [[f64; 5]; 4],
-    z: [[f64; 2]; 4],
-}
-
-impl Hp {
-    fn new() -> Hp {
-        let w = std::f64::consts::TAU * 10000.0 / SR as f64;
-        let mut c = [[0.0; 5]; 4];
-        for (i, c) in c.iter_mut().enumerate() {
-            let q = 1.0 / (2.0 * (std::f64::consts::PI * (2 * i + 1) as f64 / 16.0).cos());
-            let (sn, cs) = w.sin_cos();
-            let al = sn / (2.0 * q);
-            let a0 = 1.0 + al;
-            *c = [
-                (1.0 + cs) / 2.0 / a0,
-                -(1.0 + cs) / a0,
-                (1.0 + cs) / 2.0 / a0,
-                -2.0 * cs / a0,
-                (1.0 - al) / a0,
-            ];
-        }
-        Hp {
-            c,
-            z: [[0.0; 2]; 4],
-        }
-    }
-
-    fn step(&mut self, mut x: f64) -> f64 {
-        for (c, z) in self.c.iter().zip(self.z.iter_mut()) {
-            let y = c[0] * x + z[0];
-            z[0] = c[1] * x - c[3] * y + z[1];
-            z[1] = c[2] * x - c[4] * y;
-            x = y;
-        }
-        x
-    }
-}
-
 /// Un geste mesure : le pire rapport (dB) au regime etabli.
 struct Found {
     fx: String,
@@ -539,7 +494,7 @@ fn judge(exe: &std::path::Path, work: &Work, fx: &str, src: &str, b: &Bench) -> 
     // niveau]
     let mut m = vec![[0.0f32; 3]; frames];
     for ch in 0..2 {
-        let mut hp = Hp::new();
+        let mut hp = Hp::new(SR as f64);
         let (mut x1, mut x2) = (0.0, 0.0);
         for (i, m) in m.iter_mut().enumerate() {
             let x = y[2 * i + ch];
@@ -628,10 +583,7 @@ fn table(f: &[Found]) -> String {
 }
 
 fn house(blocks: &[usize], rolls: usize) -> Option<Vec<Found>> {
-    let Some(exe) = eelrun() else {
-        println!("eelrun absent (tools/eel_real/build.cmd) : le banc des clics ne juge rien");
-        return None;
-    };
+    let exe = eelrun()?;
     let work = Work::new(&format!("maison{}", blocks.len()));
     for (low, name) in [(false, IN[0]), (true, IN[1])] {
         let bytes: Vec<u8> = signal(low).iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -648,7 +600,7 @@ fn house(blocks: &[usize], rolls: usize) -> Option<Vec<Found>> {
             for low in [false, true] {
                 jobs.push((
                     name.to_string(),
-                    k.text().to_string(),
+                    cp_fxc::key::inline(k.text()),
                     scenario(k, block, rolls, low),
                 ));
             }

@@ -1,6 +1,6 @@
 desc: CP - Vowel (FX Constellation)
 author: CP Studio
-version: 1.0
+version: 1.1
 tags: filter formant vowel
 about:
   Formant filter: three resonances that glide continuously through the vowels
@@ -12,11 +12,23 @@ slider1:vowel=0<0,4,0.001>Vowel A-E-I-O-U
 slider2:shift=0<-12,12,0.01>Shift (st)
 slider3:reso=50<0,100,0.1>Resonance (%)
 slider4:mix=100<0,100,0.1>Mix (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider5:key_to=0<0,3,1>-Key Target
+slider6:key_amt=60<-100,100,0.1>-Key Amount (%)
+slider7:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider8:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider9:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider10:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider11:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // ============================================================================
 // Trois formants qui glissent d'une voyelle a la suivante
@@ -34,6 +46,7 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(3, 0);
 VT = 0;                    // la table : 5 voyelles x 3 frequences
 VT[0] = 730; VT[1] = 1090; VT[2] = 2440;
 VT[3] = 530; VT[4] = 1840; VT[5] = 2480;
@@ -69,6 +82,27 @@ function voice(x, st) local(j, y, c) (
   y;
 );
 
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+function key_move() local(p, i, x, j, v, w, h, g, r, n1, n2, c, ci) (
+  key_cur == 1 ? (
+    p = key_at(1, l_vowel, s_vowel, 0, 4);
+    i = min(3, floor(p)); x = p - i;
+    r = 1 / (2 + 18 * s_reso);
+    h = exp(s_shift * 0.05776226504666211);
+    j = 0;
+    loop(3,
+      v = VT[i * 3 + j]; w = VT[(i + 1) * 3 + j];
+      g = tan($pi * min(0.45 * srate, exp(log(v) + x * (log(w) - log(v))) * h) / srate);
+      n1 = 1 / (1 + g * (g + r)); n2 = g * n1;
+      c = COEF + j * 5; ci = CINC + j * 5;
+      ci[0] = (n1 - c[0]) * 0.0625; ci[1] = (n2 - c[1]) * 0.0625; ci[2] = (g * n2 - c[2]) * 0.0625;
+      j += 1;
+    );
+  ) :
+  key_cur == 2 ? mxi = (key_at(2, l_mix, s_mix, 0, 1) - mx) * 0.0625;
+);
+
 @slider
 t_vowel = max(0, min(4, vowel));
 t_shift = shift;
@@ -83,6 +117,7 @@ snap ? ( s_vowel = u_vowel = t_vowel; s_shift = u_shift = t_shift; s_reso = u_re
 // rend en une fois (x 3,7 mesure sur un saut de 99 a 22 % pendant que les
 // formants bougeaient d'une octave). Plus lentement, elle se rend en douceur.
 sglide = 1 - exp(-samplesblock / (0.03 * srate));
+l_vowel = s_vowel; l_mix = s_mix;
 u_vowel += (t_vowel - u_vowel) * sglide; s_vowel += (u_vowel - s_vowel) * sglide;
 u_shift += (t_shift - u_shift) * sglide; s_shift += (u_shift - s_shift) * sglide;
 u_reso += (t_reso - u_reso) * sglide; s_reso += (u_reso - s_reso) * sglide;
@@ -114,8 +149,10 @@ loop(3,
 snap ? ( mx = s_mix; mxi = 0; ) : mxi = (s_mix - mx) * isb;
 snap = 0;
 j = 0; loop(12, abs(SV[j]) < 0.00000000000000000001 ? SV[j] = 0; j += 1;);
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 j = 0; loop(15, COEF[j] += CINC[j]; j += 1;);
 mx += mxi;
 dry0 = spl0; dry1 = spl1;
@@ -123,3 +160,4 @@ y0 = soft(voice(dry0, SV));
 y1 = soft(voice(dry1, SV + 6));
 spl0 = dry0 + mx * (y0 - dry0);
 spl1 = dry1 + mx * (y1 - dry1);
+key_run ? key_out();

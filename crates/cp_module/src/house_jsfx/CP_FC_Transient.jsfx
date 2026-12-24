@@ -1,6 +1,6 @@
 desc: CP - Transient Shaper (FX Constellation)
 author: CP Studio
-version: 2.0
+version: 2.1
 tags: dynamics transient attack sustain
 about:
   Boosts or softens the attack and the sustain of a sound independently, with
@@ -15,11 +15,23 @@ slider3:speed=50<0,100,0.1>Speed (%)
 slider4:out_db=0<-12,6,0.1>Output (dB)
 slider5:mix=100<0,100,0.1>Mix (%)
 slider6:pump=0<0,100,0.1>Pump (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider7:key_to=0<0,3,1>-Key Target
+slider8:key_amt=60<-100,100,0.1>-Key Amount (%)
+slider9:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider10:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider11:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider12:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider13:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // cp-test: unity          attaque et maintien a zero, sortie a 0 dB : rien ne bouge
 
@@ -40,7 +52,15 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(3, 0);
 ef = es = el = pe = 0;
+
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+function key_move() (
+  key_cur == 1 ? amt_ai = (key_at(1, l_att, s_att, -1, 1) - amt_a) * 0.0625 :
+  key_cur == 2 ? amt_si = (key_at(2, l_sus, s_sus, -1, 1) - amt_s) * 0.0625;
+);
 
 @slider
 t_att = attack / 100;
@@ -53,6 +73,7 @@ t_pump = pump / 100;
 @block
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
 snap ? ( s_att = u_att = t_att; s_sus = u_sus = t_sus; s_speed = u_speed = t_speed; s_out = u_out = t_out; s_mix = u_mix = t_mix; s_pump = u_pump = t_pump; );
+l_att = s_att; l_sus = s_sus;
 u_att += (t_att - u_att) * sk; s_att += (u_att - s_att) * sk;
 u_sus += (t_sus - u_sus) * sk; s_sus += (u_sus - s_sus) * sk;
 u_speed += (t_speed - u_speed) * sk; s_speed += (u_speed - s_speed) * sk;
@@ -79,8 +100,10 @@ snap ? (
 );
 snap = 0;
 ef < 0.000000000000000000000000000001 ? ef = 0; es < 0.000000000000000000000000000001 ? es = 0; el < 0.000000000000000000000000000001 ? el = 0; pe < 0.00000000000000000001 ? pe = 0;
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 amt_a += amt_ai; amt_s += amt_si; og += ogi; mx += mxi; amt_p += amt_pi;
 p = max(spl0 * spl0, spl1 * spl1);
 ef += (p - ef) * (p > ef ? afa : fre);
@@ -97,3 +120,4 @@ g = min(min(8, max(4, 2 / sqrt(ef + 0.000001))), ga * gs * gp * og);
 dry0 = spl0; dry1 = spl1;
 spl0 = dry0 + mx * (dry0 * g - dry0);
 spl1 = dry1 + mx * (dry1 * g - dry1);
+key_run ? key_out();

@@ -1,6 +1,6 @@
 desc: CP - Ring Mod (FX Constellation)
 author: CP Studio
-version: 2.1
+version: 2.2
 tags: modulation ringmod am
 about:
   Ring modulator with a pure sine carrier that can be pushed toward a square,
@@ -16,11 +16,23 @@ slider3:bias=0<0,100,0.1>Bias (%)
 slider4:spread=0<0,100,0.1>Stereo (%)
 slider5:mix=100<0,100,0.1>Mix (%)
 slider6:rect=0<-100,100,0.1>Rectify (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider7:key_to=0<0,3,1>-Key Target
+slider8:key_amt=35<-100,100,0.1>-Key Amount (%)
+slider9:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider10:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider11:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider12:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider13:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // ============================================================================
 // Un oscillateur en quadrature : un vrai sinus, sans sinus par echantillon
@@ -41,6 +53,7 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(3, 0);
 cl = 1; sl = 0; cr = 1; srr = 0;
 wl = wr = 0; wmv = 0; wtk = 0;
 
@@ -50,6 +63,18 @@ function rot() (
 
 function sat(x) (
   x > 3 ? 1 : x < -3 ? -1 : x * (27 + x * x) / (27 + 9 * x * x);
+);
+
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+function key_move() local(f) (
+  key_cur == 1 ? (
+    f = min(exp(key_at(1, l_lf, s_lf, 0, 8.517193191416238)), 0.45 * srate);
+    wli = (2 * $pi * f / srate - wl) * 0.0625;
+    wri = (2 * $pi * min(f * exp(s_spread * 0.05776226504666211), 0.45 * srate) / srate - wr) * 0.0625;
+    wmv = 0; key_turn = abs(wli) + abs(wri) > 0.000000001;
+  ) :
+  key_cur == 2 ? mxi = (key_at(2, l_mix, s_mix, 0, 1) - mx) * 0.0625;
 );
 
 @slider
@@ -63,6 +88,7 @@ t_rect = rect / 100;
 @block
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
 snap ? ( s_lf = u_lf = t_lf; s_shape = u_shape = t_shape; s_bias = u_bias = t_bias; s_spread = u_spread = t_spread; s_mix = u_mix = t_mix; s_rect = u_rect = t_rect; );
+l_lf = s_lf; l_mix = s_mix;
 u_lf += (t_lf - u_lf) * sk; s_lf += (u_lf - s_lf) * sk;
 u_shape += (t_shape - u_shape) * sk; s_shape += (u_shape - s_shape) * sk;
 u_bias += (t_bias - u_bias) * sk; s_bias += (u_bias - s_bias) * sk;
@@ -74,6 +100,7 @@ fr = min(fl * exp(s_spread * 0.05776226504666211), 0.45 * srate);   // +1 demi-t
 nwl = 2 * $pi * fl / srate;
 nwr = 2 * $pi * fr / srate;
 nt = ceil(samplesblock / 16);
+key_turn = 0;
 wmv = !snap && abs(nwl - wl) + abs(nwr - wr) > 0.0000001;
 wmv ? ( wli = (nwl - wl) / nt; wri = (nwr - wr) / nt; wtk = 0; ) : ( wl = nwl; wr = nwr; rot(); );
 // renormalisation du vecteur, une fois par bloc
@@ -91,9 +118,12 @@ snap ? (
   rci = (s_rect - rc) * isb;
 );
 snap = 0;
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 k += ki; kn += kni; b += bi; mx += mxi; sh += shi; rc += rci;
+key_turn ? ( wl += wli; wr += wri; rot(); );
 wmv ? ( wtk <= 0 ? ( wl += wli; wr += wri; rot(); wtk = 16; ); wtk -= 1; );
 t = cl * cwl - sl * swl; sl = sl * cwl + cl * swl; cl = t;
 t = cr * cwr - srr * swr; srr = srr * cwr + cr * swr; cr = t;
@@ -108,3 +138,4 @@ mr = yr + b * ((1 + yr) * 0.5 - yr);
 dry0 = spl0; dry1 = spl1;
 spl0 = dry0 + mx * (dry0 * ml - dry0);
 spl1 = dry1 + mx * (dry1 * mr - dry1);
+key_run ? key_out();

@@ -1,6 +1,6 @@
 desc: CP - Bitcrusher (FX Constellation)
 author: CP Studio
-version: 2.1
+version: 2.2
 tags: lofi bitcrusher decimator
 about:
   Bit depth and sample rate reduction. The rate is a target in hertz, so a
@@ -15,11 +15,23 @@ slider2:rate=11025<100,48000,1:log>Rate (Hz)
 slider3:jitter=0<0,100,0.1>Jitter (%)
 slider4:mix=100<0,100,0.1>Mix (%)
 slider5:smooth=50<0,100,0.1>Smooth (%)
+// LA CLE (CP_FC_Key.jsfx-inc) : cachee, et toujours en dernier.
+slider6:key_to=0<0,3,1>-Key Target
+slider7:key_amt=60<-100,100,0.1>-Key Amount (%)
+slider8:key_att=1.7<0.1,100,0.01:log>-Key Attack (ms)
+slider9:key_rel=140<10,2000,0.1:log>-Key Release (ms)
+slider10:key_band=0<0,2,1{All,Low,High}>-Key Band
+slider11:key_ear=0<0,1,1{Off,On}>-Key Listen
+slider12:key_lev=0<0,1,0.001>-Key Level (meter)
 
 in_pin:left input
 in_pin:right input
+in_pin:key left
+in_pin:key right
 out_pin:left output
 out_pin:right output
+
+import CP_FC_Key.jsfx-inc
 
 // ============================================================================
 // Une horloge qui hesite, un pas de quantification continu, deux convertisseurs
@@ -42,6 +54,7 @@ out_pin:right output
 @init
 ext_noinit = 1;
 snap = 1;
+key_init(3, 0);
 ph = 1; hl = hr = 0;
 SF = 0;            // les etats des quatre filtres : entree L/R, sortie L/R
 memset(SF, 0, 8);
@@ -55,6 +68,20 @@ function svf(x, st) local(v1, v2, v3) (
   v2;
 );
 
+// Ce que la cle bouge (CP_FC_Key.jsfx-inc) : le meme calcul que @block, tous
+// les 16 echantillons.
+// « Rate » : l'autre piste DESCEND la frequence (elle ecrase le son).
+function key_move() local(x, g, n1, n2) (
+  key_cur == 1 ? (
+    x = exp(-key_at(1, -l_lrate, -s_lrate, -10.778956289890028, -4.605170185988092));
+    step = min(1, x / srate);
+    g = tan($pi * min(0.45 * srate, 0.45 * x) / srate);
+    n1 = 1 / (1 + g * (g + 1.414213562373095)); n2 = g * n1;
+    fa1i = (n1 - fa1) * 0.0625; fa2i = (n2 - fa2) * 0.0625; fa3i = (g * n2 - fa3) * 0.0625;
+  ) :
+  key_cur == 2 ? mxi = (key_at(2, l_mix, s_mix, 0, 1) - mx) * 0.0625;
+);
+
 @slider
 t_bits = bits;
 t_lrate = log(rate);
@@ -65,6 +92,7 @@ t_smooth = smooth / 100;
 @block
 sk = 1 - exp(-samplesblock / (0.0125 * srate));
 snap ? ( s_bits = u_bits = t_bits; s_lrate = u_lrate = t_lrate; s_jit = u_jit = t_jit; s_mix = u_mix = t_mix; s_smooth = u_smooth = t_smooth; );
+l_lrate = s_lrate; l_mix = s_mix;
 u_bits += (t_bits - u_bits) * sk; s_bits += (u_bits - s_bits) * sk;
 u_lrate += (t_lrate - u_lrate) * sk; s_lrate += (u_lrate - s_lrate) * sk;
 u_jit += (t_jit - u_jit) * sk; s_jit += (u_jit - s_jit) * sk;
@@ -86,8 +114,10 @@ snap ? (
 );
 snap = 0;
 j = 0; loop(8, abs(SF[j]) < 0.00000000000000000001 ? SF[j] = 0; j += 1;);
+key_block();
 
 @sample
+key_run ? ( key_hear() ? key_move(); );
 mx += mxi; sm += smi; fa1 += fa1i; fa2 += fa2i; fa3 += fa3i;
 dry0 = spl0; dry1 = spl1;
 // l'entree du convertisseur, filtree selon Smooth
@@ -105,3 +135,4 @@ yl = hl + sm * (svf(hl, SF + 4) - hl);
 yr = hr + sm * (svf(hr, SF + 6) - hr);
 spl0 = dry0 + mx * (yl - dry0);
 spl1 = dry1 + mx * (yr - dry1);
+key_run ? key_out();
