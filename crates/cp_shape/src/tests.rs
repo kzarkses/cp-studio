@@ -208,6 +208,26 @@ fn every_preset_is_valid_and_named_once() {
         (3.0, false, 0.4, 77, None)
     );
     assert_eq!((s.mode, s.sus, s.len()), (Mode::Sustain, 2, 4));
+    // D'une boucle a une enveloppe : unipolaire, a sa duree a elle ; d'une
+    // enveloppe a une autre, la duree reglee reste ; de retour a une boucle,
+    // la mesure.
+    let mut s = Preset::Sine.shape();
+    s.amount = 0.4;
+    assert!(s.bipolar && s.sync.is_some());
+    Preset::Adsr.apply(&mut s);
+    assert_eq!((s.bipolar, s.sync, s.ms), (false, None, 1000.0));
+    assert_eq!((s.amount, s.value_at(0.0)), (0.4, 0.0));
+    s.ms = 80.0;
+    s.bipolar = true;
+    Preset::Pluck.apply(&mut s);
+    assert_eq!((s.bipolar, s.sync, s.ms), (false, None, 80.0));
+    Preset::Triangle.apply(&mut s);
+    assert_eq!((s.bipolar, s.sync), (true, Some(Div::BAR)));
+    // D'une boucle a une autre, rien ne bouge.
+    s.bipolar = false;
+    s.sync = None;
+    Preset::Saw.apply(&mut s);
+    assert_eq!((s.bipolar, s.sync), (false, None));
 }
 
 #[test]

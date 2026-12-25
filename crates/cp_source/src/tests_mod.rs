@@ -1314,3 +1314,115 @@ fn a_drawn_amp_edited_25_times_a_second_never_clicks() {
     assert!(apart > 0.25, "les editions ne changent rien : {apart}");
     assert!(worst <= lim, "{worst} {lim}");
 }
+
+// ---------------------------------------------------------------------------
+// Au bourdon, l'ampli tient et les formes suivent les touches.
+
+/// Un bourdon dont le niveau (base nulle) est mene par une forme : ce qu'on
+/// entend est la forme. `keys` : les notes jouees s'accrochent ; sinon la note
+/// fixe.
+fn drone_led(sh: &Shape, keys: bool) -> Engine {
+    let mut e = engine(|v| {
+        pure(v);
+        v[p::TRIGGER] = ev(p::TRIGGER, 1);
+        v[p::DRONE_PITCH] = ev(p::DRONE_PITCH, keys as usize);
+        v[p::LEVEL] = 0.0;
+    });
+    let to = To::Param(p::LEVEL);
+    e.set_mod_table(&table(&[(0, sh.clone())], &[(0, 0, to, 0.0)]));
+    depths(&mut e, &[(0, 1.0)]);
+    e
+}
+
+/// Une enveloppe courte : sa chute finit en 100 ms, son relacher aussi.
+fn short_env() -> Shape {
+    let mut s = Preset::Adsr.shape();
+    s.ms = 200.0;
+    s
+}
+
+/// Ce qui sonne a la fin de `n` echantillons.
+fn end_level(e: &mut Engine, n: usize) -> f64 {
+    let (l, _) = render(e, n, 128);
+    peak(&l[n - 960..])
+}
+
+/// L'ADSR d'un bourdon : le palier tant que la touche est tenue, puis le
+/// depart ; l'ampli, lui, tient l'accord. La touche rejouee, l'accord suivant
+/// (meme avec une note commune, qui continue sans refrappe) : l'enveloppe
+/// repart.
+#[test]
+fn a_drone_shape_follows_the_keys_while_the_amp_holds() {
+    let mut e = drone_led(&short_env(), true);
+    e.note_on(60, 1.0);
+    e.note_on(64, 1.0);
+    let held = end_level(&mut e, 14400);
+    assert!(held > 0.05, "le palier : {held}");
+    e.note_off(60);
+    e.note_off(64);
+    let rest = end_level(&mut e, 14400);
+    assert!(rest < 1e-4, "relachee : {rest}");
+    assert_eq!(e.active_voices(), 2, "l'accord tient");
+    // Une note commune (64) et une neuve.
+    e.note_on(64, 1.0);
+    let (l, _) = render(&mut e, 4800, 128);
+    assert!(
+        peak(&l) > 0.5 * held,
+        "la note commune repart : {}",
+        peak(&l)
+    );
+    e.note_on(67, 1.0);
+    // La meme touche, d'autres enfoncees : elle repart aussi.
+    let _ = render(&mut e, 14400, 128);
+    e.note_off(64);
+    e.note_off(67);
+    assert!(end_level(&mut e, 14400) < 1e-4);
+    // La pedale tient les touches, donc le palier.
+    e.midi([0xB0, 64, 127]);
+    e.note_on(60, 1.0);
+    e.note_off(60);
+    assert!(end_level(&mut e, 14400) > 0.02);
+    e.midi([0xB0, 64, 0]);
+    assert!(end_level(&mut e, 14400) < 1e-4);
+}
+
+/// Le bourdon Fixed : au repos tant qu'aucune touche n'est jouee ; une touche
+/// n'en change pas la note, elle joue l'enveloppe.
+#[test]
+fn a_fixed_drone_shape_waits_for_a_key() {
+    let mut e = drone_led(&short_env(), false);
+    assert!(end_level(&mut e, 14400) < 1e-4);
+    assert_eq!(e.active_voices(), 1);
+    e.note_on(72, 1.0);
+    e.note_on(76, 1.0);
+    assert!(end_level(&mut e, 14400) > 0.05);
+    e.note_off(72);
+    assert!(end_level(&mut e, 14400) > 0.05, "une touche reste");
+    e.note_off(76);
+    assert!(end_level(&mut e, 14400) < 1e-4);
+    // Toutes les notes relachees (CC 123) : le bourdon reste, l'enveloppe non.
+    e.note_on(72, 1.0);
+    let _ = render(&mut e, 14400, 128);
+    e.midi([0xB0, 123, 0]);
+    assert!(end_level(&mut e, 14400) < 1e-4);
+    assert_eq!(e.active_voices(), 1);
+}
+
+/// La porte du bourdon joue les enveloppes elle-meme, touches relachees ;
+/// eteinte, elles reviennent au repos.
+#[test]
+fn the_drone_gate_still_plays_the_shapes() {
+    let mut sh = short_env();
+    sh.ms = 60.0;
+    let mut e = drone_led(&sh, true);
+    e.set_param(p::GATE_RATE, 0.4);
+    e.set_param(p::GATE, 1.0);
+    e.note_on(60, 1.0);
+    e.note_off(60);
+    let _ = render(&mut e, 48000, 128);
+    let (l, _) = render(&mut e, 96000, 128);
+    assert!(peak(&l) > 0.05, "{}", peak(&l));
+    e.set_param(p::GATE, 0.0);
+    assert!(end_level(&mut e, 48000) < 1e-4);
+    assert_eq!(e.active_voices(), 1);
+}

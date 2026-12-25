@@ -41,6 +41,11 @@
 //! pas. La porte mene toutes les voix accrochees ensemble. CC 123 et 120,
 //! quitter le bourdon ou passer en Fixed relachent l'accord ; il ne
 //! s'enregistre pas (un etat relu : le silence jusqu'a la prochaine note).
+//! L'AMPLI TIENT, LES FORMES SUIVENT LES TOUCHES : une forme qui suit les
+//! notes part a la touche (une note commune a deux accords aussi, qui
+//! continue sans refrappe) et relache quand la touche se leve, comme sa copie
+//! dans le JSFX de la piste (le point que la vue montre) ; Fixed ecoute les
+//! touches pour elles seules. La porte, allumee, les mene a leur place.
 //!
 //! Aucune allocation ici apres `Engine::new` : tableaux fixes, voix en boite.
 
@@ -1014,8 +1019,10 @@ impl Engine {
                     } else {
                         self.gate_open = false;
                         // Sans porte, le bourdon tient : on le refrappe
-                        // depuis son niveau.
-                        self.drone_strike();
+                        // depuis son niveau ; ses formes reviennent aux
+                        // touches.
+                        self.drone_strike(false);
+                        self.shapes_follow_keys();
                     }
                 }
             }
@@ -1225,6 +1232,8 @@ impl Engine {
         self.stack.clear();
         self.deferred = [0; 2];
         if self.fixed() {
+            self.down = [0; 2];
+            self.shapes_follow_keys();
             return;
         }
         self.clear_latch();
@@ -1239,6 +1248,7 @@ impl Engine {
         self.stack.clear();
         self.deferred = [0; 2];
         self.clear_latch();
+        self.shapes_follow_keys();
         let step = 1.0 / (TAIL_S * self.sr);
         let fixed = self.fixed();
         for (i, v) in self.voices.iter_mut().enumerate() {
@@ -1274,6 +1284,10 @@ impl Engine {
         if self.drone {
             if !from_hold && self.keys {
                 self.latch_on(key, vel);
+            } else if !from_hold {
+                // Fixed : la note ne change rien, les formes l'entendent.
+                self.down[(key / 64) as usize] |= 1u64 << (key % 64);
+                self.shapes_strike(0);
             }
             return;
         }
@@ -1287,9 +1301,10 @@ impl Engine {
 
     fn note_off_from(&mut self, key: u8, from_hold: bool) {
         if self.drone {
-            // Keys : la note reste accrochee ; seule la touche se leve.
-            if !from_hold && self.keys {
+            // La note reste accrochee ; seule la touche se leve.
+            if !from_hold {
                 self.down[(key / 64) as usize] &= !(1u64 << (key % 64));
+                self.shapes_follow_keys();
             }
             return;
         }
@@ -1353,7 +1368,7 @@ impl Engine {
             v.active && v.key == key && v.from_hold == from_hold && v.fade_step == 0.0
         });
         if let Some(i) = same {
-            self.restrike(i, vel);
+            self.restrike(i, vel, true);
             return;
         }
         let vs = &self.voices[..poly];
@@ -1507,8 +1522,8 @@ impl Engine {
     /// la porte, HOLD au bourdon) : les phases continuent, les sons repartent
     /// du debut en fondu par-dessus leur ancienne lecture, le clic se rearme.
     /// Une voix qui s'est tue ne se refrappe pas (le bourdon la relance :
-    /// [`Engine::drone_strike`]).
-    fn restrike(&mut self, i: usize, vel: f64) {
+    /// [`Engine::drone_strike`]). `shapes` : ses formes aussi.
+    fn restrike(&mut self, i: usize, vel: f64, shapes: bool) {
         if !self.voices[i].active {
             return;
         }
@@ -1523,7 +1538,9 @@ impl Engine {
         v.vel = vel;
         v.held = true;
         v.amp.restrike(&self.ampc.shape);
-        self.mrt.voice_restrike(&mut v.vm);
+        if shapes {
+            self.mrt.voice_restrike(&mut v.vm);
+        }
         v.click = 0.0;
         for (l, ls) in v.lay.iter_mut().enumerate() {
             ls.cut(geo[l].0, enter, rc.fade_in);
@@ -1607,7 +1624,7 @@ impl Engine {
                 None => self.make_tail(0),
             }
         }
-        self.drone_strike();
+        self.drone_strike(self.gate_active());
         if self.gate_active() && !self.gate_reset() {
             self.drone_release();
         }
@@ -1615,19 +1632,60 @@ impl Engine {
 
     /// Le bourdon refrappe (la porte s'ouvre ou s'eteint, HOLD) : chaque voix
     /// du bourdon depuis son niveau, ou de zero si elle s'etait tue.
-    fn drone_strike(&mut self) {
+    /// `shapes` : ses formes partent avec elle ; sinon elles attendent une
+    /// touche.
+    fn drone_strike(&mut self, shapes: bool) {
         for i in 0..MAX_VOICES {
             let Some((key, vel)) = self.drone_note(i) else {
                 continue;
             };
             let v = &self.voices[i];
             if v.active && v.fade_step == 0.0 {
-                self.restrike(i, vel);
+                self.restrike(i, vel, shapes);
             } else {
                 if v.active {
                     self.make_tail(i);
                 }
                 self.start(i, key, vel, false, None);
+                if !shapes && !self.key_down(i) {
+                    self.mrt.voice_rest(&mut self.voices[i].vm);
+                }
+            }
+        }
+    }
+
+    /// La touche de la voix `i` du bourdon est enfoncee (Fixed : une touche,
+    /// n'importe laquelle).
+    fn key_down(&self, i: usize) -> bool {
+        if !self.keys {
+            return self.down != [0; 2];
+        }
+        let k = self.voices[i].key;
+        self.down[(k / 64) as usize] & (1u64 << (k % 64)) != 0
+    }
+
+    /// Une touche joue les formes de la voix `i` du bourdon, qui continue.
+    /// La porte, allumee, les mene.
+    fn shapes_strike(&mut self, i: usize) {
+        if !self.gate_active() && self.voices[i].active {
+            self.mrt.voice_restrike(&mut self.voices[i].vm);
+        }
+    }
+
+    /// Les formes des voix du bourdon dont la touche est levee jouent leur
+    /// fin (celles qui l'ont deja jouee n'y font rien).
+    fn shapes_follow_keys(&mut self) {
+        if !self.drone || self.gate_active() {
+            return;
+        }
+        for i in 0..MAX_VOICES {
+            let mine = if self.keys {
+                self.latch[i].is_some() || self.outgoing & (1 << i) != 0
+            } else {
+                i == 0
+            };
+            if mine && self.voices[i].active && !self.key_down(i) {
+                self.mrt.voice_release(&mut self.voices[i].vm);
             }
         }
     }
@@ -1669,7 +1727,9 @@ impl Engine {
             }
             self.chord_wait = ((CHORD_S * self.sr).round() as usize).max(1);
         }
-        if self.latch.iter().flatten().any(|l| l.key == key) {
+        // Deja dans l'accord : sa voix tient, ses formes repartent.
+        if let Some(i) = (0..MAX_VOICES).find(|&i| self.latch[i].is_some_and(|l| l.key == key)) {
+            self.shapes_strike(i);
             return;
         }
         self.order += 1;
@@ -1687,6 +1747,7 @@ impl Engine {
             self.outgoing &= !(1 << i);
             self.latch[i] = Some(entry);
             self.voices[i].vel = vel;
+            self.shapes_strike(i);
             self.latch_trim(poly);
             self.gate_wait(i);
             return;
@@ -1711,6 +1772,7 @@ impl Engine {
                 v.key = key;
                 v.target = key as f64;
                 v.vel = vel;
+                self.shapes_strike(i);
                 self.gate_wait(i);
                 return;
             }
@@ -1812,7 +1874,9 @@ impl Engine {
     fn hold_edge(&mut self, on: bool) {
         if self.drone {
             if on {
-                self.drone_strike();
+                self.drone_strike(true);
+            } else {
+                self.shapes_follow_keys();
             }
             return;
         }
@@ -1836,7 +1900,7 @@ impl Engine {
     /// s'ouvre, relache sinon.
     fn gate_start(&mut self) {
         if self.gate_reset() {
-            self.drone_strike();
+            self.drone_strike(true);
         } else {
             self.drone_release();
         }
@@ -1899,7 +1963,7 @@ impl Engine {
         if self.gate_ph >= 1.0 - 1e-12 {
             self.gate_ph = (self.gate_ph - 1.0).max(0.0);
             self.gate_open = true;
-            self.drone_strike();
+            self.drone_strike(true);
         } else if self.gate_open && self.gate_ph >= duty - 1e-12 {
             self.gate_open = false;
             self.drone_release();
@@ -1926,7 +1990,7 @@ impl Engine {
         let open = ph < gate_duty(self.params[p::GATE_DUTY]);
         if open && !self.gate_open {
             self.gate_open = true;
-            self.drone_strike();
+            self.drone_strike(true);
         } else if !open && self.gate_open {
             self.gate_open = false;
             self.drone_release();

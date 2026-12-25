@@ -797,6 +797,27 @@ impl ModRt {
         }
     }
 
+    /// Une voix qui part sans note (un bourdon) : ses formes attendent.
+    pub fn voice_rest(&self, vm: &mut VoiceMod) {
+        for s in 0..SLOTS {
+            if self.kind[s] != Kind::Voice {
+                continue;
+            }
+            if let Some(sh) = self.table.slots[s].as_ref() {
+                self.core_rest(vm, s, sh);
+            }
+        }
+    }
+
+    /// La forme `sh` du slot `s` d'une voix, neuve et au repos.
+    fn core_rest(&self, vm: &mut VoiceMod, s: usize, sh: &Shape) {
+        let c = &mut vm.cores[s];
+        *c = Core::new(sh);
+        c.begin(sh, &self.clock);
+        c.finish(sh);
+        vm.prev[s] = c.output();
+    }
+
     /// Une voix refrappee : ses formes repartent depuis leur niveau.
     pub fn voice_restrike(&self, vm: &mut VoiceMod) {
         for s in 0..SLOTS {
@@ -837,13 +858,7 @@ impl ModRt {
             };
             match old {
                 Some(o) if was => vm.cores[s].reshape_from(o, sh),
-                _ => {
-                    let c = &mut vm.cores[s];
-                    *c = Core::new(sh);
-                    c.begin(sh, &self.clock);
-                    c.finish(sh);
-                    vm.prev[s] = c.output();
-                }
+                _ => self.core_rest(vm, s, sh),
             }
         }
     }

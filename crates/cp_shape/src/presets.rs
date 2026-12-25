@@ -162,6 +162,13 @@ impl Preset {
     pub fn shape(self) -> Shape {
         let mut s = Shape::from_points(&self.points());
         self.apply(&mut s);
+        self.temper(&mut s);
+        s
+    }
+
+    /// Ses reglages a lui : la polarite, la duree d'une enveloppe, la mesure
+    /// d'une boucle.
+    fn temper(self, s: &mut Shape) {
         match self {
             Preset::Adsr => s.ms = 1000.0,
             Preset::Ad => s.ms = 500.0,
@@ -170,18 +177,24 @@ impl Preset {
             _ => {}
         }
         s.bipolar = self.mode().loops() && self != Preset::TranceGate;
-        s.sync = if self.mode().loops() {
-            Some(Div::BAR)
-        } else {
-            None
-        };
-        s
+        s.sync = self.mode().loops().then_some(Div::BAR);
     }
 
     /// Le preset pose sur une forme (le geste du menu) : les points, le
     /// mode, le point SUSTAIN, le hasard ; la vitesse, la polarite, amount,
-    /// le lissage, la graine restent.
+    /// le lissage, la graine restent. D'une boucle a une enveloppe (ou
+    /// l'inverse), il prend aussi sa polarite et sa duree ; UNE ENVELOPPE EST
+    /// TOUJOURS UNIPOLAIRE : elle part du bouton et y revient (l'ADSR posee
+    /// sur un sinus gardait BI : au repos elle tirait le reglage vers le bas,
+    /// et n'en ouvrait que la moitie).
     pub fn apply(self, s: &mut Shape) {
+        let env = !self.mode().loops();
+        if env == s.mode.loops() {
+            self.temper(s);
+        }
+        if env {
+            s.bipolar = false;
+        }
         s.mode = self.mode();
         s.sus = self.sus();
         s.random = self.random();
