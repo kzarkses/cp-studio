@@ -155,6 +155,11 @@ fn name_of(dev: u32) -> String {
     String::new()
 }
 
+/// Le nom montre d'une sortie audio (son nom technique : `{0.0.0...}.{...}`).
+pub fn endpoint_name(id: &str) -> String {
+    locate(&format!(r"SWD\MMDEVAPI\{id}")).map_or_else(String::new, name_of)
+}
+
 /// Les sorties et entrees audio presentes, telles que Windows les nomme.
 fn endpoints() -> Vec<String> {
     const ENUMERATOR_PRESENT: u32 = 0x1 | 0x100;

@@ -560,6 +560,25 @@ pub fn open_file(r: &Reaper, path: &str) -> Option<CppSource> {
     unsafe { CppSource::from_raw(p, Some(destroy)) }
 }
 
+/// Le son de REAPER est-il ouvert ?
+pub fn device_running(r: &Reaper) -> bool {
+    type F = unsafe extern "C" fn() -> i32;
+    // SAFETY: int Audio_IsRunning(), sans argument.
+    unsafe { r.api::<F>(c"Audio_IsRunning").is_some_and(|f| f() != 0) }
+}
+
+/// Ferme le son de REAPER (la carte est lachee), ou le rouvre. Fil principal.
+pub fn device_open(r: &Reaper, open: bool) {
+    type F = unsafe extern "C" fn();
+    let name = if open { c"Audio_Init" } else { c"Audio_Quit" };
+    // SAFETY: void Audio_Init() et void Audio_Quit(), sans argument.
+    unsafe {
+        if let Some(f) = r.api::<F>(name) {
+            f();
+        }
+    }
+}
+
 /// Le taux du peripherique audio ouvert (`GetAudioDeviceInfo("SRATE")`).
 pub fn device_srate(r: &Reaper) -> Option<f64> {
     type F = unsafe extern "C" fn(*const std::ffi::c_char, *mut std::ffi::c_char, i32) -> bool;

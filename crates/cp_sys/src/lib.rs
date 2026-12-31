@@ -24,6 +24,10 @@
 //!   raccourci, polices).
 //! - [`shm`] : une memoire partagee nommee, vue par deux DLL du processus
 //!   (le module et le plugin CP Source), en cases atomiques.
+//! - [`wasapi`], [`services`], [`procs`] : le gardien d'Audio Check (la vitesse
+//!   a laquelle Windows avale le son, relancer un service, les programmes).
+//! - [`release`] : REAPER prete la carte son au gardien, le temps d'une
+//!   reparation.
 
 pub use cp_abi as abi;
 
@@ -52,10 +56,13 @@ pub mod overlay;
 pub mod paged;
 pub mod pcm;
 pub mod pitch;
+pub mod procs;
 pub mod project;
 pub mod reaper;
+pub mod release;
 pub mod rt;
 pub mod rui;
+pub mod services;
 pub mod sess;
 pub mod setup;
 pub mod shell;
@@ -67,6 +74,7 @@ pub mod tracks;
 pub mod transport;
 pub mod ui;
 pub mod under;
+pub mod wasapi;
 pub mod win;
 
 pub use guard::guard;

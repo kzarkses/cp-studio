@@ -23,6 +23,7 @@ unsafe extern "system" {
         size_low: u32,
         name: *const u16,
     ) -> Handle;
+    fn OpenFileMappingW(access: u32, inherit: i32, name: *const u16) -> Handle;
     fn MapViewOfFile(
         map: Handle,
         access: u32,
@@ -38,6 +39,7 @@ unsafe extern "system" {
 const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
 const PAGE_READWRITE: u32 = 0x04;
 const FILE_MAP_ALL_ACCESS: u32 = 0x000F_001F;
+const FILE_MAP_READ_WRITE: u32 = 0x0006;
 
 /// Une memoire partagee ouverte : sa section et sa vue (fermees quand elle
 /// tombe).
@@ -81,11 +83,26 @@ impl Shared {
                 wide.as_ptr(),
             )
         };
+        Shared::view(map, FILE_MAP_ALL_ACCESS, words)
+    }
+
+    /// Ouvre la memoire `name` si quelqu'un l'a deja creee, dans ce processus
+    /// ou un autre. Ne la cree jamais.
+    pub fn existing(name: &str, words: usize) -> Option<Shared> {
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: un nom termine par zero.
+        let map = unsafe { OpenFileMappingW(FILE_MAP_READ_WRITE, 0, wide.as_ptr()) };
+        Shared::view(map, FILE_MAP_READ_WRITE, words)
+    }
+
+    /// La vue d'une section (nulle : `None`), qu'elle prend en charge.
+    fn view(map: Handle, access: u32, words: usize) -> Option<Shared> {
         if map.is_null() {
             return None;
         }
-        // SAFETY: une section valide ; toute sa taille.
-        let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, bytes) };
+        // SAFETY: une section valide ; Windows refuse une vue plus grande
+        // qu'elle.
+        let view = unsafe { MapViewOfFile(map, access, 0, 0, words * 8) };
         if view.is_null() {
             // SAFETY: la section ouverte juste avant.
             unsafe { CloseHandle(map) };
@@ -136,6 +153,11 @@ mod tests {
         });
         t.join().unwrap();
         assert_eq!(a.words()[3].load(Ordering::SeqCst), 42);
+        // L'ouvrir sans la creer : la meme, jamais une neuve.
+        let d = Shared::existing(&name, 1024).unwrap();
+        assert_eq!(d.words()[3].load(Ordering::SeqCst), 42);
+        assert!(Shared::existing(&format!("{name}_absente"), 16).is_none());
+        assert!(Shared::existing(&name, 1 << 20).is_none(), "trop grande");
         // Un autre nom : une autre memoire.
         let c = Shared::open(&format!("{name}_autre"), 16).unwrap();
         assert_eq!(c.words()[3].load(Ordering::SeqCst), 0);

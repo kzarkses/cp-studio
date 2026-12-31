@@ -956,8 +956,65 @@ fn say_audio_thread() {
     );
 }
 
+/// Le gardien d'Audio Check veut la carte un instant : REAPER la lui prete,
+/// sauf s'il joue ou enregistre (voir [`cp_sys::release`]).
+fn lend_card(now: Instant) {
+    struct Lend {
+        host: cp_sys::release::Host,
+        /// Le son de REAPER etait ouvert : a rouvrir.
+        was: bool,
+        /// La reprise : son debut, le dernier essai. Un projet qui se charge,
+        /// une boite ouverte : REAPER ne rouvre rien, on insiste.
+        back: Option<(Instant, Instant)>,
+    }
+    const EVERY: Duration = Duration::from_secs(1);
+    const GIVE_UP: Duration = Duration::from_secs(120);
+    static LEND: Mutex<Option<Lend>> = Mutex::new(None);
+    let Some(r) = REAPER.get() else { return };
+    let mut l = lock(&LEND);
+    if l.is_none() {
+        *l = cp_sys::release::Host::new().map(|host| Lend {
+            host,
+            was: false,
+            back: None,
+        });
+    }
+    let Some(l) = l.as_mut() else { return };
+    let busy = || r.play_state() != 0 || audio(true, |a| a.stats().active_voices > 0);
+    match l.host.step(now, busy) {
+        Some(cp_sys::release::Act::Quit) => {
+            // Pretee avant d'etre reprise : elle reste a rouvrir.
+            l.was = cp_sys::audio::device_running(r) || l.back.take().is_some();
+            cp_sys::audio::device_open(r, false);
+            l.host.freed();
+            log(LOG_INFO, "carte son pretee au gardien");
+        }
+        Some(cp_sys::release::Act::Init) if l.was => {
+            cp_sys::audio::device_open(r, true);
+            l.back = Some((now, now));
+        }
+        _ => {}
+    }
+    let Some((from, last)) = l.back else { return };
+    let waited = now.duration_since(from);
+    if cp_sys::audio::device_running(r) {
+        log(
+            LOG_INFO,
+            &format!("carte son reprise en {:.1} s", waited.as_secs_f32()),
+        );
+        l.back = None;
+    } else if waited > GIVE_UP {
+        log(LOG_ERROR, "carte son : REAPER ne la reprend pas");
+        l.back = None;
+    } else if now.duration_since(last) >= EVERY {
+        cp_sys::audio::device_open(r, true);
+        l.back = Some((from, now));
+    }
+}
+
 fn on_timer() {
     let now = Instant::now();
+    lend_card(now);
     let due = {
         let mut lp = lock(&LAST_POLL);
         let due = lp.is_none_or(|t| now.duration_since(t) >= POLL_EVERY);

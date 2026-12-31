@@ -46,6 +46,9 @@ pub struct SelfTest {
     rt_pos0: f64,
     /// La prise de l'essai : son numero, son debut, sa fin, son heure.
     rec: Option<(u32, i64, i64, Instant)>,
+    /// La carte pretee : la demande (tombee : on attend la reprise), son
+    /// heure, les blocs d'avant.
+    lend: Option<(Option<cp_sys::release::Guest>, Instant, i64)>,
     /// Le long fichier de l'essai du flux.
     stream: Option<StreamT>,
     /// La prise MIDI de l'essai : son numero, sa fin, son heure.
@@ -177,6 +180,8 @@ enum Phase {
     Playing,
     /// L'etireur de REAPER : durees exactes, clics a leur place, hauteur.
     Stretch,
+    /// La carte pretee au gardien d'Audio Check, puis reprise.
+    Lend,
     /// Une colonne qui joue DANS une piste, puis la piste effacee en jouant.
     Route,
     /// Une prise de l'entree de la carte : sa duree exacte.
@@ -254,6 +259,7 @@ pub fn requested() -> Option<SelfTest> {
         route: None,
         rt_pos0: 0.0,
         rec: None,
+        lend: None,
         stream: None,
         mrec: None,
         probe: (0, None, 0.0, 1.0, Vec::new()),
@@ -1271,6 +1277,11 @@ impl SelfTest {
             }
             Phase::Stretch => {
                 if self.check_stretch(a) {
+                    self.phase = Phase::Lend;
+                }
+            }
+            Phase::Lend => {
+                if self.check_lend(a) {
                     self.start_route(a);
                     self.phase = Phase::Route;
                 }
@@ -4645,6 +4656,7 @@ impl SelfTest {
                 | Phase::Decoding
                 | Phase::Playing
                 | Phase::Stretch
+                | Phase::Lend
                 | Phase::Route
                 | Phase::Record
                 | Phase::Stream
@@ -4652,6 +4664,48 @@ impl SelfTest {
                 | Phase::RtStretch
                 | Phase::MidiRec
         )
+    }
+
+    /// Demande la carte comme le gardien : REAPER la lache, puis la reprend et
+    /// le crochet repart. Vrai quand c'est fini.
+    fn check_lend(&mut self, a: &AudioHost) -> bool {
+        use cp_sys::release::{Answer, Guest};
+        let Some(r) = crate::REAPER.get() else {
+            return true;
+        };
+        let blocks = a.core().block_index();
+        let Some((ask, t, before)) = &mut self.lend else {
+            let g = Guest::ask(cp_sys::shm::process_id());
+            if g.is_none() {
+                self.say(false, "carte pretee : la memoire partagee manque".into());
+                return true;
+            }
+            self.lend = Some((g, Instant::now(), blocks));
+            return false;
+        };
+        let open = cp_sys::audio::device_running(r);
+        let (ms, gone) = (t.elapsed().as_millis(), blocks - *before);
+        let done = match ask.as_ref().map(Guest::answer) {
+            // Une seconde de carte lachee, comme pendant une reparation.
+            Some(Answer::Free) if ms < 1000 => return false,
+            Some(Answer::Free) if !open => {
+                *ask = None;
+                (*t, *before) = (Instant::now(), blocks);
+                return false;
+            }
+            None if open && gone > 50 => (
+                true,
+                format!("carte pretee puis reprise : {gone} blocs en {ms} ms"),
+            ),
+            _ if ms < 6000 => return false,
+            a => (
+                false,
+                format!("carte pretee : {a:?}, son ouvert {open}, {gone} blocs"),
+            ),
+        };
+        self.lend = None;
+        self.say(done.0, done.1);
+        true
     }
 
     fn start_playing(&mut self, a: &mut AudioHost) {

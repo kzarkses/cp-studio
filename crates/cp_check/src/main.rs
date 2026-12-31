@@ -1,5 +1,8 @@
 //! « Audio Check.exe » : une fenetre, un bouton. Il demande les droits
 //! d'administrateur (la mesure du noyau et le reglage les exigent).
+//!
+//! `--guard` : le gardien, sans fenetre (ce que lance sa tache).
+//! `--guard-on`, `--guard-off` : le poser, le retirer, sans fenetre.
 #![windows_subsystem = "windows"]
 
 use std::cell::RefCell;
@@ -11,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use cp_check::judge::{self, Load, Report, Verdict, ms};
 use cp_check::saved::{self, Saved};
+use cp_check::{guard, install, journal};
 use cp_gfx::text::{Align, Font, TextCache};
 use cp_gfx::{Canvas, Color, Scratch, Surface};
 use cp_sys::cores::{self, Cpu};
@@ -25,6 +29,7 @@ const NAME: &str = "Audio Check";
 const W: i32 = 480;
 const H: i32 = 280;
 const M: f32 = 24.0;
+const GUARD_W: f32 = 84.0;
 const LISTEN: Duration = Duration::from_secs(20);
 /// Le haut de l'echelle des barres.
 const TOP_US: f32 = 2000.0;
@@ -34,6 +39,7 @@ enum Hit {
     Main,
     Undo,
     Card,
+    Guard,
 }
 
 type R = (f32, f32, f32, f32);
@@ -57,6 +63,9 @@ struct App {
     job: Option<Job>,
     report: Option<Report>,
     trouble: Option<u32>,
+    /// Le gardien est pose ; combien de reparations, et la derniere.
+    guard: bool,
+    repairs: Option<(usize, String)>,
     /// Les barres montrees, qui rejoignent la mesure.
     bars: Vec<f32>,
     hot: Option<Hit>,
@@ -85,6 +94,8 @@ impl App {
             job: None,
             report: None,
             trouble: None,
+            guard: false,
+            repairs: None,
             bars: vec![0.0; n],
             hot: None,
             dirty: true,
@@ -104,6 +115,15 @@ impl App {
         self.policy = irq::policy(&c.controller);
         self.pending = irq::pending(&c.controller);
         self.saved = saved::load(&saved::dir(), &c.controller);
+    }
+
+    /// Relit l'etat du gardien.
+    fn look_guard(&mut self) {
+        self.dirty = true;
+        self.guard = install::is_on();
+        self.repairs = std::fs::read_to_string(journal::file(&install::dir()))
+            .ok()
+            .and_then(|t| journal::repairs(&t));
     }
 
     fn listen(&mut self) {
@@ -178,6 +198,14 @@ impl App {
                 }
             }
             Hit::Undo => self.undo(),
+            Hit::Guard => {
+                let _ = if self.guard {
+                    install::off()
+                } else {
+                    install::on()
+                };
+                self.look_guard();
+            }
             Hit::Card => {
                 self.card = (self.card + 1) % self.cards.len().max(1);
                 self.report = None;
@@ -280,9 +308,11 @@ impl App {
             ),
             None => (
                 "Play music, then Check".into(),
-                self.policy
-                    .cpu()
-                    .map_or("20 seconds".into(), |c| format!("On CPU {c}")),
+                match (&self.repairs, self.policy.cpu()) {
+                    (Some((n, at)), _) => format!("Guard: {n} repaired, last {at}"),
+                    (None, Some(c)) => format!("On CPU {c}"),
+                    (None, None) => "20 seconds".into(),
+                },
             ),
         }
     }
@@ -326,7 +356,23 @@ impl App {
         if self.cards.len() > 1 && self.job.is_none() {
             v.push((
                 Hit::Card,
-                (M * k, 18.0 * k, (W as f32 - 2.0 * M) * k, 32.0 * k),
+                (
+                    M * k,
+                    18.0 * k,
+                    (W as f32 - 2.0 * M - GUARD_W - 12.0) * k,
+                    32.0 * k,
+                ),
+            ));
+        }
+        if self.admin {
+            v.push((
+                Hit::Guard,
+                (
+                    (W as f32 - M - GUARD_W) * k,
+                    20.0 * k,
+                    GUARD_W * k,
+                    28.0 * k,
+                ),
             ));
         }
         v
@@ -382,6 +428,8 @@ impl App {
         let t = &mut self.text;
         let font = |px: f32, weight: u16| Font::new(0, (px * k).round() as u16, weight);
         let (x, r) = (M * k, (W as f32 - M) * k);
+        // Le nom de la carte s'arrete avant le gardien.
+        let nr = r - (GUARD_W + 12.0) * k;
         cv.clear(th.bg);
 
         // La carte son.
@@ -391,7 +439,7 @@ impl App {
             font(20.0, 600),
             x,
             20.0 * k,
-            r - x - 28.0 * k,
+            nr - x - 28.0 * k,
             28.0 * k,
             name,
             th.text,
@@ -407,7 +455,7 @@ impl App {
             self.icons.draw(
                 &mut cv,
                 Icon::ChevronRight,
-                r - n,
+                nr - n,
                 25.0 * k,
                 n as u16,
                 c,
@@ -485,7 +533,7 @@ impl App {
         // Ce qu'il en dit.
         let room = zones
             .iter()
-            .filter(|z| z.0 != Hit::Card)
+            .filter(|z| !matches!(z.0, Hit::Card | Hit::Guard))
             .map(|z| z.1.0)
             .fold(r, f32::min)
             - x
@@ -518,6 +566,7 @@ impl App {
             let (label, strong) = match hit {
                 Hit::Main => main.unwrap_or(("", false)),
                 Hit::Undo => ("Undo", false),
+                Hit::Guard => ("Guard", self.guard),
                 Hit::Card => continue,
             };
             let (fill, ink) = match (strong, hot) {
@@ -621,6 +670,26 @@ fn handler(m: &WinMsg) -> isize {
 fn main() -> ExitCode {
     // Windows demande tout de suite : sans ces droits, rien n'est possible.
     let admin = irq::elevated();
+    let what = std::env::args().nth(1).unwrap_or_default();
+    match what.as_str() {
+        "--guard" if admin => guard::run(journal::file(&install::dir())),
+        "--guard" => return ExitCode::FAILURE,
+        "--guard-on" | "--guard-off" => {
+            let ok = if !admin {
+                irq::elevate(&what)
+            } else if what == "--guard-on" {
+                install::on().is_ok()
+            } else {
+                install::off().is_ok()
+            };
+            return if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        _ => {}
+    }
     if !admin && irq::elevate("") {
         return ExitCode::SUCCESS;
     }
@@ -630,6 +699,7 @@ fn main() -> ExitCode {
     }
     let mut app = App::new(admin, cores::all(), irq::cards());
     app.refresh();
+    app.look_guard();
     APP.with(|a| *a.borrow_mut() = Some(app));
     let Some(h) = sys::open_window(NAME, W, H) else {
         return ExitCode::FAILURE;
@@ -731,6 +801,10 @@ mod tests {
         let mut a = app(6);
         a.admin = false;
         shots.push(("6_rights", a));
+        let mut a = app(12);
+        a.guard = true;
+        a.repairs = Some((2, "2026-12-31 14:02".into()));
+        shots.push(("7_guard", a));
         let mut seen = Vec::new();
         for (n, mut a) in shots {
             settle(&mut a);
@@ -764,7 +838,7 @@ mod tests {
         a.cards.push(a.cards[0].clone());
         a.policy = Policy::on(2);
         let z = a.zones(1.0);
-        assert_eq!(z.len(), 3);
+        assert_eq!(z.len(), 4);
         for (i, (_, a)) in z.iter().enumerate() {
             for (_, b) in &z[i + 1..] {
                 let apart =

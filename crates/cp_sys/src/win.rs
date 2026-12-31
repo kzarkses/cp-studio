@@ -462,6 +462,14 @@ pub fn local_time() -> (u16, u16, u16, u16) {
     (st.hour, st.minute, st.second, st.millis)
 }
 
+/// La date locale (annee, mois, jour).
+pub fn local_date() -> (u16, u16, u16) {
+    let mut st = SystemTime::default();
+    // SAFETY: `st` est valide en ecriture.
+    unsafe { GetLocalTime(&mut st) };
+    (st.year, st.month, st.day)
+}
+
 // ---------------------------------------------------------------------------
 // Peinture GDI (provisoire)
 // ---------------------------------------------------------------------------
