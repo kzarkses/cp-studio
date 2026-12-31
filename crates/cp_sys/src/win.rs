@@ -27,6 +27,8 @@ pub const WM_TIMER: u32 = 0x0113;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
+const WM_SETCURSOR: u32 = 0x0020;
+const HTCLIENT: isize = 1;
 
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 const WS_VISIBLE: u32 = 0x1000_0000;
@@ -118,6 +120,7 @@ unsafe extern "system" {
     fn GetClientRect(h: Raw, r: *mut Rect) -> i32;
     fn FillRect(dc: Raw, r: *const Rect, brush: Raw) -> i32;
     fn LoadCursorW(instance: Raw, name: *const u16) -> Raw;
+    fn SetCursor(c: Raw) -> Raw;
 }
 
 #[link(name = "gdi32")]
@@ -262,8 +265,7 @@ unsafe extern "system" fn trampoline(h: Raw, msg: u32, wp: usize, lp: isize) -> 
             return r;
         }
     }
-    // SAFETY: les arguments viennent de Windows et lui sont rendus tels quels.
-    unsafe { DefWindowProcW(h, msg, wp, lp) }
+    def_window_proc(&m)
 }
 
 /// Le nom de cette classe.
@@ -377,7 +379,22 @@ pub fn create_window(title: &str, w: i32, h: i32, owner: Hwnd) -> Option<Hwnd> {
     (!h.is_null()).then_some(Hwnd(h as isize))
 }
 
+/// Le comportement par defaut de Windows, sauf pour le CURSEUR : la, il
+/// demande d'abord a la fenetre PARENTE. Une vue posee a la place de
+/// l'arrangement laissait donc REAPER repondre pour la jonction du panneau
+/// des pistes, masquee dessous : son curseur (et sa surbrillance) sortait au
+/// milieu de notre vue, et le clic, lui, arrivait chez nous. Chez nous, une
+/// zone sans curseur a elle montre la fleche, et le parent n'est pas
+/// interroge ; un enfant a nous (`wp`) garde le sien.
 pub fn def_window_proc(m: &WinMsg) -> isize {
+    if m.msg == WM_SETCURSOR && m.lp & 0xFFFF == HTCLIENT {
+        if m.wp as isize != m.hwnd.0 {
+            return 0;
+        }
+        // SAFETY: curseur systeme partage, rien a liberer.
+        unsafe { SetCursor(LoadCursorW(null_mut(), IDC_ARROW as *const u16)) };
+        return 1;
+    }
     // SAFETY: le message vient de Windows (ou de lui-meme, recopie).
     unsafe { DefWindowProcW(m.hwnd.raw(), m.msg, m.wp, m.lp) }
 }
@@ -512,5 +529,51 @@ impl Drop for Paint {
             SelectObject(self.ps.hdc, self.old_font);
             EndPaint(self.hwnd.raw(), &self.ps);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering::SeqCst};
+
+    static PARENT: AtomicIsize = AtomicIsize::new(0);
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        #[link_name = "SendMessageW"]
+        fn send(h: Raw, msg: u32, wp: usize, lp: isize) -> isize;
+    }
+
+    /// Le parent (REAPER) n'est jamais interroge pour le curseur de notre
+    /// vue ; un enfant a nous garde le sien.
+    #[test]
+    fn a_view_never_asks_its_parent_for_a_cursor() {
+        register_class(0, |m| {
+            if m.msg == WM_SETCURSOR && m.hwnd.0 == PARENT.load(SeqCst) {
+                ASKED.fetch_add(1, SeqCst);
+                return 1;
+            }
+            def_window_proc(m)
+        })
+        .expect("la classe");
+        // Une fenetre possedee, jamais montree.
+        let main = create_view("p", 0, 0, 200, 200, Hwnd(0), false).expect("le parent");
+        PARENT.store(main.0, SeqCst);
+        let view = create_view("v", 0, 0, 100, 100, main, true).expect("la vue");
+        let inner = create_view("i", 0, 0, 50, 50, view, true).expect("un enfant");
+        // SAFETY: trois fenetres vivantes de ce fil.
+        let ask = |h: Hwnd, over: Hwnd, hit: isize| unsafe {
+            send(h.raw(), WM_SETCURSOR, over.0 as usize, hit)
+        };
+        assert_eq!(ask(view, view, HTCLIENT), 1);
+        assert_eq!(ask(inner, inner, HTCLIENT), 1);
+        assert_eq!(ask(view, inner, HTCLIENT), 0);
+        assert_eq!(ASKED.load(SeqCst), 0);
+        // Hors de la zone cliente (un bord), Windows garde son chemin.
+        ask(view, view, 10);
+        assert_eq!(ASKED.load(SeqCst), 1);
+        destroy_window(main);
     }
 }
